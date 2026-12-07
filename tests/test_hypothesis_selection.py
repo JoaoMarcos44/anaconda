@@ -97,6 +97,33 @@ def test_parameter_shadows_module_override_but_declared_global_remains_external(
     assert "all" in contract_source(source, "use_global", 10_000)[2]
 
 
+@pytest.mark.parametrize(("source", "name"), [
+    ("all = lambda values: False\ndef calculate(all=all):\n    return all([1])\n", "all"),
+    ("rate = float\ndef calculate(rate: rate):\n    return rate\n", "rate"),
+    ("def label(f):\n    return f\n@label\ndef calculate(label):\n    return label\n", "label"),
+])
+def test_definition_header_uses_module_names_before_parameters_bind(source, name):
+    rows, _, external = contract_source(source, "calculate", 10_000)
+    assert name in external
+    assert len(rows) == len(source.splitlines())
+
+
+@pytest.mark.parametrize("default", ["lambda value: value + 1", "[value for value in (1, 2)]"])
+def test_definition_header_local_expression_names_are_not_module_dependencies(default):
+    source = f"value = 99\ndef calculate(value, default={default}):\n    return value\n"
+    rows, _, external = contract_source(source, "calculate", 10_000)
+    assert "value" not in external
+    assert 1 not in rows
+
+
+@pytest.mark.parametrize("default", ["lambda: value", "[value for value in value]"])
+def test_definition_header_nested_expression_retains_actual_module_dependencies(default):
+    source = f"value = (1, 2)\ndef calculate(value, default={default}):\n    return value\n"
+    rows, _, external = contract_source(source, "calculate", 10_000)
+    assert "value" in external
+    assert len(rows) == len(source.splitlines())
+
+
 def fixture_sources(repo):
     write(repo, "src/checkout.py", (
         "from .discount import validate_discount\n"
@@ -233,6 +260,35 @@ def test_transitive_local_imports_follow_selected_modules(repo, tmp_path):
     assert {(edge["source"], edge["target"]) for edge in meta["dependencies"]} == {
         ("src/checkout.py", "src/discount.py"), ("src/discount.py", "src/limits.py"),
     }
+
+
+def test_edge_limit_keeps_discovered_context_and_reports_omission(repo, tmp_path, monkeypatch):
+    write(repo, "src/total.py", "from .fee import get_fee\nfrom .tax import get_tax\ndef total(n):\n    return n + get_fee() + get_tax()\n")
+    write(repo, "src/fee.py", "def get_fee():\n    return 2\n")
+    write(repo, "src/tax.py", "def get_tax():\n    return 3\n")
+    write(repo, "settings.json", '{"currency": "BRL"}\n')
+    commit(repo)
+    index = snapshot.inventory(repo, "src")
+    from anaconda_harness import hypothesis
+    monkeypatch.setattr(hypothesis, "MAX_EDGES", 1)
+    selected, meta = hypothesis.selection_context(repo, index, ["src/total.py"], ["settings.json"],
+                                                  tmp_path / "profile", 10_000, render)
+    assert set(selected) == {"src/total.py", "src/fee.py", "settings.json"}
+    assert meta["analysis"]["graph_limit_reached"] is True
+    assert any(item["reason"] == "edge_limit" for item in meta["omissions"])
+    assert meta["prompt_reserve_bytes"] == len(render(selected).encode("utf-8"))
+
+
+def test_ast_work_count_never_exceeds_its_limit(repo, tmp_path, monkeypatch):
+    write(repo, "src/total.py", "def total(amount):\n    return amount + 1\n")
+    commit(repo)
+    index = snapshot.inventory(repo, "src")
+    from anaconda_harness import hypothesis
+    monkeypatch.setattr(hypothesis, "MAX_AST_NODES", 3)
+    _, meta = hypothesis.selection_context(repo, index, ["src/total.py"], [],
+                                           tmp_path / "profile", 10_000, render)
+    assert meta["analysis"]["ast_nodes"] <= meta["limits"]["ast_nodes"] == 3
+    assert any(item["reason"] == "ast_limit" for item in meta["omissions"])
 
 
 def test_explicit_targets_must_exist_and_use_the_authorized_policy(repo, tmp_path):

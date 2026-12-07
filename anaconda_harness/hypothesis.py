@@ -247,14 +247,15 @@ def selection_context(repo: Path, index: snapshot.Inventory, targets: list[str],
             return
         walked = []
         for node in ast.walk(tree):
-            nodes_used += 1
-            if nodes_used > MAX_AST_NODES:
+            if nodes_used >= MAX_AST_NODES:
                 ast_limited += 1
                 omit({"kind": "analysis", "path": path, "reason": "ast_limit"})
                 return
+            nodes_used += 1
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 walked.append(node)
         imports = []
+        reached_limit = False
         for node in sorted(walked, key=lambda item: (item.lineno, item.col_offset)):
             edges, missing, collisions = _imports(path, _module(path), node, modules)
             unresolved += missing
@@ -271,11 +272,16 @@ def selection_context(repo: Path, index: snapshot.Inventory, targets: list[str],
                     continue
                 if len(edge_keys) >= MAX_EDGES:
                     graph_limited = True
-                    return
+                    omit({"kind": "dependency", "path": dest, "source": path,
+                          "line": node.lineno, "reason": "edge_limit"})
+                    reached_limit = True
+                    break
                 edge_keys.add(key)
                 dependencies.append({"source": path, "target": dest, "line": node.lineno,
                                      "kind": "static_import"})
                 imports.append((dest, node.lineno))
+            if reached_limit:
+                break
         # Apply the existing inventory priority to equally reachable files.
         ordered = inventory_order({dest: combined.entries[dest] for dest, _ in imports}, {})
         for dest in ordered:

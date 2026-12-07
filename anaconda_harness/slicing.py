@@ -83,6 +83,41 @@ def _function_bindings(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]
     return names - globals_declared
 
 
+def _header_loads(expressions: list[ast.AST | None]) -> set[str]:
+    """Find names evaluated outside lambda/comprehension-local scopes."""
+    result = set()
+    pending = [(expression, frozenset()) for expression in expressions if expression is not None]
+    while pending:
+        node, bound = pending.pop()
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load) and node.id not in bound:
+                result.add(node.id)
+        elif isinstance(node, ast.Lambda):
+            args = node.args
+            names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+            if args.vararg:
+                names.add(args.vararg.arg)
+            if args.kwarg:
+                names.add(args.kwarg.arg)
+            pending.append((node.body, bound | names))
+            pending.extend((default, bound) for default in (*args.defaults, *args.kw_defaults) if default is not None)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            generators = node.generators
+            pending.append((generators[0].iter, bound))
+            names = {name.id for generator in generators for name in ast.walk(generator.target)
+                     if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)}
+            inner = bound | names
+            for index, generator in enumerate(generators):
+                if index:
+                    pending.append((generator.iter, inner))
+                pending.extend((condition, inner) for condition in generator.ifs)
+            values = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
+            pending.extend((value, inner) for value in values)
+        else:
+            pending.extend((child, bound) for child in ast.iter_child_nodes(node))
+    return result
+
+
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
     lines = physical_lines(source)
@@ -95,10 +130,18 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     node, = definitions
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
-    used = {item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)}
+    used = {item.id for statement in node.body for item in ast.walk(statement)
+            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)}
+    args = node.args
+    header = [*node.decorator_list, *args.defaults, *args.kw_defaults, node.returns,
+              *(arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)),
+              args.vararg.annotation if args.vararg else None,
+              args.kwarg.annotation if args.kwarg else None,
+              *getattr(node, "type_params", ())]
+    header_used = _header_loads(header)
     bound = _function_bindings(node)
     builtin_names = set(vars(builtins)) - _module_bindings(tree)
-    external = sorted(used - bound - builtin_names)
+    external = sorted(((used - bound) | header_used) - builtin_names)
     whole_size = len(source.encode("utf-8"))
     # Include module-level context for free names when it fits. A function is never cut mid-body.
     if (not slicing or (external and include_module)) and whole_size <= budget:
