@@ -6,11 +6,50 @@ permissions:
   contents: read
 
 jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.manifesto.outputs.artifact }}
+      sha256: ${{ steps.manifesto.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Construir o wheel da revisão
+        run: python -m pip wheel --no-deps --wheel-dir dist .
+      - name: Registrar a revisão e o SHA-256 do wheel
+        id: manifesto
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          wheel, = Path("dist").glob("*.whl")
+          sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          commit = os.environ["GITHUB_SHA"]
+          manifest = {"commit": commit, "filename": wheel.name, "sha256": sha}
+          Path("dist/wheel.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              print(f"artifact=wheel-candidato-{commit}-{os.environ['GITHUB_RUN_ATTEMPT']}", file=outputs)
+              print(f"sha256={sha}", file=outputs)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.manifesto.outputs.artifact }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   testes:
+    needs: wheel
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-26]
+        os: [ubuntu-latest, windows-latest, macos-15]
         python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -22,12 +61,29 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Construir e instalar o wheel desta revisão
-        shell: bash
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.wheel.outputs.artifact }}
+          path: ${{ runner.temp }}/anaconda-wheel
+      - name: Conferir e instalar o mesmo wheel em toda a matriz
+        working-directory: ${{ runner.temp }}/anaconda-wheel
+        env:
+          EXPECTED_SHA256: ${{ needs.wheel.outputs.sha256 }}
+        shell: python
         run: |
-          python -m pip wheel --no-deps --wheel-dir dist .
-          wheels=(dist/*.whl)
-          python -m pip install "${wheels[0]}[test]"
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          wheel, = Path.cwd().glob("*.whl")
+          manifest = json.loads(Path("wheel.json").read_bytes())
+          sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          if manifest != {"commit": os.environ["GITHUB_SHA"], "filename": wheel.name, "sha256": sha} or sha != os.environ["EXPECTED_SHA256"]:
+              raise SystemExit("O wheel diverge da revisão ou do hash registrado na construção.")
+          subprocess.run([sys.executable, "-m", "pip", "install", f"{wheel}[test]"], check=True)
       - name: Testar o pacote instalado
         working-directory: ${{ runner.temp }}
         run: python -m pytest -q --import-mode=importlib "${{ github.workspace }}/tests"
@@ -38,3 +94,19 @@ jobs:
           anaconda --doctor
           anaconda-audit --benchmark-cases
           anaconda-experiment --help
+
+  guardar:
+    name: Guardar wheel aprovado
+    needs: [wheel, testes]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.wheel.outputs.artifact }}
+          path: aprovado/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: anaconda-wheel-aprovado-${{ github.sha }}-${{ github.run_attempt }}
+          path: aprovado/
+          if-no-files-found: error
+          retention-days: 90

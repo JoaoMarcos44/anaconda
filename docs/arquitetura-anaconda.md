@@ -21,7 +21,7 @@ O plano e a comparação são locais. Uma auditoria online requer autorização 
 
 - A conversa mantém uma seleção Git em memória. A identidade inclui diretório escolhido, raiz, commit, escopo normalizado, perfil e regras de envio. O provedor, modelo, programa, foco e orçamento também vinculam o histórico e a autorização. A cada turno com fontes, o harness confere novamente o commit e a política dentro do bloqueio do perfil antes do envio.
 - O prompt usa instruções estáveis, seguidas das fontes e das mensagens em ordem cronológica. No Codex, cada execução é efêmera e omite o bloco de ambiente que incluiria o diretório temporário. A CLI gera a chave de roteamento de cada execução. O reaproveitamento entre turnos depende do serviço. O Claude Code recebe texto em stdin e controla o cache no cliente e no serviço. Os adaptadores preservam os contadores que cada serviço devolve.
-- No GitHub Actions, o cache do pip é identificado por sistema operacional, versão do Python e conteúdo de `pyproject.toml`. Cada execução constrói o wheel do checkout, instala o pacote e executa a regressão fora da árvore de fontes. O cache de CI guarda dependências do pip. A seleção Git e o histórico das perguntas existem somente no processo do console.
+- O GitHub Actions constrói um wheel por revisão e registra seu SHA-256 em `wheel.json`. Linux, Windows e macOS 15 conferem esse hash e instalam o mesmo arquivo nas versões 3.12, 3.13 e 3.14 do Python. A suíte e os três comandos públicos rodam fora do checkout. Quando toda a matriz passa, o CI guarda o wheel aprovado e o manifesto por 90 dias.
 
 ## Fluxo atual de revisão estática
 
