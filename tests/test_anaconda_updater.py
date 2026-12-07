@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import csv
 import io
+from importlib import metadata
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +17,7 @@ import venv
 import zipfile
 
 from anaconda_harness.updater import update_package
+from anaconda_harness import updater
 
 
 BACKEND = r'''
@@ -24,6 +26,7 @@ import base64
 import csv
 import hashlib
 import io
+import re
 import tomllib
 import zipfile
 
@@ -34,6 +37,13 @@ def _build(wheel_directory, editable):
     version = project["version"]
     dist = f"anaconda_research_harness-{version}.dist-info"
     requirements = "".join(f"Requires-Dist: {req}\n" for req in project.get("dependencies", []))
+    for name, dependencies in project.get("optional-dependencies", {}).items():
+        extra = re.sub(r"[-_.]+", "-", name).lower()
+        requirements += f"Provides-Extra: {extra}\n"
+        for dependency in dependencies:
+            req, separator, marker = dependency.partition(" ; ")
+            condition = f"({marker}) and " if separator else ""
+            requirements += f'Requires-Dist: {req} ; {condition}extra == "{extra}"\n'
     files = {
         f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: anaconda-research-harness\nVersion: {version}\n{requirements}\n".encode(),
         f"{dist}/WHEEL": b"Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
@@ -73,6 +83,42 @@ def run(*args, cwd, env=None, check=True):
     if check and result.returncode:
         raise AssertionError(f"command failed ({result.returncode}): {args}\n{result.stdout}\n{result.stderr}")
     return result
+
+
+class UpdaterMetadataTests(unittest.TestCase):
+    def test_optional_requirements_compare_normalized_names_urls_and_markers(self):
+        project = {
+            "version": "1.0.0",
+            "optional-dependencies": {
+                "Analytics_Core": [
+                    'fixture_dependency[TLS_Support] @ https://example.invalid/pkg.whl ; '
+                    'python_version >= "3.12" or sys_platform == "win32"',
+                ],
+                "Empty.Extra": [],
+            },
+        }
+        complete = (
+            "Metadata-Version: 2.1\nName: anaconda-research-harness\nVersion: 1.0.0\n"
+            "Provides-Extra: analytics-core\nProvides-Extra: empty-extra\n"
+            'Requires-Dist: fixture-dependency[tls-support] @ https://example.invalid/pkg.whl ; '
+            '(python_version >= "3.12" or sys_platform == "win32") and extra == "analytics-core"\n\n'
+        )
+        with tempfile.TemporaryDirectory(prefix="extras-metadata-") as temp:
+            root = Path(temp)
+            info = root / "anaconda_research_harness-1.0.0.dist-info"
+            info.mkdir()
+            metadata_file = info / "METADATA"
+            dist = metadata.PathDistribution(info)
+            env = updater._environment()
+
+            def matches(contents):
+                metadata_file.write_text(contents, encoding="utf-8")
+                return updater._metadata_matches(dist, project, root, env)
+
+            self.assertTrue(matches(complete))
+            self.assertFalse(matches(complete.replace("pkg.whl", "different.whl")))
+            self.assertFalse(matches(complete.replace('python_version >= "3.12"', 'python_version >= "3.13"')))
+            self.assertFalse(matches(complete.replace("Provides-Extra: empty-extra\n", "")))
 
 
 class UpdaterIntegrationTests(unittest.TestCase):
@@ -251,6 +297,46 @@ x=m.distribution("anaconda-research-harness")
 print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("dir_info", {}).get("editable", False), "direct": json.loads(x.read_text("direct_url.json")), "entries": str(x.locate_file(next(p for p in x.files if str(p).endswith("entry_points.txt"))))}))
 '''
         return json.loads(run(str(python), "-I", "-c", code, cwd=self.root, env=self.env).stdout)
+
+    def test_editable_refreshes_stale_extras_without_installing_them(self):
+        self.make_dependency()
+        with (self.work / "pyproject.toml").open("a", encoding="utf-8") as project:
+            project.write(
+                '\n[project.optional-dependencies]\n'
+                '"Quality.Tools_Fast" = [\n'
+                f'  \'fixture-dependency[TLS_Support] @ {self.dependency.as_uri()} ; '
+                'sys_platform == "win32" or python_version < "3.12"\',\n'
+                '  \'another-package>=1 ; python_version >= "3.12"\',\n'
+                ']\n'
+                '"Empty_Set" = []\n'
+            )
+        self.git(self.work, "add", "pyproject.toml")
+        self.commit(self.work, "declare optional dependencies")
+        self.git(self.work, "push", "-q", str(self.remote), "main")
+        checkout = self.root / "editable-extras"
+        self.git(self.root, "clone", "-q", str(self.remote), str(checkout))
+        python, script = self.make_venv()
+        self.pip_install(python, str(checkout), editable=True)
+        info = self.distribution_info(python)
+        metadata_file = Path(info["entries"]).parent / "METADATA"
+        complete = metadata_file.read_text(encoding="utf-8")
+        self.assertIn("Provides-Extra: quality-tools-fast", complete)
+        self.assertIn("Provides-Extra: empty-set", complete)
+        stale = "\n".join(line for line in complete.splitlines()
+                          if not line.startswith(("Provides-Extra:", "Requires-Dist:"))) + "\n\n"
+        metadata_file.write_text(stale, encoding="utf-8")
+        repaired = self.command(script)
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertIn("metadados", repaired.stdout.lower())
+        self.assertEqual(metadata_file.read_text(encoding="utf-8"), complete)
+        self.assertTrue(self.distribution_info(python)["editable"])
+        code = "import importlib.util; print(importlib.util.find_spec('fixture_dependency') is None)"
+        self.assertEqual(run(str(python), "-I", "-c", code, cwd=self.root, env=self.env).stdout.strip(), "True")
+        before = metadata_file.stat().st_mtime_ns
+        current = self.command(script)
+        self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
+        self.assertIn("atualizado", current.stdout.lower())
+        self.assertEqual(metadata_file.stat().st_mtime_ns, before)
 
     def test_vcs_update_reinstalls_same_version_at_new_commit_then_is_noop(self):
         python, script = self.make_venv()

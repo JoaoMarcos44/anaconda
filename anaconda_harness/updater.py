@@ -157,17 +157,36 @@ def _metadata_matches(dist: metadata.Distribution, project: dict, scratch: Path,
     required = project.get("dependencies", [])
     if not isinstance(required, list) or not all(isinstance(item, str) for item in required):
         return False
-    installed = [item for item in (dist.requires or [])
-                 if not re.search(r"\bextra\s*==", item, flags=re.IGNORECASE)]
-    data = json.dumps({"required": required, "installed": installed,
+    optional = project.get("optional-dependencies", {})
+    if not isinstance(optional, dict) or not all(
+        isinstance(name, str) and isinstance(items, list) and all(isinstance(item, str) for item in items)
+        for name, items in optional.items()
+    ):
+        return False
+    data = json.dumps({"required": required, "optional": optional, "installed": dist.requires or [],
+                       "installed_extras": dist.metadata.get_all("Provides-Extra", []),
                        "python": project.get("requires-python"),
                        "installed_python": dist.metadata.get("Requires-Python", "")})
     code = (
         "import json, sys\n"
+        "from pip._vendor.packaging.markers import Marker\n"
         "from pip._vendor.packaging.requirements import Requirement\n"
         "from pip._vendor.packaging.specifiers import SpecifierSet\n"
+        "from pip._vendor.packaging.utils import canonicalize_name\n"
         "d = json.loads(sys.argv[1])\n"
-        "same = {Requirement(x) for x in d['installed']} == {Requirement(x) for x in d['required']}\n"
+        "def requirement(value):\n"
+        "    result = Requirement(value)\n"
+        "    result.extras = {canonicalize_name(x) for x in result.extras}\n"
+        "    return result\n"
+        "expected = {requirement(x) for x in d['required']}\n"
+        "for extra, values in d['optional'].items():\n"
+        "    for value in values:\n"
+        "        item = requirement(value)\n"
+        "        condition = f'({item.marker}) and ' if item.marker else ''\n"
+        "        item.marker = Marker(f'{condition}extra == {canonicalize_name(extra)!r}')\n"
+        "        expected.add(item)\n"
+        "same = {canonicalize_name(x) for x in d['optional']} == {canonicalize_name(x) for x in d['installed_extras']}\n"
+        "same = same and expected == {requirement(x) for x in d['installed']}\n"
         "same = same and (not d['python'] or SpecifierSet(d['python']) == SpecifierSet(d['installed_python']))\n"
         "sys.exit(0 if same else 1)\n"
     )
