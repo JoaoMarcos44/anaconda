@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from importlib import metadata
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,15 +17,18 @@ from . import codex
 
 
 MAX_BENCHMARK_BYTES = 4 * 1024 * 1024
+CORPUS = Path(__file__).with_name("corpus-v1.json")
+
+
+def package_version() -> str | None:
+    try:
+        return metadata.version("anaconda-research-harness")
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def doctor() -> dict[str, Any]:
     """Report local versions and executable availability without starting tools."""
-    try:
-        package_version = metadata.version("anaconda-research-harness")
-    except metadata.PackageNotFoundError:
-        package_version = None
-
     executables = {}
     for name in ("git", "codex", "claude"):
         if name == "codex":
@@ -37,8 +41,10 @@ def doctor() -> dict[str, Any]:
         executables[name] = {"available": path is not None, "path": path}
     return {
         "python": {"version": platform.python_version(), "executable": sys.executable},
-        "package": {"version": package_version},
+        "package": {"version": package_version()},
         "executables": executables,
+        "providers": {"codex": {"cli_available": executables["codex"]["available"]},
+                      "claude": {"api_key_configured": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())}},
     }
 
 
@@ -106,8 +112,7 @@ def score(data: Any) -> dict[str, Any]:
     return {"metadata": metadata, "groups": results}
 
 
-def benchmark(path: str | Path) -> dict[str, Any]:
-    """Score finding IDs in a local JSON file, preserving validation errors."""
+def _read_json(path: str | Path) -> Any:
     def check(info: os.stat_result) -> None:
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("benchmark input must be a regular file")
@@ -127,5 +132,32 @@ def benchmark(path: str | Path) -> dict[str, Any]:
             os.close(descriptor)
     if len(content) > MAX_BENCHMARK_BYTES:
         raise ValueError(f"benchmark input exceeds {MAX_BENCHMARK_BYTES} bytes")
-    data = json.loads(content.decode("utf-8"), object_pairs_hook=unique_object)
+    return json.loads(content.decode("utf-8-sig"), object_pairs_hook=unique_object)
+
+
+def _reference() -> tuple[dict, str]:
+    data = _read_json(CORPUS)
+    canonical = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return data, hashlib.sha256(canonical).hexdigest()
+
+
+def benchmark_cases() -> dict:
+    """Export only the inputs an evaluator may show to each review group."""
+    corpus, digest = _reference()
+    return {"corpus": corpus["id"], "corpus_sha256": digest,
+            "cases": {key: {"contract": case["contract"], "source": case["source"]}
+                      for key, case in corpus["cases"].items()}}
+
+
+def benchmark(path: str | Path) -> dict[str, Any]:
+    """Score a labeled file or adjudicated group results against the packaged reference."""
+    data = _read_json(path)
+    if isinstance(data, dict) and "corpus" in data:
+        corpus, digest = _reference()
+        if data["corpus"] != corpus["id"] or data.get("corpus_sha256", digest) != digest:
+            raise ValueError("A versão do corpus difere da referência instalada.")
+        if "cases" in data:
+            raise ValueError("Envie os grupos avaliados. O gabarito vem do corpus instalado.")
+        result = score({**data, "cases": corpus["cases"]})
+        return {"corpus": corpus["id"], "corpus_sha256": digest, **result}
     return score(data)

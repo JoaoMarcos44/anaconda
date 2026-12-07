@@ -13,12 +13,11 @@ from review_ledger.storage import MIN_SQLITE_VERSION, now
 
 from . import policy, snapshot
 from .ledger import _store
+from .review import validate_settings
 
 
-def _validate(scope: str, model: str, budget_tokens: int, audit_id: str | None) -> str:
+def _validate(scope: str, budget_tokens: int, audit_id: str | None) -> str:
     scope = snapshot._scope(scope)
-    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model):
-        raise ValueError("invalid model identifier")
     if type(budget_tokens) is not int or not 0 <= budget_tokens < 2**63:
         raise ValueError("budget must be a nonnegative SQLite integer")
     if audit_id is not None and (not isinstance(audit_id, str) or not audit_id.strip()
@@ -55,9 +54,11 @@ def _head(root: Path, scope: str, env: dict[str, str], deadline: float) -> str:
 
 
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
-               *, audit_id: str | None = None) -> dict:
+               *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
+               skill: str | None = None) -> dict:
     """Atomically replace one repository's operator state without saving source text."""
-    scope = _validate(scope, model, budget_tokens, audit_id)
+    scope = _validate(scope, budget_tokens, audit_id)
+    validate_settings(provider, model, blue, skill)
     location, root, env, deadline = _repository(repo)
     _check_scope(data_dir, location, root, scope)
     commit = _head(root, scope, env, deadline)
@@ -71,15 +72,27 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
         conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_session_state (
             repository TEXT PRIMARY KEY, commit_id TEXT NOT NULL, scope TEXT NOT NULL,
             model TEXT NOT NULL, budget_tokens INTEGER NOT NULL, audit_id TEXT,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
+            provider TEXT NOT NULL DEFAULT 'codex', skill TEXT
         )""")
-        conn.execute("""INSERT INTO anaconda_session_state VALUES (?, ?, ?, ?, ?, ?, ?)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
+        if "blue" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN blue INTEGER NOT NULL DEFAULT 0")
+        if "provider" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN provider TEXT NOT NULL DEFAULT 'codex'")
+        if "skill" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN skill TEXT")
+        conn.execute("""INSERT INTO anaconda_session_state
+            (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at, blue, provider, skill)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
-                audit_id=excluded.audit_id, updated_at=excluded.updated_at""",
-            (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at))
+                audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
+                provider=excluded.provider, skill=excluded.skill""",
+            (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
+             int(blue), provider, skill))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
-            "audit_id": audit_id, "updated_at": updated_at}
+            "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill}
 
 
 def _read(data_dir: Path, root: Path) -> dict:
@@ -95,6 +108,7 @@ def _read(data_dir: Path, root: Path) -> dict:
     try:
         with closing(sqlite3.connect(store.path.as_uri() + "?mode=ro", uri=True,
                                      timeout=store.busy_timeout_ms / 1000, isolation_level=None)) as conn:
+            conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")
             store._journal_mode(conn)
             conn.execute("BEGIN")
@@ -102,8 +116,7 @@ def _read(data_dir: Path, root: Path) -> dict:
                 store._checked_version(conn)
                 exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                       "AND name='anaconda_session_state'").fetchone()
-                row = conn.execute("SELECT commit_id, scope, model, budget_tokens, audit_id, updated_at "
-                                   "FROM anaconda_session_state WHERE repository=?",
+                row = conn.execute("SELECT * FROM anaconda_session_state WHERE repository=?",
                                    (policy._repository(root),)).fetchone() if exists else None
             finally:
                 conn.rollback()
@@ -112,10 +125,16 @@ def _read(data_dir: Path, root: Path) -> dict:
         raise LedgerError(code, "SQLite operation failed") from exc
     if row is None:
         raise ValueError("no session checkpoint for this repository")
-    commit, scope, model, budget_tokens, audit_id, updated_at = row
+    if not {"commit_id", "scope", "model", "budget_tokens", "audit_id", "updated_at"}.issubset(row.keys()):
+        raise ValueError("invalid checkpoint columns")
+    commit, scope, model = row["commit_id"], row["scope"], row["model"]
+    budget_tokens, audit_id, updated_at = row["budget_tokens"], row["audit_id"], row["updated_at"]
+    blue = row["blue"] if "blue" in row.keys() else 0
+    provider = row["provider"] if "provider" in row.keys() else "codex"
+    skill = row["skill"] if "skill" in row.keys() else None
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise ValueError("invalid checkpoint commit")
-    if _validate(scope, model, budget_tokens, audit_id) != scope:
+    if _validate(scope, budget_tokens, audit_id) != scope:
         raise ValueError("invalid checkpoint scope")
     try:
         timestamp = datetime.fromisoformat(updated_at) if len(updated_at) <= 64 else None
@@ -123,8 +142,11 @@ def _read(data_dir: Path, root: Path) -> dict:
             raise ValueError
     except (TypeError, ValueError):
         raise ValueError("invalid checkpoint timestamp") from None
+    if type(blue) is not int or blue not in (0, 1):
+        raise ValueError("invalid checkpoint blue flag")
+    validate_settings(provider, model, bool(blue), skill)
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
-            "audit_id": audit_id, "updated_at": updated_at}
+            "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill}
 
 
 def resume(data_dir: Path, repo: Path) -> dict:

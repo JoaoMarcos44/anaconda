@@ -75,6 +75,23 @@ class LocalToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
                 local_tools.benchmark(path)
 
+    def test_frozen_corpus_scores_separate_results_and_keeps_labels_out_of_inputs(self):
+        inputs = local_tools.benchmark_cases()
+        self.assertEqual(inputs["corpus_sha256"], "09decf067210c4862b149632b3185c07b927ca0d7e451e08650fd87fd5804577")
+        self.assertTrue(all(set(case) == {"source", "contract"} for case in inputs["cases"].values()))
+        answers = {case: [] for case in inputs["cases"]}
+        answers.update(intervalo=["limite-final-excluido"], saldo=["alerta-sem-suporte"])
+        trial = {"corpus": inputs["corpus"], "corpus_sha256": inputs["corpus_sha256"], "groups": {"A": answers}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "resultado.json"
+            path.write_text(json.dumps(trial), encoding="utf-8-sig")
+            report = local_tools.benchmark(path)
+            self.assertEqual(report["groups"]["A"], {"tp": 1, "fp": 1, "fn": 2, "precision": 0.5, "recall": 1/3})
+            for change in ({"corpus_sha256": "outro"}, {"cases": {}}, {"corpus": "outro"}):
+                path.write_text(json.dumps({**trial, **change}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    local_tools.benchmark(path)
+
     def test_benchmark_enforces_size_limit_in_bytes(self):
         contents = json.dumps({"cases": {"one": {"expected_findings": []}},
                                "groups": {"group": {"one": []}}}).encode("utf-8")
@@ -121,9 +138,7 @@ class LocalToolsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             isolated = Path(directory)
             package = isolated / "site" / "anaconda_harness"
-            package.mkdir(parents=True)
-            for name in ("__init__.py", "codex.py", "local_tools.py"):
-                shutil.copyfile(ROOT / "anaconda_harness" / name, package / name)
+            shutil.copytree(ROOT / "anaconda_harness", package, ignore=shutil.ignore_patterns("__pycache__"))
             data = isolated / "data.json"
             shutil.copyfile(EXAMPLE, data)
             code = (

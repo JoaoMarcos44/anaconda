@@ -113,6 +113,20 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(info["modules"], [])
         self.assertEqual(info["digests"], {})
 
+    def test_shared_import_is_prioritized_among_new_files(self):
+        files = {"a.py": "import shared\n", "b.py": "import shared\n", "shared.py": "value = 10\n"}
+        budget = max(len(render({path: code}).encode()) for path, code in files.items())
+        selected, info = plan(files, budget, {}, render)
+        self.assertEqual(list(selected), ["shared.py"])
+        self.assertEqual(info["local_imports"], [
+            {"source": "a.py", "target": "shared.py"}, {"source": "b.py", "target": "shared.py"}])
+
+    def test_unchanged_high_scoring_module_does_not_starve_new_file(self):
+        files = {"auth/token.py": "# token\n" * 200, "new/a.py": "x = 1\n"}
+        budget = len(render({"auth/token.py": files["auth/token.py"]}).encode())
+        selected, _ = plan(files, budget, {"auth/token.py": digest(files["auth/token.py"])}, render)
+        self.assertEqual(list(selected), ["new/a.py"])
+
 
 if __name__ == "__main__":
     unittest.main()

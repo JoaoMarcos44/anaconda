@@ -78,7 +78,8 @@ class TerminalTests(unittest.TestCase):
                     "/auditar\nnão\n/auditar\nENVIAR\n/auditar\n\n/sair\n")
         stdout, stderr = io.StringIO(), io.StringIO()
 
-        def review(files, model, blue):
+        def review(files, model, blue, *, skill):
+            self.assertIsNone(skill)
             before_send = stdout.getvalue()
             self.assertEqual(before_send.count("Repositório:"), 3)
             self.assertIn(str(self.repo), before_send)

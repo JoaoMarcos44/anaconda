@@ -16,12 +16,13 @@ from . import cli
 from .architecture import module_graph
 from .console_ui import interactive_console
 from .inspection import export_report, history, inspect_report
-from .local_tools import benchmark, doctor
+from .local_tools import benchmark, benchmark_cases, doctor
 from .reader import read_source
 from .reporting import markdown
+from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import _scope, repository_root
-from .workflow import prior_git_blobs
+from .workflow import audit_decisions, next_states, prior_git_blobs, status, transition
 
 
 _BANNER = r"""
@@ -44,7 +45,10 @@ COMMANDS = {
     "/mais": ("", "ler a próxima página do arquivo"),
     "/arquitetura": ("", "mapear diretórios e importações locais do Python"),
     "/cobertura": ("", "contar arquivos enviados e alterações desde o envio"),
-    "/modelo": ("NOME", "selecionar o modelo do Codex"),
+    "/provedor": ("[codex|claude]", "consultar ou selecionar o destino da revisão"),
+    "/modelo": ("NOME", "selecionar o modelo do provedor"),
+    "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
+    "/daybreak": ("[on|off|status]", "ativar, desativar ou consultar o programa Daybreak Blue"),
     "/orcamento": ("[UNIDADES]", "consultar ou definir a reserva por prompt"),
     "/plano": ("", "planejar uma revisão offline"),
     "/politica": ("", "consultar a política do repositório"),
@@ -53,14 +57,16 @@ COMMANDS = {
     "/checkpoint": ("", "salvar escopo, modelo e orçamento"),
     "/retomar": ("", "restaurar o checkpoint do repositório"),
     "/historico": ("", "listar as auditorias locais do repositório"),
-    "/findings": ("AUDIT_ID", "consultar hipóteses de uma auditoria"),
-    "/evidencias": ("AUDIT_ID", "consultar citações e suas origens"),
-    "/critico": ("AUDIT_ID", "examinar as evidências e limitações registradas"),
-    "/tokens": ("AUDIT_ID", "consultar o consumo informado pelo provedor"),
-    "/comparar": ("AUDIT_ID", "comparar as citações com o commit atual"),
-    "/relatorio": ("AUDIT_ID", "ler um relatório salvo"),
-    "/exportar": ("AUDIT_ID", "gravar o relatório em Markdown"),
-    "/benchmark": ("CAMINHO_JSON", "pontuar resultados rotulados offline"),
+    "/findings": ("[AUDIT_ID]", "consultar hipóteses de uma auditoria"),
+    "/estado": ("FINDING_ID", "consultar decisões e próximos estados possíveis"),
+    "/decidir": ("FINDING_ID ESTADO NOTA", "registrar uma decisão humana com justificativa"),
+    "/evidencias": ("[AUDIT_ID]", "consultar citações e suas origens"),
+    "/critico": ("[AUDIT_ID]", "examinar as evidências e limitações registradas"),
+    "/tokens": ("[AUDIT_ID]", "consultar o consumo informado pelo provedor"),
+    "/comparar": ("[AUDIT_ID]", "comparar as citações com o commit atual"),
+    "/relatorio": ("[AUDIT_ID]", "ler um relatório salvo"),
+    "/exportar": ("[AUDIT_ID [ARQUIVO]]", "gravar o relatório e as decisões em Markdown"),
+    "/benchmark": ("[CAMINHO_JSON]", "ver casos de referência ou pontuar resultados offline"),
     "/doctor": ("", "verificar a instalação local"),
     "/sair": ("", "encerrar a sessão"),
 }
@@ -97,7 +103,12 @@ def _show_plan(result: dict) -> None:
     for key, label in (("repository", "Repositório"), ("commit", "Commit"),
                        ("scope", "Escopo"), ("model", "Modelo")):
         print(f"{label}: {_safe(result[key])}")
+    print(f"Provedor: {_safe(result['provider'])}")
+    if result.get("skill"):
+        print(f"Foco: {_safe(result['skill'])}")
+    _show_program(result["access_program_requested"] == "daybreak_blue")
     selected = result["selected"]
+    print(f"Arquivos elegíveis: {result['eligible_count']} · Lidos no lote: {result['read_count']}")
     print(f"Arquivos selecionados: {len(selected)}")
     for path in selected:
         print(f"  - {_safe(path)}")
@@ -111,9 +122,13 @@ def _show_plan(result: dict) -> None:
         print("Omissões: nenhuma registrada")
 
 
-def _show_report(result: dict) -> None:
+def _show_program(blue: bool) -> None:
+    print(f"Programa solicitado: {'Daybreak Blue' if blue else 'padrão'}")
+
+
+def _show_report(result: dict, data_dir: Path) -> None:
     print(f"\nID da auditoria: {_safe(result['audit_id'])}")
-    print(markdown(result))
+    print(markdown(result, decisions=audit_decisions(data_dir, result)))
 
 
 def _show_index(result: dict) -> None:
@@ -196,6 +211,20 @@ class Session:
     paths: tuple[str, ...] = ()
     page: dict | None = None
     audit_id: str | None = None
+    blue: bool = False
+    provider: str = "codex"
+    skill: str | None = None
+
+    def run_cli(self, args: list[str]) -> dict | None:
+        return _run([*args, f"--ledger-dir={self.data_dir}"])
+
+    def review_options(self) -> list[str]:
+        options = [f"--provider={self.provider}", f"--model={self.model}", f"--budget-tokens={self.budget}"]
+        if self.skill:
+            options.append(f"--skill={self.skill}")
+        if self.blue:
+            options.append("--blue")
+        return options
 
     def clear_navigation(self):
         self.paths = ()
@@ -223,9 +252,9 @@ class Session:
         flags = {"/indexar": "--index", "/cobertura": "--index",
                  "/privacidade": "--privacy", "/politica": "--policy"}
         options = [f"--repo={self.repo}", f"--scope={self.scope}"]
-        if command == "/privacidade" and self.budget != 32_000:
-            options.append(f"--budget-tokens={self.budget}")
-        result = _run([*options, flags[command], "--authorized"])
+        if command == "/privacidade":
+            options.extend(self.review_options())
+        result = self.run_cli([*options, flags[command], "--authorized"])
         if result is None:
             if command in {"/indexar", "/cobertura"}:
                 self.paths = ()
@@ -252,28 +281,114 @@ class Session:
              "/privacidade": _show_privacy}[command](result)
 
     def audit(self, command, argument):
-        args = [f"--repo={self.repo}", f"--scope={self.scope}", f"--model={self.model}",
-                f"--budget-tokens={self.budget}", "--authorized"]
+        args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", *self.review_options()]
         if command == "/plano":
-            result = _run([*args, "--plan"])
+            result = self.run_cli([*args, "--plan"])
             if result is not None:
                 _show_plan(result)
         elif command == "/comparar":
-            result = _run([*args, f"--compare={argument}"])
+            result = self.run_cli([*args, f"--compare={argument}"])
             if result is not None:
                 _fields(result)
         else:
-            print("\nA auditoria enviará ao Codex o conteúdo dos arquivos selecionados "
-                  "do commit HEAD dentro do escopo. O relatório será salvo em .anaconda "
-                  "no diretório em que a sessão foi iniciada.")
-            print(f"Repositório: {_safe(self.repo)}\nEscopo: {_safe(self.scope)}\nModelo: {_safe(self.model)}")
+            preview = self.run_cli([*args, "--privacy"])
+            if preview is None:
+                return
+            print(f"\nDestino: {DESTINATIONS[self.provider]}\nModelo: {_safe(self.model)}")
+            print(f"Repositório: {_safe(self.repo)}\nPerfil do relatório: {_safe(self.data_dir)}")
+            _show_program(self.blue)
+            if self.skill:
+                print(f"Foco: {self.skill}")
+            _show_privacy(preview)
+            if not preview["allowed_to_send"]:
+                print("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
+                return
             if input("Autoriza este envio? Digite ENVIAR ou sim: ").strip().casefold() not in {"enviar", "sim"}:
                 print("Auditoria cancelada.")
                 return
-            result = _run(args)
+            result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
             if result is not None:
                 self.audit_id = result.get("audit_id")
-                _show_report(result)
+                _show_report(result, self.data_dir)
+
+    def configure_review(self, command, arg):
+        if command == "/provedor":
+            if arg:
+                provider = arg.casefold()
+                if provider not in DEFAULT_MODELS:
+                    raise ValueError("Escolha o provedor codex ou claude.")
+                if provider != self.provider:
+                    self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
+            print(f"Destino: {DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")
+        elif command == "/modelo":
+            validate_settings(self.provider, arg, self.blue, self.skill)
+            self.model = arg
+            print(f"Modelo selecionado: {_safe(self.model)}")
+        elif command == "/skill":
+            if arg:
+                skill = None if arg.casefold() == "off" else arg.casefold()
+                validate_settings(self.provider, self.model, self.blue, skill)
+                self.skill = skill
+            else:
+                for name, description in SKILLS.items():
+                    print(f"  {name} · {description}")
+            print(f"Foco da revisão: {self.skill or 'geral'}")
+        elif command == "/daybreak":
+            mode = (arg or "on").casefold()
+            if mode not in {"on", "off", "status"}:
+                print("Use /daybreak [on|off|status].")
+                return
+            if mode != "status":
+                validate_settings(self.provider, self.model, mode == "on", self.skill)
+                self.blue = mode == "on"
+            _show_program(self.blue)
+        elif command == "/orcamento":
+            if arg:
+                if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
+                    raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
+                self.budget = int(arg)
+            print(f"Orçamento por prompt: {self.budget} unidades (bytes UTF-8).")
+
+    def inspect_saved(self, command, arg):
+        root = repository_root(self.repo)
+        if command in {"/estado", "/decidir"}:
+            if command == "/decidir":
+                parts = arg.split(maxsplit=2)
+                if len(parts) != 3:
+                    raise ValueError("Use /decidir FINDING_ID ESTADO NOTA.")
+                note = _argument(parts[2])
+                if not note:
+                    raise ValueError("Informe uma justificativa para a decisão.")
+                decision = transition(self.data_dir, parts[0], parts[1].upper(), note, repository=root)
+            else:
+                decision = status(self.data_dir, arg, repository=root)
+            _fields(decision)
+            print("Próximos estados: " + ", ".join(next_states(decision["state"])))
+        elif command == "/historico":
+            rows = history(self.data_dir, root)
+            if not rows:
+                print("Nenhuma auditoria encontrada para este repositório.")
+            for row in rows:
+                print(f"{_safe(row['audit_id'])}  {_safe(row['started_at'])}  "
+                      f"{_safe(row['scope'])}  {_safe(row['model'])}")
+        elif command == "/exportar":
+            # Validate the ID before using it in a filename.
+            parts = arg.split(maxsplit=1)
+            audit_id = parts[0]
+            if not re.fullmatch(r"audit_[0-9a-f]{32}", audit_id):
+                raise ValueError("Identificador de auditoria inválido.")
+            dest = _argument(parts[1]) if len(parts) == 2 else f"anaconda-{audit_id}.md"
+            if not dest:
+                raise ValueError("Informe um caminho para o relatório.")
+            try:
+                result = export_report(self.data_dir, root, audit_id, Path(dest).expanduser())
+            except FileExistsError:
+                print("O arquivo já existe. Use /exportar AUDIT_ID OUTRO_ARQUIVO.md.")
+                return
+            print(f"Relatório exportado: {_safe(result['path'])}")
+        else:
+            _fields(inspect_report(self.data_dir, root, arg, command[1:]))
+            self.audit_id = arg
 
     def execute(self, line):
         parts = line.strip().split(maxsplit=1)
@@ -292,6 +407,11 @@ class Session:
         if not arg and param and (value or not param.startswith("[")):
             print(f"Use {command} {param}.")
             return
+        if param.startswith("[AUDIT_ID") and not arg:
+            arg = self.audit_id
+            if not arg:
+                print(f"Use {command} AUDIT_ID. Consulte os IDs em /historico.")
+                return
         if command == "/sair":
             print("Até logo!")
             return False
@@ -311,17 +431,8 @@ class Session:
             self.audit_id = None
             self.clear_navigation()
             print(f"Escopo selecionado: {_safe(self.scope)}")
-        elif command == "/modelo":
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", arg):
-                raise ValueError("Identificador de modelo inválido.")
-            self.model = arg
-            print(f"Modelo selecionado: {_safe(self.model)}")
-        elif command == "/orcamento":
-            if arg:
-                if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
-                    raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
-                self.budget = int(arg)
-            print(f"Orçamento por prompt: {self.budget} unidades (bytes UTF-8).")
+        elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
+            self.configure_review(command, arg)
         elif command == "/ler":
             self.read_page(arg)
         elif command == "/mais":
@@ -345,47 +456,36 @@ class Session:
             _fields(graph["limitations"])
         elif command == "/checkpoint":
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
-                                audit_id=self.audit_id)
+                                audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill)
             print(f"Checkpoint salvo · {_safe(stored['scope'])} · {_safe(stored['commit'][:12])}")
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
             self.scope, self.model, self.budget = saved["scope"], saved["model"], saved["budget_tokens"]
             self.audit_id = saved["audit_id"]
+            self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
             self.clear_navigation()
             print(f"Sessão retomada · {_safe(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
+            print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
+            _show_program(self.blue)
             if saved["stale"]:
                 print("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.")
         elif command == "/doctor":
             _fields(doctor())
         elif command == "/benchmark":
-            _fields(benchmark(Path(arg)))
+            _fields(benchmark(Path(arg)) if arg else benchmark_cases())
         elif command == "/relatorio":
-            result = _run([f"--report={arg}"])
+            result = self.run_cli([f"--report={arg}"])
             if result is not None:
-                _show_report(result)
+                _show_report(result, self.data_dir)
         else:
-            root = repository_root(self.repo)
-            if command == "/historico":
-                rows = history(self.data_dir, root)
-                if not rows:
-                    print("Nenhuma auditoria encontrada para este repositório.")
-                for row in rows:
-                    print(f"{_safe(row['audit_id'])}  {_safe(row['started_at'])}  "
-                          f"{_safe(row['scope'])}  {_safe(row['model'])}")
-            elif command == "/exportar":
-                # Validate the ID before using it in a filename.
-                if not re.fullmatch(r"audit_[0-9a-f]{32}", arg):
-                    raise ValueError("Identificador de auditoria inválido.")
-                dest = Path.cwd() / f"anaconda-{arg}.md"
-                result = export_report(self.data_dir, root, arg, dest)
-                print(f"Relatório exportado: {_safe(result['path'])}")
-            else:
-                _fields(inspect_report(self.data_dir, root, arg, command[1:]))
+            self.inspect_saved(command, arg)
 
 
-def session() -> int:
+def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
+            blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str = ".") -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
-    state = Session()
+    state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
+                    blue=blue, skill=skill, budget=budget, scope=scope)
     # Windows text pipelines can have a legacy encoding without box-drawing characters.
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():
         sys.stdout.reconfigure(errors="backslashreplace")
@@ -395,7 +495,7 @@ def session() -> int:
     else:
         print(_BANNER)
         print("Auditoria estática local-first. Digite /ajuda para ver os comandos.")
-        print(f"Repositório: {_safe(state.repo)}\nEscopo: {state.scope}\nModelo: {state.model}")
+        print(f"Repositório: {_safe(state.repo)}\nEscopo: {_safe(state.scope)}\nModelo: {_safe(state.model)}")
     try:
         while True:
             line = (console.read(state.repo, state.scope, state.model, paths=state.paths)

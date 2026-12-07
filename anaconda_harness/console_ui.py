@@ -17,6 +17,8 @@ from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
+from .review import DEFAULT_MODELS, SKILLS
+
 
 _STYLE = Style.from_dict({
     "brand": "bold #d7ffe2",
@@ -85,10 +87,19 @@ class _ConsoleCompleter(Completer):
                                      display=_safe(candidate), display_meta=_safe(description))
             return
 
-        match = re.fullmatch(r"\s*/?(escopo|ler)\s+(.*)", text, re.IGNORECASE)
+        match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or "/" + match.group(1).casefold() not in self.commands:
             return
+        command = match.group(1).casefold()
         argument = match.group(2).lstrip()
+        choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off")}
+        if command in choices:
+            for option in choices[command]:
+                if option.startswith(argument.casefold()):
+                    yield Completion(option, start_position=-len(argument))
+            return
+        if command not in {"escopo", "ler"}:
+            return
         quote = argument[0] if argument.startswith(('"', "'")) else ""
         prefix = argument[1:] if quote else argument
         if quote and prefix.endswith(quote):

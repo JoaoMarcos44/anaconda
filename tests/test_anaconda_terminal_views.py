@@ -48,9 +48,11 @@ class TerminalLocalViewsTests(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertEqual(error, "")
         base = [f"--repo={repository.resolve()}", "--scope=src/modulo"]
-        self.assertEqual(calls, [call([*base, "--index", "--authorized"]),
-                                 call([*base, "--privacy", "--authorized"]),
-                                 call([*base, "--policy", "--authorized"])])
+        common = ["--authorized", f"--ledger-dir={Path.cwd() / '.anaconda'}"]
+        self.assertEqual(calls, [call([*base, "--index", *common]),
+                                 call([*base, "--provider=codex", f"--model={cli.DEFAULT_MODEL}",
+                                       "--budget-tokens=32000", "--privacy", *common]),
+                                 call([*base, "--policy", *common])])
         for command in ("/indexar", "/privacidade", "/politica"):
             self.assertIn(command, output)
         for value in ("abc123", "src/modulo/a.py", "abcdef", "37", "file_limit",

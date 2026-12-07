@@ -1,6 +1,6 @@
 # ANACONDA
 
-Harness de auditoria defensiva para código-fonte autorizado. O ANACONDA seleciona arquivos de um commit Git, prepara a revisão e confere as citações do modelo contra o código. O operador registra as decisões no histórico local.
+O ANACONDA 1.0 ajuda a revisar um commit Git. Você escolhe os arquivos e o foco da revisão, confere o lote e decide se quer enviá-lo ao Codex ou ao Claude. O ANACONDA confere as citações contra as linhas do commit. As hipóteses, as decisões do operador e o histórico ficam em SQLite.
 
 ## Começar no PowerShell
 
@@ -12,9 +12,26 @@ python -m venv .venv
 .\.venv\Scripts\anaconda.exe
 ```
 
+No Linux ou macOS, use `python3 -m venv .venv`, `.venv/bin/python -m pip install .` e `.venv/bin/anaconda`. Para conferir a instalação em qualquer plataforma, execute `anaconda --version` e `anaconda --doctor` com o ambiente virtual ativo. O plano offline precisa apenas da instalação local e de um repositório Git com um commit.
+
 Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. O histórico de comandos fica somente em memória.
 
-Use `/indexar` para listar os candidatos, `/ler CAMINHO` para ler um arquivo e `/politica` e `/privacidade` para conferir o escopo e o lote localmente. A revisão online com `/auditar` usa o Codex CLI oficial e pede autorização para o envio. `/ajuda` lista os comandos e `/sair` encerra a sessão.
+## Primeira revisão
+
+No console, substitua o caminho pelo repositório que você quer revisar. O escopo pode ser um arquivo, uma pasta ou `.` para a raiz.
+
+```text
+/repo C:\projetos\meu-projeto
+/escopo .
+/indexar
+/skill code-review
+/plano
+/privacidade
+```
+
+O Codex é o provedor padrão e usa o login da CLI oficial. `/daybreak` solicita Daybreak Blue em contas habilitadas. Para usar a API da Anthropic, configure `ANTHROPIC_API_KEY` no ambiente e selecione `/provedor claude`. Você pode ajustar o modelo com `/modelo NOME`.
+
+`/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/findings` para copiar o ID de um achado, `/estado FINDING_ID` para consultar as decisões possíveis e `/decidir FINDING_ID UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
 
 ## Documentação
 

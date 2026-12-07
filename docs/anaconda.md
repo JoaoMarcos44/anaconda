@@ -1,6 +1,6 @@
 # ANACONDA
 
-Harness de revisão defensiva para repositórios Git autorizados. O operador escolhe o escopo, o ANACONDA planeja uma revisão estática e o Codex recebe apenas os arquivos selecionados no corpo do prompt. O Hermes Review Ledger guarda o commit, o modelo solicitado, as citações, as decisões humanas e a cobertura.
+Harness de revisão defensiva para repositórios Git autorizados. O operador escolhe o escopo, o provedor e o foco. O ANACONDA planeja a revisão estática e inclui os arquivos selecionados no prompt. O Hermes Review Ledger guarda o commit, o modelo solicitado, as citações, as decisões humanas e a cobertura.
 
 ## Começar pelo plano offline
 
@@ -34,26 +34,34 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | --- | --- |
 | `/ajuda` e `/sair` | Mostrar ajuda ou encerrar a sessão. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. |
+| `/provedor [codex\|claude]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
+| `/skill [NOME\|off]` | Listar os dez focos, aplicar um à revisão ou voltar à revisão geral. |
+| `/daybreak` ou `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas auditorias da sessão. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
+| `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
 | `/ler CAMINHO` e `/mais` | Ler uma página de um arquivo em `HEAD` e continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
-| `/auditar` | Solicitar revisão ao Codex após confirmação específica do envio. |
+| `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
 | `/cobertura` e `/historico` | Consultar envios anteriores, arquivos alterados e auditorias do repositório. |
 | `/findings AUDIT_ID` e `/evidencias AUDIT_ID` | Consultar achados, estados e citações de uma auditoria salva. |
+| `/estado FINDING_ID` | Ver o histórico do achado e os próximos estados permitidos. |
+| `/decidir FINDING_ID ESTADO NOTA` | Registrar uma decisão e sua justificativa no repositório selecionado. |
 | `/critico AUDIT_ID` | Examinar dados e limitações registrados, com perguntas de revisão. Não chama outro modelo. |
 | `/tokens AUDIT_ID` | Mostrar os contadores registrados pelo provedor. Valores ausentes são indicados como indisponíveis. |
 | `/relatorio AUDIT_ID` | Consultar o relatório salvo. |
-| `/exportar AUDIT_ID` | Salvar o relatório como `anaconda-AUDIT_ID.md` no diretório em que a sessão foi aberta, sem sobrescrever um arquivo existente. |
+| `/exportar [AUDIT_ID [ARQUIVO]]` | Salvar o Markdown como `anaconda-AUDIT_ID.md` ou no caminho escolhido. Para exportar de novo após novas decisões, informe outro nome. |
 | `/comparar AUDIT_ID` | Reexaminar localmente as citações registradas contra o `HEAD` atual. |
 | `/checkpoint` e `/retomar` | Salvar e restaurar o contexto da sessão para o repositório atual no perfil da sessão. |
-| `/benchmark CAMINHO_JSON` | Calcular métricas offline a partir dos rótulos e achados do arquivo JSON informado. |
+| `/benchmark [CAMINHO_JSON]` | Mostrar os casos do corpus ou pontuar o arquivo de resultados informado. |
 | `/doctor` | Verificar o ambiente local e a disponibilidade dos executáveis. |
 
-O checkpoint registra modelo, escopo, orçamento, commit e o último ID de auditoria,
+Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
+
+O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orçamento, commit e o último ID de auditoria,
 sem copiar o código-fonte. Ao retomar, o console verifica se o `HEAD` mudou e se o
 escopo ainda existe. A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
-mesmo após `/repo`. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
+mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
 Esses registros são separados do histórico de comandos em memória.
 
@@ -68,7 +76,7 @@ não uma garantia de que todos os problemas foram encontrados.
 exercitar o benchmark sem modelo, abra a sessão na raiz do checkout e use
 `/benchmark benchmarks/synthetic.json`.
 
-Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. A revisão online também requer o Codex CLI oficial no PATH, com login já feito pelo operador. No Windows o adaptador usa `codex.exe`.
+Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. Para revisar com Codex, a CLI oficial precisa estar no PATH com o login feito pelo operador. No Windows o adaptador usa `codex.exe`. Para Claude, a integração usa diretamente a API HTTPS.
 
 ```powershell
 python harness.py --help
@@ -79,7 +87,7 @@ Substitua o caminho pelo de um repositório autorizado com pelo menos um commit.
 
 O índice enumera o escopo autorizado em um commit de `HEAD` e consulta caminho, identificador Git e tamanho dos candidatos. A enumeração é limitada a 50.000 entradas e 16 MiB de listagem. Exceder esses limites interrompe a operação. O índice pode ter mais de 32 entradas. A leitura posterior aceita até 32 arquivos, 48 KiB por arquivo e 96 KiB por lote. Edições sem commit ficam fora da revisão.
 
-A formação do lote prioriza objetos Git novos ou alterados em todo o índice. O planejamento usa o conteúdo lido para pontuar diretórios e montar o prompt. O histórico de submissões é atualizado depois de uma auditoria válida. Para planejar, `--budget-tokens` reserva uma unidade por byte UTF-8 do prompt local. O serviço pode acrescentar instruções e consumir tokens de saída. [Simulador dos pesos](simulador-anaconda.html)
+A formação do lote prioriza objetos Git novos ou alterados em todo o índice. No lote, o planejamento tenta primeiro o conteúdo ainda não submetido ou alterado, em ordem de pontuação do diretório. Dentro de cada diretório, o número de importadores Python detectados no lote desempata a prioridade. O histórico de submissões é atualizado depois de uma auditoria válida. Para planejar, `--budget-tokens` reserva uma unidade por byte UTF-8 do prompt, incluindo o foco escolhido. O plano informa quantos arquivos eram elegíveis, quantos foram lidos e quais couberam no orçamento. [Simulador dos pesos](simulador-anaconda.html)
 
 ## Política e privacidade
 
@@ -107,6 +115,20 @@ A auditoria envia o prompt ao provedor usando `codex exec`, consome uma chamada 
 
 O processo do provedor recebe o texto por stdin, começa em uma pasta temporária vazia e usa política de shell somente leitura, modo efêmero e opções que desabilitam shell, pesquisa, apps, plugins e multiagentes. A saída JSONL é examinada. Um erro, uma ação de ferramenta registrada, uma resposta inválida ou uma citação incompatível interrompe o registro do relatório. O limite é de 180 segundos e uma auditoria por diretório de Ledger. A CLI possui suas próprias camadas de configuração. Para isolamento de máquina e credenciais, use um ambiente dedicado. O ANACONDA não fornece uma VM nem executa scripts de build, testes ou instalação do alvo.
 
+### Claude, focos e confirmação do lote
+
+`/provedor claude` usa a API oficial de mensagens da Anthropic em `https://api.anthropic.com/v1/messages`. A credencial vem de `ANTHROPIC_API_KEY`. O modelo inicial é `claude-sonnet-4-6`. Para usar outro, escolha um modelo disponível na sua conta com suporte a saída estruturada. O cliente envia uma única requisição de texto com o esquema JSON, usa timeout de rede de 180 segundos e aceita somente uma resposta textual concluída. O relatório guarda os contadores retornados pela API. [API de mensagens](https://platform.claude.com/docs/en/api/messages/create)
+
+Os dois provedores usam o mesmo planejador, as mesmas regras de privacidade e a mesma conferência de citações. Use `anaconda --skills` ou `/skill` para consultar as instruções de cada foco. Em scripts, uma prévia pode vincular a autorização ao destino, ao commit e ao conteúdo exato do prompt.
+
+```powershell
+$opcoes = @('--repo', 'C:\lab\meu-projeto', '--scope', 'src', '--provider', 'claude', '--skill', 'code-review', '--authorized')
+$previa = anaconda @opcoes --privacy | ConvertFrom-Json
+$previa | Select-Object provider, model, skill, commit, selected, allowed_to_send
+```
+
+Depois de conferir a prévia, use `anaconda @opcoes --expect-selection $previa.selection_id` para enviar. Se a seleção ou o destino mudar, a operação pede uma nova prévia. No console, `/auditar` já faz essa conferência.
+
 ## Trabalhar com as evidências
 
 O diretório de dados padrão é `.anaconda` no diretório atual. Para compartilhar o mesmo SQLite com um perfil existente, passe `--ledger-dir` com o diretório de dados do plugin que contém `review-ledger.sqlite3`. Use o mesmo caminho em todas as operações. As revisões locais ficam nas tabelas `anaconda_*`, identificadas pelo repositório local, sem criar PRs no histórico nativo do Hermes.
@@ -121,6 +143,8 @@ python harness.py --repo C:\lab\meu-projeto --compare AUDIT_ID --authorized
 
 Substitua os IDs pelos impressos na auditoria. Cada achado nasce como `HYPOTHESIS`. O arquivo, a linha e a citação precisam coincidir com a fonte enviada. O operador decide se a interpretação procede, registra a justificativa de cada transição e decide se entrega o Markdown aos mantenedores. Antes de compartilhar, revise as citações e o caminho local presente nos metadados.
 
+No console, por exemplo, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da função` e depois `/estado FINDING_ID`. O Markdown inclui as decisões registradas até a consulta ou exportação, com horário e nota. O JSON de `--report` preserva a auditoria original.
+
 Após um novo commit, `--compare` faz uma rechecagem local. No console, selecione o mesmo repositório e escopo da auditoria antes de usar `/comparar AUDIT_ID`. O resultado diferencia trecho na mesma linha, trecho movido, evidência alterada, ocorrência ambígua e arquivo fora da cobertura. A mudança de um trecho nunca promove o achado para `PATCHED` automaticamente.
 
 ## Avaliar o harness
@@ -130,6 +154,26 @@ python benchmarks/score.py benchmarks/synthetic.json
 ```
 
 O avaliador calcula precisão e recall sobre rótulos fornecidos. A demonstração contém dados fictícios. O guia de arquitetura descreve o desenho de uma comparação futura usando as mesmas tarefas nos quatro grupos. [Arquitetura e benchmark](arquitetura-anaconda.md)
+
+O pacote inclui o corpus `anaconda-quality-v1`, com seis funções Python e seus contratos, três casos com defeitos e três controles. `anaconda --benchmark-cases` exporta somente as entradas e a identificação da referência. Mostre as mesmas entradas a cada grupo. Depois, um avaliador associa cada observação ao ID correspondente no gabarito por caso e dá um ID distinto a cada observação sem suporte.
+
+Salve as decisões em um JSON UTF-8 e execute `anaconda --benchmark resultados.json`. Inclua todos os casos em cada grupo. Use uma lista vazia para um caso avaliado sem achados. Uma execução incompleta deve ser registrada à parte. O campo opcional `corpus_sha256` permite exigir a referência exata exibida em `--benchmark-cases`. O exemplo de formato abaixo representa uma avaliação fictícia. [Gabarito para o avaliador](../anaconda_harness/corpus-v1.json)
+
+```json
+{
+  "corpus": "anaconda-quality-v1",
+  "groups": {
+    "grupo-A": {
+      "intervalo": ["limite-final-excluido"],
+      "saldo": [],
+      "primeiro": [],
+      "ultimo": [],
+      "media": ["divisao-lista-vazia"],
+      "unicos": []
+    }
+  }
+}
+```
 
 Os testes locais do ANACONDA usam repositórios e respostas sintéticas. Para rodá-los em uma cópia de teste com pytest instalado, execute `python -m pytest -q (Get-ChildItem .\tests\test_anaconda_*.py).FullName` no PowerShell.
 

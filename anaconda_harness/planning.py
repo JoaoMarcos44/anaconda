@@ -1,9 +1,11 @@
 """Plan an offline review using source text only, without loading target code."""
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 import hashlib
+
+from .architecture import analyze_imports
 
 
 _CRITICAL = ("auth", "crypto", "security", "password", "permission", "token",
@@ -27,7 +29,7 @@ def inventory_order(entries, history: dict[str, str | None]) -> list[str]:
 
 
 def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
-         render_prompt: Callable[[dict[str, str]], str]) -> tuple[dict[str, str], dict]:
+         render_prompt: Callable[[dict[str, str]], str], *, scope: str = ".") -> tuple[dict[str, str], dict]:
     """Select whole files and report the planning metrics.
 
     A module is the set of files directly in a Git-path directory. Directories
@@ -42,8 +44,9 @@ def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
     Score = round(30*criticality + 25*complexity + 30*(1-previous_coverage)
                   + 15*(1-cost), 2). These are heuristics, not risk measurements.
 
-    Modules are ranked by descending score, breaking ties in BFS order. Within
-    each, previously unchanged files come last and paths break ties. Every
+    New or changed content is considered before identical submissions. Modules
+    are ranked by descending score, breaking ties in BFS order. Within a module,
+    distinct local Python importers break ties before the path. Every
     candidate is rendered in full and skipped if it exceeds the budget.
     The caller's renderer must be deterministic and use the same serialization
     as submission. One budget unit is reserved per UTF-8 prompt byte; this is a
@@ -93,19 +96,25 @@ def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
 
     selected: dict[str, str] = {}
     prompt_bytes = base_bytes
-    for module in sorted(modules, key=lambda item: -item["score"]):
-        paths = sorted(module["files"],
-                       key=lambda path: (previous.get(path) == digests[path], path))
-        for path in paths:
-            candidate = {**selected, path: files[path]}
-            candidate_bytes = len(render_prompt(candidate.copy()).encode("utf-8"))
-            if candidate_bytes <= budget_tokens:
-                selected = candidate
-                prompt_bytes = candidate_bytes
-                module["selected"].append(path)
+    graph = analyze_imports(sorted(files), files, scope)
+    importers = Counter(edge["target"] for edge in graph["edges"] if edge["source"] != edge["target"])
+    candidates = []
+    for bfs_order, module in enumerate(modules):
+        for path in module["files"]:
+            priority = (previous.get(path) == digests[path], -module["score"], bfs_order, -importers[path], path)
+            candidates.append((priority, path, module))
+    for _, path, module in sorted(candidates, key=lambda entry: entry[0]):
+        candidate = {**selected, path: files[path]}
+        candidate_bytes = len(render_prompt(candidate.copy()).encode("utf-8"))
+        if candidate_bytes <= budget_tokens:
+            selected = candidate
+            prompt_bytes = candidate_bytes
+            module["selected"].append(path)
 
     return selected, {"budget_tokens": budget_tokens,
                       "instructions_reserve_bytes": base_bytes,
                       "prompt_reserve_bytes": prompt_bytes,
+                      "local_imports": graph["edges"],
+                      "parsed_python": graph["coverage"]["analyzed_python"],
                       "digests": {path: digests[path] for path in selected},
                       "modules": modules}
