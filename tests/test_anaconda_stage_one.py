@@ -23,7 +23,7 @@ def workspace(tmp_path):
         for name, body in files.items():
             p = repo / name
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(body, encoding="utf-8")
+            p.write_text(body, encoding="utf-8", newline="\n")
         git("add", ".")
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "core.hooksPath=", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
@@ -83,3 +83,50 @@ def test_flagged_source_never_reaches_provider_or_report(workspace):
         message = run("--scope", ".", ok=False)
     assert marker not in message and "privacidade" in message.lower()
     assert not (data / "review-ledger.sqlite3").exists()
+
+
+def test_preview_binds_scope_commit_destination_and_prompt(workspace):
+    commit, run, data = workspace
+    source = "valor = 10\n"
+    commit({"src/a.py": source, "outside.py": "other = 0\n"})
+    options = ("--scope", "src", "--provider", "claude", "--model", "fixture", "--skill", "code-review")
+    plan = run(*options, "--plan")
+    preview = run(*options, "--privacy")
+    assert preview["allowed_to_send"] and not data.exists()
+    assert (plan["provider"], plan["skill"]) == ("anthropic-messages", "code-review")
+    assert plan["planning"]["prompt_reserve_bytes"] == len(cli.render_prompt(
+        {"src/a.py": source}, skill="code-review").encode("utf-8"))
+    approval = ("--expect-selection", preview["selection_id"])
+    answer = {"summary": "Revisão sintética.", "limitations": [], "findings": []}
+    with patch.object(cli, "review", side_effect=AssertionError), \
+         patch.object(cli.claude, "review", return_value=(answer, {"input_tokens": 7})) as provider:
+        for change in (("--scope", "."), ("--provider", "codex"), ("--model", "other"),
+                       ("--skill", "evidence-review")):
+            assert "prévia" in run(*options, *change, *approval, ok=False)
+        assert "Codex" in run(*options, "--blue", ok=False)
+        assert run(*options, "--compare=", ok=False)
+        provider.assert_not_called()
+        report = run(*options, *approval)
+        provider.assert_called_once_with({"src/a.py": source}, "fixture", skill="code-review")
+        assert report["selection_id"] == preview["selection_id"]
+        assert report["provider_usage"] == {"input_tokens": 7}
+        commit({"src/a.py": "valor = 11\n"})
+        assert "prévia" in run(*options, *approval, ok=False)
+        assert provider.call_count == 1
+
+
+def test_both_providers_use_privacy_policy_and_evidence_verification(workspace):
+    commit, run, data = workspace
+    commit({"a.py": "x = 1\n"})
+    options = ("--scope", ".", "--provider", "claude")
+    invalid = {"summary": "Revisão sintética.", "limitations": [], "findings": [
+        {"path": "a.py", "line": 1, "quote": "x = 2", "observation": "outro valor",
+         "recommendation": "conferir o valor"}]}
+    with patch.object(cli.claude, "review", return_value=(invalid, None)) as provider:
+        assert "citação" in run(*options, ok=False)
+        assert not (data / "review-ledger.sqlite3").exists()
+        commit({"a.py": '# -----BEGIN PRIVATE KEY-----\n'})
+        assert "privacidade" in run(*options, ok=False)
+        run("--set-policy", "--allow-path", ".", "--send-mode", "deny")
+        assert "política" in run(*options, ok=False)
+        assert provider.call_count == 1

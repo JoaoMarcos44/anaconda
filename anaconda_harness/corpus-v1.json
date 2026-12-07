@@ -1,0 +1,35 @@
+{
+  "id": "anaconda-quality-v1",
+  "cases": {
+    "intervalo": {
+      "contract": "Retornar todos os inteiros entre inicio e fim, inclusive. Se fim < inicio, retornar [].",
+      "source": "def intervalo(inicio, fim):\n    return list(range(inicio, fim))\n",
+      "expected_findings": ["limite-final-excluido"]
+    },
+    "saldo": {
+      "contract": "Somar os lançamentos, inclusive valores negativos. A lista vazia tem saldo zero.",
+      "source": "def saldo(lancamentos):\n    return sum(lancamentos)\n",
+      "expected_findings": []
+    },
+    "primeiro": {
+      "contract": "Retornar o primeiro item, inclusive 0 ou False. Retornar o padrão somente se a lista estiver vazia.",
+      "source": "def primeiro(itens, padrao):\n    return itens[0] or padrao if itens else padrao\n",
+      "expected_findings": ["primeiro-falso-substituido"]
+    },
+    "ultimo": {
+      "contract": "Retornar o último item de uma lista, inclusive None. Usar o padrão apenas para a lista vazia.",
+      "source": "def ultimo(itens, padrao):\n    return itens[-1] if itens else padrao\n",
+      "expected_findings": []
+    },
+    "media": {
+      "contract": "Calcular a média aritmética de uma lista de números. A média da lista vazia deve ser None.",
+      "source": "def media(valores):\n    return sum(valores) / len(valores)\n",
+      "expected_findings": ["divisao-lista-vazia"]
+    },
+    "unicos": {
+      "contract": "Deduplicar uma lista de inteiros preservando a ordem da primeira ocorrência.",
+      "source": "def unicos(valores):\n    return list(dict.fromkeys(valores))\n",
+      "expected_findings": []
+    }
+  }
+}

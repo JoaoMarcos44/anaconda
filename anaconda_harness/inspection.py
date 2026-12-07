@@ -8,7 +8,7 @@ import tempfile
 
 from .ledger import _store, load
 from .reporting import markdown
-from .workflow import _has_table, _missing, status
+from .workflow import _has_table, _missing, audit_decisions
 
 
 def _repository_key(repository) -> str:
@@ -62,8 +62,9 @@ def history(data_dir: Path, repo, limit: int = 20) -> list[dict]:
 
 
 def _finding_states(data_dir: Path, report: dict) -> list[dict]:
+    decisions = audit_decisions(data_dir, report)
     return [{"finding_id": finding["finding_id"], "hypothesis": finding["observation"],
-             "state": status(data_dir, finding["finding_id"])["state"]}
+             "state": decisions[finding["finding_id"]]["state"]}
             for finding in report["findings"]]
 
 
@@ -83,6 +84,8 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
         usage = usage if isinstance(usage, dict) else {}
         values = {key: usage.get(key) if type(usage.get(key)) is int and usage[key] >= 0 else None
                   for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
+        if type(usage.get("cache_creation_input_tokens")) is int and usage["cache_creation_input_tokens"] >= 0:
+            values["cache_creation_input_tokens"] = usage["cache_creation_input_tokens"]
         result.update(provider=report.get("provider"), model=report.get("model"),
                       available=any(value is not None for value in values.values()), provider_usage=values,
                       notice="Valores ausentes ou inválidos estão indisponíveis; nenhuma estimativa foi feita.")
@@ -118,7 +121,7 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
 def export_report(data_dir: Path, repo, audit_id: str, out_path) -> dict:
     """Write a complete local Markdown file without replacing an existing path."""
     report = _report(data_dir, repo, audit_id)
-    content = markdown(report).encode("utf-8")
+    content = markdown(report, decisions=audit_decisions(data_dir, report)).encode("utf-8")
     target = Path(out_path).absolute()
     fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)
     try:

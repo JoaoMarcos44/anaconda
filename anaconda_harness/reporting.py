@@ -5,6 +5,7 @@ import html
 import ntpath
 import os
 import re
+import unicodedata
 
 from .snapshot import _scope
 
@@ -20,14 +21,14 @@ def _literal(value) -> str:
     text = "".join(
         " ⏎ " if char in "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
         else " ⇥ " if char == "\t"
-        else f"\\u{ord(char):04x}" if ord(char) < 32 or 127 <= ord(char) < 160
+        else f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf", "Cs"}
         else char
         for char in text
     )
     return _MARKDOWN.sub(r"\\\1", html.escape(text, quote=True))
 
 
-def markdown(report: dict) -> str:
+def markdown(report: dict, *, decisions: dict[str, dict] | None = None) -> str:
     """Render a maintainer-facing report as inert Markdown; do not publish it."""
     if not isinstance(report, dict):
         raise ValueError("report must be an object")
@@ -50,6 +51,8 @@ def markdown(report: dict) -> str:
         ("evidence_check", "Verificação da evidência"),
     ):
         lines.append(f"- {label}: {_literal(report.get(field))}")
+    if report.get("skill"):
+        lines.append(f"- Foco de revisão: {_literal(report['skill'])}")
 
     coverage = report.get("coverage")
     coverage = coverage if isinstance(coverage, dict) else {}
@@ -62,6 +65,9 @@ def markdown(report: dict) -> str:
     else:
         lines.append("- Não informado.")
     lines.append(f"- Bytes de fonte enviados: {_literal(coverage.get('source_bytes'))}")
+    for field, label in (("eligible_count", "Arquivos elegíveis"), ("read_count", "Arquivos lidos no lote")):
+        if field in report:
+            lines.append(f"- {label}: {_literal(report[field])}")
     skipped = coverage.get("skipped")
     if isinstance(skipped, dict):
         lines.append("Omissões registradas:")
@@ -91,6 +97,12 @@ def markdown(report: dict) -> str:
                 f"- Hipótese: {_literal(finding.get('observation'))}",
                 f"- Recomendação: {_literal(finding.get('recommendation'))}",
             ])
+            if decisions is not None and decisions[finding["finding_id"]]["history"]:
+                decision = decisions[finding["finding_id"]]
+                lines.append(f"- Estado manual na exportação: {_literal(decision['state'])}")
+                for event in decision["history"]:
+                    lines.append(f"  - {_literal(event['timestamp'])} · {_literal(event['from'])} → "
+                                 f"{_literal(event['to'])} · {_literal(event['note'])}")
 
     lines.extend(["", "## Limitações", "- Inspeção estática e parcial; não há validação de comportamento ou risco."])
     limitations = report.get("limitations")

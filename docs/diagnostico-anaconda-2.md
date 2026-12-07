@@ -1,5 +1,7 @@
 # Diagnóstico do ANACONDA antes da primeira etapa da versão 2.0
 
+Este documento descreve a revisão de origem. Para consultar os comandos e recursos disponíveis na distribuição 1.0, veja o [guia de uso](anaconda.md).
+
 Os testes deste diagnóstico usaram a revisão original `47a8a09`. O primeiro commit do repositório independente preserva o mesmo código do harness. As referências abaixo apontam para essa base e para a revisão fixada da dependência externa. [Código de referência](https://github.com/JoaoMarcos44/anaconda/tree/d5253833cd50d0f60ba6c8c9561b26c03a0bf374)
 
 **Disponível** significa que há uma operação utilizável no ANACONDA. **Parcial** significa que existe parte da capacidade, com os limites descritos. **Apenas no Ledger** identifica recursos do plugin Hermes que não estão conectados automaticamente ao fluxo local do ANACONDA. **Ausente** significa que a capacidade proposta não foi encontrada no fluxo correspondente.

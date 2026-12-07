@@ -39,6 +39,16 @@ class CodexTests(unittest.TestCase):
               patch.object(codex, "TIMEOUT_SECONDS", 0.2), self.assertRaisesRegex(ValueError, "excedeu")):
             codex.review({"a.py": "# teste"}, "fixture", False)
 
+    def test_auth_error_explains_the_failure_without_echoing_remote_details(self):
+        private = "private-upstream-detail"
+        for stream, diagnostics in (
+            (events({"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized: " + private}}), ""),
+            (events(), "HTTP 401 Unauthorized " + private),
+        ):
+            with self.subTest(diagnostics=bool(diagnostics)), self.assertRaisesRegex(ValueError, "autenticação") as exc:
+                codex.check_events(stream, returncode=1, diagnostics=diagnostics)
+            self.assertNotIn(private, str(exc.exception))
+
     def test_schema_and_no_missing_final_message(self):
         schema = json.loads(Path(codex.SCHEMA).read_text(encoding="utf-8"))
         self.assertEqual(set(schema["required"]), set(schema["properties"]))

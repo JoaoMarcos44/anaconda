@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,17 +14,20 @@ import sys
 
 from review_ledger.models import LedgerError
 
-from .codex import TIMEOUT_SECONDS, render_prompt, review
+from . import claude
+from .codex import review
 from .ledger import load, save
+from .local_tools import benchmark, benchmark_cases, doctor, package_version
 from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
 from .privacy import privacy_flags
 from .reporting import compare_evidence, markdown
+from .review import DEFAULT_MODELS, SKILLS, TIMEOUT_SECONDS, render_prompt, validate_settings
 from .snapshot import _scope, inventory, read_inventory, repository_root
-from .workflow import prior_coverage, prior_git_blobs, status, transition
+from .workflow import audit_decisions, prior_coverage, prior_git_blobs, status, transition
 
 
-DEFAULT_MODEL = "gpt-6.2-astra"
+DEFAULT_MODEL = DEFAULT_MODELS["codex"]
 
 
 @contextmanager
@@ -85,19 +90,16 @@ def _repository_action(args):
             policy = set_policy(args.ledger_dir, root, args.allow_path, args.deny_path or [], args.send_mode == "allow")
         return {"repository": str(root), "policy": policy.as_dict()}
 
-    offline = args.plan or args.privacy or args.index or args.policy or args.compare
+    offline = args.plan or args.privacy or args.index or args.policy or args.compare is not None
     with nullcontext() if offline else audit_lock(args.ledger_dir):
         policy = policy_for(args.ledger_dir, root)
         if args.policy:
             return {"repository": str(root), "policy": policy.as_dict()}
         if not offline and not policy.allow_send:
             raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", args.model):
-            raise ValueError("Identificador de modelo inválido.")
-
         scope = args.scope
         original = None
-        if args.compare:
+        if args.compare is not None:
             original = load(args.ledger_dir, args.compare)
             if root != Path(original["repository"]) or (scope is not None and _scope(scope) != original["scope"]):
                 raise ValueError("A comparação usa o repositório e o escopo registrados na auditoria.")
@@ -106,7 +108,7 @@ def _repository_action(args):
             raise ValueError("Informe --scope para selecionar arquivos do commit.")
         if not policy.includes(scope):
             raise ValueError("O escopo solicitado está fora da política deste repositório.")
-        index = inventory(args.repo, scope, missing_ok=bool(args.compare), permits=policy.includes)
+        index = inventory(args.repo, scope, missing_ok=original is not None, permits=policy.includes)
         if index.repo != root:
             raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
         stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
@@ -118,34 +120,49 @@ def _repository_action(args):
             snap = read_inventory(index, sorted(index.entries, key=lambda p: p not in cited))
             return compare_evidence(original, snap)
         history = prior_git_blobs(args.ledger_dir, str(root), index.entries)
-        available = args.budget_tokens - len(render_prompt({}).encode("utf-8"))
+        render = partial(render_prompt, skill=args.skill)
+        available = args.budget_tokens - len(render({}).encode("utf-8"))
         order = [p for p in inventory_order(index.entries, history) if index.entries[p].size <= available]
         snap = read_inventory(index, order)
         previous = prior_coverage(args.ledger_dir, str(root), paths=list(snap.files))
-        selected, planning = plan(snap.files, args.budget_tokens, previous, render_prompt)
+        selected, planning = plan(snap.files, args.budget_tokens, previous, render, scope=index.scope)
         digests = planning.pop("digests")
         skipped = dict(snap.skipped)
         budget_skips = len(index.entries) - len(order) + len(snap.files) - len(selected)
         if budget_skips:
             skipped["prompt_budget"] = budget_skips
-        base = {**stamp, "harness": "ANACONDA", "provider": "codex-exec", "model": args.model,
-                "access_program_requested": "daybreak_blue" if args.blue else "default",
-                "eligible_count": len(index.entries), "planning": planning}
+        destination = {"provider": "codex-exec" if args.provider == "codex" else "anthropic-messages",
+                       "model": args.model, "skill": args.skill,
+                       "access_program_requested": "daybreak_blue" if args.blue else "default"}
+        base = {**stamp, **destination, "harness": "ANACONDA",
+                "eligible_count": len(index.entries), "read_count": len(snap.files), "planning": planning}
         if args.plan:
             return {**base, "mode": "offline_plan", "selected": list(selected), "skipped": skipped}
         flags = privacy_flags(selected)
+        # Bind a preview to the exact destination, revision and ordered prompt.
+        selection_id = hashlib.sha256(json.dumps(
+            [stamp, destination, render(selected)],
+            ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
         if args.privacy:
-            return {**stamp, "mode": "offline_privacy", "selected": list(selected), "skipped": skipped,
+            return {**stamp, **destination, "mode": "offline_privacy", "selected": list(selected), "skipped": skipped,
+                    "selection_id": selection_id,
                     "flags": flags, "allowed_to_send": bool(selected) and policy.allow_send and not flags}
         if flags:
             raise ValueError("Envio bloqueado pela verificação de privacidade. Consulte --privacy ou /privacidade.")
         if not selected:
             raise ValueError("Nenhuma fonte cabe no escopo e orçamento. Omissões: " + json.dumps(skipped))
+        if args.expect_selection is not None and selection_id != args.expect_selection:
+            raise ValueError("O lote, o commit ou o destino mudou. Confira uma nova prévia antes de enviar.")
         started = datetime.now(timezone.utc).isoformat()
-        answer, usage = review(selected, args.model, args.blue)
+        if args.provider == "claude":
+            answer, usage = claude.review(selected, args.model, skill=args.skill)
+        else:
+            answer, usage = review(selected, args.model, args.blue, skill=args.skill)
         verify(answer, selected)
         return save(args.ledger_dir, {
-            **base, "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
+            **base, "selection_id": selection_id, "started_at": started,
+            "finished_at": datetime.now(timezone.utc).isoformat(),
             "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": usage, "method": "static_inspection",
             "policy": policy.as_dict(), "evidence_check": "literal_source_line", "coverage": {
                 "submitted": list(selected), "skipped": skipped, "digests": digests,
@@ -166,7 +183,13 @@ def main(argv=None) -> int:
         prog="anaconda",
         description="ANACONDA · auditoria estática. Execute anaconda sem argumentos para abrir o terminal interativo.",
     )
+    parser.add_argument("--version", action="version", version="%(prog)s " + (package_version() or "(checkout local)"))
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--console", action="store_true", help="abrir o console usando --ledger-dir")
+    mode.add_argument("--doctor", action="store_true", help="conferir a instalação local")
+    mode.add_argument("--skills", action="store_true", help="listar os focos de revisão disponíveis")
+    mode.add_argument("--benchmark", type=Path, metavar="RESULTADOS_JSON", help="pontuar resultados offline")
+    mode.add_argument("--benchmark-cases", action="store_true", help="mostrar os casos do corpus sem o gabarito")
     mode.add_argument("--repo", type=Path, help="repositório Git autorizado")
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
@@ -182,12 +205,16 @@ def main(argv=None) -> int:
     parser.add_argument("--allow-path", action="append", help="caminho relativo permitido na política, repetível")
     parser.add_argument("--deny-path", action="append", help="caminho relativo excluído da política, repetível")
     parser.add_argument("--send-mode", choices=("allow", "deny"), help="política de envio ao provedor")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="modelo solicitado ao Codex")
+    parser.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="provedor da revisão (padrão codex)")
+    parser.add_argument("--model", help="modelo solicitado ao provedor")
+    parser.add_argument("--skill", choices=SKILLS, help="foco aplicado à revisão")
     parser.add_argument("--budget-tokens", type=int, default=32_000,
                         help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
     parser.add_argument("--blue", action="store_true", help="solicitar o programa oficial Daybreak Blue")
     parser.add_argument("--authorized", action="store_true",
-                        help="confirmar autorização do escopo e, na auditoria online, do envio ao Codex")
+                        help="confirmar autorização do escopo e, na auditoria online, do envio ao provedor")
+    parser.add_argument("--expect-selection", metavar="SHA256",
+                        help="enviar somente o lote e destino identificados pela prévia --privacy")
     parser.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"),
                         help="diretório de dados do Ledger (padrão: .anaconda no diretório atual)")
     parser.add_argument("--to", metavar="STATE", help="estado solicitado pelo operador")
@@ -195,16 +222,37 @@ def main(argv=None) -> int:
     parser.add_argument("--format", choices=("json", "markdown"), default="json", help="formato do relatório")
     args = parser.parse_args(argv)
     try:
-        repo_action = any((args.plan, args.compare, args.index, args.privacy, args.policy, args.set_policy))
+        repo_action = any((args.plan, args.compare is not None, args.index, args.privacy, args.policy, args.set_policy))
         if repo_action and args.repo is None:
             raise ValueError("A operação solicitada exige --repo.")
+        if args.expect_selection is not None and (args.repo is None or repo_action
+                or not re.fullmatch(r"[0-9a-f]{64}", args.expect_selection)):
+            raise ValueError("--expect-selection exige uma auditoria e o SHA-256 da prévia --privacy.")
         if not args.set_policy and any((args.allow_path, args.deny_path, args.send_mode)):
             raise ValueError("Alterações de política exigem --set-policy.")
         if (args.to or args.note) and not args.transition:
             raise ValueError("--to e --note exigem --transition.")
-        if args.format == "markdown" and (repo_action or args.status or args.transition):
+        if args.format == "markdown" and (repo_action or (args.repo is None and args.report is None)):
             raise ValueError("O formato Markdown se aplica ao relatório da auditoria.")
-        if args.report is not None:
+        if args.model is None:
+            args.model = DEFAULT_MODELS[args.provider]
+        validate_settings(args.provider, args.model, args.blue, args.skill)
+        if args.console:
+            from .terminal import session
+            if not 0 <= args.budget_tokens < 2**63:
+                raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
+            return session(data_dir=args.ledger_dir, provider=args.provider, model=args.model,
+                           blue=args.blue, skill=args.skill, budget=args.budget_tokens,
+                           scope=_scope(args.scope) if args.scope is not None else ".")
+        if args.doctor:
+            result = doctor()
+        elif args.skills:
+            result = SKILLS
+        elif args.benchmark_cases:
+            result = benchmark_cases()
+        elif args.benchmark is not None:
+            result = benchmark(args.benchmark)
+        elif args.report is not None:
             result = load(args.ledger_dir, args.report)
         elif args.status is not None:
             result = status(args.ledger_dir, args.status)
@@ -214,7 +262,10 @@ def main(argv=None) -> int:
             result = transition(args.ledger_dir, args.transition, args.to, args.note)
         else:
             result = _repository_action(args)
-        print(markdown(result) if args.format == "markdown" else json.dumps(result, ensure_ascii=True, indent=2))
+        if args.format == "markdown":
+            print(markdown(result, decisions=audit_decisions(args.ledger_dir, result)))
+        else:
+            print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
     except (LedgerError, ValueError, OSError, RecursionError) as exc:
         print(f"ANACONDA: {exc}", file=sys.stderr)

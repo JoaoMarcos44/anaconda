@@ -5,6 +5,7 @@ import ast
 from collections import defaultdict
 import keyword
 from pathlib import Path
+import warnings
 
 from .policy import policy_for
 from . import snapshot
@@ -116,34 +117,17 @@ def _imports(path: str, module: str | None, tree: ast.AST,
     return edges, unresolved, ambiguous
 
 
-def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
-    """Map eligible inventory and inspect a bounded batch without importing target code.
-
-    Edges use Git paths. Absolute names match repository-root names, with the
-    selected directory and conventional ``src`` as additional possible roots.
-    Duplicate names are left ambiguous; imports are static references, not
-    proof that an import executes or resolves the same way at runtime.
-    """
-    root = snapshot.repository_root(repo)
-    policy = policy_for(data_dir, root)
-    normalized_scope = snapshot._scope(scope)
-    if not policy.includes(normalized_scope):
-        raise ValueError("O escopo solicitado está fora da política deste repositório.")
-    index = snapshot.inventory(repo, normalized_scope, permits=policy.includes)
-    if index.repo != root:
-        raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
-
-    paths = sorted(index.entries)
+def analyze_imports(paths: list[str], files: dict[str, str], scope: str) -> dict:
+    """Resolve static imports against known paths using only the texts supplied."""
     python_paths = [path for path in paths if _python(path)]
-    scope_directory = normalized_scope
-    if normalized_scope in index.entries:
-        scope_directory = normalized_scope.rpartition("/")[0] or "."
+    scope_directory = scope
+    if scope in paths:
+        scope_directory = scope.rpartition("/")[0] or "."
     targets: dict[str, set[str]] = defaultdict(set)
     for path in python_paths:
         for alias in _aliases(_module(path), scope_directory):
             targets[alias].add(path)
 
-    batch = snapshot.read_inventory(index, python_paths)
     modules = []
     edges = set()
     syntax_errors = 0
@@ -153,9 +137,12 @@ def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
     for path in python_paths:
         name = _module(path)
         state = "not_read"
-        if path in batch.files:
+        if path in files:
             try:
-                tree = ast.parse(batch.files[path])
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    warnings.simplefilter("ignore", DeprecationWarning)
+                    tree = ast.parse(files[path])
             except (SyntaxError, ValueError, RecursionError):
                 state = "syntax_error"
                 syntax_errors += 1
@@ -169,9 +156,7 @@ def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
         modules.append({"path": path, "module": name, "status": state})
 
     return {
-        "mode": "offline_architecture", "repository": str(index.repo),
-        "commit": index.commit, "scope": index.scope,
-        "directories": _directories(paths), "modules": modules,
+        "modules": modules,
         "edges": [{"source": source, "target": target} for source, target in sorted(edges)],
         "coverage": {
             "eligible_files": len(paths), "eligible_python": len(python_paths),
@@ -179,8 +164,27 @@ def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
             "not_read_python": len(python_paths) - analyzed - syntax_errors,
             "non_python": len(paths) - len(python_paths),
             "unresolved_imports": unresolved, "ambiguous_imports": ambiguous,
-            "skipped": dict(sorted(batch.skipped.items())),
         },
+    }
+
+
+def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
+    """Map the authorized inventory and parse a bounded batch without importing it."""
+    root = snapshot.repository_root(repo)
+    policy = policy_for(data_dir, root)
+    normalized_scope = snapshot._scope(scope)
+    if not policy.includes(normalized_scope):
+        raise ValueError("O escopo solicitado está fora da política deste repositório.")
+    index = snapshot.inventory(repo, normalized_scope, permits=policy.includes)
+    if index.repo != root:
+        raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
+    paths = sorted(index.entries)
+    batch = snapshot.read_inventory(index, [path for path in paths if _python(path)])
+    graph = analyze_imports(paths, batch.files, index.scope)
+    graph["coverage"]["skipped"] = dict(sorted(batch.skipped.items()))
+    return {
+        **graph, "mode": "offline_architecture", "repository": str(index.repo),
+        "commit": index.commit, "scope": index.scope, "directories": _directories(paths),
         "limitations": [
             "O inventário inclui somente fontes elegíveis; filtros e omissões constam em skipped.",
             "Somente um lote Python é lido e analisado; outras linguagens aparecem apenas no inventário.",

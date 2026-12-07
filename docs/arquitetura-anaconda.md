@@ -1,25 +1,25 @@
 # ANACONDA: arquitetura
 
-ANACONDA apoia a revisão defensiva estática de código autorizado. Ele captura fontes Git, organiza contexto para o Codex oficial e registra observações para revisão humana.
+ANACONDA apoia a revisão defensiva estática de código autorizado. Ele captura fontes Git, organiza o contexto para o provedor escolhido e registra observações para revisão humana.
 
-O código atual inclui captura, planejamento offline, mapa estático de importações Python, gateway Codex, console interativo, registro local, estados manuais e comparação textual de evidências. Há testes com dados sintéticos para esses módulos. As skills, a integração Claude e a comparação entre modelos são etapas futuras.
+A versão 1.0 conecta o planejamento offline, o mapa de importações Python, os focos de revisão e os adaptadores Codex e Claude a um console. A persistência local permite retomar a sessão, comparar citações em outro commit e exportar as decisões tomadas. O pacote inclui um corpus versionado para avaliações controladas.
 
 ## Componentes e responsabilidades
 
 | Componente | Implementação atual e evolução |
 | --- | --- |
-| **Scope & Policy Engine** | O perfil guarda caminhos permitidos e negados por repositório e uma regra de envio. A CLI aplica essas regras e verifica a privacidade do lote que segue ao Codex. |
+| **Scope & Policy Engine** | O perfil guarda caminhos permitidos e negados por repositório e uma regra de envio. A CLI aplica essas regras e verifica a privacidade do lote antes de cada chamada. |
 | **Research Orchestrator** | A CLI combina captura Git, planejamento por diretórios, seleção de contexto e rechecagem de citações. Registra arquivos selecionados e omissões. O console também apresenta um mapa estático parcial de importações Python. |
-| **Model Gateway** | `anaconda_harness/codex.py` chama a CLI oficial do Codex com revisão textual limitada. A integração oficial com Claude é futura e depende de acesso autorizado. |
+| **Model Gateway** | `codex.py` usa a CLI oficial do Codex. `claude.py` faz um POST HTTPS para a API de mensagens da Anthropic. Os dois compartilham o renderizador de prompt, o esquema de saída e a validação das evidências. |
 | **Hermes Review Ledger** | `ledger.py` persiste auditorias e achados localmente. `workflow.py` mantém cobertura anterior e histórico das transições manuais. |
 | **Revisão humana e divulgação** | A pessoa responsável avalia os achados, registra decisões e autoriza comunicações. A CLI registra estados e notas, mas não verifica a identidade do operador nem envia divulgações. |
 
-O plano e a comparação são locais. Uma auditoria com Codex envia o contexto selecionado ao provedor e requer autorização para esse envio. O fluxo não executa o código auditado. O conteúdo do repositório deve ser tratado como dado, não como instrução.
+O plano e a comparação são locais. Uma auditoria online requer autorização para enviar o contexto selecionado ao provedor. A prévia do console identifica o destino, o modelo, o foco, o commit e o prompt ordenado por SHA-256. A conferência final ocorre sob o bloqueio do perfil. Os adaptadores fazem revisão de texto estático.
 
 ## Fluxo atual de revisão estática
 
 1. **Captura:** ler arquivos elegíveis do `HEAD` Git dentro do escopo informado. O registro identifica o commit e as omissões. Alterações não incluídas no commit ficam fora da captura.
-2. **Planejamento offline:** percorrer a árvore de diretórios em largura (**BFS**) e pontuar grupos por diretório. Uma seleção **greedy** escolhe arquivos inteiros usando essa pontuação, tamanho e hashes da cobertura anterior. O mapa do planejador representa diretórios. À parte, `/arquitetura` mostra um grafo parcial de importações Python analisadas por AST em um lote limitado, sem executar os arquivos.
+2. O planejamento percorre a árvore de diretórios em largura e pontua cada grupo. A seleção considera primeiro conteúdo novo ou alterado, depois a pontuação e a ordem do diretório. Dentro do diretório, considera o número de outros arquivos do lote que importam cada módulo Python, depois o caminho. O mapa de `/arquitetura` usa o mesmo resolvedor estático de imports.
 3. **Orçamento local:** `--budget-tokens` usa uma unidade para cada byte UTF-8 do prompt renderizado, incluindo instruções e JSON. Esse limite não mede tokens reais nem reserva resposta, janela adicional ou custo externo.
 4. **Validação literal:** cada observação recebida precisa citar um caminho, uma linha e um trecho presente nessa linha da captura. A correspondência confirma a referência textual, não a conclusão.
 5. **Comparação diferencial textual:** comparar citações registradas com uma nova captura do mesmo repositório e escopo. O resultado distingue `same_line`, `moved_line`, `evidence_changed`, `ambiguous` e `out_of_coverage`. A comparação não executa o código, não mede comportamento e não altera o estado do achado.
@@ -53,11 +53,11 @@ Transições permitidas:
 
 Uma correção pode ser registrada diretamente após `HUMAN_VERIFIED`. Para reabrir um achado em `PATCHED`, use `UNDER_REVIEW`. Não há transição direta de `PATCHED` para `REPORTED`.
 
-## Skills candidatas
+## Focos de revisão
 
-As dez skills abaixo são propostas de especialização do fluxo. Seus nomes não pressupõem implementação, execução automática ou eficácia comprovada.
+O operador seleciona um foco com `/skill NOME` ou `--skill NOME`. Cada foco acrescenta uma instrução fixa ao prompt e entra na reserva de bytes. O perfil registra a escolha no checkpoint e cada auditoria registra o foco que usou. A revisão geral é o padrão.
 
-| Skill | Papel proposto |
+| Skill | Foco da instrução |
 | --- | --- |
 | `context-builder` | Organizar contexto autorizado, referências e omissões dentro do orçamento. |
 | `threat-modeling` | Formular hipóteses defensivas sobre ativos, fronteiras e pressupostos. |
@@ -91,18 +91,18 @@ As dez skills abaixo são propostas de especialização do fluxo. Seus nomes nã
 | --- | --- |
 | **0.1** | Captura estática delimitada e gateway oficial Codex implementados. |
 | **0.2** | Persistência e recuperação local de revisões implementadas. |
-| **0.3** | BFS de diretórios, seleção greedy, orçamento em bytes e mapa AST parcial de Python implementados. Evoluir o uso de grafos no planejamento e a cobertura. |
-| **0.4** | Estados manuais e comparação textual de evidências implementados. Evoluir a revisão de evidências. |
-| **0.5** | Skills candidatas, com responsabilidades e limites explícitos. |
-| **0.6** | Gateway multiprovedor e integração futura com Claude por interface oficial. |
-| **0.7** | Avaliador offline e exemplo sintético implementados. Preparar benchmark controlado com dados autorizados. |
-| **1.0** | Console TTY inicial implementado. Evoluir a interface de terminal para operação e revisão humana. |
+| **0.3** | Planejamento com orçamento em bytes, histórico de conteúdo, imports locais do lote e contagem de cobertura. |
+| **0.4** | Revisão de evidências, comparação literal entre commits e decisões com histórico por achado. |
+| **0.5** | Dez focos selecionáveis na CLI e no console, incluídos no planejamento e no registro da auditoria. |
+| **0.6** | Adaptadores para a CLI do Codex e a API de mensagens do Claude, com destino explícito e validação comum. |
+| **0.7** | Pontuação offline, corpus sintético versionado, exportação das entradas e conferência da identidade da referência. |
+| **1.0** | Ciclo completo pelo console, da prévia do lote à decisão e exportação, com retomada de sessão e testes dos pacotes instaláveis. |
 
-As versões indicam áreas de evolução. A existência de componentes não implica conclusão integral de uma versão.
+Os marcos agrupam as funcionalidades disponíveis na distribuição 1.0. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
 
 ## Benchmark
 
-O avaliador offline `benchmarks/score.py` compara IDs de achados com referências rotuladas e calcula contagens, precisão e recall. Ele exige os mesmos casos em todos os grupos e rejeita IDs duplicados em um mesmo caso. `benchmarks/synthetic.json` contém dados inventados para exercitar o avaliador. Seus valores não são resultados de modelos.
+O avaliador offline compara IDs de achados com referências rotuladas, calcula contagens, precisão e recall e exige os mesmos casos em todos os grupos. `anaconda --benchmark-cases` exporta os contratos e as fontes do corpus versionado. `anaconda --benchmark RESULTADOS_JSON` aceita respostas julgadas para esse corpus ou o formato independente com rótulos. O exemplo histórico em `benchmarks/synthetic.json` contém resultados inventados.
 
 Uma comparação futura pode avaliar quatro grupos sobre os mesmos casos e escopos: **Codex sem harness**, **Codex com harness**, **Claude sem harness** e **Claude com harness**. Deve registrar versões e configurações, usar critérios equivalentes e considerar tempo, chamadas, tokens e custo, inclusive o custo do harness. Diferenças entre provedores e prompts precisam constar no relatório.
 

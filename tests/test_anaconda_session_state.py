@@ -44,10 +44,11 @@ def git_state(tmp_path: Path, monkeypatch):
 def test_checkpoint_roundtrip_is_local_and_uses_utc(git_state):
     repo, profile, head, commands = git_state
     stored = checkpoint(profile, repo / ".", "./src//", "fixture-model", 32000,
-                        audit_id="audit_example")
+                        audit_id="audit_example", blue=True)
     assert stored == {
         "commit": head["commit"], "scope": "src", "model": "fixture-model",
         "budget_tokens": 32000, "audit_id": "audit_example", "updated_at": stored["updated_at"],
+        "blue": True, "provider": "codex", "skill": None,
     }
     stamp = datetime.fromisoformat(stored["updated_at"])
     assert stamp.utcoffset() == timedelta(0)
@@ -69,6 +70,7 @@ def test_resume_detects_moved_head_and_does_not_overwrite_the_fixed_commit(git_s
     assert restored["current_commit"] == "b" * 40
     assert restored["stale"] is True
     assert restored["audit_id"] is None
+    assert restored["blue"] is False
     assert resume(profile, repo)["commit"] == "a" * 40
 
 
@@ -130,6 +132,27 @@ def test_checkpoint_replaces_only_this_repository_session(git_state):
     assert resume(profile, repo) == {**second, "current_commit": "c" * 40, "stale": False}
     with _store(profile).connect() as conn:
         assert conn.execute("SELECT count(*) FROM anaconda_session_state").fetchone()[0] == 1
+
+
+def test_legacy_checkpoint_resumes_and_migrates_on_next_save(git_state):
+    repo, profile, _, _ = git_state
+    saved = checkpoint(profile, repo, "src", "fixture-model", 100)
+    with _store(profile).connect() as conn:
+        for column in ("blue", "provider", "skill"):
+            conn.execute(f"ALTER TABLE anaconda_session_state DROP COLUMN {column}")
+    assert resume(profile, repo) == {**saved, "blue": False, "current_commit": "a" * 40,
+                                     "stale": False}
+    checkpoint(profile, repo, "src", "another-model", 100, provider="claude", skill="evidence-review")
+    restored = resume(profile, repo)
+    assert (restored["provider"], restored["skill"], restored["blue"]) == ("claude", "evidence-review", False)
+
+
+@pytest.mark.parametrize("blue", [None, 0, 1, "true"])
+def test_checkpoint_rejects_non_boolean_blue_without_creating_storage(git_state, blue):
+    repo, profile, _, _ = git_state
+    with pytest.raises(ValueError, match="blue"):
+        checkpoint(profile, repo, "src", "fixture-model", 100, blue=blue)
+    assert not profile.exists()
 
 
 def test_different_repository_has_an_independent_checkpoint(git_state, tmp_path, monkeypatch):
