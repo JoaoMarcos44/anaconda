@@ -177,7 +177,7 @@ Após um novo commit, `--compare` faz uma rechecagem local. No console, selecion
 python benchmarks/score.py benchmarks/synthetic.json
 ```
 
-O avaliador calcula precisão e recall sobre rótulos fornecidos. A demonstração contém dados fictícios. O guia de arquitetura descreve o desenho de uma comparação futura usando as mesmas tarefas nos quatro grupos. [Arquitetura e benchmark](arquitetura-anaconda.md)
+O avaliador calcula precisão e recall sobre rótulos fornecidos. A demonstração contém dados fictícios. Para planejar uma comparação pareada entre revisão convencional e ANACONDA no mesmo modelo, use `anaconda-experiment plan --split evaluation`. [Protocolo e resultados da versão 1.3](experimentos.md)
 
 O pacote inclui o corpus `anaconda-quality-v1`, com seis funções Python e seus contratos, três casos com defeitos e três controles. `anaconda --benchmark-cases` exporta somente as entradas e a identificação da referência. Mostre as mesmas entradas a cada grupo. Depois, um avaliador associa cada observação ao ID correspondente no gabarito por caso e dá um ID distinto a cada observação sem suporte.
 

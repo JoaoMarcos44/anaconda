@@ -1,0 +1,717 @@
+{
+  "mode": "offline",
+  "protocol": "anaconda-contracts-v1",
+  "baseline": "2c0007a696e96576d6a0531c7712a424770b2e2f",
+  "version": "1.3.0",
+  "python": "3.12.14",
+  "os": "Linux",
+  "split": "development",
+  "fixture_commit": "f770ceacc0ace2407e18e695d8c2499462520ca2",
+  "probe_commit": "3e7681aee9474a8a77b178de8bf78599e185a6d9",
+  "inputs_sha256": "d2fa76e61837f8ecde30707e5fef68ae505902c9220a720db347e318f28b3abc",
+  "oracle_sha256": "e94f07261730c7cea009e39dd74dbc8058782390d2be75720b16b82e2e979db5",
+  "budget_source_bytes": 320,
+  "context_ablations": {
+    "intervalo": {
+      "full": {
+        "samples": [
+          {
+            "elapsed_ms": 14.485,
+            "peak_python_bytes": 107175,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 7.897,
+            "peak_python_bytes": 81971,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 8.09,
+            "peak_python_bytes": 81719,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 883,
+        "prompt_sha256": "28c8195d83f650ab019a64c2d72e476a9c1419ce86abb570f8ac1ef23366cee2",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 8.09
+      },
+      "without_slice": {
+        "samples": [
+          {
+            "elapsed_ms": 10.179,
+            "peak_python_bytes": 82301,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 9.248,
+            "peak_python_bytes": 82043,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 6.771,
+            "peak_python_bytes": 81749,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 1013,
+        "prompt_sha256": "5400672a1229d2141908aff4429aa30fd0892161a64b4175f851bb04249887c8",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 9.248
+      },
+      "without_planning": {
+        "samples": [
+          {
+            "elapsed_ms": 1.666,
+            "peak_python_bytes": 44889,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.003,
+            "peak_python_bytes": 44881,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 0.961,
+            "peak_python_bytes": 44881,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 883,
+        "prompt_sha256": "28c8195d83f650ab019a64c2d72e476a9c1419ce86abb570f8ac1ef23366cee2",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 1.003
+      }
+    },
+    "saldo": {
+      "full": {
+        "samples": [
+          {
+            "elapsed_ms": 9.334,
+            "peak_python_bytes": 80122,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 12.043,
+            "peak_python_bytes": 79690,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 8.548,
+            "peak_python_bytes": 79532,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 861,
+        "prompt_sha256": "b01df78337774553e6df803d6691f4ce6f2840135d77fc9fa0f8eb7a266cc540",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 9.334
+      },
+      "without_slice": {
+        "samples": [
+          {
+            "elapsed_ms": 8.438,
+            "peak_python_bytes": 79771,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 10.764,
+            "peak_python_bytes": 79801,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 10.054,
+            "peak_python_bytes": 79648,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 991,
+        "prompt_sha256": "763abefb93acda55a706c4332044cdc92fd1262b04d538f6156ba547d48dcca2",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 10.054
+      },
+      "without_planning": {
+        "samples": [
+          {
+            "elapsed_ms": 1.672,
+            "peak_python_bytes": 43482,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.585,
+            "peak_python_bytes": 43482,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.064,
+            "peak_python_bytes": 43482,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 861,
+        "prompt_sha256": "b01df78337774553e6df803d6691f4ce6f2840135d77fc9fa0f8eb7a266cc540",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 1.585
+      }
+    },
+    "primeiro": {
+      "full": {
+        "samples": [
+          {
+            "elapsed_ms": 8.725,
+            "peak_python_bytes": 81638,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 9.806,
+            "peak_python_bytes": 81093,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 10.065,
+            "peak_python_bytes": 80932,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 911,
+        "prompt_sha256": "fbfd602ea7fd23d24502b14076b27df58ed144eaee36b05f7090612ef91d508a",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 9.806
+      },
+      "without_slice": {
+        "samples": [
+          {
+            "elapsed_ms": 9.936,
+            "peak_python_bytes": 81223,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 7.69,
+            "peak_python_bytes": 80971,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 8.997,
+            "peak_python_bytes": 80824,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 1041,
+        "prompt_sha256": "953744580d6c13f6086b4f08ebd89d34c31b0582eeeea36c55de7f74e0fba46a",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 8.997
+      },
+      "without_planning": {
+        "samples": [
+          {
+            "elapsed_ms": 1.227,
+            "peak_python_bytes": 45515,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.087,
+            "peak_python_bytes": 45515,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.04,
+            "peak_python_bytes": 45515,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 911,
+        "prompt_sha256": "fbfd602ea7fd23d24502b14076b27df58ed144eaee36b05f7090612ef91d508a",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 1.087
+      }
+    },
+    "ultimo": {
+      "full": {
+        "samples": [
+          {
+            "elapsed_ms": 8.954,
+            "peak_python_bytes": 80964,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 12.249,
+            "peak_python_bytes": 80388,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 11.651,
+            "peak_python_bytes": 80061,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 893,
+        "prompt_sha256": "cb1d3f21cd7734aeef86ac6b8b2c92d17a589df4525034bd5da37e8d5beecbf5",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 11.651
+      },
+      "without_slice": {
+        "samples": [
+          {
+            "elapsed_ms": 9.651,
+            "peak_python_bytes": 80299,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 11.359,
+            "peak_python_bytes": 80721,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 8.134,
+            "peak_python_bytes": 80028,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 1023,
+        "prompt_sha256": "b3f18e8e11f5bcc8feb17bd32dca85e8f02b8091edf8a513268b4326dbf1b5c8",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 9.651
+      },
+      "without_planning": {
+        "samples": [
+          {
+            "elapsed_ms": 1.707,
+            "peak_python_bytes": 45137,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.646,
+            "peak_python_bytes": 45137,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.58,
+            "peak_python_bytes": 45137,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 893,
+        "prompt_sha256": "cb1d3f21cd7734aeef86ac6b8b2c92d17a589df4525034bd5da37e8d5beecbf5",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 1.646
+      }
+    },
+    "media": {
+      "full": {
+        "samples": [
+          {
+            "elapsed_ms": 9.01,
+            "peak_python_bytes": 80619,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 14.28,
+            "peak_python_bytes": 79665,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 9.275,
+            "peak_python_bytes": 79571,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 881,
+        "prompt_sha256": "3c4c12d5d83427bbdf335252da2cf6615bfb45764bd9ad932d2b73b318d36af8",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 9.275
+      },
+      "without_slice": {
+        "samples": [
+          {
+            "elapsed_ms": 10.525,
+            "peak_python_bytes": 79783,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 9.434,
+            "peak_python_bytes": 79626,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 7.393,
+            "peak_python_bytes": 79665,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 1011,
+        "prompt_sha256": "92952dcf3a75fa4be9e2980d21616080443604c0e2bc3d4ca83b036ae157f39f",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 9.434
+      },
+      "without_planning": {
+        "samples": [
+          {
+            "elapsed_ms": 1.634,
+            "peak_python_bytes": 44658,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.029,
+            "peak_python_bytes": 44658,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 0.989,
+            "peak_python_bytes": 44658,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 881,
+        "prompt_sha256": "3c4c12d5d83427bbdf335252da2cf6615bfb45764bd9ad932d2b73b318d36af8",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 1.029
+      }
+    },
+    "unicos": {
+      "full": {
+        "samples": [
+          {
+            "elapsed_ms": 7.735,
+            "peak_python_bytes": 79643,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 8.612,
+            "peak_python_bytes": 79412,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 9.301,
+            "peak_python_bytes": 79318,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 867,
+        "prompt_sha256": "fff0075ad9e8613fba8ce20092a447ab4740509615e64e378bd1af234bdd7ddd",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 8.612
+      },
+      "without_slice": {
+        "samples": [
+          {
+            "elapsed_ms": 7.431,
+            "peak_python_bytes": 79318,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 7.131,
+            "peak_python_bytes": 79365,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 7.919,
+            "peak_python_bytes": 79365,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 997,
+        "prompt_sha256": "34bfcc4cf3e291088833af789ba569eb913d376572b63d5473532787d649a552",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 7.431
+      },
+      "without_planning": {
+        "samples": [
+          {
+            "elapsed_ms": 1.167,
+            "peak_python_bytes": 44402,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 0.969,
+            "peak_python_bytes": 44402,
+            "process_peak_rss_bytes": 20238336
+          },
+          {
+            "elapsed_ms": 1.026,
+            "peak_python_bytes": 44402,
+            "process_peak_rss_bytes": 20238336
+          }
+        ],
+        "selected": [
+          "apoio.py",
+          "calculo.py",
+          "formatos.py"
+        ],
+        "prompt_bytes": 867,
+        "prompt_sha256": "fff0075ad9e8613fba8ce20092a447ab4740509615e64e378bd1af234bdd7ddd",
+        "gold_location_visible": true,
+        "median_elapsed_ms": 1.026
+      }
+    }
+  },
+  "component_repetitions": [
+    {
+      "cache": {
+        "without_cache": {
+          "elapsed_ms": 5.545,
+          "peak_python_bytes": 77698,
+          "process_peak_rss_bytes": 20369408,
+          "ast_parses": 1,
+          "ast_cache_hits": 0,
+          "provider_calls": 0
+        },
+        "warm_cache": {
+          "elapsed_ms": 5.442,
+          "peak_python_bytes": 77698,
+          "process_peak_rss_bytes": 20369408,
+          "ast_parses": 0,
+          "ast_cache_hits": 1,
+          "provider_calls": 0
+        },
+        "same_findings": true,
+        "same_selection": true
+      },
+      "ledger": {
+        "memory_read": {
+          "elapsed_ms": 0.002,
+          "peak_python_bytes": 80,
+          "process_peak_rss_bytes": 20369408
+        },
+        "save_and_reload": {
+          "elapsed_ms": 30.619,
+          "peak_python_bytes": 185216,
+          "process_peak_rss_bytes": 22597632
+        },
+        "same_evidence": true,
+        "integrity": "verified"
+      },
+      "evidence_graph": {
+        "audit_read": {
+          "elapsed_ms": 5.563,
+          "peak_python_bytes": 60718,
+          "process_peak_rss_bytes": 22597632
+        },
+        "graph_read": {
+          "elapsed_ms": 12.048,
+          "peak_python_bytes": 75895,
+          "process_peak_rss_bytes": 22597632
+        },
+        "flat_findings": 1,
+        "graph_nodes": 3,
+        "flat_contradiction_edges": 0,
+        "graph_contradiction_edges": 1
+      }
+    },
+    {
+      "cache": {
+        "without_cache": {
+          "elapsed_ms": 5.557,
+          "peak_python_bytes": 77698,
+          "process_peak_rss_bytes": 22597632,
+          "ast_parses": 1,
+          "ast_cache_hits": 0,
+          "provider_calls": 0
+        },
+        "warm_cache": {
+          "elapsed_ms": 6.125,
+          "peak_python_bytes": 77698,
+          "process_peak_rss_bytes": 22597632,
+          "ast_parses": 0,
+          "ast_cache_hits": 1,
+          "provider_calls": 0
+        },
+        "same_findings": true,
+        "same_selection": true
+      },
+      "ledger": {
+        "memory_read": {
+          "elapsed_ms": 0.002,
+          "peak_python_bytes": 80,
+          "process_peak_rss_bytes": 22597632
+        },
+        "save_and_reload": {
+          "elapsed_ms": 18.923,
+          "peak_python_bytes": 92167,
+          "process_peak_rss_bytes": 22597632
+        },
+        "same_evidence": true,
+        "integrity": "verified"
+      },
+      "evidence_graph": {
+        "audit_read": {
+          "elapsed_ms": 5.899,
+          "peak_python_bytes": 60654,
+          "process_peak_rss_bytes": 22597632
+        },
+        "graph_read": {
+          "elapsed_ms": 10.872,
+          "peak_python_bytes": 75831,
+          "process_peak_rss_bytes": 22597632
+        },
+        "flat_findings": 1,
+        "graph_nodes": 3,
+        "flat_contradiction_edges": 0,
+        "graph_contradiction_edges": 1
+      }
+    },
+    {
+      "cache": {
+        "without_cache": {
+          "elapsed_ms": 6.413,
+          "peak_python_bytes": 77722,
+          "process_peak_rss_bytes": 22597632,
+          "ast_parses": 1,
+          "ast_cache_hits": 0,
+          "provider_calls": 0
+        },
+        "warm_cache": {
+          "elapsed_ms": 6.289,
+          "peak_python_bytes": 77722,
+          "process_peak_rss_bytes": 22597632,
+          "ast_parses": 0,
+          "ast_cache_hits": 1,
+          "provider_calls": 0
+        },
+        "same_findings": true,
+        "same_selection": true
+      },
+      "ledger": {
+        "memory_read": {
+          "elapsed_ms": 0.003,
+          "peak_python_bytes": 80,
+          "process_peak_rss_bytes": 22597632
+        },
+        "save_and_reload": {
+          "elapsed_ms": 20.667,
+          "peak_python_bytes": 92135,
+          "process_peak_rss_bytes": 22597632
+        },
+        "same_evidence": true,
+        "integrity": "verified"
+      },
+      "evidence_graph": {
+        "audit_read": {
+          "elapsed_ms": 6.777,
+          "peak_python_bytes": 60614,
+          "process_peak_rss_bytes": 22728704
+        },
+        "graph_read": {
+          "elapsed_ms": 12.194,
+          "peak_python_bytes": 75791,
+          "process_peak_rss_bytes": 22728704
+        },
+        "flat_findings": 1,
+        "graph_nodes": 3,
+        "flat_contradiction_edges": 0,
+        "graph_contradiction_edges": 1
+      }
+    }
+  ],
+  "capture": {
+    "limits": {
+      "files": 32,
+      "file_bytes": 49152,
+      "total_bytes": 98304
+    },
+    "eligible": 41,
+    "captured": 32,
+    "skipped": {
+      "policy": 1,
+      "file_size": 1,
+      "file_limit": 9
+    },
+    "target_in_first_batch": false,
+    "target_in_explicit_scope": true,
+    "volume_captured": 2,
+    "volume_skipped": {
+      "total_size": 1
+    },
+    "targeted_privacy_skips": 1,
+    "private_file_scanned": false,
+    "outside_in_inventory": false,
+    "denied_in_inventory": false
+  },
+  "provider_calls": 0,
+  "provider_usage": null,
+  "model_quality": null
+}

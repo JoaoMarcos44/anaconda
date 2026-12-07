@@ -4,17 +4,16 @@ from __future__ import annotations
 import hashlib
 from itertools import combinations
 import json
-import os
 from pathlib import Path
 import platform
-import subprocess
-import sys
 import tempfile
 import time
 import tracemalloc
 
 from anaconda_harness.conversation import ChatSettings, GitScope, Prompt, _build_context
 from anaconda_harness.dependencies import maximum_coverage
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.experiment_resources import peak_rss
 from anaconda_harness.integrity import verify_seal
 from anaconda_harness.local_tools import package_version
 from anaconda_harness.policy import ScopePolicy
@@ -37,52 +36,20 @@ FIXTURES = {
 }
 
 
-def _git(repo, *args):
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_") and k.upper() != "EMAIL"}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
-               GIT_AUTHOR_DATE="2025-01-01T00:00:00Z", GIT_COMMITTER_DATE="2025-01-01T00:00:00Z")
-    return subprocess.check_output(["git", "-C", str(repo), *args], env=env, text=True).strip()
-
-
 def _metrics(report):
     expected = {(p, label) for p, (_, labels) in FIXTURES.items() for label in labels}
     observed = {(f["path"], f"{f['rule_id']}@{f['line']}") for f in report["findings"]}
     quotes = sum(f["quote"] == FIXTURES[f["path"]][0].splitlines()[f["line"]-1] for f in report["findings"])
     tp, fp, fn = len(expected & observed), len(observed - expected), len(expected - observed)
     return {"tp": tp, "fp": fp, "fn": fn, "precision": tp / (tp + fp) if tp + fp else None,
-            "recall": tp / (tp + fn), "literal_quotes": quotes, "findings": len(observed),
+            "recall": tp / (tp + fn), "f1": 2 * tp / (2 * tp + fp + fn),
+            "literal_quotes": quotes, "findings": len(observed),
             "evidence_integrity": verify_seal(report)["status"]}
-
-
-def _rss():
-    if sys.platform != "win32":
-        import resource
-        raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return raw if sys.platform == "darwin" else raw * 1024
-    import ctypes
-    from ctypes import wintypes
-    class Counters(ctypes.Structure):
-        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
-            (name, ctypes.c_size_t) for name in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-            "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
-    counters = Counters()
-    counters.cb = ctypes.sizeof(counters)
-    current = ctypes.windll.kernel32.GetCurrentProcess
-    current.restype = wintypes.HANDLE
-    read = ctypes.windll.psapi.GetProcessMemoryInfo
-    read.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
-    return counters.PeakWorkingSetSize if read(current(), ctypes.byref(counters), counters.cb) else None
 
 
 def measure(folder):
     repo, profile = folder / "fixture", folder / "ledger"
-    repo.mkdir()
-    _git(repo, "init", "-q", "--template=", "--object-format=sha1")
-    for path, (source, _) in FIXTURES.items():
-        (repo / path).write_bytes(source.encode())
-    _git(repo, "-c", "core.autocrlf=false", "add", ".")
-    _git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-         "-c", "core.hooksPath=", "commit", "-qm", "anaconda static fixture v1")
+    fixture_repository(repo, {p: source for p, (source, _) in FIXTURES.items()}, "anaconda static fixture v1")
     index = inventory(repo, ".")
     cache, runs = AstCache(), {}
     for label, budget in (("cold", 32000), ("warm", 32000), ("limited", 120)):
@@ -121,7 +88,7 @@ def measure(folder):
             "config": {"engine": report["model"], "rules": report["rule_ids"], "cache_capacity": cache.capacity},
             "runs": runs, "codex_prompt_bytes": {"whole_file": prompt_size(None), "slice": prompt_size(criterion)},
             "coverage_ablation": {"budget": 2, "alphabetical": len(goals["a"] | goals["b"]), "planned": plan["covered_weight"]},
-            "ochiai_top": spectrum["ranking"][0], "delta": minimize(case), "peak_process_rss_bytes": _rss(),
+            "ochiai_top": spectrum["ranking"][0], "delta": minimize(case), "peak_process_rss_bytes": peak_rss(),
             "provider_tokens": None, "provider_calls": 0}
 
 

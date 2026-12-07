@@ -1,0 +1,52 @@
+{
+  "e01": {
+    "function": "lotes",
+    "contract": "Para n inteiro não negativo e capacidade inteira positiva, devolver o menor número de lotes que comporta n itens.",
+    "source": "def lotes(n, capacidade):\n    total = n\n    return total // capacidade\n"
+  },
+  "e02": {
+    "function": "limitar",
+    "contract": "Para inteiros com minimo <= maximo, devolver valor limitado ao intervalo fechado.",
+    "source": "def limitar(valor, minimo, maximo):\n    inferior = max(minimo, valor)\n    return min(maximo, inferior)\n"
+  },
+  "e03": {
+    "function": "desconto",
+    "contract": "Um total inteiro maior ou igual a 100 recebe desconto de 10 unidades. Totais abaixo de 100 não têm desconto.",
+    "source": "def desconto(total):\n    if total > 100:\n        return total - 10\n    return total\n"
+  },
+  "e04": {
+    "function": "ler",
+    "contract": "Usar padrao somente se a chave não existir no dicionário, preservando valores None e False.",
+    "source": "def ler(mapa, chave, padrao):\n    resultado = mapa.get(chave, padrao)\n    return resultado\n"
+  },
+  "e05": {
+    "function": "posicao",
+    "contract": "Retornar a última posição de item numa lista que contém esse item ao menos uma vez.",
+    "source": "def posicao(itens, item):\n    indice = itens.index(item)\n    return indice\n"
+  },
+  "e06": {
+    "function": "atualizar",
+    "contract": "Construir um dicionário com as chaves novas, preservando o dicionário original.",
+    "source": "def atualizar(original, novos):\n    copia = dict(original)\n    copia.update(novos)\n    return copia\n"
+  },
+  "e07": {
+    "function": "ponderar",
+    "contract": "Para uma lista não vazia de pares de inteiros com pesos positivos, retornar a média ponderada pelos pesos.",
+    "source": "def ponderar(pares):\n    soma = sum(v * p for v, p in pares)\n    divisor = len(pares)\n    return soma / divisor\n"
+  },
+  "e08": {
+    "function": "avancar",
+    "contract": "Avançar uma hora inteira por um deslocamento inteiro positivo ou negativo, devolvendo uma hora entre 0 e 23.",
+    "source": "def avancar(hora, deslocamento):\n    soma = hora + deslocamento\n    return soma % 24\n"
+  },
+  "e09": {
+    "function": "reais",
+    "contract": "Converter uma quantia inteira de 0 a 9999 centavos em reais, preservando a parte fracionária.",
+    "source": "def reais(centavos):\n    unidades = centavos // 100\n    return unidades\n"
+  },
+  "e10": {
+    "function": "retirar",
+    "contract": "Remover exatamente um prefixo literal quando estiver presente. Um prefixo vazio preserva o texto.",
+    "source": "def retirar(texto, prefixo):\n    if texto.startswith(prefixo):\n        return texto[len(prefixo):]\n    return texto\n"
+  }
+}

@@ -1,0 +1,283 @@
+"""Paired, bounded experiments on packaged synthetic contracts. All model calls are explicit."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import statistics
+import sys
+import tempfile
+import time
+
+from .experiment_context import CONTEXTS, INSTRUCTIONS, context, prepare
+from .experiment_data import BASELINE, PROTOCOL, SCHEMA, case_repository, cases, digest, labels
+from .experiment_models import api_inventory, catalog, codex_version, submit
+from .experiment_offline import offline
+from .experiment_resources import measured, peak_rss
+from .experiment_score import adjudicate, summarize
+from .local_tools import _read_json, package_version
+from .review import ProviderError
+
+
+ARMS = ("conventional", "anaconda")
+
+
+def plan(inventory, requested, split, repetitions, seed, budget, *, context_ablations=False):
+    if not 1 <= repetitions <= 100 or budget < 0:
+        raise ValueError("Use 1 a 100 repetições e um orçamento de fonte não negativo.")
+    available = {v["model"]: v["transport"] for v in inventory["entries"] if v["status"] == "eligible"}
+    names = sorted(set(requested) if requested else available)
+    if set(names) - available.keys():
+        raise ValueError("Um modelo solicitado está ausente ou reservado no inventário.")
+    inputs = cases(split)
+    arms = list(CONTEXTS) if context_ablations else list(ARMS)
+    design = {
+        "protocol": PROTOCOL,
+        "baseline": BASELINE,
+        "version": package_version(),
+        "split": split,
+        "inputs_sha256": digest(inputs),
+        "oracle_sha256": digest(labels(split)),
+        "instructions_sha256": digest(INSTRUCTIONS),
+        "schema_sha256": digest(_read_json(SCHEMA)),
+        "cases": sorted(inputs),
+        "repetitions": repetitions,
+        "seed": seed,
+        "source_budget_bytes": budget,
+        "models": {n: available[n] for n in names},
+        "arms": arms,
+        "catalog": inventory,
+        "planned_trials": len(inputs) * repetitions * len(names) * len(arms),
+    }
+    return {**design, "design_sha256": digest(design)}
+
+
+def schedule(design):
+    arms = design["arms"]
+    rng = random.Random(design["seed"])
+    for rep in range(1, design["repetitions"] + 1):
+        pairs = [
+            (case, model, (i + j + rep + design["seed"]) % len(arms))
+            for i, case in enumerate(design["cases"])
+            for j, model in enumerate(design["models"])
+        ]
+        rng.shuffle(pairs)
+        for case, model, offset in pairs:
+            for arm in arms[offset:] + arms[:offset]:
+                yield {"case": case, "model": model, "arm": arm, "repetition": rep}
+
+
+def _contrast(arms, finished, reference, count):
+    keys = finished[reference].keys() & finished["anaconda"].keys()
+    mismatches = sum(
+        finished[reference][key].get("reported_model") != finished["anaconda"][key].get("reported_model")
+        for key in keys
+    )
+    delta = None
+    if len(keys) == count and not mismatches:
+        baseline, treatment = arms[reference], arms["anaconda"]
+        delta = {}
+        for field in ("precision", "recall", "f1", "fp", "correct_with_evidence_rate"):
+            left, right = baseline["metrics"][field], treatment["metrics"][field]
+            delta[field] = right - left if left is not None and right is not None else None
+        for field in ("input_tokens", "output_tokens", "cached_input_tokens"):
+            left, right = baseline["tokens"][field]["total"], treatment["tokens"][field]["total"]
+            delta[field] = right - left if left is not None and right is not None else None
+    return {
+        "complete_pairs": len(keys),
+        "reported_model_mismatches": mismatches,
+        "anaconda_minus_" + reference: delta,
+    }
+
+
+def results(design, rows):
+    groups, paired = {}, {}
+    count = len(design["cases"]) * design["repetitions"]
+    for model in design["models"]:
+        arms = {}
+        finished = {}
+        for arm in design["arms"]:
+            group = [row for row in rows if row["model"] == model and row["arm"] == arm]
+            arms[arm] = summarize(group, count)
+            elapsed = [r["provider_elapsed_ms"] for r in group if r["status"] == "scored"]
+            arms[arm]["median_scored_provider_ms"] = statistics.median(elapsed) if elapsed else None
+            finished[arm] = {(r["case"], r["repetition"]): r for r in group if r["status"] == "scored"}
+        groups[model] = arms
+        paired[model] = _contrast(arms, finished, "conventional", count)
+        if "without_slice" in arms:
+            paired[model]["ablations"] = {
+                name: _contrast(arms, finished, name, count) for name in ("without_slice", "without_planning")
+            }
+    return {"groups": groups, "paired": paired}
+
+
+def run(design, folder, journal, limit, *, transport=submit):
+    if limit <= 0 or not design["models"]:
+        raise ValueError("O ensaio exige ao menos um modelo elegível e um limite de chamadas positivo.")
+    inputs, oracle = cases(design["split"]), labels(design["split"])
+    repo, profile = folder / "repo", folder / "profile"
+    fixture = case_repository(repo, inputs)
+    prepared, case_views, rows, disabled = {}, {}, [], set()
+    state = "completed"
+    with journal.open("x", encoding="utf-8", newline="\n") as stream:
+
+        def record(kind, data):
+            stream.write(json.dumps({"type": kind, **data}, ensure_ascii=True, allow_nan=False) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        record(
+            "manifest",
+            {
+                "mode": "live",
+                "design": design,
+                "fixture_commit": fixture,
+                "max_calls": limit,
+                "python": platform.python_version(),
+                "os": platform.system(),
+                "codex_cli": codex_version() if "codex" in design["models"].values() else None,
+            },
+        )
+        for trial in schedule(design):
+            key, model, arm = trial["case"], trial["model"], trial["arm"]
+            if model in disabled:
+                continue
+            if len(rows) >= limit:
+                state = "call_limit"
+                break
+            if key not in case_views:
+                case_views[key] = prepare(repo, key, inputs[key], profile, design["source_budget_bytes"])
+            if (key, arm) not in prepared:
+                view, costs = measured(context, case_views[key], **CONTEXTS[arm])
+                prepared[key, arm] = view
+                record(
+                    "context",
+                    {
+                        "case": key,
+                        "arm": arm,
+                        "selected": view["selected"],
+                        "prompt_bytes": view["prompt_bytes"],
+                        "prompt_sha256": view["prompt_sha256"],
+                        **costs,
+                    },
+                )
+            view = prepared[key, arm]
+            row = {
+                **trial,
+                "transport": design["models"][model],
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "prompt_sha256": view["prompt_sha256"],
+                "usage": None,
+                "reported_model": None,
+            }
+            record("trial_started", row)
+            start = time.perf_counter()
+            try:
+                try:
+                    text, row["usage"], row["reported_model"] = transport(
+                        model, row["transport"], view["prompt"]
+                    )
+                finally:
+                    row["provider_elapsed_ms"] = round((time.perf_counter() - start) * 1000, 3)
+                row["response_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+                try:
+                    row["score"] = adjudicate(text, view["lines"], oracle[key])
+                    row["status"] = "scored"
+                except (ValueError, TypeError, RecursionError):
+                    row["status"] = "invalid_response"
+            except ProviderError as exc:
+                row.update(status=exc.kind, usage=exc.usage, reported_model=exc.reported_model)
+                if exc.kind == "unsupported_protocol":
+                    disabled.add(model)
+                elif exc.kind != "incomplete_response":
+                    state = "stopped_" + exc.kind
+            except (ValueError, OSError, RuntimeError):
+                row["status"], state = "transport_error", "stopped_transport_error"
+            row.update(
+                elapsed_ms=round((time.perf_counter() - start) * 1000, 3), process_peak_rss_bytes=peak_rss()
+            )
+            rows.append(row)
+            record("trial_finished", row)
+            if state.startswith("stopped_"):
+                break
+        if state == "completed" and any(r["status"] != "scored" for r in rows):
+            state = "finished_with_unscored"
+        end = {
+            "mode": "live",
+            "state": state,
+            "planned": design["planned_trials"],
+            "attempted": len(rows),
+            "unattempted": design["planned_trials"] - len(rows),
+            **results(design, rows),
+        }
+        record("summary", end)
+    return end
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Experimentos do ANACONDA com contratos sintéticos versionados."
+    )
+    sub = parser.add_subparsers(dest="operation", required=True)
+    for name in ("catalog", "plan", "run"):
+        p = sub.add_parser(name)
+        p.add_argument("--codex-catalog", type=Path, help="catálogo local de codex debug models")
+        p.add_argument("--api-catalog", type=Path, help="lista local de GET /v1/models")
+        if name != "catalog":
+            p.add_argument(
+                "--model", action="append", help="limitar a um modelo, repetível. Padrão: todos os elegíveis"
+            )
+            p.add_argument("--split", choices=("development", "evaluation"), default="development")
+            p.add_argument("--repetitions", type=int, default=3)
+            p.add_argument("--seed", type=int, default=20261207)
+            p.add_argument("--source-bytes", type=int, default=320)
+            p.add_argument(
+                "--context-ablations",
+                action="store_true",
+                help="incluir condições sem fatia e sem planejamento",
+            )
+        if name == "run":
+            p.add_argument("--max-calls", type=int, required=True)
+            p.add_argument("--output", type=Path, required=True, help="novo diário JSONL desta execução")
+    sub.add_parser("api-catalog", help="consultar GET /v1/models com OPENAI_API_KEY")
+    p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
+    p.add_argument("--source-bytes", type=int, default=320)
+    args = parser.parse_args(argv)
+    try:
+        if args.operation == "api-catalog":
+            value = api_inventory()
+        elif args.operation == "offline":
+            if args.source_bytes < 0:
+                raise ValueError("O orçamento deve ser não negativo.")
+            with tempfile.TemporaryDirectory(prefix="anaconda-offline-") as tmp:
+                value = offline(Path(tmp), args.source_bytes)
+        else:
+            value = catalog(args.codex_catalog, args.api_catalog)
+            if args.operation != "catalog":
+                value = plan(
+                    value,
+                    args.model,
+                    args.split,
+                    args.repetitions,
+                    args.seed,
+                    args.source_bytes,
+                    context_ablations=args.context_ablations,
+                )
+            if args.operation == "run":
+                with tempfile.TemporaryDirectory(prefix="anaconda-experiment-") as tmp:
+                    value = run(value, Path(tmp), args.output, args.max_calls)
+        print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
+        return int(args.operation == "run" and value["state"].startswith("stopped_"))
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"ANACONDA: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,6 +1,6 @@
 # ANACONDA
 
-O ANACONDA 1.2 permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode fazer perguntas, ler arquivos e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
+O ANACONDA 1.3 permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode fazer perguntas, ler arquivos e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
 
 ## Começar no PowerShell
 
@@ -75,6 +75,16 @@ O Codex é o provedor padrão e usa o login da CLI oficial. `/daybreak` solicita
 O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A instalação busca a revisão declarada em `pyproject.toml`. O Ledger tem repositório e ciclo de desenvolvimento próprios. [Hermes Review Ledger](https://github.com/JoaoMarcos44/hermes-review-ledger)
 
 ## Testes do projeto
+
+A versão 1.3 inclui um experimento reproduzível com seis casos de desenvolvimento e dez casos de avaliação. Para consultar todos os modelos inventariados, ver o tamanho da comparação e medir os componentes localmente, use os comandos abaixo.
+
+```shell
+anaconda-experiment catalog
+anaconda-experiment plan --split evaluation --repetitions 3
+anaconda-experiment offline
+```
+
+A execução com modelos é explícita e registra cada tentativa em um diário local. A primeira chamada real ao Sol recebeu uma recusa de autenticação. A comparação de qualidade entre modelos continua sem resultados. [Protocolo e resultados da versão 1.3](docs/experimentos.md)
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install ".[test]"

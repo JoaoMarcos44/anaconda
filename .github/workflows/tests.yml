@@ -37,3 +37,4 @@ jobs:
           anaconda --version
           anaconda --doctor
           anaconda-audit --benchmark-cases
+          anaconda-experiment --help

@@ -9,7 +9,7 @@ import signal
 import subprocess
 import tempfile
 
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, render_prompt
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, render_prompt
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
 
@@ -35,16 +35,16 @@ def logged_in() -> bool:
     return result.returncode == 0
 
 
-def _failure_hint(details: str) -> str:
+def _failure(prefix: str, details: str) -> ProviderError:
     """Classify provider errors without printing upstream bodies or credentials."""
     details = details.casefold()
-    if "401 unauthorized" in details or "invalid_api_key" in details or "token_expired" in details:
-        return "O provedor recusou a autenticação. Confira a conta em codex login status e renove o login se necessário."
-    if "403 forbidden" in details or "model_not_found" in details:
-        return "Confira se a conta tem acesso ao modelo e ao programa solicitados."
-    if "429 too many requests" in details or "rate_limit_exceeded" in details:
-        return "O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria."
-    return "Confira codex --version, codex login status e o acesso ao modelo solicitado."
+    if any(s in details for s in ("401 unauthorized", "http 401", "status 401", "invalid_api_key", "token_expired", "token_invalidated")):
+        return ProviderError("authentication_rejected", prefix + " O provedor recusou a autenticação. Confira a conta em codex login status e renove o login se necessário.")
+    if any(s in details for s in ("403 forbidden", "http 403", "status 403", "model_not_found", "permission_denied")):
+        return ProviderError("access_rejected", prefix + " Confira se a conta tem acesso ao modelo e ao programa solicitados.")
+    if any(s in details for s in ("429 too many requests", "http 429", "status 429", "rate_limit_exceeded")):
+        return ProviderError("rate_limited", prefix + " O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria.")
+    return ProviderError("provider_error", prefix + " Confira codex --version, codex login status e o acesso ao modelo solicitado.")
 
 
 def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict | None:
@@ -58,7 +58,7 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
             event = json.loads(line)
         except ValueError:
             if returncode:
-                raise ValueError(f"Codex terminou com código {returncode}. {_failure_hint(diagnostics)}") from None
+                raise _failure(f"Codex terminou com código {returncode}.", diagnostics) from None
             raise ValueError("Evento JSONL inválido.") from None
         if not isinstance(event, dict):
             raise ValueError("Evento JSONL inválido.")
@@ -66,8 +66,7 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
         if kind in {"turn.failed", "error"}:
             failure = event.get("error", event)
             message = failure.get("message", "") if isinstance(failure, dict) else failure
-            reason = _failure_hint(f"{message} {diagnostics}")
-            raise ValueError(f"O Codex registrou uma falha durante a revisão. {reason}")
+            raise _failure("O Codex registrou uma falha durante a revisão.", f"{message} {diagnostics}")
         if kind in {"item.started", "item.updated", "item.completed"}:
             item = event.get("item")
             if not isinstance(item, dict) or item.get("type") not in {"agent_message", "reasoning"}:
@@ -79,7 +78,7 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
                 usage = {key: counters[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens")
                          if type(counters.get(key)) is int and counters[key] >= 0} or None
     if returncode:
-        raise ValueError(f"Codex terminou com código {returncode}. {_failure_hint(diagnostics)}")
+        raise _failure(f"Codex terminou com código {returncode}.", diagnostics)
     if not completed:
         raise ValueError("O Codex não confirmou o fim da revisão no fluxo JSONL.")
     return usage

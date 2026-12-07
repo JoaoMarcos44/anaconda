@@ -11,6 +11,17 @@ TIMEOUT_SECONDS = 180
 MAX_REPLY_BYTES = 256 * 1024
 DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude": "claude-sonnet-4-6"}
 DESTINATIONS = {"codex": "Codex CLI", "claude": "Claude (api.anthropic.com)"}
+
+
+class ProviderError(ValueError):
+    """A sanitized provider failure suitable for the console and experiment journal."""
+    def __init__(self, kind: str, message: str, *, usage: dict | None = None, reported_model: str | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.usage = usage
+        self.reported_model = reported_model
+
+
 SKILLS = {
     "context-builder": "Identifique os contratos relevantes nos arquivos fornecidos e explicite as lacunas de contexto.",
     "threat-modeling": "Descreva os ativos, as fronteiras de confiança e as proteções esperadas no escopo.",
