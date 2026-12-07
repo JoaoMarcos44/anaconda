@@ -22,9 +22,9 @@ from .experiment_offline import offline
 from .experiment_resources import measured, peak_rss
 from .experiment_score import adjudicate, summarize
 from .integrity import merkle
-from .local_tools import _read_json, package_version
+from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version, regular_input
 from .provenance import Reply, begin, failure_category, finish, identity, require_identity
-from .review import AUDIT_PROVIDERS, ProviderError
+from .review import AUDIT_PROVIDERS, ProviderError, unique_object
 
 
 ARMS = ("conventional", "anaconda")
@@ -156,6 +156,63 @@ def results(design, rows):
     return {"groups": groups, "paired": paired}
 
 
+def _journal_root(record_digests, summary):
+    fields = {k: v for k, v in summary.items() if k not in {"type", "run_integrity"}}
+    return merkle([{"kind": "native-run-v1"}, *record_digests, digest(fields)])
+
+
+def verify_journal(path, expected_root=None):
+    """Check the recorded experiment offline, including incomplete or mixed journal detection."""
+    manifest = pending = summary = None
+    rows, hashes = [], []
+    with regular_input(path) as stream:
+        for line in iter(lambda: stream.readline(MAX_BENCHMARK_BYTES + 1), b""):
+            if len(line) > MAX_BENCHMARK_BYTES:
+                raise ValueError("Registro de ensaio grande demais.")
+            record = json.loads(line, object_pairs_hook=unique_object)
+            kind = record.get("type") if isinstance(record, dict) else None
+            if summary is not None or (manifest is None and kind != "manifest"):
+                raise ValueError("Diário experimental incompleto ou fora de ordem.")
+            if kind == "manifest" and manifest is None:
+                manifest = record
+            elif kind == "context" and pending is None:
+                pass
+            elif kind == "trial_started" and pending is None and record.get("trial_id"):
+                pending = record
+            elif kind == "trial_finished" and pending is not None:
+                keys = ("run_id", "mode", "fixture_commit", "trial_id", "design_sha256", "configuration_sha256",
+                        "prompt_sha256", "transport", "model", "case", "arm", "split", "repetition")
+                if any(record.get(k) != pending.get(k) for k in keys):
+                    raise ValueError("A conclusão da avaliação não corresponde à tentativa iniciada.")
+                rows.append(record)
+                pending = None
+            elif kind == "summary" and pending is None:
+                summary = record
+                continue
+            else:
+                raise ValueError("Evento inválido ou fora de ordem no diário experimental.")
+            hashes.append(digest(record))
+    if summary is None or manifest is None or not isinstance(manifest.get("design"), dict):
+        raise ValueError("O diário experimental está incompleto.")
+    design = manifest["design"]
+    seal = _journal_root(hashes, summary)
+    if seal != summary.get("run_integrity") or (expected_root is not None and expected_root != seal["root"]):
+        raise ValueError("O selo do ensaio diverge dos registros ou da raiz externa.")
+    try:
+        if (design["protocol"] != PROTOCOL or summary["run_id"] != manifest["run_id"]
+                or summary["mode"] != manifest["mode"] or summary["attempted"] != len(rows)
+                or summary["planned"] != design["planned_trials"] or summary["unattempted"] != summary["planned"] - len(rows)
+                or any(row[key] != manifest[key] for row in rows for key in ("mode", "run_id", "fixture_commit"))):
+            raise ValueError("Os registros pertencem a outro ensaio ou protocolo.")
+        groups = results(design, rows)
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("O diário não contém os metadados exigidos pelo protocolo.") from None
+    if any(summary.get(key) != value for key, value in groups.items()):
+        raise ValueError("O resumo diverge das avaliações verificadas.")
+    return {"status": "verified", "run_id": manifest["run_id"], "mode": manifest["mode"],
+            "attempted": len(rows), "run_integrity": seal}
+
+
 def run(design, folder, journal, limit, *, transport=submit):
     if limit <= 0 or not design["models"]:
         raise ValueError("O ensaio exige ao menos um modelo elegível e um limite de chamadas positivo.")
@@ -166,10 +223,14 @@ def run(design, folder, journal, limit, *, transport=submit):
     state = "completed"
     mode = "live" if transport is submit else "synthetic_transport"
     run_id = str(uuid4())
+    record_digests = []
     with journal.open("x", encoding="utf-8", newline="\n") as stream:
 
         def record(kind, data):
-            stream.write(json.dumps({"type": kind, **data}, ensure_ascii=True, allow_nan=False) + "\n")
+            item = {"type": kind, **data}
+            if kind != "summary":
+                record_digests.append(digest(item))
+            stream.write(json.dumps(item, ensure_ascii=True, allow_nan=False) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
 
@@ -284,10 +345,9 @@ def run(design, folder, journal, limit, *, transport=submit):
             "planned": design["planned_trials"],
             "attempted": len(rows),
             "unattempted": design["planned_trials"] - len(rows),
-            "run_integrity": merkle([{"run_id": run_id, "mode": mode, "design": design["design_sha256"], "fixture_commit": fixture},
-                                     *[row["trial_integrity"]["root"] for row in rows]]),
             **results(design, rows),
         }
+        end["run_integrity"] = _journal_root(record_digests, end)
         record("summary", end)
     return end
 
@@ -319,12 +379,17 @@ def main(argv=None):
             p.add_argument("--authorized", action="store_true", help="autorizar o envio dos casos sintéticos às CLIs selecionadas")
             p.add_argument("--max-calls", type=int, required=True)
             p.add_argument("--output", type=Path, required=True, help="novo diário JSONL desta execução")
+    verify = sub.add_parser("verify", help="conferir offline um diário JSONL concluído")
+    verify.add_argument("journal", type=Path)
+    verify.add_argument("--expected-root", help="raiz Merkle guardada separadamente")
     sub.add_parser("api-catalog", help="aviso de migração do antigo inventário HTTP")
     p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
     p.add_argument("--source-bytes", type=int, default=320)
     args = parser.parse_args(argv)
     try:
-        if args.operation == "api-catalog":
+        if args.operation == "verify":
+            value = verify_journal(args.journal, args.expected_root)
+        elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "offline":
             if args.source_bytes < 0:

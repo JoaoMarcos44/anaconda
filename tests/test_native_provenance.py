@@ -99,3 +99,15 @@ def test_historical_graph_still_matches_its_original_external_root(tmp_path):
     original = merkle([{"kind": "claims-v1", "audit_id": report["audit_id"], "commit": commit}])
     graph = claim_graph(profile, report["audit_id"], expected_root=original["root"])
     assert graph["nodes"] == [] and graph["graph_seal"] == original
+
+
+@pytest.mark.parametrize("observed,provider,kind", [(None, "claude-code-cli", "model_unverified"),
+                                                   ("outro", "claude-code-cli", "model_mismatch"),
+                                                   (MODEL, "codex-exec", "integrity_mismatch")])
+def test_store_rejects_native_report_bound_to_a_different_model_or_client(tmp_path, observed, provider, kind):
+    receipt = begin("claude-code-cli", MODEL, {})
+    receipt["reported_model"] = observed
+    with pytest.raises(ProviderError) as error:
+        save(tmp_path / "profile", {"repository": str(tmp_path), "commit": "1" * 40, "scope": ".",
+                                    "model": MODEL, "provider": provider, "provider_execution": receipt, "findings": []})
+    assert error.value.kind == kind and not (tmp_path / "profile").exists()

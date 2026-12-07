@@ -300,3 +300,25 @@ def test_benchmark_never_combines_runs_slots_or_provider_identities(catalog, tmp
                   {**b, "response_sha256": "0" * 64}):
         with pytest.raises(ValueError):
             experiment.results(design, [a, {**other, "trial_integrity": experiment.trial_seal(other)}])
+
+
+def test_verify_persisted_journal_without_provider_access(catalog, tmp_path, monkeypatch, capsys):
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
+    answer = json.dumps({"verdict": "inconclusive", "explanation": "Caso sintético.", "citations": []})
+    journal = tmp_path / "journal.jsonl"
+    result = experiment.run(design, tmp_path, journal, 2, transport=Mock(return_value=(answer, None, "gpt-6.2-sol")))
+    root = result["run_integrity"]["root"]
+    monkeypatch.setattr(experiment, "catalog", Mock(side_effect=AssertionError("unexpected lookup")))
+    monkeypatch.setattr(experiment, "run", Mock(side_effect=AssertionError("unexpected provider")))
+    assert experiment.main(["verify", str(journal), "--expected-root", root]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert (checked["mode"], checked["attempted"], checked["run_integrity"]) == ("synthetic_transport", 2, result["run_integrity"])
+    assert experiment.main(["verify", str(journal), "--expected-root", "0" * 64]) == 1
+    records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    for index, field in ((0, "fixture_commit"), (1, "selected"), (-2, "response_sha256"), (-1, "state")):
+        changed = list(records)
+        changed[index] = {**changed[index], field: "alterado"}
+        journal.write_text("\n".join(json.dumps(row) for row in changed), encoding="utf-8")
+        assert experiment.main(["verify", str(journal)]) == 1
+    journal.write_text("\n".join(json.dumps(row) for row in records[:-1]), encoding="utf-8")
+    assert experiment.main(["verify", str(journal)]) == 1 and "incompleto" in capsys.readouterr().err

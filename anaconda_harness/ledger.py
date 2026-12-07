@@ -16,7 +16,7 @@ from review_ledger.storage import Store
 
 from .integrity import merkle, seal, verify_seal
 from .privacy import display_path
-from .provenance import failure_category, identity
+from .provenance import failure_category, identity, require_identity
 from .review import ProviderError
 
 
@@ -329,6 +329,11 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
 def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict:
     """Record one audit while sharing stable evidence identities across runs."""
     metadata, findings = _prepare(report)
+    execution = metadata.get("provider_execution")
+    if isinstance(execution, dict) and execution.get("invocation_id"):
+        require_identity(metadata["model"], execution)
+        if execution.get("client") != metadata.get("provider") or execution.get("requested_model") != metadata["model"]:
+            raise ProviderError("integrity_mismatch", "O recibo não corresponde ao destino da auditoria.")
     metadata.pop("evidence_seal", None)
     if attempt_id is not None:
         metadata["attempt_id"] = attempt_id
