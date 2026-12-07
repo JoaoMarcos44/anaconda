@@ -67,8 +67,11 @@ def test_exited_group_permission_race_keeps_refusal_receipt(tmp_path, monkeypatc
     assert all(child.poll() is not None for child in children)
 
 
-@pytest.mark.parametrize("status,probe", [(None, None), (0, "exists"), (0, "denied")])
-def test_unconfirmed_group_exit_never_suppresses_permission_error(status, probe, monkeypatch):
+@pytest.mark.parametrize("status,probe,initial_errno", [
+    (None, None, errno.EPERM), (0, "exists", errno.EPERM),
+    (0, "denied", errno.EPERM), (0, None, errno.EACCES),
+])
+def test_unconfirmed_group_exit_never_suppresses_permission_error(status, probe, initial_errno, monkeypatch):
     signals = []
 
     class Process:
@@ -86,7 +89,9 @@ def test_unconfirmed_group_exit_never_suppresses_permission_error(status, probe,
     def killpg(pid, action):
         assert pid == Process.pid
         signals.append(action)
-        if action == KILL or probe == "denied":
+        if action == KILL:
+            raise PermissionError(initial_errno, "synthetic permission error")
+        if probe == "denied":
             raise PermissionError(errno.EPERM, "synthetic permission error")
         assert action == 0 and probe == "exists"
 
@@ -96,11 +101,12 @@ def test_unconfirmed_group_exit_never_suppresses_permission_error(status, probe,
     with pytest.raises(PermissionError) as error:
         with processes.owned_process(["synthetic"]):
             raise ProviderError("provider_refusal", "synthetic refusal")
-    assert error.value.errno == errno.EPERM
-    assert signals == ([KILL] if status is None else [KILL, 0])
+    assert error.value.errno == initial_errno
+    assert signals == ([KILL] if status is None or initial_errno != errno.EPERM else [KILL, 0])
 
 
-@pytest.mark.skipif(os.name != "posix" or not all(hasattr(os, name) for name in ("waitid", "WNOWAIT", "P_PID")),
+@pytest.mark.skipif(os.name != "posix" or not all(hasattr(os, name) for name in
+                    ("waitid", "WNOWAIT", "P_PID", "WEXITED", "WNOHANG")),
                     reason="POSIX waitid with WNOWAIT is required")
 def test_exited_real_group_with_unreaped_leader(tmp_path):
     command = [sys.executable, "-I", "-c", "print('synthetic', flush=True)"]
