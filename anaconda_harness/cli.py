@@ -16,7 +16,7 @@ from review_ledger.models import LedgerError
 from . import claude
 from .codex import review
 from .conversation import ChatSettings, Conversation, GitScope
-from .display import safe_text
+from .display import print_answer, safe_text
 from .ledger import load, save
 from .locking import audit_lock
 from .local_tools import benchmark, benchmark_cases, doctor, package_version
@@ -268,7 +268,7 @@ def main(argv=None) -> int:
         else:
             result = _repository_action(args)
         if args.format == "text":
-            print(safe_text(result["answer"], keep_newlines=True))
+            print_answer(result["answer"])
         elif args.format == "markdown":
             print(markdown(result, decisions=audit_decisions(args.ledger_dir, result)))
         else:

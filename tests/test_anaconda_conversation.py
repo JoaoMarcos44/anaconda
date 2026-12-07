@@ -55,11 +55,11 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
         "print(json.dumps({'type':'turn.completed','usage':{'cached_input_tokens':7}}))\n", encoding="utf-8")
     monkeypatch.setattr(conversation.codex, "executable", lambda: [sys.executable, str(child)])
     monkeypatch.setattr(sys, "stdin", io.StringIO(
-        "/daybreak\n/comando-inexistente\nComo funciona?\nExplique de novo\n/perguntar /sair\n/cache\nsair\n"))
+        "/daybreak\n/comando-inexistente\nplano extra\nComo funciona?\nExplique de novo\n/perguntar /sair\n/cache\nsair\n"))
     monkeypatch.chdir(tmp_path)
     assert cli.main([]) == 0
     printed = capsys.readouterr().out
-    assert "Comando desconhecido" in printed and "Até logo!" in printed
+    assert "Comando desconhecido" in printed and "Até logo!" in printed and "/plano não recebe argumentos" in printed
     assert "Tokens lidos do cache na última resposta: 7" in printed
     assert "/sair\nresposta\\u001b[2J" in printed and "\x1b" not in printed
     prompts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
@@ -140,6 +140,16 @@ def test_cli_question_only_uses_authorized_scope_and_never_falls_through_to_audi
     assert data["selected"] == ["src/contador.py"] and data["provider_usage"] == {"cached_input_tokens": 0}
     assert data["prompt_bytes"] == len(codex.call_args.args[0].encode("utf-8"))
     assert list(git_scope.profile.iterdir()) == [git_scope.profile / ".anaconda.lock"]
+
+
+def test_cli_answer_on_a_legacy_redirected_stream(codex, monkeypatch):
+    codex.return_value = ("Emojis e 日本語.", None)
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert cli.main(["--prompt", "pergunta"]) == 0
+    stream.flush()
+    assert raw.getvalue().decode("cp1252").strip() == r"Emojis e \u65e5\u672c\u8a9e."
 
 
 def test_session_config_change_and_clear_require_fresh_consent(git_scope, codex, monkeypatch, capsys):

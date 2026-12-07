@@ -1,4 +1,5 @@
 """Render untrusted text in a terminal."""
+import sys
 import unicodedata
 
 
@@ -13,3 +14,11 @@ def safe_text(value: object, *, keep_newlines: bool = False) -> str:
         else:
             result.append(char)
     return "".join(result)
+
+
+def print_answer(answer: str) -> None:
+    text = safe_text(answer, keep_newlines=True)
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding and not sys.stdout.isatty():
+        text = text.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(text)

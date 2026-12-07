@@ -17,7 +17,7 @@ from .architecture import module_graph
 from .commands import COMMANDS
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .display import safe_text as _safe
+from .display import print_answer, safe_text as _safe
 from .inspection import export_report, history, inspect_report
 from .local_tools import benchmark, benchmark_cases, doctor
 from .reader import read_source
@@ -196,7 +196,7 @@ class Session:
     def ask(self, question: str):
         source = GitScope(self.repo, self.scope, self.data_dir) if self.use_sources else None
         result = self.chat.ask(question, self.chat_settings(), source, confirm=self.confirm_sources)
-        print(_safe(result["answer"], keep_newlines=True))
+        print_answer(result["answer"])
 
     def show_cache(self):
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
@@ -397,10 +397,7 @@ class Session:
         param, _ = COMMANDS[command]
         value = parts[1] if len(parts) == 2 else ""
         if value and not param:
-            if explicit:
-                print(f"{command} não recebe argumentos. Veja /ajuda.")
-            else:
-                self.ask(line.strip())
+            print(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
             return
         if command == "/perguntar" and value:
             self.ask(value)
