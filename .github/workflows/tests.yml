@@ -1,10 +1,10 @@
-name: Verificação complementar em macOS 15
+name: Verificação complementar em macOS 15 Intel
 on: [push]
 permissions:
   contents: read
 jobs:
   regressao:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
