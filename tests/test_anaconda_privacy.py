@@ -143,6 +143,16 @@ class PrivacyTests(unittest.TestCase):
         }), [])
         self.assertEqual(privacy_flags({"task-configuration-validation_" + marker + ".py": ""}), flags)
 
+    def test_specific_key_families_remain_recognizable_inside_a_filename(self):
+        for family in ("proj", "svcacct", "admin", "ant"):
+            marker = "s" + "k-" + family + "-" + "SYNTHETIC0123456789abcdefghij"
+            files = {"src/model" + marker + ".py": "count = 1"}
+            with self.subTest(family=family), patch.object(codex, "complete") as transport:
+                with self.assertRaisesRegex(ValueError, "privacidade") as error:
+                    codex.review(files, "fixture", False)
+                self.assertNotIn(marker, str(error.exception))
+                transport.assert_not_called()
+
     def test_inspection_does_not_access_files_or_network(self):
         with patch("builtins.open", side_effect=AssertionError("unexpected file access")), \
              patch.object(socket, "socket", side_effect=AssertionError("unexpected network access")):

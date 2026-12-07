@@ -14,6 +14,7 @@ _TOKEN_BODY = (
     r"github_pat_[A-Za-z0-9_]{20,255}|"
     r"glpat-[A-Za-z0-9_-]{20,255}|"
     r"xox[baprs]-[A-Za-z0-9-]{20,255}|"
+    r"sk-(?:proj|svcacct|admin|ant)-[A-Za-z0-9_-]{20,255}|"
     r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,255}|"  # Do not match the end of words such as task-.
     r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,255}|"
     r"(?:AKIA|ASIA)[A-Z0-9]{16}"
