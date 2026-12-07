@@ -32,6 +32,7 @@ COMMANDS = {
     "/plano": ("", "planejar uma revisão offline"),
     "/politica": ("", "consultar a política do repositório"),
     "/privacidade": ("", "examinar o lote em busca de dados sensíveis"),
+    "/tentativas": ("[ID]", "consultar tentativas de auditoria do perfil e seus desfechos"),
     "/auditar": ("", "enviar a seleção para revisão após confirmação"),
     "/checkpoint": ("", "salvar escopo, modelo e orçamento"),
     "/retomar": ("", "restaurar o checkpoint do repositório"),

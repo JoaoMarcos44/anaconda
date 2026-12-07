@@ -104,7 +104,7 @@ anaconda --report AUDIT_ID --format sarif
 
 `/vinculos AUDIT_ID` seleciona uma auditoria do repositório. `/vincular ARQUIVO_JSON` inclui o lote de vínculos em uma transação. Repetir os mesmos IDs com os mesmos conteúdos é idempotente. Conflitos ou destinos inexistentes abortam todo o lote. Os tipos `test_observation`, `negative_control` e `reviewer_note` usam `supports`, `contradicts` ou `inconclusive`. A origem é uma referência declarada pelo operador. Nenhuma referência é aberta pelo importador. A decisão e a nota continuam sendo registradas por `/decidir`.
 
-As auditorias AST novas gravam uma raiz Merkle do cabeçalho e dos achados na transação do Hermes. A leitura recalcula o selo. O grafo de evidências tem uma segunda raiz que muda com os vínculos ou decisões. Guarde a raiz esperada separadamente para comparar com uma referência independente. Quem pode alterar o banco e a única cópia da raiz pode reescrever ambos. Relatórios antigos continuam legíveis e exibem `legacy_unsealed`. O formato SARIF 2.1.0 está disponível para os resultados AST.
+Todas as auditorias novas, inclusive as revisões com modelo, gravam uma raiz Merkle do cabeçalho e dos achados na transação do Hermes. A leitura recalcula o selo e verifica a raiz registrada. Para conferir uma cópia guardada fora do perfil, use `anaconda --verify-evidence AUDIT_ID --expected-root SHA256`. O grafo de evidências tem uma segunda raiz que muda com os vínculos ou decisões. Guarde a raiz esperada separadamente para comparar com uma referência independente. Quem pode alterar o banco e a única cópia da raiz pode reescrever ambos. Relatórios antigos continuam legíveis e exibem `legacy_unsealed`. O formato SARIF 2.1.0 está disponível para os resultados AST.
 
 ## Custos e avaliação
 

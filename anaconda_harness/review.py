@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import re
 
+from .privacy import privacy_flags
+
 
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
 TIMEOUT_SECONDS = 180
@@ -61,3 +63,10 @@ def validate_settings(provider: str, model: str, blue: bool, skill: str | None) 
 def render_prompt(files: dict[str, str], *, skill: str | None = None) -> str:
     focus = f"Foco escolhido pelo operador: {SKILLS[skill]}\n" if skill is not None else ""
     return focus + INSTRUCTIONS + json.dumps(files, ensure_ascii=False)
+
+
+def submission_prompt(files: dict[str, str], *, skill: str | None = None) -> str:
+    """Apply the source privacy gate even to direct adapter calls."""
+    if privacy_flags(files):
+        raise ValueError("Envio bloqueado pela verificação de privacidade.")
+    return render_prompt(files, skill=skill)

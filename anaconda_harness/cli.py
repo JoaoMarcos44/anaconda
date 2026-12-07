@@ -24,12 +24,12 @@ from .codex import review
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .display import print_answer, safe_text
-from .ledger import load, save
+from .ledger import audit_attempt, load, recent_attempts, save
 from .locking import audit_lock
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor, package_version
 from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
-from .privacy import privacy_flags
+from .privacy import display_path, privacy_flags
 from .reporting import compare_evidence, markdown
 from .review import DEFAULT_MODELS, SKILLS, TIMEOUT_SECONDS, render_prompt, validate_settings
 from .snapshot import _scope, inventory, read_inventory, repository_root
@@ -143,7 +143,9 @@ def _repository_action(args):
             ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
         if args.privacy:
-            return {**stamp, **destination, "mode": "offline_privacy", "selected": list(selected), "skipped": skipped,
+            return {**stamp, "repository": display_path(stamp["repository"]), "scope": display_path(index.scope),
+                    **destination, "mode": "offline_privacy", "selected": [display_path(p) for p in selected],
+                    "skipped": skipped,
                     "selection_id": selection_id,
                     "flags": flags, "allowed_to_send": bool(selected) and policy.allow_send and not flags}
         if flags:
@@ -153,21 +155,23 @@ def _repository_action(args):
         if args.expect_selection is not None and selection_id != args.expect_selection:
             raise ValueError("O lote, o commit ou o destino mudou. Confira uma nova prévia antes de enviar.")
         started = datetime.now(timezone.utc).isoformat()
-        if args.provider == "claude":
-            answer, usage = claude.review(selected, args.model, skill=args.skill)
-        else:
-            answer, usage = review(selected, args.model, args.blue, skill=args.skill)
-        verify(answer, selected)
-        return save(args.ledger_dir, {
-            **base, "selection_id": selection_id, "started_at": started,
-            "finished_at": datetime.now(timezone.utc).isoformat(),
-            "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": usage, "method": "static_inspection",
-            "policy": policy.as_dict(), "evidence_check": "literal_source_line", "coverage": {
-                "submitted": list(selected), "skipped": skipped, "digests": digests,
-                "git_blobs": {p: index.entries[p].oid for p in selected},
-                "source_bytes": sum(len(s.encode("utf-8")) for s in selected.values()),
-            }, **answer,
-        })
+        with audit_attempt(args.ledger_dir, selection_id=selection_id, commit=index.commit,
+                           provider=destination["provider"], model=args.model, started_at=started) as attempt_id:
+            if args.provider == "claude":
+                answer, usage = claude.review(selected, args.model, skill=args.skill)
+            else:
+                answer, usage = review(selected, args.model, args.blue, skill=args.skill)
+            verify(answer, selected)
+            return save(args.ledger_dir, {
+                **base, "selection_id": selection_id, "started_at": started,
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": usage, "method": "static_inspection",
+                "policy": policy.as_dict(), "evidence_check": "literal_source_line", "coverage": {
+                    "submitted": list(selected), "skipped": skipped, "digests": digests,
+                    "git_blobs": {p: index.entries[p].oid for p in selected},
+                    "source_bytes": sum(len(s.encode("utf-8")) for s in selected.values()),
+                }, **answer,
+            }, attempt_id=attempt_id)
 
 
 def main(argv=None, *, ast_cache=None) -> int:
@@ -191,6 +195,8 @@ def main(argv=None, *, ast_cache=None) -> int:
     mode.add_argument("--benchmark", type=Path, metavar="RESULTADOS_JSON", help="pontuar resultados offline")
     mode.add_argument("--benchmark-cases", action="store_true", help="mostrar os casos do corpus sem o gabarito")
     parser.add_argument("--repo", type=Path, help="repositório Git da operação ou do console")
+    mode.add_argument("--attempts", nargs="?", const="", metavar="ATTEMPT_ID",
+                      help="consultar as últimas 100 tentativas de auditoria do perfil ou um ID")
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
@@ -249,7 +255,7 @@ def main(argv=None, *, ast_cache=None) -> int:
         repo_action = any((args.analyze, args.plan, args.compare is not None, args.index, args.privacy, args.policy, args.set_policy))
         if args.slice is not None and (repo_action or args.repo is None or not args.authorized or not args.scope):
             raise ValueError("--slice exige --repo, --scope e --authorized e aceita uma pergunta opcional.")
-        other_mode = any((args.rules, args.minimize, args.ochiai, args.claims is not None,
+        other_mode = any((args.attempts is not None, args.rules, args.minimize, args.ochiai, args.claims is not None,
                           args.verify_evidence is not None, args.doctor, args.skills, args.benchmark is not None, args.benchmark_cases,
                           args.report is not None, args.status is not None, args.transition is not None))
         if other_mode and args.repo is not None:
@@ -327,6 +333,8 @@ def main(argv=None, *, ast_cache=None) -> int:
             result = benchmark_cases()
         elif args.benchmark is not None:
             result = benchmark(args.benchmark)
+        elif args.attempts is not None:
+            result = {"attempts": recent_attempts(args.ledger_dir, args.attempts)}
         elif args.report is not None:
             result = load(args.ledger_dir, args.report)
         elif args.status is not None:

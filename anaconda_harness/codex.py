@@ -1,6 +1,7 @@
 """Submit a bounded static-review prompt to the official Codex CLI."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import subprocess
 import tempfile
 
 from .executables import select as select_executable
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, render_prompt
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
 
@@ -90,19 +91,22 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
     return usage
 
 
-def _stop(process):
-    if process.poll() is None:
-        if os.name == "nt":
-            subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        else:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        if process.poll() is None:
-            process.kill()
-    process.wait()
+@contextmanager
+def _process(argv, **options):
+    if os.name == "nt":
+        from .windows_job import job_process
+        with job_process(argv, **options) as process:
+            yield process
+        return
+    with subprocess.Popen(argv, start_new_session=True, **options) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> tuple[str, dict | None]:
@@ -124,15 +128,12 @@ def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None)
         with (
             tempfile.TemporaryFile(dir=scratch) as events,
             tempfile.TemporaryFile(dir=scratch) as errors,
-            subprocess.Popen([*args, "-"], cwd=workspace, stdin=subprocess.PIPE, stdout=events,
-                             stderr=errors, env=_chatgpt_environment(), start_new_session=os.name != "nt") as process,
+            _process([*args, "-"], cwd=workspace, stdin=subprocess.PIPE, stdout=events,
+                     stderr=errors, env=_chatgpt_environment()) as process,
         ):
             try:
                 process.communicate(input=prompt.encode("utf-8"), timeout=TIMEOUT_SECONDS)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
-                _stop(process)
-                if isinstance(exc, KeyboardInterrupt):
-                    raise
+            except subprocess.TimeoutExpired as exc:
                 raise ValueError(f"O Codex excedeu {TIMEOUT_SECONDS} segundos.") from exc
             diagnostics = ""
             if process.returncode:
@@ -145,5 +146,5 @@ def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None)
 
 
 def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None) -> tuple[dict, dict | None]:
-    text, usage = complete(render_prompt(files, skill=skill), model, blue, schema=SCHEMA)
+    text, usage = complete(submission_prompt(files, skill=skill), model, blue, schema=SCHEMA)
     return json.loads(text), usage

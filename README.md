@@ -69,6 +69,8 @@ O adaptador Codex usa o OAuth do ChatGPT. `anaconda codex login status` verifica
 
 `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/findings` para copiar o ID de um achado, `/estado FINDING_ID` para consultar as decisões possíveis e `/decidir FINDING_ID UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
 
+Consulte `/tentativas` ou `anaconda --attempts` para identificar a seleção, o destino e o desfecho das últimas 100 tentativas de auditoria do perfil. Uma tentativa que ficou em `started` tem desfecho desconhecido. Cada relatório novo inclui uma raiz Merkle que você pode guardar em outro local para conferência.
+
 ## Documentação
 
 - [Guia de uso](docs/anaconda.md)

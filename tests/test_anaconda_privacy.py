@@ -6,6 +6,7 @@ import socket
 import unittest
 from unittest.mock import patch
 
+from anaconda_harness import claude, codex
 from anaconda_harness.privacy import privacy_flags
 
 
@@ -124,6 +125,33 @@ class PrivacyTests(unittest.TestCase):
         adversarial = ("api_key" + " " * 1492 + "\n") * 64
         self.assertEqual(privacy_flags({"large.py": adversarial}), [])
         self.assertEqual(privacy_flags({}), [])
+
+    def test_nested_embedded_path_is_blocked_at_both_source_adapters(self):
+        marker = "gh" + "p_" + "SYNTHETIC0123456789abcdefghij"
+        files = {"src/report_" + marker + "/part.py": ""}
+        flags = privacy_flags(files)
+        self.assertEqual([item["rule"] for item in flags], ["sensitive_path"])
+        self.assertNotIn(marker, json.dumps(flags))
+        for adapter, extra in ((codex, [False]), (claude, [])):
+            with self.subTest(adapter=adapter.__name__), patch.object(adapter, "complete") as transport:
+                with self.assertRaisesRegex(ValueError, "privacidade"):
+                    adapter.review(files, "fixture", *extra)
+                transport.assert_not_called()
+        self.assertEqual(privacy_flags({
+            "src/credentials_parser.py": "count = 1",
+            "task-configuration-validation.py": "count = 2",
+        }), [])
+        self.assertEqual(privacy_flags({"task-configuration-validation_" + marker + ".py": ""}), flags)
+
+    def test_specific_key_families_remain_recognizable_inside_a_filename(self):
+        for family in ("proj", "svcacct", "admin", "ant"):
+            marker = "s" + "k-" + family + "-" + "SYNTHETIC0123456789abcdefghij"
+            files = {"src/model" + marker + ".py": "count = 1"}
+            with self.subTest(family=family), patch.object(codex, "complete") as transport:
+                with self.assertRaisesRegex(ValueError, "privacidade") as error:
+                    codex.review(files, "fixture", False)
+                self.assertNotIn(marker, str(error.exception))
+                transport.assert_not_called()
 
     def test_inspection_does_not_access_files_or_network(self):
         with patch("builtins.open", side_effect=AssertionError("unexpected file access")), \

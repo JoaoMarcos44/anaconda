@@ -1,6 +1,8 @@
 """Persist local Anaconda audits in the native profile-scoped ledger."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import ntpath
@@ -8,15 +10,28 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from review_ledger.models import LedgerError
 from review_ledger.storage import Store
 
 from .integrity import seal, verify_seal
+from .privacy import display_path
+from .review import ProviderError
 
 
 def _store(data_dir: Path) -> Store:
     data_dir = Path(data_dir)
     profile_key = hashlib.sha256(str(data_dir.resolve()).encode()).hexdigest()
     return Store(data_dir, profile_key)
+
+
+def _missing(store) -> bool:
+    return not store.path.exists() and not store.path.is_symlink() and not store.data_dir.is_symlink()
+
+
+def _has_table(conn, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    ).fetchone() is not None
 
 
 def _json(value) -> str:
@@ -106,6 +121,23 @@ def _create_tables(conn) -> None:
         audit_id TEXT PRIMARY KEY,
         report_json TEXT NOT NULL
     )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_audit_seals (
+        audit_id TEXT PRIMARY KEY REFERENCES anaconda_audits(audit_id),
+        root TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_attempts (
+        attempt_id TEXT PRIMARY KEY,
+        selection_id TEXT NOT NULL,
+        commit_oid TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        state TEXT NOT NULL CHECK (state IN ('started','completed','failed','interrupted','refused')),
+        audit_id TEXT UNIQUE REFERENCES anaconda_audits(audit_id),
+        CHECK ((state = 'started') = (finished_at IS NULL)),
+        CHECK ((state = 'completed') = (audit_id IS NOT NULL))
+    )""")
     conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_findings (
         finding_id TEXT PRIMARY KEY,
         identity_json TEXT NOT NULL
@@ -135,10 +167,65 @@ def _create_tables(conn) -> None:
     )""")
 
 
-def save(data_dir: Path, report: dict) -> dict:
+@contextmanager
+def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: str, model: str, started_at: str):
+    """Commit intent before provider access; abrupt termination leaves an open attempt."""
+    store = _store(data_dir)
+    attempt_id = "attempt_" + uuid4().hex
+    with store.connect() as conn, store.transaction(conn):
+        store._checked_version(conn)
+        _create_tables(conn)
+        conn.execute("""INSERT INTO anaconda_attempts
+            (attempt_id, selection_id, commit_oid, provider, model, started_at, state)
+            VALUES (?, ?, ?, ?, ?, ?, 'started')""",
+            (attempt_id, selection_id, commit, provider, display_path(model), started_at))
+    try:
+        yield attempt_id
+    except (Exception, KeyboardInterrupt) as exc:
+        state = "failed"
+        if isinstance(exc, KeyboardInterrupt):
+            state = "interrupted"
+        elif isinstance(exc, ProviderError) and exc.kind in {"authentication_rejected", "access_rejected", "provider_refusal"}:
+            state = "refused"
+        try:
+            with store.connect() as conn, store.transaction(conn):
+                store._checked_version(conn)
+                conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
+                    WHERE attempt_id=? AND state='started'""",
+                    (state, datetime.now(timezone.utc).isoformat(), attempt_id))
+        except (OSError, LedgerError) as journal_error:
+            raise RuntimeError("O desfecho da tentativa não pôde ser gravado. Consulte --attempts.") from journal_error
+        raise
+
+
+def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
+    """Read recent attempts or one known ID without initializing an empty profile."""
+    store = _store(data_dir)
+    if _missing(store):
+        return []
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_attempts"):
+                return []
+            query = """SELECT attempt_id, selection_id, commit_oid AS "commit", provider, model,
+                       started_at, finished_at, state, audit_id FROM anaconda_attempts"""
+            if attempt_id:
+                rows = conn.execute(query + " WHERE attempt_id=?", (attempt_id,))
+            else:
+                rows = conn.execute(query + " ORDER BY rowid DESC LIMIT 100")
+            return [dict(row) for row in rows]
+        finally:
+            conn.rollback()
+
+
+def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict:
     """Record one audit while sharing stable evidence identities across runs."""
     metadata, findings = _prepare(report)
     metadata.pop("evidence_seal", None)
+    if attempt_id is not None:
+        metadata["attempt_id"] = attempt_id
     metadata_json = _json(metadata)
     coverage = metadata.get("coverage")
     digests = coverage.get("digests") if isinstance(coverage, dict) else None
@@ -191,9 +278,15 @@ def save(data_dir: Path, report: dict) -> dict:
                          (audit_id, finding_id, position, finding_json))
             stored_findings.append(finding_json)
         report = {**metadata, "audit_id": audit_id, "findings": [json.loads(row) for row in stored_findings]}
-        if metadata.get("method") == "static_ast":
-            metadata["evidence_seal"] = report["evidence_seal"] = seal(report)
-            conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (_json(metadata), audit_id))
+        metadata["evidence_seal"] = report["evidence_seal"] = seal(report)
+        conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (_json(metadata), audit_id))
+        conn.execute("INSERT INTO anaconda_audit_seals VALUES (?, ?)", (audit_id, report["evidence_seal"]["root"]))
+        if attempt_id is not None:
+            updated = conn.execute("""UPDATE anaconda_attempts SET state='completed', finished_at=?, audit_id=?
+                WHERE attempt_id=? AND selection_id=? AND commit_oid=? AND state='started'""",
+                (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"]))
+            if updated.rowcount != 1:
+                raise ValueError("A tentativa não corresponde à auditoria em andamento.")
     return report
 
 
@@ -202,15 +295,13 @@ def load(data_dir: Path, audit_id: str) -> dict:
     if not isinstance(audit_id, str) or not audit_id.strip():
         raise ValueError("audit ID must be a nonempty string")
     store = _store(data_dir)
-    if not store.path.exists() and not store.path.is_symlink() and not store.data_dir.is_symlink():
+    if _missing(store):
         raise ValueError(f"unknown audit ID: {audit_id}")
     with store.connect() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
-            tables = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'anaconda_audits'"
-            ).fetchone()
+            tables = _has_table(conn, "anaconda_audits")
             row = conn.execute(
                 "SELECT report_json FROM anaconda_audits WHERE audit_id = ?", (audit_id,)
             ).fetchone() if tables else None
@@ -222,7 +313,12 @@ def load(data_dir: Path, audit_id: str) -> dict:
                 "SELECT finding_json FROM anaconda_audit_findings WHERE audit_id = ? ORDER BY position",
                 (audit_id,),
             )]
-            verify_seal(report)
+            anchor = None
+            if _has_table(conn, "anaconda_audit_seals"):
+                anchor = conn.execute("SELECT root FROM anaconda_audit_seals WHERE audit_id=?", (audit_id,)).fetchone()
+            if anchor is not None and report.get("evidence_seal") is None:
+                raise ValueError("Selo de integridade ausente.")
+            verify_seal(report, anchor[0] if anchor is not None else None)
             return report
         finally:
             conn.rollback()

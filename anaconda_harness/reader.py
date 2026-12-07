@@ -7,7 +7,7 @@ import unicodedata
 
 from . import snapshot
 from .policy import policy_for
-from .privacy import privacy_flags
+from .privacy import display_path, privacy_flags
 
 
 def _unavailable() -> ValueError:
@@ -91,7 +91,7 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
     source = captured.files[normalized_path]
     lines = source.splitlines()
     flags = privacy_flags({normalized_path: source})
-    result = {"path": normalized_path, "commit": commit, "start": start,
+    result = {"path": display_path(normalized_path), "commit": commit, "start": start,
               "total_lines": len(lines), "lines": [], "next_line": None, "withheld": bool(flags)}
     if flags:
         result["flags"] = [{"line": flag["line"], "rule": flag["rule"]} for flag in flags]
