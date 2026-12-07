@@ -74,3 +74,71 @@ Na fixture de armazenamento, cada passe quente reutilizou uma AST e manteve os a
 O ensaio de captura manteve 32 arquivos, 48 KiB por arquivo e 96 KiB por lote. Dos 41 arquivos elegíveis no escopo de contagem, 32 entraram na primeira captura. Um arquivo omitido entrou ao selecionar explicitamente seu próprio escopo. No ensaio de volume, dois de três arquivos de 40 KiB couberam no lote. A política excluiu o caminho negado e o caminho externo. A leitura dirigida do controle sintético de privacidade reteve seu conteúdo.
 
 O benchmark das quatro regras estáticas da 1.2 também foi repetido no pacote 1.3. Nos mesmos oito arquivos, houve quatro TP, um FP e um FN, com precisão, recall e F1 de 0,80. As cinco citações conferiram. O planejado para os modelos continua sem medições de precisão, F1 ou tokens. Ainda não há evidência para afirmar superioridade do ANACONDA sobre a revisão convencional com Astra ou com outro modelo. [Medição das regras estáticas](../benchmarks/resultados-1.3/regras.json)
+
+## Avaliação do caminho normal de auditoria
+
+`audit-fixture` cria um repositório Git sintético, sem executar ou importar seus arquivos. O manifesto impresso tem três commits reproduzíveis com escopo `src`, cada um com `discount.py` e `total.py`. O contrato é calcular o total com 10% de desconto: para um subtotal de 100, o resultado deve ser 90. Em `discount_bug`, o valor do desconto é somado; em `discount_fixed`, ele é subtraído; em `discount_control`, a expressão equivalente é um controle negativo. Os critérios e os nomes dos casos ficam fora do conteúdo selecionado para o prompt. O último commit fica em HEAD; selecione o commit do caso desejado pelo manifesto.
+
+| Caso | Commit reproduzível | Critério de leitura |
+| --- | --- | --- |
+| `discount_bug` | `f55b1f6e44a9c78a9a2aaf7606c6e31eac808f69` | A soma do desconto produz 110 para subtotal 100, em vez de 90. |
+| `discount_fixed` | `ca779bb37d5eec23da85b81445f9c3a7e26f16f8` | A subtração aplica o desconto esperado. |
+| `discount_control` | `6b748f852a926539fe2d9a9e7f26f7981c4888f0` | A multiplicação por 90% também atende ao contrato. |
+
+```shell
+anaconda-experiment audit-fixture --output fixture-auditoria > manifesto.json
+git -C fixture-auditoria checkout --detach SHA_DO_COMMIT
+anaconda --repo fixture-auditoria --scope src --ledger-dir perfil-avaliacao --provider claude-code --model ID_EXATO --authorized --privacy
+anaconda --repo fixture-auditoria --scope src --ledger-dir perfil-avaliacao --provider claude-code --model ID_EXATO --authorized --expect-selection SHA_DA_PREVIA
+```
+
+A primeira auditoria com `--privacy` é local e fornece o hash da seleção. A segunda usa o fluxo normal de seleção, prompt, verificação literal e Ledger, e envia o código à CLI escolhida. Substitua os marcadores por valores observados. Após a tentativa, consulte `anaconda --ledger-dir perfil-avaliacao --attempts` e, quando houver relatório, `anaconda --ledger-dir perfil-avaliacao --report AUDIT_ID`. Uma chamada a provedor real exige autorização e configuração do operador; criar a fixture e consolidar avaliações não fazem chamadas externas.
+
+Para julgar um relatório, uma pessoa deve ler o código e o contrato do commit correspondente, conferir cada observação e sua citação e registrar se a causa, o impacto descrito e a correção proposta são adequados. Para o defeito, uma explicação sobre arredondamento não identifica a soma indevida, mesmo que cite a linha correta; o impacto deve distinguir 110 de 90 e a correção deve preservar os 10% de desconto. Nos dois controles, um alerta que atribua esse defeito à implementação é um falso positivo. O campo `helped` é a avaliação subjetiva do operador. Use `unknown` ou `null` quando a evidência não permitir um julgamento, e identifique contexto insuficiente explicitamente. Não preencha um rótulo humano em nome de outra pessoa.
+
+O avaliador registra sua leitura em JSON. O hash abaixo representa o campo `provider_execution.response_sha256` do relatório, calculado sobre a resposta original pelo fluxo da auditoria. Este exemplo ilustra a estrutura e não afirma que houve avaliação humana:
+
+```json
+{
+  "version": 1,
+  "records": [{
+    "case_id": "discount_bug",
+    "audit_id": "AUDIT_ID",
+    "response_sha256": "SHA256_DA_RESPOSTA",
+    "judgment": {
+      "origin": "human",
+      "reviewer": "identificação informada pelo avaliador",
+      "decision": "correct",
+      "cause": "correct",
+      "impact": "correct",
+      "correction": "adequate",
+      "false_positive": false,
+      "helped": true,
+      "context": "sufficient",
+      "notes": "Justificativa da avaliação."
+    }
+  }]
+}
+```
+
+```shell
+anaconda-experiment audit-evaluate --profile perfil-avaliacao --input julgamentos.json
+```
+
+`origin` é `human` ou `synthetic`; a origem e o revisor são declarações fornecidas na entrada, não uma autenticação de identidade. `cause` e `impact` aceitam `correct`, `incorrect`, `unknown` ou `not_applicable`; `correction` aceita `adequate`, `inadequate`, `unknown` ou `not_applicable`; `context` aceita `sufficient`, `insufficient` ou `unknown`. `false_positive` e `helped` aceitam booleanos ou `null`. `decision` é opcional e aceita `correct`, `incorrect` ou `unknown`; a ausência equivale a `unknown`. `reviewer` e `notes` também são opcionais. Para uma revisão corretamente vazia, use `not_applicable` nos três campos semânticos, `false_positive: false` e registre a decisão. As contagens de falsos positivos referem-se a auditorias rotuladas, não ao número de achados.
+
+É possível importar um relatório ainda sem julgamento omitindo `judgment`. Uma tentativa sem relatório usa `case_id` e `attempt_id` em vez de `audit_id`; acrescente `response_sha256` somente se o recibo o informar. Recusas, falhas e tentativas abertas permanecem inconclusivas. Registros incompletos ou sem julgamento, e relatórios que omitiram um dos dois arquivos, não recebem aprovação semântica. A decisão sobre citação literal não demonstra que causa, impacto ou correção estejam certos: `semantic_approval` depende dos campos explícitos, e uma causa incorreta impede aprovação. Uma ausência de achados não recebe aprovação de causa; sua decisão é contada separadamente.
+
+O importador verifica o commit do caso, o escopo, os selos disponíveis, a relação entre relatório e tentativa, a seleção e a igualdade do hash nos registros. Ele compara o hash gravado na auditoria com o fornecido pelo avaliador; o Ledger não conserva o texto bruto da resposta para recalcular esse hash depois. Cada tentativa pode aparecer uma vez por consolidação. Os totais de tempo e tokens só são completos quando todos os recibos informam a medida; somas observadas e quantidade de medições são mostradas separadamente. Rótulos humanos e sintéticos nunca são combinados nas contagens. Respostas simuladas e rótulos de teste não medem desempenho de um modelo real; uma única resposta real também não estabelece precisão, recall ou superioridade comparativa.
+
+### Execução real na fixture de desconto
+
+Em 7 de dezembro de 2026, o ANACONDA 1.4.0 enviou os dois módulos de `discount_bug` pelo Claude Code oficial 2.1.337 no Windows. O cliente informou a rota de assinatura `firstParty` e o modelo `claude-sonnet-4-6`. A chamada concluída durou 59,5 segundos. Em outro processo, o ANACONDA recuperou a auditoria e verificou o selo.
+
+| Registro | Identificador |
+| --- | --- |
+| Auditoria no perfil da execução | `audit_520992c8617f44d4b9b1a6b5c4f7d59b` |
+| SHA-256 da resposta | `4cf0c120512f2c0c8289e106bcac31a908ffb09c22c72783c1a9f90e4789287d` |
+| Raiz do relatório recuperado | `bd7ed8ea001c7b5acedcdbb6a70607b11ae47460104b7af87f63be0a6d08a051` |
+
+O relatório citou a soma indevida em `src/total.py:7` e propôs a subtração. Também apresentou duas sugestões sobre validação de entradas que o contrato da fixture não exige. Uma verificação local independente executou o mesmo cálculo com subtotal 100 e observou 110 no defeito, 90 na correção e 90 no controle. O recibo foi associado ao achado original. A primeira tentativa também consta no Ledger como `transport_error` após um processo auxiliar impedir a limpeza do diretório temporário.

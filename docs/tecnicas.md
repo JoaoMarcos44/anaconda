@@ -1,6 +1,6 @@
 # Inventário de técnicas de investigação
 
-Esta matriz se refere ao que pode ser usado na distribuição 1.2. O inventário inicial identificou a captura Git delimitada por política, análise de imports Python, BFS de diretórios, planejamento guloso, SHA-256 de conteúdo, comparação de citações, benchmark rotulado e máquina de estados manual. A extensão usa o mesmo inventário, o mesmo perfil SQLite e os mesmos identificadores de auditoria e achado.
+Esta matriz acompanha as técnicas disponíveis desde a distribuição 1.2 e inclui as quatro capacidades acrescentadas na 1.4. O inventário inicial identificou a captura Git delimitada por política, análise de imports Python, BFS de diretórios, planejamento guloso, SHA-256 de conteúdo, comparação de citações, benchmark rotulado e máquina de estados manual. A extensão usa o mesmo inventário, o mesmo perfil SQLite e os mesmos identificadores de auditoria e achado.
 
 `IMPLEMENTED` indica um comportamento exercitável com o escopo descrito. `PARTIAL` indica uma parte implementada com limite identificado. `MISSING` indica uma lacuna concreta no produto. `REDUNDANT` identifica um nome ou proposta já atendido por um contrato existente. `DEFERRED` registra uma decisão de adiar até existir uma pergunta experimental, dados ou contrato adequados.
 
@@ -18,7 +18,7 @@ Esta matriz se refere ao que pode ser usado na distribuição 1.2. O inventário
 | Reaching Definitions | PARTIAL | Busca regressiva no fluxo modelado encontra definições que alcançam uma leitura. Exceções, closures e alias reduzem a precisão. |
 | Liveness Analysis | DEFERRED | A fatia responde a um critério pontual. Um ponto fixo de valores vivos em cada bloco exige outra consulta e validação. |
 | Dominator Trees | DEFERRED | Exigem um CFG com tratamento mais completo de saídas excepcionais. |
-| Cyclomatic Complexity | MISSING | O escore antigo usa tamanho por linhas como heurística. A contagem de decisões por função permanece disponível como experimento futuro. |
+| Cyclomatic Complexity | IMPLEMENTED | `--analyze` mede as decisões no corpo de cada função Python da seleção e lista as até 128 funções de maior complexidade, com caminho e linhas do commit. |
 | NPath Complexity | DEFERRED | Estimativas de caminhos exigem convenções por construção e uma decisão que use a métrica. |
 | Points-to Analysis | DEFERRED | Identificação de objetos e alias em Python necessita de um domínio de abstração próprio. |
 | Escape Analysis | DEFERRED | A análise intraprocedural de nomes é insuficiente para inferir escape de objetos. |
@@ -38,7 +38,7 @@ Esta matriz se refere ao que pode ser usado na distribuição 1.2. O inventário
 | BM25 | DEFERRED | Falta um corpus de perguntas com trechos relevantes julgados para medir recuperação. |
 | Reciprocal Rank Fusion | DEFERRED | Requer rankings de recuperação comparáveis, com avaliações independentes. |
 | Maximal Marginal Relevance | DEFERRED | Precisamos medir a perda de dependências relevantes ao reduzir redundância entre trechos. |
-| Hybrid Retrieval | MISSING | Fatias, ranking Ochiai e imports estão disponíveis. Ainda falta uma busca por consulta que combine relevância lexical e semântica. |
+| Hybrid Retrieval | IMPLEMENTED | `--search` e `/buscar` combinam termos na linha e no caminho com chamadas diretas a definições resolvidas por AST. O JSON informa as linhas de origem e destino, a cobertura e as omissões. |
 | GraphRAG | DEFERRED | Depende de recuperação e avaliação por pergunta sobre um grafo com procedência. |
 | Hierarchical Retrieval | PARTIAL | Os comandos permitem navegar por diretórios, arquivos e linhas. Não há buscador hierárquico por intenção. |
 | Learning to Rank | DEFERRED | O histórico atual carece de julgamentos de relevância em volume suficiente. |
@@ -60,7 +60,7 @@ Esta matriz se refere ao que pode ser usado na distribuição 1.2. O inventário
 | Pareto Optimization | DEFERRED | O ensaio registra custos e qualidade. Ainda não estima uma fronteira estável entre configurações. |
 | Multi-Objective Optimization | PARTIAL | Seleção considera ganho ponderado e restrição de bytes. Os pesos são parâmetros de engenharia, sem otimização automática. |
 | Token Bucket | DEFERRED | Existe limite por prompt. Não há contrato de taxa ou cota compartilhada da conta entre processos. |
-| Circuit Breaker | MISSING | Os gateways já têm prazo e diagnóstico de falhas. Um disjuntor com sonda e estado por provedor ainda não está implementado. |
+| Circuit Breaker | IMPLEMENTED | Três falhas transitórias consecutivas suspendem os envios ao provedor por 60 segundos no processo atual. A primeira solicitação autorizada depois do intervalo testa a recuperação. |
 | Change Impact Analysis | PARTIAL | OIDs, imports locais e comparação de citações mostram mudança observável. Propagação pelo grafo entre duas revisões ainda falta. |
 | Binary Search / Git Bisect | DEFERRED | Um intervalo de commits exige um oráculo estável com estados conhecidos e regras de linhagem. |
 | SZZ Algorithm | DEFERRED | Faltam commits de correção rotulados e tratamento de renomes, merges e movimentação de linhas. |
@@ -124,14 +124,14 @@ Esta matriz se refere ao que pode ser usado na distribuição 1.2. O inventário
 | Bloom Filter | DEFERRED | Deduplicação exata por identidade e índices SQLite atende os limites de lote medidos. Um filtro probabilístico só se justifica com perfil de consultas maior. |
 | Identidade e deduplicação por SHA-256 | REDUNDANT | Já havia identidade estável de achados, chaves exatas e OIDs. As regras estendem a identidade com ID e coluna. |
 | Persistência paralela de achados | REDUNDANT | O Store do Hermes já garante transações, versão de esquema e isolamento do perfil. Os vínculos referenciam auditorias existentes. |
-| Calibration | MISSING | A suíte calcula precisão e recall, mas ainda não há previsões probabilísticas rotuladas para medir calibração. |
+| Calibration | IMPLEMENTED | O benchmark offline calcula Brier score, ECE e frequências por faixa para grupos com probabilidades importadas sobre as mesmas observações rotuladas. |
 | Resource Accounting | IMPLEMENTED | Há métricas distintas para bytes, ASTs, hits, chamadas, tokens informados pelo serviço, tempo e memória do benchmark. |
 | Ablation Study | PARTIAL | O ensaio compara cache frio/quente, prompt inteiro/fatiado e seleção alfabética/ponderada em fixtures. Falta validação externa. |
 | Statistical Confidence Intervals | DEFERRED | O corpus construído de oito arquivos não é uma amostra aleatória de programas reais. |
 | Sequential Testing | DEFERRED | Não há regra de parada ou taxa de erro pré-registrada para testes sequenciais. |
 | Benchmark Reproducibility | IMPLEMENTED | Corpus, rótulos, commit com data fixa, parâmetros e versão acompanham a medição. Tempos e RAM variam por plataforma. |
 
-## Medição da versão
+## Medição da versão 1.2
 
 O ensaio `python -m benchmarks.medir_estatica` gera o commit sintético `f6569b0c32cec90511781915af09ab808d0a6939`. No Linux com Python 3.12, oito arquivos produziram quatro verdadeiros positivos, um falso positivo e um falso negativo. Precisão e recall foram 0,80. Todas as cinco citações conferiram com a linha registrada. O falso positivo é uma asserção de depuração intencional. O erro fora do catálogo é um limite final excluído. A limitação de 120 bytes selecionou 119 bytes de fontes, com três verdadeiros positivos, zero falsos positivos e dois falsos negativos.
 

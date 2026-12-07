@@ -1,5 +1,6 @@
 """Typed local evidence links for the existing audit, finding and decision identities."""
 import json
+import ntpath
 import re
 from pathlib import Path
 
@@ -11,12 +12,93 @@ from .provenance import evidence_reference
 from .workflow import _has_table, _status
 
 
+_COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_STATUSES = {"executed", "inconclusive", "not_run"}
+_ROLES = {"source", "sink", "guard", "call", "definition", "context"}
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= 2000
+
+
+def _receipt_fields(value, *, side=False):
+    required = {"status"}
+    allowed = {"status", "reason", "observed", "commit"} if side else {
+        "status", "reason", "procedure", "preconditions", "examined_commit", "expected", "observed",
+    }
+    if not side:
+        allowed |= {"artifacts", "negative_control", "comparison"}
+    if not isinstance(value, dict) or not required <= value.keys() <= allowed:
+        raise ValueError("Campos inválidos no recibo importado.")
+    status = value["status"]
+    if not isinstance(status, str) or status not in _STATUSES:
+        raise ValueError("Estado inválido no recibo importado.")
+    for key in (allowed - {"status", "preconditions", "artifacts", "negative_control", "comparison"}):
+        if key in value and not _text(value[key]):
+            raise ValueError("Texto inválido no recibo importado.")
+    revision = "commit" if side else "examined_commit"
+    if revision in value and not _COMMIT.fullmatch(value[revision]):
+        raise ValueError("O commit declarado precisa ser um SHA Git completo.")
+    if status == "executed":
+        needed = {"commit", "observed"} if side else {"procedure", "examined_commit", "expected", "observed"}
+        if not needed <= value.keys():
+            raise ValueError("Execução declarada exige procedimento, revisão e resultados registrados.")
+    elif not _text(value.get("reason")):
+        raise ValueError("Recibo não executado ou inconclusivo exige motivo.")
+    if status == "not_run" and "observed" in value:
+        raise ValueError("Um recibo não executado não pode declarar resultado observado.")
+    if "preconditions" in value:
+        conditions = value["preconditions"]
+        if not isinstance(conditions, list) or len(conditions) > 100 or any(not _text(v) for v in conditions):
+            raise ValueError("Pré-condições inválidas no recibo importado.")
+
+
+def _checked_receipt(value):
+    _receipt_fields(value)
+    artifacts = value.get("artifacts", [])
+    if not isinstance(artifacts, list) or len(artifacts) > 100:
+        raise ValueError("Artefatos inválidos no recibo importado.")
+    for artifact in artifacts:
+        if (not isinstance(artifact, dict) or set(artifact) != {"reference", "sha256"}
+                or not _text(artifact["reference"]) or not isinstance(artifact["sha256"], str)
+                or not _SHA256.fullmatch(artifact["sha256"])):
+            raise ValueError("Artefato declarado exige referência e SHA-256.")
+    if "negative_control" in value:
+        control = value["negative_control"]
+        _receipt_fields(control)
+        if any(key in control for key in ("artifacts", "negative_control", "comparison")):
+            raise ValueError("Controle negativo não aceita recibos aninhados.")
+    if "comparison" in value:
+        comparison = value["comparison"]
+        if (not isinstance(comparison, dict) or set(comparison) != {"case_sha256", "before", "after"}
+                or not isinstance(comparison["case_sha256"], str)
+                or not _SHA256.fullmatch(comparison["case_sha256"])):
+            raise ValueError("Comparação exige SHA-256 do caso e os dois lados.")
+        _receipt_fields(comparison["before"], side=True)
+        _receipt_fields(comparison["after"], side=True)
+
+
+def _text_leaves(value, prefix=""):
+    if isinstance(value, str):
+        return {prefix: value}
+    if isinstance(value, dict):
+        return {name: text for key, item in value.items()
+                for name, text in _text_leaves(item, f"{prefix}/{key}" if prefix else key).items()}
+    if isinstance(value, list):
+        return {name: text for index, item in enumerate(value)
+                for name, text in _text_leaves(item, f"{prefix}/{index}").items()}
+    return {}
+
+
 def _checked(item, findings):
     required = {"id", "finding_id", "kind", "relation", "source", "text"}
-    if not isinstance(item, dict) or not required <= item.keys() <= required | {"alternative", "tested_commit"}:
+    if not isinstance(item, dict) or not required <= item.keys() <= required | {"alternative", "tested_commit", "receipt"}:
         raise ValueError("Campos inválidos no vínculo de evidência.")
-    if any(not isinstance(v, str) or not v.strip() or len(v) > 2000 for v in item.values()):
+    if any(not _text(v) for key, v in item.items() if key != "receipt"):
         raise ValueError("Os campos do vínculo precisam de texto não vazio de até 2000 caracteres.")
+    if "receipt" in item:
+        _checked_receipt(item["receipt"])
     if item["finding_id"] not in findings:
         raise ValueError("O achado não pertence a esta auditoria.")
     if item["kind"] == "post_fix_test":
@@ -24,13 +106,16 @@ def _checked(item, findings):
             raise ValueError("Uma observação pós-correção exige o commit completo em tested_commit.")
     elif "tested_commit" in item:
         raise ValueError("O campo tested_commit exige uma observação pós-correção.")
+    if (item.get("tested_commit") and item.get("receipt", {}).get("examined_commit")
+            and item["tested_commit"] != item["receipt"]["examined_commit"]):
+        raise ValueError("O commit pós-correção diverge do recibo importado.")
     if item["kind"] == "alternative":
         if item["relation"] != "alternative_to" or "alternative" in item:
             raise ValueError("Uma explicação alternativa deve apontar ao achado.")
     elif (item["kind"] not in {"test_observation", "negative_control", "reviewer_note", "independent_review", "post_fix_test"}
           or item["relation"] not in {"supports", "contradicts", "inconclusive"}):
         raise ValueError("Tipo ou relação de evidência desconhecido.")
-    if privacy_flags(item):
+    if privacy_flags(_text_leaves(item)):
         raise ValueError("Vínculo bloqueado pela verificação de privacidade.")
     return item
 
@@ -83,6 +168,24 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
                       {"id": source, "kind": "source_quote", "commit": report["commit"], "path": finding["path"],
                        "line": finding["line"], "quote": finding["quote"]}])
         edges.append({"from": fid, "to": source, "relation": "cites"})
+        references = finding.get("references", [])
+        if not isinstance(references, list) or len(references) > 8:
+            raise ValueError("Referências complementares inválidas.")
+        for index, reference in enumerate(references):
+            if (not isinstance(reference, dict) or set(reference) != {"role", "path", "line", "quote"}
+                    or not isinstance(reference["role"], str) or reference["role"] not in _ROLES
+                    or not isinstance(reference["path"], str) or not reference["path"].strip()
+                    or len(reference["path"]) > 2048
+                    or "\\" in reference["path"] or "\x00" in reference["path"]
+                    or reference["path"].startswith("/") or ntpath.splitdrive(reference["path"])[0]
+                    or any(part in {"", ".", ".."} for part in reference["path"].split("/"))
+                    or type(reference["line"]) is not int or reference["line"] < 1
+                    or not _text(reference["quote"]) or len(reference["quote"].splitlines()) != 1
+                    or "\r" in reference["quote"] or "\n" in reference["quote"] or "\x00" in reference["quote"]):
+                raise ValueError("Referência complementar inválida.")
+            key = f"source:{fid}:{index}"
+            nodes.append({"id": key, "kind": "source_quote", "commit": report["commit"], **reference})
+            edges.append({"from": fid, "to": key, "relation": "cites"})
         observation = locations.get((finding["path"], finding["line"]))
         if observation is not None:
             key = "coverage:" + fid
@@ -98,6 +201,8 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
         nodes.append({"id": node, "kind": item["kind"], "source": item["source"], "text": item["text"]})
         if "tested_commit" in item:
             nodes[-1]["tested_commit"] = item["tested_commit"]
+        if "receipt" in item:
+            nodes[-1]["receipt"] = item["receipt"]
         target = "record:" + item["alternative"] if "alternative" in item else item["finding_id"]
         edges.append({"from": node, "to": target, "relation": item["relation"]})
     provenance = evidence_reference(report)

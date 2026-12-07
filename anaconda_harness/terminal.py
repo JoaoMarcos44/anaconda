@@ -19,15 +19,14 @@ from .commands import COMMAND_GROUPS, COMMANDS, START_ACTIONS, command_name, par
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import activity, print_answer, safe_text as _safe
-from .inspection import export_report, history, inspect_report, repository_report
+from .inspection import audit_markdown, export_report, history, inspect_report, repository_report
 from .local_tools import benchmark, benchmark_cases, doctor
 from .privacy import display_path
 from .reader import read_source
-from .reporting import markdown
-from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
+from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import _scope, repository_root
-from .workflow import audit_decisions, next_states, prior_git_blobs, status, transition
+from .workflow import next_states, prior_git_blobs, status, transition
 
 
 def _path_label(path) -> str:
@@ -75,8 +74,14 @@ def _show_plan(result: dict) -> None:
     for path in selected:
         print(f"  - {_path_label(path)}")
     planning = result["planning"]
-    print(f"Reserva do prompt: {planning['prompt_reserve_bytes']} bytes "
-          f"de {planning['budget_tokens']} unidades disponíveis")
+    print(f"Reserva do prompt: {planning['prompt_reserve_bytes']} de {planning['budget_tokens']} bytes UTF-8")
+    if result.get("selection_status") == "partial":
+        print("Seleção parcial. Consulte as omissões antes de avaliar a hipótese.")
+    if context := result.get("context_selection"):
+        for omission in context["omissions"]:
+            print(f"  - {_path_label(omission.get('path') or omission.get('source'))} · {_safe(omission['reason'])}")
+    if result.get("exhausted_budgets"):
+        print("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]))
     skipped = result["skipped"]
     if skipped:
         print("Omissões: " + ", ".join(f"{_safe(reason)}: {count}" for reason, count in skipped.items()))
@@ -90,7 +95,7 @@ def _show_program(blue: bool) -> None:
 
 def _show_report(result: dict, data_dir: Path) -> None:
     print(f"\nID da auditoria: {_safe(result['audit_id'])}")
-    print(markdown(result, decisions=audit_decisions(data_dir, result)))
+    print(audit_markdown(data_dir, result))
 
 
 def _show_index(result: dict) -> None:
@@ -123,6 +128,10 @@ def _show_privacy(result: dict) -> None:
             location += ":" + _safe(flag["line"])
         print(f"  - {location} - {_safe(flag['rule'])}")
     print(f"Permitido enviar: {'sim' if result['allowed_to_send'] else 'não'} (política e privacidade)")
+    if result.get("selection_status") == "partial":
+        print("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.")
+    if result.get("exhausted_budgets"):
+        print("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]))
     if result.get("serving_model_metadata") == "unavailable":
         print("O transporte Codex não informa o modelo efetivo exigido por uma auditoria formal.")
 
@@ -188,6 +197,7 @@ class Session:
     paths: tuple[str, ...] = ()
     page: dict | None = None
     audit_id: str | None = None
+    investigation_id: str | None = None
     blue: bool = False
     provider: str = "codex"
     skill: str | None = None
@@ -235,12 +245,14 @@ class Session:
     def run_cli(self, args: list[str]) -> dict | None:
         return _run([*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"])
 
-    def review_options(self) -> list[str]:
+    def review_options(self, *, use_case: bool = True) -> list[str]:
         options = [f"--provider={self.provider}", f"--model={self.model}", f"--budget-tokens={self.budget}"]
         if self.skill:
             options.append(f"--skill={self.skill}")
         if self.blue:
             options.append("--blue")
+        if use_case and self.investigation_id:
+            options.append(f"--case-id={self.investigation_id}")
         return options
 
     def clear_navigation(self):
@@ -300,7 +312,8 @@ class Session:
              "/privacidade": _show_privacy}[command](result)
 
     def audit(self, command, argument, *, authorized: bool = False):
-        args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", *self.review_options()]
+        args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized",
+                *self.review_options(use_case=command != "/comparar")]
         if command == "/plano":
             result = self.run_cli([*args, "--plan"])
             if result is not None:
@@ -339,6 +352,10 @@ class Session:
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
             print(f"Destino: {DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")
+            capabilities = provider_capabilities(self.provider)
+            for key, label in (("conversation", "Conversa"), ("formal_audit", "Auditoria formal")):
+                capability = capabilities[key]
+                print(f"{label}: {'disponível' if capability['supported'] else 'indisponível'}. {capability['reason']}")
         elif command == "/modelo":
             validate_settings(self.provider, arg, self.blue, self.skill)
             self.model = arg
@@ -406,6 +423,12 @@ class Session:
             usage, planning = result["resource_usage"], result["planning"]
             print(f"Orçamento usado: {planning['spent_bytes']}/{planning['budget_bytes']} bytes · "
                   f"ASTs preparadas: {usage['ast_parses']} · ASTs reutilizadas: {usage['ast_cache_hits']}")
+            metrics = result["cyclomatic_complexity"]
+            if metrics["functions"]:
+                peak = metrics["functions"][0]
+                print(f"Complexidade ciclomática em {metrics['total']} funções. "
+                      f"Máxima de {peak['complexity']} em {_path_label(peak['path'])}:{peak['line']} "
+                      f"({_safe(peak['name'])}).")
             for finding in result["findings"]:
                 print(f"{finding['rule_id']}  {_path_label(finding['path'])}:{finding['line']}  {_safe(finding['observation'])}")
             print(f"Raiz Merkle {result['evidence_seal']['root']}")
@@ -477,6 +500,10 @@ class Session:
             return False
         if command == "/ajuda":
             _help(arg)
+        elif command == "/update":
+            from .updater import update_package
+            update_package()
+            return False
         elif command == "/login":
             if arg and arg not in {"codex", "claude-code"}:
                 raise ValueError("Use /login codex ou /login claude-code.")
@@ -494,6 +521,9 @@ class Session:
                     _fields(result["attempts"])
                 else:
                     print("Nenhuma tentativa encontrada neste perfil.")
+        elif command in {"/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"}:
+            from .investigation_ui import handle_case
+            handle_case(self, command, arg, authorized=authorized, show=_fields, path_label=_path_label)
         elif command == "/cache":
             self.show_cache()
         elif command == "/limpar":
@@ -526,6 +556,8 @@ class Session:
             scope = _scope(arg.replace("\\", "/"))
             if self.scope != scope or not self.use_sources:
                 self.chat.clear()
+            if self.scope != scope:
+                self.investigation_id = None
             self.scope = scope
             self.audit_id = None
             self.clear_navigation()
@@ -545,6 +577,13 @@ class Session:
                 print("Nenhuma página seguinte. Use ler CAMINHO.")
         elif command in {"/indexar", "/privacidade", "/politica", "/cobertura"}:
             self.view(command)
+        elif command == "/buscar":
+            found = self.run_cli([f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", f"--search={arg}"])
+            coverage = found["coverage"]
+            print(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{coverage['eligible_files']} "
+                  f"arquivos pesquisados · {coverage['returned_results']}/{coverage['candidate_results']} resultados")
+            for hit in found["results"]:
+                print(f"{_path_label(hit['path'])}:{hit['start_line']}  {_safe(hit['snippet'])}")
         elif command in {"/plano", "/auditar", "/comparar"}:
             self.audit(command, arg, authorized=authorized)
         elif command in {"/analisar", "/fatiar"}:
@@ -579,10 +618,12 @@ class Session:
         elif command == "/checkpoint":
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
-                                slice_line=self.slice_line, use_sources=self.use_sources, include_config=self.include_config)
+                                slice_line=self.slice_line, use_sources=self.use_sources, include_config=self.include_config,
+                                investigation_id=self.investigation_id)
             print(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}")
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
+            self.investigation_id = saved.get("investigation_id")
             self.scope, self.model, self.budget = saved["scope"], saved["model"], saved["budget_tokens"]
             self.audit_id = saved["audit_id"]
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
@@ -594,6 +635,9 @@ class Session:
             self.include_config = saved.get("include_config", False)
             self.chat.clear()
             print(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
+            if self.investigation_id:
+                print(f"Caso: {_safe(self.investigation_id)} · status: {_safe(saved['investigation_status'])} · "
+                      f"desatualizado: {'sim' if saved['investigation_stale'] else 'não'}")
             if self.slice_line is not None:
                 print(f"Fatia de contexto na linha {self.slice_line}.")
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
@@ -627,6 +671,7 @@ class Session:
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         if (self.repo, self.scope) != (candidate, target):
             self.repo, self.scope, self.audit_id = candidate, target, None
+            self.investigation_id = None
             self.clear_navigation()
             self.chat.clear()
         elif not self.use_sources:
@@ -637,7 +682,7 @@ class Session:
 def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
-            authorized: bool = False, include_config: bool = False) -> int:
+            authorized: bool = False, include_config: bool = False, case_id: str | None = None) -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
     state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
                     blue=blue, skill=skill, budget=budget, include_config=include_config)
@@ -647,6 +692,9 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.select_repository(repo, scope)
     elif scope is not None:
         state.scope, state.use_sources = scope, True
+    if case_id is not None:
+        from .investigation_ui import select_case
+        select_case(state, case_id, adopt_scope=scope is None)
     # Windows text pipelines can have a legacy encoding without box-drawing characters.
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():
         sys.stdout.reconfigure(errors="backslashreplace")

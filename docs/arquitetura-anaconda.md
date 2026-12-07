@@ -12,7 +12,7 @@ O console conecta conversa em texto, planejamento offline, mapa de importações
 | **Research Orchestrator** | A CLI combina captura Git, planejamento por diretórios, seleção de contexto e rechecagem de citações. Registra arquivos selecionados e omissões. O console também apresenta um mapa estático parcial de importações Python. |
 | **Conversa** | O catálogo em `commands.py` alimenta o despachante, a ajuda, a conclusão com Tab e as instruções do modelo. O console e `--prompt` usam `Conversation.ask` para selecionar fontes, aplicar o orçamento, enviar o turno e guardar a resposta concluída. |
 | **Model Gateway** | `codex.py` usa o binário oficial com `codex exec`. `claude_code.py` usa o binário oficial com `claude -p` e eventos JSONL. Os clientes cuidam do login. A conversa pode exibir texto com identidade inconclusiva. Uma auditoria formal exige identidade observada e citações válidas. |
-| **Hermes Review Ledger** | `ledger.py` persiste auditorias e achados localmente. `workflow.py` mantém cobertura anterior e histórico das transições manuais. |
+| **Hermes Review Ledger** | `ledger.py` persiste tentativas, auditorias e achados. `workflow.py` registra decisões. `investigations.py` associa ao caso a hipótese, o contrato, as revisões de contexto, os limites e a próxima ação. |
 | **Revisão humana e divulgação** | A pessoa responsável avalia os achados, registra decisões e autoriza comunicações. A CLI registra estados e notas, mas não verifica a identidade do operador nem envia divulgações. |
 
 O plano e a comparação são locais. Uma auditoria online requer autorização para enviar o contexto selecionado ao provedor. A prévia do console identifica o destino, o modelo, o foco, o commit e o prompt ordenado por SHA-256. A conferência final ocorre sob o bloqueio do perfil. Os adaptadores fazem revisão de texto estático.
@@ -28,13 +28,15 @@ O plano e a comparação são locais. Uma auditoria online requer autorização 
 1. **Captura:** ler arquivos elegíveis do `HEAD` Git dentro do escopo informado. O registro identifica o commit e as omissões. Alterações não incluídas no commit ficam fora da captura.
 2. O planejamento percorre a árvore de diretórios em largura e pontua cada grupo. A seleção considera primeiro conteúdo novo ou alterado, depois a pontuação e a ordem do diretório. Dentro do diretório, considera o número de outros arquivos do lote que importam cada módulo Python, depois o caminho. O mapa de `/arquitetura` usa o mesmo resolvedor estático de imports.
 3. **Orçamento local:** `--budget-tokens` usa uma unidade para cada byte UTF-8 do prompt renderizado, incluindo instruções e JSON. Esse limite não mede tokens reais nem reserva resposta, janela adicional ou custo externo.
-4. **Validação literal:** cada observação recebida precisa citar um caminho, uma linha e um trecho presente nessa linha da captura. A correspondência confirma a referência textual, não a conclusão.
+4. Cada observação recebida precisa citar um caminho, uma linha e um trecho presente nessa linha da captura. Até oito referências adicionais identificam o papel de outros trechos do mesmo commit. O verificador confere cada citação antes de gravar o relatório.
 5. **Comparação diferencial textual:** comparar citações registradas com uma nova captura do mesmo repositório e escopo. O resultado distingue `same_line`, `moved_line`, `evidence_changed`, `ambiguous` e `out_of_coverage`. A comparação não executa o código, não mede comportamento e não altera o estado do achado.
 6. **Registro:** guardar auditoria, cobertura e observações no Ledger. O operador pode consultar o histórico e registrar transições com justificativa.
 
 O inventário de metadados antecede a seleção de até 32 arquivos. O modo de configurações exige um arquivo literal ou o escopo `.github/workflows`. A revisão de contrato usa o corpo completo da função. O alvo, as linhas omitidas e os nomes externos acompanham o contexto experimental. O histórico de objetos Git ajuda a priorizar fontes ainda não submetidas. A inspeção de privacidade examina o texto selecionado e bloqueia o envio diante de indicadores reconhecidos. Formatos desconhecidos continuam dependendo da revisão do operador.
 
 ## Ciclo de evidências implementado
+
+O operador pode selecionar alvos e configurações adicionais da investigação. `hypothesis.py` segue imports locais estáticos e registra dependências omitidas. O Ledger vincula a seleção ao commit e à política. Ao retomar um caso que mudou de revisão, o operador identifica a divergência e pode registrar uma nova base. O dossiê conserva o histórico, as citações, os recibos importados e as decisões sobre cada achado. [Operações do caso](investigacao.md)
 
 Cada transição exige uma nota e fica no histórico com data e hora. O estado registra a declaração do operador e não verifica independentemente seu conteúdo:
 
@@ -98,8 +100,9 @@ O motor AST da versão 1.2 compartilha a captura, política e identidades de ach
 | **1.1** | Perguntas no console e na CLI, histórico com orçamento, reutilização de contexto Git, contadores de cache dos provedores e testes do wheel em seis ambientes. |
 | **1.2** | Analisador AST local, cobertura ponderada, grafos de dependência e de evidências, fatias, espectros de teste, oráculo registrado e exportação SARIF. |
 | **1.3** | Experimentos pareados por modelo, inventário OpenAI, corpora de desenvolvimento e avaliação, ablações e medição dos limites de captura. |
+| **1.4** | Investigações persistentes, contexto entre módulos e configurações, citações múltiplas, recibos antes/depois, dossiê completo e avaliação pelo caminho normal de auditoria. Inclui `anaconda update`, busca local com referências, complexidade por função, controle de falhas repetidas e calibração offline. |
 
-Os marcos agrupam as funcionalidades disponíveis na distribuição 1.3. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
+Os marcos agrupam as funcionalidades disponíveis na distribuição 1.4. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
 
 ## Benchmark
 

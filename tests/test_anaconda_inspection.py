@@ -8,7 +8,7 @@ import json
 import pytest
 
 from anaconda_harness.ledger import save
-from anaconda_harness.reporting import markdown
+from anaconda_harness.inspection import audit_markdown
 from anaconda_harness.workflow import transition
 
 
@@ -145,10 +145,10 @@ def test_export_is_complete_and_refuses_overwrite(tmp_path, report):
     result = export_report(data_dir, report["repository"], saved["audit_id"], target)
     assert result["audit_id"] == saved["audit_id"]
     assert result["path"] == str(target.resolve())
-    assert target.read_text(encoding="utf-8") == markdown(saved)
+    assert target.read_text(encoding="utf-8") == audit_markdown(data_dir, saved)
     with pytest.raises(FileExistsError):
         export_report(data_dir, report["repository"], saved["audit_id"], target)
-    assert target.read_text(encoding="utf-8") == markdown(saved)
+    assert target.read_text(encoding="utf-8") == audit_markdown(data_dir, saved)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["ledger", "report.md"]
 
 
@@ -184,5 +184,5 @@ def test_concurrent_exports_do_not_overwrite_one_another(tmp_path, report):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(attempt, range(2)))
     assert sum(result is not None for result in results) == 1
-    assert target.read_text(encoding="utf-8") == markdown(saved)
+    assert target.read_text(encoding="utf-8") == audit_markdown(data_dir, saved)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["ledger", "report.md"]

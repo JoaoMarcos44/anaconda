@@ -56,10 +56,19 @@ def _head(root: Path, scope: str, env: dict[str, str], deadline: float) -> str:
     return commit
 
 
+def _investigation(data_dir: Path, repo: Path, scope: str, investigation_id: str):
+    from .investigations import resume as resume_investigation
+
+    case = resume_investigation(data_dir, repo, investigation_id)
+    if case["scope"] != scope:
+        raise ValueError("investigation scope differs from checkpoint scope")
+    return case
+
+
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
                skill: str | None = None, slice_line: int | None = None, use_sources: bool = True,
-               include_config: bool = False) -> dict:
+               include_config: bool = False, investigation_id: str | None = None) -> dict:
     """Atomically replace one repository's operator state without saving source text."""
     scope = _validate(scope, budget_tokens, audit_id, slice_line)
     validate_settings(provider, model, blue, skill)
@@ -70,6 +79,8 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
     location, root, env, deadline = _repository(repo)
     _check_scope(data_dir, location, root, scope)
     commit = _head(root, scope, env, deadline)
+    if investigation_id is not None:
+        _investigation(data_dir, location, scope, investigation_id)
     updated_at = now()
     store = _store(data_dir)
     policy._ensure_untracked(store, policy._repository(root))
@@ -77,12 +88,20 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
         store._checked_version(conn)
         # Hold the writer lock while rechecking a policy that could have changed.
         _check_scope(data_dir, location, root, scope)
+        if investigation_id is not None:
+            from .investigations import _access, _row
+
+            case = _row(conn, investigation_id)
+            _access(case, location, root)
+            if case["scope"] != scope:
+                raise ValueError("investigation scope differs from checkpoint scope")
         conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_session_state (
             repository TEXT PRIMARY KEY, commit_id TEXT NOT NULL, scope TEXT NOT NULL,
             model TEXT NOT NULL, budget_tokens INTEGER NOT NULL, audit_id TEXT,
             updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
             provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER,
-            use_sources INTEGER NOT NULL DEFAULT 1, include_config INTEGER NOT NULL DEFAULT 0
+            use_sources INTEGER NOT NULL DEFAULT 1, include_config INTEGER NOT NULL DEFAULT 0,
+            investigation_id TEXT
         )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
         if "blue" not in columns:
@@ -97,20 +116,25 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN include_config INTEGER NOT NULL DEFAULT 0")
         if "use_sources" not in columns:
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN use_sources INTEGER NOT NULL DEFAULT 1")
+        if "investigation_id" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN investigation_id TEXT")
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
-             blue, provider, skill, slice_line, use_sources, include_config)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             blue, provider, skill, slice_line, use_sources, include_config, investigation_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
                 provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
-                use_sources=excluded.use_sources, include_config=excluded.include_config""",
+                use_sources=excluded.use_sources, include_config=excluded.include_config,
+                investigation_id=excluded.investigation_id""",
             (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
-             int(blue), provider, skill, slice_line, int(use_sources), int(include_config)))
+             int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
-            **({"include_config": True} if include_config else {}), "use_sources": use_sources, **({"slice_line": slice_line} if slice_line is not None else {})}
+            **({"include_config": True} if include_config else {}), "use_sources": use_sources,
+            **({"slice_line": slice_line} if slice_line is not None else {}),
+            **({"investigation_id": investigation_id} if investigation_id is not None else {})}
 
 
 def _read(data_dir: Path, root: Path) -> dict:
@@ -151,6 +175,11 @@ def _read(data_dir: Path, root: Path) -> dict:
     provider = row["provider"] if "provider" in row.keys() else "codex"
     skill = row["skill"] if "skill" in row.keys() else None
     slice_line = row["slice_line"] if "slice_line" in row.keys() else None
+    investigation_id = row["investigation_id"] if "investigation_id" in row.keys() else None
+    if investigation_id is not None:
+        from .investigations import _id
+
+        _id(investigation_id, "investigation ID")
     include_config = row["include_config"] if "include_config" in row.keys() else 0
     if type(include_config) is not int or include_config not in (0, 1):
         raise ValueError("invalid checkpoint include_config flag")
@@ -178,7 +207,9 @@ def _read(data_dir: Path, root: Path) -> dict:
         validate_settings(provider, model, bool(blue), skill)
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
-            **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources), **({"slice_line": slice_line} if slice_line is not None else {})}
+            **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources),
+            **({"slice_line": slice_line} if slice_line is not None else {}),
+            **({"investigation_id": investigation_id} if investigation_id is not None else {})}
 
 
 def resume(data_dir: Path, repo: Path) -> dict:
@@ -187,4 +218,9 @@ def resume(data_dir: Path, repo: Path) -> dict:
     state = _read(data_dir, root)
     _check_scope(data_dir, location, root, state["scope"])
     current = _head(root, state["scope"], env, deadline)
-    return {**state, "current_commit": current, "stale": current != state["commit"]}
+    result = {**state, "current_commit": current, "stale": current != state["commit"]}
+    if investigation_id := state.get("investigation_id"):
+        case = _investigation(data_dir, location, state["scope"], investigation_id)
+        result.update(investigation_status=case["status"], investigation_stale=case["stale"],
+                      investigation_stale_reasons=case["stale_reasons"])
+    return result

@@ -25,6 +25,12 @@ Use `/ajuda` para listar os comandos. `/plano` faz a seleção local. `/auditar`
 mostra o destino e pede confirmação antes de enviar código ao modelo.
 `anaconda --help` lista as opções para uso em scripts.
 
+## Atualizar a instalação
+
+`anaconda update` consulta a revisão atual de `main` em `github.com/JoaoMarcos44/anaconda` e usa o Python que instalou o comando. Você pode executá-lo a partir de outro projeto. Instalações comuns recebem o pacote da revisão oficial. Instalações editáveis avançam a `main` do checkout de origem quando o histórico permite. Se o checkout já contém a revisão pública e tem commits locais à frente, o comando informa essa condição. Se as histórias divergiram ou há edições que impedem a atualização, ele preserva o checkout e devolve um erro.
+
+No PowerShell, com a venv desativada, use `.\.venv\Scripts\anaconda.exe update` a partir da raiz desta instalação. A partir de uma sessão interativa, `/update` encerra a sessão quando a operação termina com sucesso. Abra `anaconda` novamente para usar o código atualizado.
+
 ## Console interativo
 
 Em um terminal TTY, o console mostra o contexto e uma barra com dicas. Use Tab para
@@ -35,6 +41,7 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | Comando | Ação |
 | --- | --- |
 | `/ajuda` e `/sair` | Mostrar ajuda ou encerrar a sessão. |
+| `/update` | Atualizar o pacote no ambiente Python desta instalação. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. |
@@ -49,6 +56,7 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
+| `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado do commit. |
 | `/ler CAMINHO` e `/mais` | Ler uma página de um arquivo em `HEAD` e continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
@@ -68,7 +76,7 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
 
-O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orçamento, commit e o último ID de auditoria,
+O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orçamento, commit, caso selecionado e o último ID de auditoria,
 sem copiar o código-fonte. Ao retomar, o console verifica se o `HEAD` mudou e se o
 escopo ainda existe. A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
 mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
@@ -140,6 +148,8 @@ A prévia de privacidade e a auditoria verificam o texto e os caminhos seleciona
 
 ## Executar uma auditoria
 
+No mesmo processo, três falhas transitórias consecutivas nos envios suspendem novas tentativas àquele provedor por 60 segundos. Após esse intervalo, somente a próxima solicitação autorizada testa a recuperação. Um sucesso libera o tráfego e outra falha transitória inicia novo intervalo. Cada provedor tem sua própria contagem. O bloqueio local aparece como `circuit_open`, com zero chamadas de envio, inclusive no diário experimental.
+
 ```powershell
 anaconda login claude-code
 anaconda --repo C:\lab\meu-projeto --scope src --provider claude-code --model ID_EXATO --authorized --privacy
@@ -148,7 +158,7 @@ anaconda auditar --repo C:\lab\meu-projeto --scope src --provider claude-code --
 
 O Hermes só aceita um relatório quando o cliente informa a identidade do modelo. Para `codex exec --json`, o harness identifica a ausência desse campo antes de enviar a auditoria. A conversa com Codex continua disponível e mostra o estado de identidade da resposta. O modelo é escolhido pelo operador. Para solicitar o programa oficial em uma conta habilitada, acrescente `--blue` e informe o modelo autorizado. O adaptador traduz essa opção para `--cyber-access-program daybreak_blue`. A disponibilidade depende da conta e do servidor. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
 
-Se o serviço recusar a autenticação, confira a conta com `codex login status`. Esse comando mostra o login salvo localmente. Uma auditoria também depende de o serviço aceitar a credencial para o modelo escolhido. Use `codex login` para renovar o acesso quando necessário.
+Antes de uma auditoria formal, consulte `anaconda login claude-code`. O cliente precisa confirmar a modalidade de autenticação compatível e o acesso ao modelo escolhido. Para consultar o login da conversa com Codex, use `codex login status`.
 
 O processo do provedor recebe o texto por stdin, começa em uma pasta temporária vazia e usa política de shell somente leitura, modo efêmero e opções que desabilitam shell, pesquisa, apps, plugins e multiagentes. A saída JSONL é examinada. Um erro, uma ação de ferramenta registrada, uma resposta inválida ou uma citação incompatível interrompe o registro do relatório. O limite é de 180 segundos e uma auditoria por diretório de Ledger. A CLI possui suas próprias camadas de configuração. Para isolamento de máquina e credenciais, use um ambiente dedicado. O ANACONDA não fornece uma VM nem executa scripts de build, testes ou instalação do alvo.
 
@@ -168,6 +178,8 @@ $previa | Select-Object provider, model, skill, commit, selected, allowed_to_sen
 
 Depois de conferir a prévia, use `anaconda @opcoes --expect-selection $previa.selection_id` para enviar. Se a seleção ou o destino mudar, a operação pede uma nova prévia. No console, `/auditar` já faz essa conferência.
 
+Para seguir uma hipótese entre módulos, acrescente `--target src/total.py`. A seleção acompanha imports locais e informa as dependências que ficaram fora do escopo ou do orçamento. Cada `--config-path CAMINHO` acrescenta uma configuração explícita sujeita ao diretório autorizado, ao commit e à política. Com `--case-id ID`, a prévia e a auditoria usam a hipótese, os alvos, as configurações e o orçamento acumulado do caso. O limite por prompt usa bytes UTF-8. Os contadores de tokens vêm do recibo do provedor. [Investigações e retomada](investigacao.md)
+
 ## Trabalhar com as evidências
 
 O diretório de dados padrão é `.anaconda` no diretório atual. Para compartilhar o mesmo SQLite com um perfil existente, passe `--ledger-dir` com o diretório de dados do plugin que contém `review-ledger.sqlite3`. Use o mesmo caminho em todas as operações. As revisões locais ficam nas tabelas `anaconda_*`, identificadas pelo repositório local, sem criar PRs no histórico nativo do Hermes.
@@ -182,11 +194,33 @@ python harness.py --repo C:\lab\meu-projeto --compare AUDIT_ID --authorized
 
 Substitua os IDs pelos impressos na auditoria. Cada achado nasce como `HYPOTHESIS`. O arquivo, a linha e a citação precisam coincidir com a fonte enviada. O operador decide se a interpretação procede, registra a justificativa de cada transição e decide se entrega o Markdown aos mantenedores. Antes de compartilhar, revise as citações e o caminho local presente nos metadados.
 
-No console, por exemplo, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da função` e depois `/estado FINDING_ID`. O Markdown inclui as decisões registradas até a consulta ou exportação, com horário e nota. O JSON de `--report` preserva a auditoria original.
+No console, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da função` e depois `/estado FINDING_ID`. O Markdown reúne citações, decisões com suas justificativas, controles, recibos e limitações registrados até a exportação. O JSON de `--report` preserva a auditoria original. Para exportar todas as auditorias e tentativas de uma investigação, use `/caso-exportar dossie.md`.
 
 Após um novo commit, `--compare` faz uma rechecagem local. No console, selecione o mesmo repositório e escopo da auditoria antes de usar `/comparar AUDIT_ID`. O resultado diferencia trecho na mesma linha, trecho movido, evidência alterada, ocorrência ambígua e arquivo fora da cobertura. A mudança de um trecho nunca promove o achado para `PATCHED` automaticamente.
 
 ## Avaliar o harness
+
+### Calibração de probabilidades
+
+`anaconda --benchmark resultados.json` também aceita probabilidades rotuladas. Defina as mesmas observações para todos os grupos antes da avaliação. Cada observação identifica um caso e um achado. O gabarito deve ser exaustivo para essas observações. A presença do achado em `expected_findings` vale 1 e a ausência vale 0. Cada grupo fornece a probabilidade de o achado ser verdadeiro, entre 0 e 1.
+
+```json
+{
+  "cases": {"c1": {"expected_findings": ["contagem-duplicada"]}},
+  "groups": {"A": {"c1": ["contagem-duplicada"]}},
+  "calibration": {
+    "observations": {
+      "o1": {"case": "c1", "finding": "contagem-duplicada"},
+      "o2": {"case": "c1", "finding": "alerta-sem-suporte"}
+    },
+    "groups": {"A": {"o1": 0.8, "o2": 0.2}}
+  }
+}
+```
+
+O exemplo produz Brier score de 0,04 e erro de calibração esperado (ECE) de 0,20. O resultado informa contagem, confiança média e fração observada em dez faixas de mesma largura. A última inclui 1. Faixas vazias têm médias `null`. O formato do corpus versionado também aceita o bloco opcional `calibration`.
+
+### Precisão e recall
 
 ```powershell
 python benchmarks/score.py benchmarks/synthetic.json
@@ -214,6 +248,6 @@ Salve as decisões em um JSON UTF-8 e execute `anaconda --benchmark resultados.j
 }
 ```
 
-Os testes locais do ANACONDA usam repositórios e respostas sintéticas. Para rodá-los em uma cópia de teste com pytest instalado, execute `python -m pytest -q (Get-ChildItem .\tests\test_anaconda_*.py).FullName` no PowerShell.
+Os testes locais do ANACONDA usam repositórios e respostas sintéticas. Para rodar a suíte em uma cópia de teste com pytest instalado, execute `python -m pytest -q tests`.
 
-Uma verificação com modelo real é opcional e requer Codex CLI oficial, conta com acesso e um repositório autorizado para envio. Na sessão, escolha repositório, escopo e modelo, execute `/auditar` e confirme o envio solicitado. Isso pode consumir recursos do provedor. Os testes sintéticos não demonstram uma integração real com o modelo.
+Para verificar o caminho completo com uma conta real, selecione `/provedor claude-code`, o modelo oficial habilitado e o repositório autorizado. Confira `/privacidade`, execute `/auditar` e recupere o ID em `/relatorio AUDIT_ID`. Para conferir o selo, use `anaconda --verify-evidence AUDIT_ID --expected-root RAIZ` no mesmo perfil. O envio pode consumir cota da conta. [Fixture de desconto e julgamento do relatório](experimentos.md)

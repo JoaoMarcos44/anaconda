@@ -1,0 +1,256 @@
+"""Offline search over synthetic, committed Git sources."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from anaconda_harness import snapshot
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ).stdout.decode("ascii").strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in tuple(os.environ):
+        if key.upper().startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    directory = tmp_path / "repo"
+    directory.mkdir()
+    git(directory, "init", "-q")
+    git(directory, "config", "core.autocrlf", "false")
+    return directory
+
+
+def write(repo: Path, name: str, contents: str | bytes) -> None:
+    path = repo.joinpath(*name.split("/"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(contents.encode("utf-8") if isinstance(contents, str) else contents)
+
+
+def commit(repo: Path) -> str:
+    git(repo, "add", "--all")
+    git(repo, "-c", "user.name=Synthetic", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "fixture")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def search(repo: Path, query: str, scope: str = ".", **kwargs) -> dict:
+    from anaconda_harness.retrieval import search_index
+    return search_index(snapshot.inventory(repo, scope, **kwargs), query)
+
+
+def test_imported_alias_reaches_definition_with_git_and_edge_provenance(repo):
+    write(repo, "src/billing.py", "from .wallet import settle as finish\n\ndef charge_order(value):\n    return finish(value)\n")
+    write(repo, "src/wallet.py", "def settle(value):\n    return value\n")
+    revision = commit(repo)
+    write(repo, "src/wallet.py", "uncommitted modification\n")
+
+    result = search(repo, "charge_order", "src")
+    assert result == search(repo, "charge_order", "src")
+    assert result["mode"] == "offline_hybrid_search"
+    assert (result["commit"], result["scope"]) == (revision, "src")
+    target = next(item for item in result["results"] if item["path"] == "src/wallet.py")
+    assert (target["start_line"], target["end_line"]) == (1, 1)
+    assert target["oid"] == git(repo, "rev-parse", "HEAD:src/wallet.py")
+    assert target["snippet"] == "def settle(value):"
+    assert target["signals"]["lexical"] == 0
+    assert target["signals"]["structural"] > 0
+    assert target["relations"] == [{
+        "kind": "calls", "source_path": "src/billing.py", "source_line": 4,
+        "target_path": "src/wallet.py", "target_line": 1,
+    }]
+    assert result["coverage"]["python_parsed"] == 2
+
+
+def test_local_and_module_alias_calls_resolve_but_shadowed_names_do_not(repo):
+    write(repo, "src/main.py", (
+        "from . import helper as mod\n"
+        "def local_helper():\n    return 1\n"
+        "def route_request():\n    local_helper()\n    mod.answer()\n"
+        "def shadow_request(mod):\n    return mod.answer()\n"
+    ))
+    write(repo, "src/helper.py", "def answer():\n    return 42\n")
+    commit(repo)
+    result = search(repo, "route_request", "src")
+    found = {(r["path"], r["start_line"]) for r in result["results"] if r["signals"]["structural"]}
+    assert found == {("src/main.py", 2), ("src/helper.py", 1)}
+    shadowed = search(repo, "shadow_request", "src")
+    assert any(r["path"] == "src/main.py" and r["start_line"] == 7 for r in shadowed["results"])
+    assert all(rel["source_line"] != 8 for row in shadowed["results"] for rel in row["relations"])
+
+
+def test_nested_functions_and_definition_time_calls_do_not_create_edges(repo):
+    write(repo, "src/main.py", (
+        "def helper():\n    return 1\n"
+        "def outer(value=helper()):\n"
+        "    def nested_needle():\n        return helper()\n"
+        "    return value\n"
+    ))
+    commit(repo)
+    for query in ("outer", "nested_needle"):
+        result = search(repo, query, "src")
+        assert not any(row["signals"]["structural"] for row in result["results"])
+
+
+def test_exception_and_pattern_bindings_shadow_module_functions(repo):
+    write(repo, "src/main.py", (
+        "def helper():\n    return 1\n"
+        "def recover_needle():\n"
+        "    try:\n        pass\n"
+        "    except Exception as helper:\n        pass\n"
+        "    return helper()\n"
+        "def match_needle(value):\n"
+        "    match value:\n"
+        "        case {'key': helper}:\n            pass\n"
+        "    return helper()\n"
+    ))
+    commit(repo)
+    for query in ("recover_needle", "match_needle"):
+        result = search(repo, query, "src")
+        assert not any(row["signals"]["structural"] for row in result["results"])
+
+
+def test_ast_and_relation_limits_report_actual_work(repo, monkeypatch):
+    write(repo, "src/main.py", (
+        "def first():\n    pass\n"
+        "def second():\n    pass\n"
+        "def search_needle():\n    first()\n    second()\n"
+    ))
+    commit(repo)
+    from anaconda_harness import retrieval
+    monkeypatch.setattr(retrieval, "MAX_AST_NODES", 1)
+    ast_limited = search(repo, "search_needle", "src")
+    assert ast_limited["coverage"]["python_ast_limit"] == 1
+    assert ast_limited["coverage"]["python_parsed"] == 0
+    assert ast_limited["results"]
+    monkeypatch.setattr(retrieval, "MAX_AST_NODES", 20_000)
+    monkeypatch.setattr(retrieval, "MAX_RELATIONS", 1)
+    relation_limited = search(repo, "search_needle", "src")
+    assert relation_limited["coverage"]["relations"] == 1
+    assert relation_limited["coverage"]["relations_limit_reached"] is True
+    assert relation_limited["coverage"]["examined_calls"] == 1
+
+
+def test_python_is_never_executed_and_explicit_config_is_searchable(repo):
+    write(repo, "src/code.py", "raise RuntimeError('must not execute')\n# comet keyword\n")
+    write(repo, "src/settings.json", '{"theme": "comet"}\n')
+    commit(repo)
+    source = search(repo, "comet", "src")
+    config = search(repo, "comet", "src/settings.json", include_config=True)
+    assert source["results"][0]["path"] == "src/code.py"
+    assert config["results"][0]["path"] == "src/settings.json"
+
+
+def test_policy_filtered_inventory_and_privacy_withhold_content_and_paths(repo, monkeypatch):
+    token = "ghp_" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8"
+    hidden_path = f"src/{token}.py"
+    write(repo, "src/good.py", "def public_operation():\n    return 1\n")
+    write(repo, "src/denied.py", "def public_operation():\n    return 2\n")
+    write(repo, "src/sensitive.py", "private_token = 'synthetic-sensitive-value'\n# public_operation\n")
+    write(repo, hidden_path, "# public_operation\n")
+    write(repo, "src/invisible\u200bname.py", "# public_operation\n")
+    commit(repo)
+    hidden_oid = git(repo, "rev-parse", f"HEAD:{hidden_path}").encode("ascii")
+    index = snapshot.inventory(repo, "src", permits=lambda path: path != "src/denied.py")
+    original = snapshot._run
+
+    def check_blob_reads(repo_path, args, env, deadline, data=None):
+        if args == ["cat-file", "--batch"]:
+            assert hidden_oid not in (data or b"")
+        return original(repo_path, args, env, deadline, data)
+
+    monkeypatch.setattr(snapshot, "_run", check_blob_reads)
+    from anaconda_harness.retrieval import search_index
+    result = search_index(index, "public_operation")
+    output = json.dumps(result, ensure_ascii=False)
+    assert "src/good.py" in output
+    assert "src/denied.py" not in output
+    assert "src/sensitive.py" not in output
+    assert "synthetic-sensitive-value" not in output
+    assert token not in output
+    assert "invisible" not in output
+    assert result["coverage"]["withheld_files"] == 1
+    assert result["coverage"]["privacy_path"] == 2
+    assert result["coverage"]["skipped"]["policy"] == 1
+
+
+def test_excessively_long_git_paths_are_counted_and_not_read(repo):
+    write(repo, "src/code.py", "# needle\n")
+    commit(repo)
+    index = snapshot.inventory(repo, "src")
+    excessive = "src/" + "a" * 4097 + ".py"
+    index = replace(index, entries={**index.entries, excessive: index.entries["src/code.py"]})
+    from anaconda_harness.retrieval import search_index
+    result = search_index(index, "needle")
+    assert result["coverage"]["path_limit"] == 1
+    assert result["coverage"]["read_files"] == 1
+    assert excessive not in json.dumps(result)
+
+
+def test_non_python_syntax_errors_and_limits_are_honestly_counted(repo):
+    write(repo, "src/a.py", "def broken(:\n    pass  # needle\n")
+    write(repo, "src/b.js", "// needle\n")
+    write(repo, "src/c.py", b"\0needle")
+    write(repo, "src/d.py", "x" * (snapshot.MAX_FILE_BYTES + 1))
+    for number in range(35):
+        write(repo, f"src/z{number:02}.py", "# needle\n")
+    commit(repo)
+    result = search(repo, "needle", "src")
+    coverage = result["coverage"]
+    assert coverage["python_syntax_errors"] == 1
+    assert coverage["skipped"]["binary"] == 1
+    assert coverage["skipped"]["file_size"] == 1
+    assert coverage["skipped"]["file_limit"] > 0
+    assert coverage["eligible_files"] == 38
+    assert coverage["unread_files"] == 38 - coverage["read_files"]
+    assert coverage["returned_results"] == len(result["results"])
+    assert coverage["omitted_results"] == coverage["candidate_results"] - len(result["results"])
+    assert len(result["results"]) <= result["limits"]["results"]
+    assert any(r["path"] == "src/b.js" for r in result["results"])
+
+
+@pytest.mark.parametrize("query", ["", "   ", "a" * 513, "!@#$"])
+def test_invalid_queries_fail_before_reading_blobs(repo, monkeypatch, query):
+    write(repo, "src/code.py", "# hello\n")
+    commit(repo)
+    index = snapshot.inventory(repo, "src")
+    monkeypatch.setattr(snapshot, "read_inventory", lambda *args: pytest.fail("unexpected blob read"))
+    from anaconda_harness.retrieval import search_index
+    with pytest.raises(ValueError):
+        search_index(index, query)
+
+
+def test_synthetic_judgments_compare_against_lexical_baseline(repo):
+    cases = [
+        ("charge_order", "settle", "wallet"),
+        ("deliver_parcel", "route", "dispatch"),
+        ("authorize_access", "permit", "permissions"),
+    ]
+    for query, target, module in cases:
+        write(repo, f"src/{query}.py", f"from .{module} import {target}\n\ndef {query}():\n    return {target}()\n")
+        write(repo, f"src/{module}.py", f"def {target}():\n    return True\n")
+    commit(repo)
+
+    hybrid_hits = lexical_hits = 0
+    for query, _, module in cases:
+        result = search(repo, f"Como {query} funciona?", "src")
+        assert result["coverage"]["omitted_results"] == 0
+        relevant = f"src/{module}.py"
+        hybrid_hits += int(any(row["path"] == relevant for row in result["results"]))
+        baseline = [row for row in result["results"] if row["signals"]["lexical"] > 0]
+        lexical_hits += int(any(row["path"] == relevant for row in baseline))
+    assert (hybrid_hits, lexical_hits, len(cases)) == (3, 0, 3)

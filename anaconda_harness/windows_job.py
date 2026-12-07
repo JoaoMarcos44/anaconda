@@ -127,7 +127,11 @@ def _job_for(pid):
 @contextmanager
 def job_process(argv, **options):
     # The trusted launcher waits on the pipe. No provider code can run before assignment.
-    launcher = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), *argv]
+    base = getattr(sys, "_base_executable", None)
+    if not isinstance(base, str) or not Path(base).is_absolute():
+        raise OSError("Não foi possível localizar o interpretador Python base para o processo isolado.")
+    launcher = [str(Path(base).resolve(strict=True)), "-I", "-S", str(Path(__file__).resolve()), *argv]
+    options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
     with subprocess.Popen(launcher, **options) as process:
         try:
             with _job_for(process.pid):
@@ -143,4 +147,5 @@ def job_process(argv, **options):
 if __name__ == "__main__":
     if os.read(0, 1) != b"\0":
         sys.exit(1)
-    sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr))
+    sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+                             creationflags=subprocess.CREATE_NO_WINDOW))

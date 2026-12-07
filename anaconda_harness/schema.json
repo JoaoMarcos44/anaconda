@@ -10,13 +10,30 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["path", "line", "quote", "observation", "recommendation"],
+        "required": ["path", "line", "quote", "observation", "recommendation", "references", "cause", "impact", "preconditions"],
         "properties": {
           "path": {"type": "string"},
           "line": {"type": "integer"},
           "quote": {"type": "string"},
           "observation": {"type": "string"},
-          "recommendation": {"type": "string"}
+          "recommendation": {"type": "string"},
+          "cause": {"type": ["string", "null"]},
+          "impact": {"type": ["string", "null"]},
+          "preconditions": {"type": "array", "items": {"type": "string"}},
+          "references": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["role", "path", "line", "quote"],
+              "properties": {
+                "role": {"type": "string", "enum": ["source", "sink", "guard", "call", "definition", "context"]},
+                "path": {"type": "string"},
+                "line": {"type": "integer"},
+                "quote": {"type": "string"}
+              }
+            }
+          }
         }
       }
     }

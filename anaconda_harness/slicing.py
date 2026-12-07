@@ -24,24 +24,81 @@ def physical_lines(source: str) -> list[str]:
     return normalized.removesuffix("\n").split("\n") if normalized else []
 
 
+def _module_bindings(tree: ast.Module) -> set[str]:
+    """Collect bindings visible at module level, including conditional bindings."""
+    names = set()
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            continue
+        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, ast.Import):
+            names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if any(alias.name == "*" for alias in node.names):
+                names.update(vars(builtins))
+            names.update(alias.asname or alias.name for alias in node.names if alias.name != "*")
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
+        pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _function_bindings(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    args = node.args
+    names = {node.name, *(arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs))}
+    if args.vararg:
+        names.add(args.vararg.arg)
+    if args.kwarg:
+        names.add(args.kwarg.arg)
+    globals_declared = set()
+    pending = list(node.body)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(item.name)
+            continue
+        if isinstance(item, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            names.add(item.id)
+        elif isinstance(item, ast.Global):
+            globals_declared.update(item.names)
+        elif isinstance(item, ast.Import):
+            names.update(alias.asname or alias.name.split(".")[0] for alias in item.names)
+        elif isinstance(item, ast.ImportFrom):
+            names.update(alias.asname or alias.name for alias in item.names if alias.name != "*")
+        elif isinstance(item, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and item.name:
+            names.add(item.name)
+        elif isinstance(item, ast.MatchMapping) and item.rest:
+            names.add(item.rest)
+        pending.extend(ast.iter_child_nodes(item))
+    return names - globals_declared
+
+
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
     lines = physical_lines(source)
     full = dict(enumerate(lines, 1))
-    definitions = [n for n in parse_source(source).body
+    tree = parse_source(source)
+    definitions = [n for n in tree.body
                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
     if len(definitions) != 1:
         raise ValueError("Informe uma função Python de módulo com definição única.")
     node, = definitions
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
-    used, bound = set(), {node.name}
-    for item in ast.walk(node):
-        if isinstance(item, ast.Name):
-            (used if isinstance(item.ctx, ast.Load) else bound).add(item.id)
-        elif isinstance(item, ast.arg):
-            bound.add(item.arg)
-    external = sorted(used - bound - set(vars(builtins)))
+    used = {item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)}
+    bound = _function_bindings(node)
+    builtin_names = set(vars(builtins)) - _module_bindings(tree)
+    external = sorted(used - bound - builtin_names)
     whole_size = len(source.encode("utf-8"))
     # Include module-level context for free names when it fits. A function is never cut mid-body.
     if (not slicing or (external and include_module)) and whole_size <= budget:

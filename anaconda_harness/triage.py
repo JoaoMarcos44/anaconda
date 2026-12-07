@@ -7,6 +7,7 @@ import json
 from pathlib import PurePosixPath
 
 from .architecture import analyze_imports
+from .complexity import summarize_complexity
 from .dependencies import adjacency, maximum_coverage, topology
 from .ledger import save
 from .local_tools import _read_json, package_version
@@ -138,6 +139,7 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
                      "analyzed_bytes": sum(costs[p] for p in chosen),
                      "scanned_git_blobs": {p: index.entries[p].oid for p in order}},
         "resource_usage": {"ast_parses": len(trees) - reused, "ast_cache_hits": reused, "provider_calls": 0},
+        "cyclomatic_complexity": summarize_complexity(order, trees),
         "test_spectrum": spectrum, "test_results_sha256": provenance, "omitted_findings": omitted,
         "summary": f"{len(findings)} observações de regras em {len(order)} arquivos Python.",
         "limitations": ["A cobertura corresponde a objetivos estáticos do lote. O grafo considera imports locais.",

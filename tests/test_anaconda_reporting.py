@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from anaconda_harness import cli
 from anaconda_harness.reporting import compare_evidence, markdown
 from anaconda_harness.snapshot import Snapshot, capture
 
@@ -84,6 +85,91 @@ def test_markdown_does_not_claim_empty_results_prove_safety(report):
     assert "nenhuma observação" in rendered
     assert "não comprova" in rendered
     assert "não informado" in rendered or "não informad" in rendered
+
+
+def test_markdown_ast_complexity_includes_origin_locations_and_omissions(report):
+    report["method"] = "static_ast"
+    report["cyclomatic_complexity"] = {
+        "convention": "python-ast-v1", "total": 4, "omitted": 2, "limit": 2,
+        "functions": [
+            {"path": "src/[f].py", "name": "Owner.method", "name_truncated": False,
+             "line": 2, "end_line": 8, "physical_lines": 7, "complexity": 4},
+            {"path": "src/long.py", "name": "long...", "name_truncated": True,
+             "line": 9, "end_line": 9, "physical_lines": 1, "complexity": 1},
+        ],
+    }
+    before = deepcopy(report)
+    rendered = markdown(report)
+
+    assert "## Complexidade ciclomática" in rendered
+    assert "AST local" in rendered and "sem execução" in rendered
+    assert "- Convenção: python\\-ast\\-v1" in rendered
+    assert "- Funções analisadas: 4" in rendered
+    assert "- Funções omitidas: 2" in rendered
+    assert "- Limite de funções exibidas: 2" in rendered
+    assert "Owner\\.method" in rendered and "src/\\[f\\]\\.py:2–8" in rendered
+    assert "linhas físicas: 7" in rendered and "complexidade: 4" in rendered
+    assert "long\\.\\.\\." in rendered and "nome truncado" in rendered
+    assert report == before
+
+
+def test_markdown_complexity_escapes_untrusted_fields(report):
+    payload = '<img src=x onerror=alert(1)>\n## FORGED\n[click](https://bad.example)'
+    report["method"] = "static_ast"
+    report["cyclomatic_complexity"] = {
+        "convention": payload, "total": 1, "omitted": 0, "limit": 128,
+        "functions": [{key: payload for key in ("path", "name", "line", "end_line", "physical_lines", "complexity")}],
+    }
+    rendered = markdown(report)
+
+    assert "## Complexidade ciclomática" in rendered
+    assert "&lt;img" in rendered and "<img" not in rendered
+    assert "\n## FORGED" not in rendered
+    assert "[click](https://bad.example)" not in rendered
+    assert "https://bad.example" not in rendered
+
+
+def test_markdown_complexity_empty_and_legacy_reports(report):
+    report["method"] = "static_ast"
+    report["cyclomatic_complexity"] = {
+        "convention": "python-ast-v1", "total": 0, "omitted": 0, "limit": 128, "functions": [],
+    }
+    rendered = markdown(report)
+    assert "- Funções analisadas: 0" in rendered
+    assert "- Funções omitidas: 0" in rendered
+    assert "Nenhuma função registrada" in rendered
+
+    del report["cyclomatic_complexity"]
+    assert "## Complexidade ciclomática" not in markdown(report)
+
+
+def test_cli_exports_ast_complexity_in_markdown(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = repo / "src" / "module.py"
+    source.parent.mkdir()
+    source.write_text("def choose(value):\n    if value:\n        return 1\n    return 0\n", encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+        "-c", "core.hooksPath=", "commit", "-qm", "fixture")
+    profile = tmp_path / "profile"
+    args = list(map(str, ["--repo", repo, "--scope", "src", "--authorized", "--ledger-dir", profile, "--analyze"]))
+    assert cli.main([*args, "--format", "markdown"]) == 0
+    direct = capsys.readouterr().out
+    assert "## Complexidade ciclomática" in direct and "src/module\\.py:1–4" in direct
+    assert "choose" in direct and "complexidade: 2" in direct
+
+    saved = []
+    assert cli.main(args, on_json=saved.append) == 0
+    assert cli.main(["--report", saved[0]["audit_id"], "--format", "markdown", "--ledger-dir", str(profile)]) == 0
+    exported = capsys.readouterr().out
+    assert "## Complexidade ciclomática" in exported and "src/module\\.py:1–4" in exported
+    assert "Funções analisadas: 1" in exported and "complexidade: 2" in exported
 
 
 def test_comparison_classifies_literal_locations_and_missing_coverage(report):

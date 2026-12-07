@@ -1,0 +1,276 @@
+﻿"""Update the installed ANACONDA package from its fixed official repository."""
+from __future__ import annotations
+
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import re
+import site
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import tomllib
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+
+from .executables import select as select_executable
+
+
+OFFICIAL_REPOSITORY = "https://github.com/JoaoMarcos44/anaconda.git"
+DISTRIBUTION = "anaconda-research-harness"
+
+
+class UpdateError(ValueError):
+    """A safe update could not be completed; returncode is suitable for a CLI."""
+
+    def __init__(self, message: str, returncode: int = 1):
+        super().__init__(message)
+        self.returncode = returncode if 0 < returncode < 256 else 1
+
+
+def _environment() -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(("GIT_", "PIP_", "PYTHON"))}
+    cwd = Path.cwd().resolve()
+    checkout = next((path for path in (cwd, *cwd.parents) if (path / ".git").exists()), None)
+    paths = []
+    for entry in os.get_exec_path():
+        try:
+            directory = Path(entry.strip('"'))
+            if not directory.is_absolute():
+                continue
+            directory = directory.resolve()
+            if directory == cwd or checkout is not None and directory.is_relative_to(checkout):
+                continue
+            paths.append(str(directory))
+        except (OSError, RuntimeError, ValueError):
+            continue
+    env["PATH"] = os.pathsep.join(paths)
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    return env
+
+
+def _git_executable() -> str:
+    name = "git.exe" if os.name == "nt" else "git"
+    if executable := select_executable(name, native_windows=os.name == "nt"):
+        return executable
+    raise UpdateError("Git não encontrado em um diretório absoluto do PATH.")
+
+
+def _run(command: list[str], *, cwd: Path, env: dict[str, str], description: str,
+         timeout: int = 300, allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise UpdateError(f"Tempo esgotado ao {description}.") from None
+    except OSError:
+        raise UpdateError(f"Não foi possível {description}.") from None
+    if result.returncode and not allow_failure:
+        raise UpdateError(f"Falha ao {description} (código {result.returncode}).", result.returncode)
+    return result
+
+
+def _git(git: str, cwd: Path, env: dict[str, str], *args: str,
+         allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
+    return _run([git, "--no-pager", "-c", "core.hooksPath=/dev/null",
+                 "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", *args],
+                cwd=cwd, env=env, description="consultar ou atualizar o Git oficial",
+                allow_failure=allow_failure)
+
+
+def _distribution() -> metadata.Distribution:
+    paths = {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}
+    if site.ENABLE_USER_SITE:
+        paths.add(site.getusersitepackages())
+    # Follow Python's site directory precedence without inspecting the caller's cwd.
+    search = [entry for entry in sys.path if entry and entry in paths]
+    search.extend(path for path in paths if path and path not in search)
+    for dist in metadata.distributions(path=search):
+        name = dist.metadata.get("Name", "")
+        if re.sub(r"[-_.]+", "-", name).casefold() == DISTRIBUTION:
+            return dist
+    raise UpdateError("A distribuição ANACONDA não está instalada neste interpretador Python.")
+
+
+def _direct_url(dist: metadata.Distribution) -> dict:
+    raw = dist.read_text("direct_url.json")
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except (ValueError, TypeError):
+        raise UpdateError("A origem da instalação está inválida; não é seguro atualizá-la.") from None
+
+
+def _editable_checkout(direct: dict) -> Path | None:
+    info = direct.get("dir_info")
+    if not isinstance(info, dict) or not info.get("editable"):
+        return None
+    url = direct.get("url")
+    if not isinstance(url, str):
+        raise UpdateError("A instalação editável não informa um diretório válido.")
+    parsed = urlsplit(url)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost") or parsed.query or parsed.fragment:
+        raise UpdateError("A instalação editável não aponta para um diretório local válido.")
+    try:
+        return Path(url2pathname(parsed.path)).resolve(strict=True)
+    except (OSError, ValueError, RuntimeError):
+        raise UpdateError("O diretório da instalação editável não existe ou é inválido.") from None
+
+
+def _upstream(git: str, scratch: Path, env: dict[str, str]) -> str:
+    result = _git(git, scratch, env, "ls-remote", "--exit-code", "--refs",
+                  OFFICIAL_REPOSITORY, "refs/heads/main")
+    rows = [line.split() for line in result.stdout.splitlines()]
+    if len(rows) != 1 or len(rows[0]) != 2 or rows[0][1] != "refs/heads/main" \
+            or not re.fullmatch(r"[0-9a-f]{40,64}", rows[0][0]):
+        raise UpdateError("Não foi possível identificar a revisão oficial de main.")
+    return rows[0][0]
+
+
+def _same_commit(direct: dict, commit: str) -> bool:
+    vcs = direct.get("vcs_info")
+    url = direct.get("url")
+    return (isinstance(url, str) and url.rstrip("/").casefold() == OFFICIAL_REPOSITORY.rstrip("/").casefold()
+            and isinstance(vcs, dict) and vcs.get("vcs") == "git" and vcs.get("commit_id") == commit)
+
+
+def _metadata_matches(dist: metadata.Distribution, project: dict, scratch: Path,
+                      env: dict[str, str]) -> bool:
+    if not isinstance(project.get("version"), str) or dist.version != project["version"]:
+        return False
+    scripts = project.get("scripts", {})
+    if not isinstance(scripts, dict):
+        return False
+    actual_scripts = {entry.name: entry.value for entry in dist.entry_points
+                      if entry.group == "console_scripts"}
+    if actual_scripts != scripts:
+        return False
+    required = project.get("dependencies", [])
+    if not isinstance(required, list) or not all(isinstance(item, str) for item in required):
+        return False
+    installed = [item for item in (dist.requires or [])
+                 if not re.search(r"\bextra\s*==", item, flags=re.IGNORECASE)]
+    data = json.dumps({"required": required, "installed": installed,
+                       "python": project.get("requires-python"),
+                       "installed_python": dist.metadata.get("Requires-Python", "")})
+    code = (
+        "import json, sys\n"
+        "from pip._vendor.packaging.requirements import Requirement\n"
+        "from pip._vendor.packaging.specifiers import SpecifierSet\n"
+        "d = json.loads(sys.argv[1])\n"
+        "same = {Requirement(x) for x in d['installed']} == {Requirement(x) for x in d['required']}\n"
+        "same = same and (not d['python'] or SpecifierSet(d['python']) == SpecifierSet(d['installed_python']))\n"
+        "sys.exit(0 if same else 1)\n"
+    )
+    result = _run([sys.executable, "-I", "-c", code, data], cwd=scratch, env=env,
+                  description="verificar os metadados instalados", allow_failure=True)
+    return result.returncode == 0
+
+
+def _checkout_project(git: str, checkout: Path, env: dict[str, str], commit: str) -> dict:
+    raw = _git(git, checkout, env, "show", f"{commit}:pyproject.toml").stdout
+    try:
+        project = tomllib.loads(raw)["project"]
+        if not isinstance(project, dict) or project.get("name") != DISTRIBUTION:
+            raise ValueError
+        return project
+    except (KeyError, TypeError, ValueError, tomllib.TOMLDecodeError):
+        raise UpdateError("A revisão oficial não contém os metadados esperados do projeto.") from None
+
+
+def _install(source: str, scratch: Path, env: dict[str, str], *, editable: bool) -> None:
+    command = [sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+               "--no-input", "--no-cache-dir", "install", "--upgrade"]
+    if editable:
+        command.append("--editable")
+    command.append(source)
+    _run(command, cwd=scratch, env=env, description="instalar a atualização no Python atual", timeout=600)
+
+
+def _import_official_commit(git: str, checkout: Path, scratch: Path,
+                            env: dict[str, str], commit: str) -> None:
+    # Fetch in a new bare repository so the checkout cannot redirect the official URL.
+    bare = scratch / "official.git"
+    bundle = scratch / "official.bundle"
+    _git(git, scratch, env, "init", "--bare", "--quiet", str(bare))
+    _git(git, scratch, env, "--git-dir", str(bare), "fetch", "--quiet", "--no-tags",
+         "--no-recurse-submodules", OFFICIAL_REPOSITORY, f"{commit}:refs/heads/official")
+    _git(git, scratch, env, "--git-dir", str(bare), "bundle", "create", str(bundle), "refs/heads/official")
+    _git(git, checkout, env, "bundle", "unbundle", str(bundle))
+
+
+def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
+                     git: str, scratch: Path, env: dict[str, str]) -> int:
+    root = _git(git, checkout, env, "rev-parse", "--show-toplevel").stdout.strip()
+    if Path(root).resolve() != checkout:
+        raise UpdateError("A instalação editável não está na raiz de um checkout Git.")
+    branch = _git(git, checkout, env, "branch", "--show-current").stdout.strip()
+    if branch != "main":
+        raise UpdateError("A instalação editável precisa estar na branch main para atualizar.")
+    head = _git(git, checkout, env, "rev-parse", "HEAD").stdout.strip()
+    dirty = bool(_git(git, checkout, env, "status", "--porcelain", "--untracked-files=normal").stdout)
+    if head == commit:
+        if dirty:
+            print("Nenhuma nova revisão oficial; o checkout contém alterações locais.")
+            return 0
+        project = _checkout_project(git, checkout, env, head)
+        if _metadata_matches(dist, project, scratch, env):
+            print("ANACONDA já está atualizado na revisão oficial.")
+            return 0
+        _install(str(checkout), scratch, env, editable=True)
+        print("ANACONDA já estava na revisão oficial; metadados e comandos foram atualizados.")
+        return 0
+    if _git(git, checkout, env, "merge-base", "--is-ancestor", commit, head, allow_failure=True).returncode == 0:
+        print("A instalação editável está à frente da revisão publicada. Os commits locais foram preservados.")
+        return 0
+    if dirty:
+        raise UpdateError("O checkout tem alterações locais; preserve-as antes de atualizar.")
+    _import_official_commit(git, checkout, scratch, env, commit)
+    ancestor = _git(git, checkout, env, "merge-base", "--is-ancestor", head, commit, allow_failure=True)
+    if ancestor.returncode == 1:
+        raise UpdateError("A branch main local divergiu da oficial; nenhuma alteração foi aplicada.")
+    if ancestor.returncode:
+        raise UpdateError("Não foi possível verificar a continuidade da branch main.", ancestor.returncode)
+    _checkout_project(git, checkout, env, commit)
+    _git(git, checkout, env, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit)
+    try:
+        _install(str(checkout), scratch, env, editable=True)
+    except UpdateError as exc:
+        raise UpdateError("O checkout avançou, mas a atualização dos metadados falhou; execute update novamente. " + str(exc), exc.returncode) from None
+    print("ANACONDA atualizado; instalação editável e comandos foram preservados.")
+    return 0
+
+
+def update_package() -> int:
+    """Update this interpreter's installation and return 0, or raise UpdateError."""
+    dist = _distribution()
+    direct = _direct_url(dist)
+    checkout = _editable_checkout(direct)
+    env = _environment()
+    git = _git_executable()
+    with tempfile.TemporaryDirectory(prefix="anaconda-update-") as temporary:
+        scratch = Path(temporary)
+        commit = _upstream(git, scratch, env)
+        if checkout is not None:
+            return _update_editable(dist, checkout, commit, git, scratch, env)
+        if _same_commit(direct, commit):
+            print("ANACONDA já está atualizado na revisão oficial.")
+            return 0
+        _install(f"git+{OFFICIAL_REPOSITORY}@{commit}", scratch, env, editable=False)
+        if not _same_commit(_direct_url(_distribution()), commit):
+            # pip may keep an installed release with the same version at an older commit.
+            _run([sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+                  "--no-input", "--no-cache-dir", "install", "--force-reinstall", "--no-deps",
+                  f"git+{OFFICIAL_REPOSITORY}@{commit}"], cwd=scratch, env=env,
+                 description="instalar a revisão oficial no Python atual", timeout=600)
+        print("ANACONDA atualizado a partir da revisão oficial.")
+        return 0

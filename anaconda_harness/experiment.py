@@ -15,7 +15,10 @@ import tempfile
 import time
 from uuid import uuid4
 
+from review_ledger.models import LedgerError
+
 from .codex import require_identity_transport as require_codex_identity
+from .audit_evaluation import create_fixture as create_audit_fixture, evaluate as evaluate_audits
 from .experiment_context import CONTEXTS, INSTRUCTIONS, context, prepare
 from .experiment_data import BASELINE, PROTOCOL, SCHEMA, case_repository, cases, digest, labels
 from .experiment_models import api_inventory, catalog, codex_version, submit
@@ -310,7 +313,6 @@ def run(design, folder, journal, limit, *, transport=submit):
                     if not view["coverage"]["target_complete"]:
                         raise ProviderError("context_incomplete", "O contrato completo não cabe no orçamento de fontes.")
                     row["transport_invoked"] = True
-                    transport_calls += 1
                     reply = transport(model, row["transport"], view["prompt"])
                     if not isinstance(reply, Reply):
                         if mode == "live":
@@ -325,7 +327,13 @@ def run(design, folder, journal, limit, *, transport=submit):
                     row.update(reported_model=reply.execution.get("reported_model"), provider_execution=reply.execution,
                                response_sha256=reply.execution["response_sha256"])
                     require_identity(model, reply.execution)
+                except ProviderError as exc:
+                    if exc.kind == "circuit_open":
+                        row["transport_invoked"] = False
+                    raise
                 finally:
+                    if row["transport_invoked"]:
+                        transport_calls += 1
                     row["provider_elapsed_ms"] = (round((time.perf_counter() - start) * 1000, 3)
                                                   if row["transport_invoked"] else None)
                 try:
@@ -415,10 +423,19 @@ def main(argv=None):
     sub.add_parser("api-catalog", help="aviso de migração do antigo inventário HTTP")
     p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
     p.add_argument("--source-bytes", type=int, default=320)
+    p = sub.add_parser("audit-fixture", help="criar revisões sintéticas para a auditoria normal")
+    p.add_argument("--output", type=Path, required=True, help="novo diretório do repositório Git")
+    p = sub.add_parser("audit-evaluate", help="consolidar julgamentos vinculados a auditorias do perfil")
+    p.add_argument("--profile", type=Path, required=True, help="diretório do Ledger")
+    p.add_argument("--input", type=Path, required=True, help="arquivo JSON de julgamentos e tentativas")
     args = parser.parse_args(argv)
     try:
         if args.operation == "verify":
             value = verify_journal(args.journal, args.expected_root, max_bytes=args.max_bytes)
+        elif args.operation == "audit-fixture":
+            value = create_audit_fixture(args.output)
+        elif args.operation == "audit-evaluate":
+            value = evaluate_audits(args.profile, args.input)
         elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "offline":
@@ -445,7 +462,7 @@ def main(argv=None):
                     value = run(value, Path(tmp), args.output, args.max_calls)
         print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
         return int(args.operation == "run" and value["state"].startswith("stopped_"))
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         print(f"ANACONDA: {exc}", file=sys.stderr)
         return 1
 

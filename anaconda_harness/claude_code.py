@@ -7,20 +7,21 @@ import math
 import os
 from pathlib import Path
 import re
-import tempfile
 import time
 
 from .executables import select, verified
+from .circuit_breaker import CircuitBreaker
 from .provenance import Reply, begin, finish, session
 from .privacy import display_path
-from .processes import capture as _capture
+from .processes import capture as _capture, temporary_workdir
 from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, render_prompt, submission_prompt, unique_object, validate_settings
 
 
 MAX_STREAM_BYTES = 2 * 1024 * 1024
 MIN_VERSION = (2, 1, 285)
+_BREAKER = CircuitBreaker()
 _SETTINGS = json.dumps({
-    "fallbackModel": [], "switchModelsOnFlag": False,
+    "fallbackModel": [], "switchModelsOnFlag": False, "disableAllHooks": True,
     "env": {
         "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
         "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
@@ -41,9 +42,9 @@ def verified_binary() -> tuple[list[str], str]:
     return verified(installed_path(), "ANACONDA_CLAUDE_CODE_SHA256", "Claude Code")
 
 
-def audit_prompt(files: dict[str, str], *, skill: str | None = None) -> str:
+def audit_prompt(files: dict[str, str], *, skill: str | None = None, case_focus: dict | None = None) -> str:
     contract = json.dumps(json.loads(SCHEMA.read_bytes()), ensure_ascii=False, separators=(",", ":"))
-    return "Return only a JSON object matching this schema, without Markdown.\n" + contract + "\n" + render_prompt(files, skill=skill)
+    return "Return only a JSON object matching this schema, without Markdown.\n" + contract + "\n" + render_prompt(files, skill=skill, case_focus=case_focus)
 
 
 def _safe_model(value):
@@ -83,6 +84,14 @@ def _refusal(event):
         raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
     if event.get("permission_denials") or event.get("subtype") == "permission_denied":
         raise ProviderError("permission_denied", "O Claude Code informou uma permissão negada.")
+    if (type(code) is int and 500 <= code <= 599) or (code is None and kind in ("overloaded_error", "server_error", "service_unavailable")):
+        retry = event.get("subtype") == "api_retry"
+        error = ProviderError("provider_error" if retry else "service_unavailable", "O serviço do Claude Code está temporariamente indisponível.")
+        if retry:
+            error.transient = True
+        raise error
+    if code is None and kind in ("connection_error", "api_connection_error", "timeout_error"):
+        raise ProviderError("network_error", "O Claude Code informou uma falha temporária de rede.")
 
 
 def _usage(reply, usage, source):
@@ -174,11 +183,18 @@ def _read_events(stream, requested, reply):
                 if message.get("model") == requested:
                     reply.execution["reported_model"] = requested
             _refusal(event)
+            if isinstance(message, dict):
+                _refusal(message)
+            for part in (event, message):
+                if isinstance(part, dict) and "aborted" in part:
+                    if type(part["aborted"]) is not bool:
+                        raise ProviderError("invalid_response", "O Claude Code informou um estado de interrupção inválido.")
+                    if part["aborted"]:
+                        raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
             if event.get("error"):
                 raise ProviderError("provider_error", "O Claude Code informou um erro do provedor.")
             if not isinstance(message, dict):
                 raise ProviderError("invalid_response", "Mensagem inválida do Claude Code.")
-            _refusal(message)
             _model(reply, message.get("model"), requested)
             blocks = message.get("content")
             if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
@@ -291,7 +307,7 @@ def authentication_status():
     argv, binary_digest = verified_binary()
     result = {"binary_sha256": binary_digest}
     deadline = time.monotonic() + 10
-    with tempfile.TemporaryDirectory(prefix="anaconda-status-") as cwd:
+    with temporary_workdir(prefix="anaconda-status-") as cwd:
         result["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
         _check_auth(argv, cwd, deadline, result, enforce=False)
     return result
@@ -307,10 +323,11 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
     reply = Reply(execution=begin("claude-code-cli", model, {"protocol": "claude-print-text-v1", "model": model,
                                  "settings": json.loads(_SETTINGS), "auth_preference": auth_preference(), "observe_hook_events": True, "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
+    reply.execution["provider_calls"] = 0
     try:
         argv, digest = verified_binary()
         reply.execution["binary_sha256"] = digest
-        with tempfile.TemporaryDirectory(prefix="anaconda-claude-") as cwd:
+        with temporary_workdir(prefix="anaconda-claude-") as cwd:
             if any((parent / ".git").exists() for parent in Path(cwd).resolve().parents):
                 raise ProviderError("unsafe_workspace", "Selecione um diretório temporário fora de um checkout Git.")
             reply.execution["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
@@ -319,8 +336,12 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
                     "--no-session-persistence", "--disable-slash-commands", "--tools", "", "--disallowedTools", "*",
                     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--permission-prompts", "none", "--max-turns", "1",
                     "--settings", _SETTINGS, "--model", model]
-            _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply), deadline)
-        return finish(reply, model)
+            if time.monotonic() >= deadline:
+                raise ProviderError("timeout", "Claude Code excedeu o limite de execução.")
+            with _BREAKER.call():
+                reply.execution["provider_calls"] = 1
+                _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply), deadline)
+                return finish(reply, model)
     except OSError:
         error = ProviderError("transport_error", "Falha local ao acessar o cliente Claude Code ou a sua saída.")
         error.execution, error.usage, error.reported_model = reply.execution, reply.usage, reply.execution.get("reported_model")
@@ -334,5 +355,5 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
         reply.execution["elapsed_ms"] = round((time.monotonic() - started) * 1000)
 
 
-def review(files: dict[str, str], model: str, *, skill: str | None = None, authorized: bool = False) -> Reply:
-    return complete(submission_prompt(files, skill=skill, render=audit_prompt), model, authorized=authorized)
+def review(files: dict[str, str], model: str, *, skill: str | None = None, case_focus: dict | None = None, authorized: bool = False) -> Reply:
+    return complete(submission_prompt(files, skill=skill, case_focus=case_focus, render=audit_prompt), model, authorized=authorized)

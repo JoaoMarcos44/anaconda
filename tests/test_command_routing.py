@@ -58,6 +58,43 @@ def test_nested_repo_limits_command_reads_and_paths_with_spaces(repo, tmp_path, 
         assert captured.err and "externo = True" not in captured.out + captured.err
 
 
+def test_search_reuses_local_scope_in_the_cli_and_console(repo, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli.Conversation, "ask", lambda *a, **kw: pytest.fail("search sent a prompt"))
+    options = ["--repo", str(repo / "src"), "--ledger-dir", str(tmp_path / "profile")]
+    assert cli.main([*options, "--scope", "src", "--authorized", "--search", "saldo"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["mode"] == "offline_hybrid_search"
+    assert [row["path"] for row in result["results"]] == ["src/um arquivo.py"]
+    for command in ("buscar", "/buscar"):
+        assert cli.main([command, "saldo", *options]) == 0
+        output = capsys.readouterr().out
+        assert "src/um arquivo.py" in output and "fora.py" not in output
+    assert cli.main([*options, "--scope", "src", "--search", "saldo"]) != 0
+    assert "--authorized" in capsys.readouterr().err
+    assert cli.main([*options, "--scope", ".", "--authorized", "--search", "externo"]) != 0
+    assert not capsys.readouterr().out
+    assert not (tmp_path / "profile").exists()
+
+
+def test_update_runs_only_on_an_explicit_package_command(tmp_path, monkeypatch, capsys):
+    from anaconda_harness import updater
+
+    calls = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.Conversation, "ask", lambda *a, **kw: pytest.fail("update sent a prompt"))
+    monkeypatch.setattr(updater, "update_package", lambda: calls.append(True) or 0)
+    assert cli.main(["ajuda", "update"]) == 0
+    assert "/update" in capsys.readouterr().out and not calls
+    assert cli.main(["update", "outro-pacote"]) != 0
+    assert capsys.readouterr().err and not calls
+    assert cli.main(["update"]) == 0 and len(calls) == 1
+    def failed_update():
+        raise ValueError("O instalador não conseguiu atualizar.")
+    monkeypatch.setattr(updater, "update_package", failed_update)
+    assert cli.main(["/update"]) != 0
+    assert not (tmp_path / ".anaconda").exists()
+
+
 def test_console_stays_open_after_initial_command_and_restores_sources_off(repo, tmp_path, monkeypatch, capsys):
     options = ["--console", "--repo", str(repo), "--ledger-dir", str(tmp_path / "profile")]
     monkeypatch.setattr(sys, "stdin", io.StringIO("/checkpoint\n/sair\n"))

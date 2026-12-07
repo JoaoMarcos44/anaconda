@@ -1,0 +1,248 @@
+"""Local investigation commands are shared by the CLI and the console."""
+from pathlib import Path
+import json
+import subprocess
+
+import pytest
+
+from anaconda_harness.commands import parse_command
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.terminal import Session
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("casos", ("/casos", "")),
+    ("/caso case_123", ("/caso", "case_123")),
+    ("caso-criar novo.json", ("/caso-criar", "novo.json")),
+    ("/caso-evento evento.json", ("/caso-evento", "evento.json")),
+    ("caso-retomar", ("/caso-retomar", "")),
+    ("/caso-vincular audit_123", ("/caso-vincular", "audit_123")),
+    ("/caso-exportar progresso.md", ("/caso-exportar", "progresso.md")),
+])
+def test_case_commands_use_shared_dispatch(line, expected):
+    assert parse_command(line) == expected
+
+
+def test_scope_change_detaches_explicit_active_case(capsys):
+    session = Session(repo=Path.cwd(), scope="src", investigation_id="case_example")
+    session.execute_command("/escopo", "src")
+    assert session.investigation_id == "case_example"
+    session.execute_command("/escopo", "outro")
+    assert session.investigation_id is None
+
+
+@pytest.fixture
+def project(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"src/app.py": "def f(value, items=[]):\n    assert value > 0\n    return value\n",
+                              "other/app.py": "value = 2\n",
+                              "pyproject.toml": "[project]\nname = 'fixture'\n"}, "fixture")
+    return repo
+
+
+def write_json(tmp_path, name, data):
+    path = tmp_path / name
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def test_local_case_lifecycle_and_progress_export(project, tmp_path, capsys, monkeypatch):
+    from anaconda_harness import investigations
+    from anaconda_harness import codex, claude_code
+
+    monkeypatch.setattr(codex, "complete", lambda *a, **kw: pytest.fail("provider called"))
+    monkeypatch.setattr(claude_code, "complete", lambda *a, **kw: pytest.fail("provider called"))
+    session = Session(repo=project, scope="src", data_dir=tmp_path / "profile")
+    creation = write_json(tmp_path, "create.json", {
+        "hypothesis": "O valor pode estar incorreto", "contract": "O valor deve ser positivo",
+        "budgets": {"provider_calls": 2},
+    })
+    session.execute_command("/caso-criar", creation, authorized=True)
+    case_id = session.investigation_id
+    assert case_id
+    event = write_json(tmp_path, "event.json", {"request_id": "step-1", "event": {
+        "type": "set", "fields": {"next_action": "Conferir contrato", "targets": ["src/app.py"],
+                                    "configs": ["pyproject.toml"]},
+    }})
+    session.execute_command("/caso-evento", event)
+    session.execute_command("/caso-evento", event)
+    state = investigations.resume(session.data_dir, project, case_id)
+    assert state["next_action"] == "Conferir contrato"
+    assert state["targets"] == ["src/app.py"]
+    context = investigations.audit_context(session.data_dir, project, case_id)
+    assert context["configs"] == ["pyproject.toml"]
+    assert context["next_action"] == "Conferir contrato"
+    pause = write_json(tmp_path, "pause.json", {"request_id": "pause-1", "event": {
+        "type": "pause", "stop_reason": "Aguardando contrato", "next_action": "Conferir contrato",
+    }})
+    session.execute_command("/caso-evento", pause)
+    assert investigations.resume(session.data_dir, project, case_id)["status"] == "paused"
+    with pytest.raises(ValueError, match="paused"):
+        investigations.audit_context(session.data_dir, project, case_id)
+    session.execute_command("/caso-retomar", "")
+    assert investigations.resume(session.data_dir, project, case_id)["status"] == "active"
+    session.execute_command("/casos", "")
+    assert case_id in capsys.readouterr().out
+    output = tmp_path / "progress.md"
+    session.execute_command("/caso-exportar", str(output))
+    rendered = output.read_text(encoding="utf-8").replace("\\_", "_")
+    assert case_id in rendered and "Conferir contrato" in rendered
+    assert "O valor pode estar incorreto" in rendered
+    with pytest.raises(ValueError, match="existe"):
+        session.execute_command("/caso-exportar", str(output))
+
+
+def test_selection_requires_same_repository_and_scope(project, tmp_path):
+    from anaconda_harness import investigations
+
+    profile = tmp_path / "profile"
+    state = investigations.create(profile, project, "src", authorized=True,
+                                  hypothesis="Hipótese", contract="Contrato")
+    case_id = state["id"]
+    session = Session(repo=project, scope="other", data_dir=profile)
+    with pytest.raises(ValueError, match="escopo"):
+        session.execute_command("/caso", case_id)
+    assert session.investigation_id is None
+    session.execute_command("/escopo", "src")
+    session.execute_command("/caso", case_id)
+    assert session.investigation_id == case_id
+    session.execute_command("/caso", "off")
+    assert session.investigation_id is None
+    with pytest.raises(ValueError, match="caso"):
+        session.execute_command("/caso-retomar", "")
+    session.execute_command("/caso", case_id)
+    session.select_repository(project / "other")
+    assert session.investigation_id is None
+    with pytest.raises(ValueError):
+        session.execute_command("/caso", case_id)
+
+
+def test_creation_requires_explicit_authorization(project, tmp_path, monkeypatch):
+    session = Session(repo=project, scope="src", data_dir=tmp_path / "profile")
+    creation = write_json(tmp_path, "create.json", {"hypothesis": "Hipótese", "contract": "Contrato"})
+    monkeypatch.setattr("builtins.input", lambda _: "não")
+    with pytest.raises(ValueError, match="cancelada"):
+        session.execute_command("/caso-criar", creation)
+    assert session.investigation_id is None
+    assert not session.data_dir.exists()
+
+
+def test_one_shot_commands_select_case_and_adopt_its_scope(project, tmp_path, capsys):
+    from anaconda_harness import cli, investigations
+
+    profile = tmp_path / "profile"
+    creation = write_json(tmp_path, "create.json", {"hypothesis": "Hipótese", "contract": "Contrato"})
+    opts = ["--repo", str(project), "--ledger-dir", str(profile)]
+    assert cli.main(["caso-criar", creation, *opts, "--scope", "src", "--authorized"]) == 0
+    case_id = investigations.list_for_repo(profile, project)[0]["id"]
+    event = write_json(tmp_path, "event.json", {"request_id": "next", "event": {
+        "type": "set", "fields": {"next_action": "Verificar origem"},
+    }})
+    assert cli.main(["/caso-evento", event, *opts, "--case-id", case_id]) == 0
+    assert investigations.resume(profile, project, case_id)["next_action"] == "Verificar origem"
+    assert cli.main(["checkpoint", *opts, "--case-id", case_id]) == 0
+    capsys.readouterr()
+    assert cli.main(["retomar", *opts]) == 0
+    assert case_id in capsys.readouterr().out
+    capsys.readouterr()
+    assert cli.main(["/caso", *opts, "--scope", "other", "--case-id", case_id]) != 0
+    assert "escopo" in capsys.readouterr().err
+
+
+def test_terminal_initial_case_adopts_scope_and_rejects_mismatch(project, tmp_path):
+    from anaconda_harness import investigations
+    from anaconda_harness.terminal import session
+
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, project, "src", authorized=True,
+                                 hypothesis="Hipótese", contract="Contrato")
+    event = write_json(tmp_path, "event.json", {"request_id": "selected", "event": {
+        "type": "set", "fields": {"next_action": "Ler o contrato"}}})
+    assert session(data_dir=profile, repo=project, case_id=case["id"], command=("/caso-evento", event)) == 0
+    assert investigations.resume(profile, project, case["id"])["next_action"] == "Ler o contrato"
+    with pytest.raises(ValueError, match="escopo"):
+        session(data_dir=profile, repo=project, scope="other", case_id=case["id"], command=("/caso", ""))
+
+
+def test_case_event_rejects_target_outside_scope(project, tmp_path):
+    from anaconda_harness import investigations
+
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, project, "src", authorized=True,
+                                 hypothesis="Hipótese", contract="Contrato")
+    session = Session(repo=project, scope="src", data_dir=profile, investigation_id=case["id"])
+    event = write_json(tmp_path, "event.json", {"request_id": "outside", "event": {
+        "type": "set", "fields": {"targets": ["other/app.py"]},
+    }})
+    with pytest.raises(ValueError):
+        session.execute_command("/caso-evento", event)
+    assert investigations.resume(profile, project, case["id"])["targets"] == []
+
+
+def test_stale_paused_case_needs_explicit_rebase(project, tmp_path):
+    from anaconda_harness import investigations
+    from anaconda_harness.snapshot import _environment, _git_executable
+
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, project, "src", authorized=True,
+                                 hypothesis="Hipótese", contract="Contrato")
+    session = Session(repo=project, scope="src", data_dir=profile, investigation_id=case["id"])
+    pause = write_json(tmp_path, "pause.json", {"request_id": "pause", "event": {
+        "type": "pause", "stop_reason": "Aguardar", "next_action": "Revisar"}})
+    session.execute_command("/caso-evento", pause)
+    (project / "src/app.py").write_text("value = 3\n", encoding="utf-8")
+    for args in (["add", "src/app.py"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "-qm", "revision"]):
+        subprocess.run([_git_executable(), "-C", str(project), *args], env=_environment(),
+                       check=True, capture_output=True, timeout=30)
+    with pytest.raises(ValueError, match="desatualizado"):
+        session.execute_command("/caso-retomar", "")
+    event = write_json(tmp_path, "resume.json", {"request_id": "resume", "event": {"type": "resume"}})
+    with pytest.raises(ValueError, match="desatualizado"):
+        session.execute_command("/caso-evento", event)
+    rebase = write_json(tmp_path, "rebase.json", {"request_id": "rebase", "event": {"type": "rebase", "authorized": True}})
+    session.execute_command("/caso-evento", rebase)
+    session.execute_command("/caso-retomar", "")
+    state = investigations.resume(profile, project, case["id"])
+    assert not state["stale"] and state["status"] == "active" and state["next_action"] == "Revisar"
+
+
+def test_linked_audit_export_contains_case_and_graph(project, tmp_path, capsys):
+    from anaconda_harness import cli, investigations
+    from anaconda_harness.claims import claim_graph
+    from anaconda_harness.ledger import audit_attempt
+    from anaconda_harness.workflow import transition
+
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, project, "src", authorized=True,
+                                 hypothesis="Hipótese de revisão", contract="Contrato esperado")
+    opts = ["--repo", str(project), "--scope", "src", "--ledger-dir", str(profile), "--authorized", "--analyze"]
+    assert cli.main(opts) == 0
+    first = json.loads(capsys.readouterr().out)
+    finding_id = first["findings"][0]["finding_id"]
+    transition(profile, finding_id, "UNDER_REVIEW", "Decisão registrada na primeira auditoria")
+    evidence = write_json(tmp_path, "evidence.json", {"audit_id": first["audit_id"], "commit": first["commit"],
+        "records": [{"id": "evidence-1", "finding_id": finding_id, "kind": "reviewer_note",
+                     "relation": "supports", "source": "parecer sintético", "text": "Evidência da primeira",
+                     "receipt": {"status": "not_run", "reason": "recibo sintético da primeira"}}]})
+    claim_graph(profile, first["audit_id"], Path(evidence), repository=project)
+    assert cli.main(opts) == 0
+    second = json.loads(capsys.readouterr().out)
+    session = Session(repo=project, scope="src", data_dir=profile, investigation_id=case["id"])
+    session.execute_command("/caso-vincular", first["audit_id"])
+    session.execute_command("/caso-vincular", second["audit_id"])
+    with pytest.raises(RuntimeError, match="falha sintética"):
+        with audit_attempt(profile, selection_id="sintetica", commit=case["commit"], provider="fixture",
+                           model="modelo", started_at="2026-01-01T00:00:00Z", execution={}) as attempt_id:
+            investigations.register_attempt(profile, project, case["id"], attempt_id, request_id="attempt-1")
+            raise RuntimeError("falha sintética")
+    dest = tmp_path / "dossie.md"
+    session.execute_command("/caso-exportar", str(dest))
+    content = dest.read_text(encoding="utf-8").replace("\\_", "_")
+    assert first["audit_id"] in content and second["audit_id"] in content and case["id"] in content
+    assert "Decisão registrada na primeira auditoria" in content and "Evidência da primeira" in content
+    assert "recibo sintético da primeira" in content and attempt_id in content
+    assert content.count("# ANACONDA — Registro de investigação") == 1
+    assert content.count("# ANACONDA — Relatório de revisão estática") == 2
+    assert content.index("Hipótese de revisão") < content.index("# ANACONDA — Relatório de revisão estática")
+    assert content.rindex("# ANACONDA — Relatório de revisão estática") < content.index("## Histórico e procedência do caso")

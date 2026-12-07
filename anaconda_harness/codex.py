@@ -5,10 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 
 from .bounded_io import read_limited
+from .circuit_breaker import CircuitBreaker
 from .executables import select as select_executable, verified
 from .processes import capture
 from .provenance import Reply, begin, finish, session
@@ -18,6 +20,7 @@ from .review import INSTRUCTIONS as INSTRUCTIONS
 
 MAX_EVENTS_BYTES = 8 * 1024 * 1024
 _CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"')
+_BREAKER = CircuitBreaker()
 
 
 def _check_route():
@@ -78,6 +81,10 @@ def _failure(prefix: str, details: str) -> ProviderError:
         return ProviderError("rate_limited", prefix + " O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria.")
     if any(s in details for s in ("safety refusal", "safety_refusal", "content_policy_violation", "safety_violation", "request refused")):
         return ProviderError("provider_refusal", prefix + " O provedor recusou a solicitação.")
+    if re.search(r"\b(?:http|status)\s*[:=]?\s*5\d\d\b|\b5\d\d\s+(?:internal server error|bad gateway|service unavailable|gateway timeout)\b", details):
+        return ProviderError("service_unavailable", prefix + " O serviço do provedor está temporariamente indisponível.")
+    if any(s in details for s in ("connection timed out", "connection reset", "connection refused", "network is unreachable", "temporary failure in name resolution")):
+        return ProviderError("network_error", prefix + " Ocorreu uma falha temporária de rede.")
     return ProviderError("provider_error", prefix + " Confira codex --version, codex login status e o acesso ao modelo solicitado.")
 
 
@@ -137,7 +144,9 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
         settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()
     reply = Reply(execution=begin("codex-exec", model, settings))
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
+    reply.execution["provider_calls"] = 0
     started = time.monotonic()
+    deadline = started + TIMEOUT_SECONDS
     try:
         _check_route()
         argv, reply.execution["binary_sha256"] = verified_binary()
@@ -159,22 +168,26 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
                 args.extend(["--output-schema", str(schema)])
             if blue:
                 args.extend(["--cyber-access-program", "daybreak_blue"])
-            done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply),
-                           started + TIMEOUT_SECONDS, label="Codex")
-            if not done:
-                raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
-            try:
-                raw = read_limited(result, MAX_REPLY_BYTES, follow_symlinks=False)
-            except (FileNotFoundError, ValueError):
-                raise ProviderError("incomplete_response", "Resposta final do Codex ausente, inválida ou grande demais.") from None
-            try:
-                reply.text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                raise ProviderError("invalid_response", "A resposta final do Codex contém UTF-8 inválido.") from None
-            if not reply.text.strip():
-                raise ProviderError("incomplete_response", "Resposta final do Codex vazia.")
-        # The documented exec stream has no serving model ID.
-        return finish(reply, model)
+            if time.monotonic() >= deadline:
+                raise ProviderError("timeout", "Codex excedeu o limite de execução.")
+            with _BREAKER.call():
+                reply.execution["provider_calls"] = 1
+                done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply),
+                               deadline, label="Codex")
+                if not done:
+                    raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
+                try:
+                    raw = read_limited(result, MAX_REPLY_BYTES, follow_symlinks=False)
+                except (FileNotFoundError, ValueError):
+                    raise ProviderError("incomplete_response", "Resposta final do Codex ausente, inválida ou grande demais.") from None
+                try:
+                    reply.text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise ProviderError("invalid_response", "A resposta final do Codex contém UTF-8 inválido.") from None
+                if not reply.text.strip():
+                    raise ProviderError("incomplete_response", "Resposta final do Codex vazia.")
+                # The documented exec stream has no serving model ID.
+                return finish(reply, model)
     except OSError:
         error = ProviderError("transport_error", "Falha local ao acessar o cliente Codex ou a sua saída.")
         error.execution, error.usage = reply.execution, reply.usage
@@ -201,6 +214,6 @@ def require_identity_transport():
     raise error
 
 
-def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None) -> Reply:
-    submission_prompt(files, skill=skill)
+def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None, case_focus: dict | None = None) -> Reply:
+    submission_prompt(files, skill=skill, case_focus=case_focus)
     require_identity_transport()

@@ -3,11 +3,31 @@ from contextlib import contextmanager
 import os
 import signal
 from queue import Empty, Queue
+import tempfile
 from threading import Thread
 import time
 import subprocess
 
 from .review import ProviderError
+
+
+@contextmanager
+def temporary_workdir(*, prefix):
+    """Remove an owned workdir, allowing short Windows sharing delays to clear."""
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield directory.name
+    finally:
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except OSError as exc:
+                remaining = deadline - time.monotonic()
+                if os.name != "nt" or getattr(exc, "winerror", None) not in (32, 33) or remaining <= 0:
+                    raise
+                time.sleep(min(0.05, remaining))
 
 
 @contextmanager

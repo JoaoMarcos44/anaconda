@@ -55,6 +55,7 @@ else:
     assert not any(a.startswith("--dangerously") or a in {"--bare", "--fallback-model"} for a in args)
     config = json.loads(option("--settings"))
     assert config["fallbackModel"] == [] and config["switchModelsOnFlag"] is False
+    assert config["disableAllHooks"] is True
     assert config["env"]["CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK"] == "1"
     assert config["env"]["CLAUDE_CODE_MAX_RETRIES"] == "0"
     model = option("--model")
@@ -109,7 +110,7 @@ def native(tmp_path, monkeypatch):
 def project(tmp_path):
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
-    (repo / "src" / "contador.py").write_text("total = 2\n", encoding="utf-8")
+    (repo / "src" / "contador.py").write_bytes(b"total = 2\n")
     (repo / "fora.py").write_text("outside_selection = True\n", encoding="utf-8")
     for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                                  "-c", "core.hooksPath=", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]):

@@ -82,7 +82,8 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
         provenance = evidence_reference(report)
         if provenance is not None:
             result["provenance"] = provenance
-        result["evidencias"] = [{key: finding[key] for key in ("finding_id", "path", "line", "quote")}
+        result["evidencias"] = [{**{key: finding[key] for key in ("finding_id", "path", "line", "quote")},
+                                 **({"references": finding["references"]} if "references" in finding else {})}
                                 for finding in report["findings"]]
     elif kind == "tokens":
         usage = report.get("provider_usage")
@@ -148,19 +149,50 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
     return result
 
 
-def export_report(data_dir: Path, repo, audit_id: str, out_path) -> dict:
-    """Write a complete local Markdown file without replacing an existing path."""
-    report = repository_report(data_dir, repo, audit_id)
-    content = markdown(report, decisions=audit_decisions(data_dir, report)).encode("utf-8")
+def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None = None,
+                   include_investigation: bool = True) -> str:
+    """Render the saved audit and a single Ledger graph snapshot as inert Markdown."""
+    if not isinstance(report, dict) or not isinstance(report.get("audit_id"), str):
+        raise ValueError("O dossiê exige uma auditoria salva.")
+    stored = load(data_dir, report["audit_id"])
+    if stored != report:
+        raise ValueError("A auditoria fornecida diverge do registro salvo.")
+    if include_investigation and investigation is None and report.get("investigation_id"):
+        from .investigations import get
+        investigation = get(data_dir, report["investigation_id"])
+    graph = claim_graph(data_dir, report["audit_id"])
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    decisions = {finding["finding_id"]: {"state": nodes[finding["finding_id"]]["state"], "history": []}
+                 for finding in report["findings"]}
+    for edge in graph["edges"]:
+        if edge["relation"] == "assesses" and edge["to"] in decisions:
+            event = nodes[edge["from"]]
+            if event["kind"] == "human_decision":
+                decisions[edge["to"]]["history"].append({key: event[key] for key in ("from", "to", "note", "timestamp")})
+    return markdown(report, decisions=decisions, graph=graph, investigation=investigation)
+
+
+def write_markdown(content: str, out_path) -> str:
+    """Atomically publish UTF-8 Markdown without replacing an existing path."""
+    if not isinstance(content, str):
+        raise ValueError("O conteúdo Markdown deve ser texto.")
+    encoded = content.encode("utf-8")
     target = Path(out_path).absolute()
     fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
+            stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, target)
     finally:
         Path(temporary).unlink(missing_ok=True)
+    return str(target.resolve())
+
+
+def export_report(data_dir: Path, repo, audit_id: str, out_path) -> dict:
+    """Write a complete local Markdown file without replacing an existing path."""
+    report = repository_report(data_dir, repo, audit_id)
+    path = write_markdown(audit_markdown(data_dir, report), out_path)
     return {"audit_id": report["audit_id"], "repository": report["repository"],
-            "path": str(target.resolve())}
+            "path": path}

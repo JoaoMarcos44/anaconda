@@ -78,6 +78,26 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
         if ("\\" in path or "\x00" in path or path.startswith("/") or ntpath.splitdrive(path)[0]
                 or any(part in {"", ".", ".."} for part in path.split("/"))):
             raise ValueError("finding path must be a relative Git path without traversal")
+        references = finding.get("references", [])
+        if not isinstance(references, list) or len(references) > 8:
+            raise ValueError("invalid finding references")
+        seen_references = {(path, finding["line"], finding["quote"])}
+        for reference in references:
+            if (not isinstance(reference, dict) or set(reference) != {"role", "path", "line", "quote"}
+                    or reference["role"] not in ("source", "sink", "guard", "call", "definition", "context")):
+                raise ValueError("invalid finding reference")
+            ref_path, ref_line, ref_quote = reference["path"], reference["line"], reference["quote"]
+            if (not isinstance(ref_path, str) or not ref_path.strip() or len(ref_path) > 2048
+                    or "\\" in ref_path or "\x00" in ref_path or ref_path.startswith("/")
+                    or ntpath.splitdrive(ref_path)[0] or any(part in {"", ".", ".."} for part in ref_path.split("/"))
+                    or type(ref_line) is not int or ref_line < 1 or not isinstance(ref_quote, str)
+                    or not ref_quote.strip() or len(ref_quote) > 2000 or "\x00" in ref_quote
+                    or len(ref_quote.splitlines()) != 1 or "\n" in ref_quote or "\r" in ref_quote):
+                raise ValueError("invalid finding reference")
+            location = (ref_path, ref_line, ref_quote)
+            if location in seen_references:
+                raise ValueError("duplicate finding reference")
+            seen_references.add(location)
         evidence = [os.path.normcase(repository), path, finding["line"], finding["quote"]]
         legacy_identity = _json(evidence)
         legacy_id = "finding_" + hashlib.sha256(legacy_identity.encode("utf-8")).hexdigest()
@@ -86,6 +106,10 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
             if not isinstance(finding.get("rule_id"), str) or type(finding.get("column")) is not int or finding["column"] < 1:
                 raise ValueError("Achado AST requer regra e coluna válidas.")
             identity_parts.extend([finding["rule_id"], finding["column"]])
+            legacy_id = ""
+        if references:
+            identity_parts.append(["references-v1", sorted(
+                [[ref["role"], ref["path"], ref["line"], ref["quote"]] for ref in references])])
             legacy_id = ""
         identity = _json(identity_parts)
         finding_id = "finding_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()

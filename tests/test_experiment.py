@@ -173,6 +173,20 @@ def test_one_failed_call_stops_every_model_and_preserves_journal(catalog, tmp_pa
     assert transport.call_count == 1
 
 
+def test_open_circuit_keeps_the_trial_without_charging_a_transport_call(catalog, tmp_path):
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
+    refusal = ProviderError("circuit_open", "O provedor está temporariamente suspenso.")
+    refusal.execution["provider_calls"] = 0
+    journal = tmp_path / "blocked.jsonl"
+    summary = experiment.run(design, tmp_path, journal, 1, transport=Mock(side_effect=refusal))
+    assert summary["state"] == "stopped_circuit_open"
+    assert summary["attempted"] == 1 and summary["transport_calls"] == 0
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    trial = next(row for row in rows if row["type"] == "trial_finished")
+    assert not trial["transport_invoked"] and trial["provider_elapsed_ms"] is None
+    assert experiment.verify_journal(journal)["status"] == "verified"
+
+
 def test_real_marks_are_never_inferred_from_a_cap_or_invalid_reply(catalog, tmp_path):
     design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
     transport = Mock(return_value=("invalid", {"input_tokens": 7}, "gpt-6.2-sol"))

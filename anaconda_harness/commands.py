@@ -4,6 +4,7 @@ from difflib import get_close_matches
 
 COMMANDS = {
     "/ajuda": ("[COMANDO]", "mostrar os comandos disponíveis ou o uso de um comando"),
+    "/update": ("", "atualizar a instalação do ANACONDA neste ambiente Python"),
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
     "/config": ("[on|off]", "incluir configurações Git indicadas explicitamente"),
@@ -12,6 +13,7 @@ COMMANDS = {
     "/repo": ("CAMINHO", "escolher o repositório Git"),
     "/escopo": ("CAMINHO", "selecionar uma pasta ou arquivo no repositório"),
     "/indexar": ("", "listar arquivos elegíveis e completar seus caminhos com Tab"),
+    "/buscar": ("CONSULTA", "buscar texto e chamadas a funções no commit do escopo"),
     "/ler": ("CAMINHO", "ler as linhas de um arquivo do commit HEAD"),
     "/mais": ("", "ler a próxima página do arquivo"),
     "/regras": ("", "listar as regras AST locais"),
@@ -19,6 +21,13 @@ COMMANDS = {
     "/fatiar": ("LINHA|off", "ver e usar na conversa a fatia de uma linha do arquivo em /escopo"),
     "/ochiai": ("ARQUIVO_JSON", "ordenar linhas por associação com testes reprovados"),
     "/minimizar": ("ARQUIVO_JSON", "reduzir um caso funcional a partir de resultados registrados"),
+    "/casos": ("", "listar investigações locais do repositório"),
+    "/caso": ("[ID|off]", "consultar, selecionar ou desvincular uma investigação"),
+    "/caso-criar": ("ARQUIVO_JSON", "criar investigação local com hipótese, contrato e orçamento"),
+    "/caso-evento": ("ARQUIVO_JSON", "registrar progresso, pausa ou revisão da investigação ativa"),
+    "/caso-retomar": ("", "retomar explicitamente a investigação ativa"),
+    "/caso-vincular": ("AUDIT_ID", "associar uma auditoria local compatível ao caso ativo"),
+    "/caso-exportar": ("[ARQUIVO]", "exportar progresso ou dossiê da investigação ativa"),
     "/vinculos": ("[AUDIT_ID]", "ver hipóteses, alternativas, evidências e decisões de uma auditoria"),
     "/vincular": ("ARQUIVO_JSON", "registrar vínculos de evidência na auditoria selecionada"),
     "/integridade": ("[AUDIT_ID]", "conferir o selo de evidências da auditoria"),
@@ -55,11 +64,12 @@ COMMANDS = {
 
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {
-    "Começar e conversar": ("/ajuda", "/doctor", "/perguntar", "/contexto", "/cache", "/limpar", "/sair"),
-    "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/ler", "/mais",
+    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/contexto", "/cache", "/limpar", "/sair"),
+    "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/buscar", "/ler", "/mais",
                                     "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
     "Planejar e enviar": ("/plano", "/privacidade", "/politica", "/cobertura", "/auditar", "/provedor",
                            "/modelo", "/login", "/daybreak", "/skill", "/orcamento"),
+    "Investigações": ("/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"),
     "Evidências e sessão": ("/tentativas", "/historico", "/findings", "/estado", "/decidir", "/evidencias",
                             "/critico", "/vinculos", "/vincular", "/integridade", "/comparar", "/relatorio",
                             "/tokens", "/exportar", "/checkpoint", "/retomar"),

@@ -37,6 +37,18 @@ A captura lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. Resul
 
 ## Grafo e planejamento por cobertura
 
+### Buscar no commit
+
+Use `anaconda buscar "calcular_total" --repo . --scope src` no shell ou `/buscar calcular_total` no console. Para obter JSON com o OID e as linhas do commit, execute `anaconda --repo . --scope src --authorized --search calcular_total`.
+
+A busca combina palavras na linha e no caminho com definições chamadas por uma função Python encontrada. Ela segue chamadas diretas no mesmo módulo e imports locais com uma resolução única. O resultado informa os sinais usados na pontuação e as linhas das chamadas. A busca devolve até 20 resultados no lote de até 32 arquivos. `coverage` distingue arquivos elegíveis, lidos e pesquisados, além das omissões por privacidade e limites da captura.
+
+### Complexidade das funções
+
+`anaconda analisar src` mostra a função de maior complexidade no lote selecionado. O relatório JSON da auditoria e a exportação Markdown apresentam até 128 funções ordenadas por complexidade, com nomes, caminhos e linhas. A análise parte de 1 por função e acrescenta uma unidade por decisão, incluindo condições, laços, tratadores de exceções, expressões condicionais, `assert`, operadores `and` e `or`, geradores e filtros de compreensões. Em `match`, conta cada caso que pode falhar. Métodos, funções aninhadas e assíncronas têm contagem própria. A contagem usa o corpo da definição e a convenção registrada em `cyclomatic_complexity.convention`.
+
+### Seleção por orçamento
+
 A unidade do orçamento de revisão é um byte UTF-8 de fonte, com custo mínimo 1 para arquivos vazios. O inventário e a análise preliminar de possíveis tipos de nó antecedem a aplicação do orçamento. O custo limita os arquivos que efetivamente passam pelas regras. O orçamento de conversa continua sendo controlado por `/orcamento`.
 
 Os objetivos são arquivos, pastas, tipos de regra potencialmente aplicáveis e interfaces locais identificadas pelos imports. Os pesos iniciais são 1 por arquivo, 2 por pasta, 3 por regra e 2 por interface. A maior suspeição Ochiai do arquivo acrescenta de 0 a 4 ao peso do arquivo. São escolhas configuradas nesta versão do motor. Uma regra potencialmente aplicável pode produzir zero achados.
@@ -116,6 +128,18 @@ Todas as auditorias novas, inclusive as revisões com modelo, gravam uma raiz Me
 
 Escolha `/skill NOME`, confira `/plano` e `/privacidade` e selecione uma auditoria com `/vinculos AUDIT_ID`. Cada registro de `/vincular` identifica o achado, a origem do registro, a justificativa e sua relação com a hipótese ou a alternativa. Use `independent_review` para um parecer de outro revisor e `post_fix_test` para uma observação sobre a revisão corrigida. Essa última exige o campo `tested_commit` com o SHA Git completo. O `commit` do lote continua apontando para a auditoria original.
 
+Um vínculo pode conter um objeto `receipt`. Preencha-o com os resultados do procedimento que você realizou.
+
+| Campos do recibo | Como preencher |
+| --- | --- |
+| `status` | Use `executed`, `not_run` ou `inconclusive`. Nos dois últimos, registre `reason`. Em `not_run`, omita `observed`. |
+| `procedure`, `examined_commit`, `expected`, `observed` | Obrigatórios para `executed`. Registre o teste, a revisão completa e os dois resultados. |
+| `preconditions`, `artifacts` | Informe as condições em uma lista de textos. Para cada artefato, inclua `reference` e `sha256`. Entregue os arquivos junto com o dossiê para permitir uma conferência independente. |
+| `negative_control` | Registre o procedimento de controle com seu próprio estado, revisão e resultado. |
+| `comparison` | Use `case_sha256` para identificar o mesmo procedimento. `before` e `after` registram estado, commit e resultado observado de cada execução. |
+
+O importador valida campos e vínculos. O Markdown identifica os resultados e hashes de artefatos como declarações de quem os importou. Uma hipótese baseada em inspeção estática pode registrar apenas citações, condições e limitações.
+
 `/critico` mostra as decisões humanas, evidências favoráveis ou contrárias, controles, explicações alternativas e pareceres com origem e justificativa. A lista `independent_reviews` fica vazia até que alguém registre um parecer sobre a hipótese. Os registros são declarações importadas. A origem do parecer e o commit de teste pós-correção são informados pelo revisor. O selo permite comparar o conteúdo com uma raiz guardada separadamente. O estado formal só muda por uma decisão do operador. Use `/checkpoint` e `/retomar` para continuar uma revisão e `/cobertura` para escolher o próximo escopo do commit.
 
 ## Custos e avaliação
@@ -125,3 +149,62 @@ A construção e travessia do grafo de imports dependem de vértices e arestas d
 Com o projeto instalado, execute `python -m benchmarks.medir_estatica` na raiz do checkout. O ensaio cria um commit sintético local com oito arquivos, inclui uma invariante intencional como controle negativo e um erro fora do catálogo. Registra versão, configuração, SHA do corpus, matriz de acertos e erros, correspondência das citações, validade do selo, bytes de prompt, tempo, alocações Python e pico de memória residente do processo. O pico residente é cumulativo. As medições de tempo incluem a persistência local. O número de tokens do provedor fica em `null` porque o ensaio é offline.
 
 Consulte as medições do lançamento e a classificação de todas as candidatas. [Inventário de técnicas](tecnicas.md)
+
+## Casos persistentes no console
+
+Um caso registra a hipótese, o contrato esperado, os limites de recursos e o andamento de uma investigação local. A criação exige autorização explícita do diretório e do escopo. O registro não executa o código nem envia dados ao provedor. Inicie o console com `anaconda --console --repo . --scope src`; os exemplos abaixo usam arquivos JSON criados pelo operador. Use apenas dados que possam ser gravados no perfil local.
+
+1. Salve a definição abaixo como `caso.json`, ajuste o conteúdo e use `/caso-criar caso.json`. Confirme a autorização apresentada no console. Para um comando avulso, informe `anaconda caso-criar caso.json --repo . --scope src --authorized`.
+2. Consulte `/casos` e selecione um ID com `/caso ID`. `/caso` mostra o registro selecionado; `/caso off` o desvincula. Trocar o repositório ou o escopo também desvincula o caso. Ao selecioná-lo novamente, use o repositório autorizado e o mesmo escopo.
+3. Registre progresso com `/caso-evento evento.json`. Um `request_id` identifica cada operação: repeti-lo com o mesmo conteúdo é idempotente; reutilizá-lo com conteúdo diferente é rejeitado. Os caminhos de `targets` e `configs` são literais, relativos à raiz Git e precisam existir no commit registrado. Alvos ficam dentro do escopo; configurações também podem estar fora dele, dentro do diretório autorizado e da política. Caminhos sensíveis continuam bloqueados.
+4. Confira `/plano` e `/privacidade` antes de `/auditar`. Só o caso explicitamente selecionado é usado. Para um comando avulso de progresso, por exemplo, use `anaconda caso-evento evento.json --case-id ID --repo .`; o escopo registrado é adotado quando `--scope` não é informado.
+5. Use um evento de pausa para registrar o motivo e a próxima ação. `/caso-retomar` retoma explicitamente o caso. Caso o commit ou a política tenha mudado, confira a divergência em `/caso`, registre um evento de rebase autorizado e só então retome. O rebase preserva o histórico e as auditorias, mas limpa fontes, alvos e configurações da seleção anterior.
+6. `/caso-vincular AUDIT_ID` associa uma auditoria selada compatível ou recupera um vínculo pendente. `/caso-exportar progresso.md` grava exclusivamente um novo arquivo Markdown, com o estado, recibos e todas as auditorias vinculadas, incluindo seus grafos e decisões. Sem auditoria, o arquivo mostra o progresso disponível. Fontes e resultados importados são declarações registradas; a exportação não os executa nem verifica novamente.
+
+Exemplo de `caso.json`; os limites são inteiros não negativos ou `null` quando não definidos:
+
+```json
+{
+  "hypothesis": "O cálculo pode ignorar um limite do contrato.",
+  "contract": "O resultado permanece dentro dos limites documentados.",
+  "budgets": {"source_bytes": 24000, "provider_calls": 2}
+}
+```
+
+Exemplo de `evento.json` para registrar progresso e seleção explícita:
+
+```json
+{
+  "request_id": "progresso-1",
+  "event": {
+    "type": "set",
+    "fields": {
+      "targets": ["src/calculo.py"],
+      "configs": ["pyproject.toml"],
+      "dependencies": ["Conferir o chamador do cálculo"],
+      "next_action": "Comparar o limite com o contrato"
+    }
+  }
+}
+```
+
+Exemplo de pausa; grave-o em outro arquivo e importe com `/caso-evento`:
+
+```json
+{
+  "request_id": "pausa-1",
+  "event": {"type": "pause", "stop_reason": "Contrato aguardando confirmação", "next_action": "Consultar o contrato"}
+}
+```
+
+Após revisar conscientemente uma alteração de commit ou política, este evento autoriza a nova base:
+
+```json
+{"request_id": "rebase-1", "event": {"type": "rebase", "authorized": true}}
+```
+
+O checkpoint também guarda o ID do caso selecionado. Ao abrir outra sessão com o mesmo repositório e perfil, `/retomar` recupera esse ID e mostra se o commit ou a política mudou. Para concluir a investigação, registre um evento `{"type":"complete","reason":"Motivo da conclusão"}` em `/caso-evento`. O dossiê permanece disponível para exportação.
+
+O plano informa bytes UTF-8 por prompt. No caso, `budget_status` discrimina o total conhecido, o número de recibos com medição ausente e o saldo de cada limite. Uma tentativa iniciada e o relatório que ela produziu contam uma só vez. Chamadas e bytes de fonte conhecidos entram na verificação antes do próximo envio. Para tempo e tokens do modelo, a verificação usa o que as chamadas anteriores informaram. Uma chamada em andamento pode ultrapassar o saldo observado. Um recibo com medida desconhecida impede outro envio quando há limite para essa medida.
+
+Para o Claude Code, o total inclui entrada, leitura de cache, criação de cache e saída informadas no recibo. No Codex, os tokens lidos do cache já integram o contador de entrada. Os componentes permanecem disponíveis para consulta em separado.

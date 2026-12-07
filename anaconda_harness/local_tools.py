@@ -13,7 +13,8 @@ from typing import Any
 
 from . import claude_code, codex
 from .bounded_io import read_limited, regular_input as regular_input
-from .review import unique_object
+from .calibration import score_calibration
+from .review import provider_capabilities, unique_object
 from .snapshot import _git_executable
 
 
@@ -45,9 +46,11 @@ def doctor() -> dict[str, Any]:
         "package": {"version": package_version()},
         "executables": executables,
         "providers": {"codex": {"cli_available": executables["codex"]["available"],
-                                "checksum_configured": bool(os.environ.get("ANACONDA_CODEX_SHA256"))},
+                                "checksum_configured": bool(os.environ.get("ANACONDA_CODEX_SHA256")),
+                                "capabilities": provider_capabilities("codex")},
                       "claude-code": {"cli_available": executables["claude"]["available"],
-                                      "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256"))}},
+                                      "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256")),
+                                      "capabilities": provider_capabilities("claude-code")}},
     }
 
 
@@ -103,6 +106,10 @@ def score(data: Any) -> dict[str, Any]:
             "precision": tp / (tp + fp) if tp + fp else None,
             "recall": tp / (tp + fn) if tp + fn else None,
         }
+    if "calibration" in data:
+        calibration = score_calibration(data["calibration"], expected, set(results))
+        for group_id, metrics in calibration.items():
+            results[group_id]["calibration"] = metrics
     return {"mode": "offline_import", "identity_status": "not_observed", "metadata": metadata, "groups": results}
 
 

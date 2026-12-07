@@ -1,0 +1,576 @@
+"""Operator-directed investigations in the existing local Hermes profile.
+
+This module only records context and references. It never reads source contents,
+starts a review, or grants permission to send data to a provider.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import unicodedata
+from uuid import uuid4
+
+from . import policy, session_state, snapshot
+from .ledger import _has_table, _missing, _store, load, recent_attempts
+from .privacy import display_path, privacy_flags
+
+
+MAX_RECORD_BYTES = 256 * 1024
+MAX_REVISIONS = 1024
+MAX_LINKS = 256
+MAX_ITEMS = 128
+METRICS = ("prompt_bytes", "source_bytes", "analyzed_bytes", "attempts", "provider_calls",
+           "elapsed_ms", "input_tokens", "output_tokens", "total_tokens", "cached_input_tokens",
+           "cache_creation_input_tokens", "cache_write_input_tokens")
+_TEXT_FIELDS = {"hypothesis", "contract", "next_action", "stop_reason"}
+_LIST_FIELDS = {"dependencies", "controls", "alternatives"}
+_ID = re.compile(r"[A-Za-z0-9_.:\-]{1,128}\Z")
+_OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+
+
+def _stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _id(value, name):
+    if not isinstance(value, str) or not _ID.fullmatch(value) or display_path(value) != value:
+        raise ValueError(f"invalid {name}")
+    return value
+
+
+def _text(value, name, *, required=False):
+    if (not isinstance(value, str) or len(value) > 8000 or "\x00" in value
+            or (required and not value.strip()) or privacy_flags({"note.txt": value})):
+        raise ValueError(f"invalid or sensitive {name}")
+    return value
+
+
+def _encode(value):
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > MAX_RECORD_BYTES:
+            raise ValueError("investigation record exceeds size limit")
+        return encoded
+    except (TypeError, UnicodeError, RecursionError) as exc:
+        raise ValueError("invalid investigation JSON") from exc
+
+
+def _budgets(value):
+    if value is None:
+        value = {}
+    if not isinstance(value, dict) or set(value) - set(METRICS):
+        raise ValueError("invalid budget fields")
+    result = {}
+    for name in METRICS:
+        limit = value.get(name)
+        if limit is not None and (type(limit) is not int or not 0 <= limit < 2**63):
+            raise ValueError("budget must be a nonnegative integer or null")
+        result[name] = limit
+    return result
+
+
+def _tables(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_investigations (
+        investigation_id TEXT PRIMARY KEY, repository TEXT NOT NULL, state_json TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS anaconda_investigations_repo
+        ON anaconda_investigations(repository)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_investigation_revisions (
+        investigation_id TEXT NOT NULL REFERENCES anaconda_investigations(investigation_id),
+        revision INTEGER NOT NULL, request_id TEXT NOT NULL, event_json TEXT NOT NULL,
+        recorded_at TEXT NOT NULL, checkpoint_json TEXT NOT NULL, PRIMARY KEY(investigation_id, revision),
+        UNIQUE(investigation_id, request_id)
+    )""")
+
+
+def _row(conn, investigation_id):
+    if not _has_table(conn, "anaconda_investigations"):
+        raise ValueError("unknown investigation ID")
+    row = conn.execute("SELECT state_json FROM anaconda_investigations WHERE investigation_id=?",
+                       (investigation_id,)).fetchone()
+    if row is None:
+        raise ValueError("unknown investigation ID")
+    return json.loads(row[0])
+
+
+def _revisions(conn, investigation_id):
+    rows = conn.execute("""SELECT revision, request_id, event_json, recorded_at, checkpoint_json
+        FROM anaconda_investigation_revisions WHERE investigation_id=? ORDER BY revision LIMIT ?""",
+        (investigation_id, MAX_REVISIONS + 1)).fetchall()
+    if len(rows) > MAX_REVISIONS:
+        raise ValueError("investigation revision limit exceeded")
+    return [{"revision": row[0], "request_id": row[1], "event": json.loads(row[2]),
+             "recorded_at": row[3], **json.loads(row[4])} for row in rows]
+
+
+def _location(repo):
+    return session_state._repository(Path(repo))
+
+
+def _within(path, directory):
+    return directory == "." or path == directory or path.startswith(directory + "/")
+
+
+def _relative(root, location):
+    relative = location.relative_to(root).as_posix()
+    return relative or "."
+
+
+def _access(state, location, root):
+    if policy._repository(root) != state["repository"]:
+        raise ValueError("repository differs from investigation")
+    directory = _relative(root, location)
+    if not _within(state["authorized_directory"], directory):
+        raise ValueError("investigation exceeds authorized repository directory")
+    paths = [state["scope"], *state["targets"], *state["configs"],
+             *(source["path"] for source in state["sources"])]
+    if any(not _within(path, directory) or not _within(path, state["authorized_directory"]) for path in paths):
+        raise ValueError("investigation exceeds authorized repository directory")
+
+
+def _fresh(data_dir, state, location, root, env, deadline):
+    _access(state, location, root)
+    current_policy = policy.policy_for(data_dir, root)
+    commit = snapshot._head(root, env, deadline)
+    reasons = []
+    if commit != state["commit"]:
+        reasons.append("commit")
+    if current_policy.as_dict() != state["policy"]:
+        reasons.append("policy")
+    return commit, current_policy, reasons
+
+
+def _path(value, state, current_policy, *, code):
+    path = snapshot._scope(value)
+    if (path != value or path == "." or not _within(path, state["authorized_directory"])
+            or (code and not _within(path, state["scope"])) or not current_policy.includes(path)
+            or snapshot._secret(path.split("/")) or display_path(path) != path
+            or any(unicodedata.category(char) in {"Cc", "Cf"} for char in path)):
+        raise ValueError("path is outside the authorized scope or policy")
+    return path
+
+
+def _blob(root, commit, path, env, deadline):
+    try:
+        raw = snapshot._run(root, ["rev-parse", "--verify", f"{commit}:{path}"], env, deadline).strip()
+        if not snapshot._OBJECT_ID.fullmatch(raw):
+            raise ValueError("invalid object ID")
+        oid = raw.decode("ascii")
+        if snapshot._run(root, ["cat-file", "-t", oid], env, deadline).strip() != b"blob":
+            raise ValueError("path is not a blob")
+        return oid
+    except ValueError as exc:
+        raise ValueError("path does not identify a blob in the recorded commit") from exc
+
+
+def _fields(fields, state, root, current_policy, env, deadline):
+    allowed = _TEXT_FIELDS | _LIST_FIELDS | {"sources", "targets", "configs", "budgets"}
+    if not isinstance(fields, dict) or not fields or set(fields) - allowed:
+        raise ValueError("invalid investigation fields")
+    result = {}
+    for name in sorted(fields, key=lambda field: field == "sources"):
+        value = fields[name]
+        if name in _TEXT_FIELDS:
+            result[name] = _text(value, name, required=name in {"hypothesis", "contract"})
+        elif name in _LIST_FIELDS:
+            if not isinstance(value, list) or len(value) > MAX_ITEMS:
+                raise ValueError(f"invalid {name}")
+            result[name] = [_text(item, name, required=True) for item in value]
+        elif name == "budgets":
+            result[name] = _budgets(value)
+        elif name in {"targets", "configs"}:
+            if not isinstance(value, list) or len(value) > MAX_ITEMS:
+                raise ValueError(f"invalid {name}")
+            checked = []
+            for item in value:
+                path = _path(item, state, current_policy, code=name == "targets")
+                if name == "configs" and not snapshot._config_path(path, path.split("/"), path):
+                    raise ValueError("invalid config path")
+                _blob(root, state["commit"], path, env, deadline)
+                if path in checked:
+                    raise ValueError("duplicate path")
+                checked.append(path)
+            result[name] = checked
+        else:
+            if not isinstance(value, list) or len(value) > MAX_ITEMS:
+                raise ValueError("invalid source references")
+            checked = []
+            for item in value:
+                if not isinstance(item, dict) or set(item) != {"path", "start_line", "end_line", "oid"}:
+                    raise ValueError("invalid source reference")
+                configs = result.get("configs", state["configs"])
+                path = _path(item["path"], state, current_policy, code=item["path"] not in configs)
+                start, end, oid = item["start_line"], item["end_line"], item["oid"]
+                if (type(start) is not int or type(end) is not int or not 1 <= start <= end < 2**31
+                        or not isinstance(oid, str) or not _OID.fullmatch(oid)
+                        or _blob(root, state["commit"], path, env, deadline) != oid):
+                    raise ValueError("source reference does not match a blob")
+                checked.append({"path": path, "start_line": start, "end_line": end, "oid": oid})
+            result[name] = checked
+    return result
+
+
+def create(data_dir, repo, scope, *, authorized, hypothesis, contract, budgets=None):
+    """Create a case for an explicitly authorized repository directory and scope."""
+    if authorized is not True:
+        raise ValueError("repository authorization is required")
+    scope = snapshot._scope(scope)
+    hypothesis, contract = _text(hypothesis, "hypothesis", required=True), _text(contract, "contract", required=True)
+    limits = _budgets(budgets)
+    location, root, env, deadline = _location(repo)
+    directory = _relative(root, location)
+    if not _within(scope, directory):
+        raise ValueError("scope exceeds authorized repository directory")
+    current_policy = policy.policy_for(data_dir, root)
+    if not current_policy.includes(scope):
+        raise ValueError("scope is not permitted by policy")
+    commit = session_state._head(root, scope, env, deadline)
+    store = _store(data_dir)
+    policy._ensure_untracked(store, policy._repository(root))
+    stamp, iid = _stamp(), "investigation_" + uuid4().hex
+    state = {"id": iid, "repository": policy._repository(root), "authorized_directory": directory,
+             "scope": scope, "commit": commit, "policy": current_policy.as_dict(),
+             "hypothesis": hypothesis, "contract": contract, "targets": [], "configs": [],
+             "dependencies": [], "controls": [], "alternatives": [], "sources": [],
+             "source_validation": {"blob_oid": "verified_at_recording", "line_ranges": "declared_by_operator_not_verified"},
+             "next_action": "", "stop_reason": "", "completion_reason": "", "status": "active", "budgets": limits,
+             "baselines": [{"commit": commit, "policy": current_policy.as_dict()}],
+             "audits": [], "attempts": [], "created_at": stamp, "updated_at": stamp}
+    with store.connect() as conn, store.transaction(conn):
+        store._checked_version(conn)
+        if policy.policy_for(data_dir, root).as_dict() != state["policy"]:
+            raise ValueError("policy changed while creating investigation")
+        if snapshot._head(root, env, deadline) != commit:
+            raise ValueError("commit changed while creating investigation")
+        _tables(conn)
+        conn.execute("INSERT INTO anaconda_investigations VALUES (?, ?, ?)", (iid, state["repository"], _encode(state)))
+        event = {"type": "create", "commit": commit, "policy": state["policy"], "scope": scope,
+                 "hypothesis": hypothesis, "contract": contract, "budgets": limits}
+        conn.execute("INSERT INTO anaconda_investigation_revisions VALUES (?, 1, ?, ?, ?, ?)",
+                     (iid, "create", _encode(event), stamp, _encode({"commit": commit, "policy": state["policy"]})))
+    return get(data_dir, iid)
+
+
+def _number(value):
+    return value if type(value) is int and 0 <= value < 2**63 else None
+
+
+def _metrics(record, *, audit):
+    execution = record.get("provider_execution") or {}
+    execution = execution if isinstance(execution, dict) else {}
+    coverage = record.get("coverage") or {}
+    coverage = coverage if isinstance(coverage, dict) else {}
+    resources = record.get("resource_usage") or {}
+    resources = resources if isinstance(resources, dict) else {}
+    usage = record.get("provider_usage") if audit else execution.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    planning = record.get("planning") or {}
+    planning = planning if isinstance(planning, dict) else {}
+    prompt = _number(execution.get("prompt_bytes"))
+    if prompt is None and audit:
+        prompt = _number(planning.get("prompt_reserve_bytes"))
+    execution_calls = _number(execution.get("provider_calls"))
+    resource_calls = _number(resources.get("provider_calls"))
+    if "provider_calls" in execution and "provider_calls" in resources and execution_calls != resource_calls:
+        provider_calls = None
+    elif "provider_calls" in execution:
+        provider_calls = execution_calls
+    else:
+        provider_calls = resource_calls
+    inp, out = _number(usage.get("input_tokens")), _number(usage.get("output_tokens"))
+    cached = _number(usage.get("cached_input_tokens"))
+    created = _number(usage.get("cache_creation_input_tokens"))
+    written = _number(usage.get("cache_write_input_tokens"))
+    provider = record.get("provider")
+    if provider in ("claude-code-cli", "claude-code", "claude"):
+        token_counts = (inp, cached, created, out)
+    elif provider in ("codex-exec", "codex") or not any(
+            key in usage for key in ("cached_input_tokens", "cache_creation_input_tokens", "cache_write_input_tokens")):
+        token_counts = (inp, out)
+    else:
+        token_counts = ()
+    total_tokens = sum(token_counts) if token_counts and all(value is not None for value in token_counts) else None
+    attempts = 1 if not audit or record.get("attempt_id") else (0 if record.get("method") == "static_ast" else None)
+    return {"prompt_bytes": prompt, "source_bytes": _number(coverage.get("source_bytes")),
+            "analyzed_bytes": _number(coverage.get("analyzed_bytes")), "attempts": attempts,
+            "provider_calls": provider_calls,
+            "elapsed_ms": _number(execution.get("elapsed_ms")), "input_tokens": inp, "output_tokens": out,
+            "cached_input_tokens": cached, "cache_creation_input_tokens": created,
+            "cache_write_input_tokens": written, "total_tokens": total_tokens}
+
+
+def _enrich(data_dir, state, revisions):
+    audited_attempts = set()
+    audits, attempts, measurements = [], [], []
+    for link in state["audits"]:
+        report = load(data_dir, link["audit_id"])
+        if report.get("evidence_seal", {}).get("root") != link["evidence_seal"]:
+            raise ValueError("audit seal changed")
+        if report.get("attempt_id"):
+            audited_attempts.add(report["attempt_id"])
+        metrics = _metrics(report, audit=True)
+        measurements.append(metrics)
+        coverage = report.get("coverage") or {}
+        sources = {key: coverage[key] for key in ("submitted", "git_blobs", "scanned", "scanned_git_blobs")
+                   if key in coverage}
+        audits.append({**link, "metrics": metrics, "coverage": sources,
+                       "context_omissions": (report.get("context_selection") or {}).get("omissions", [])})
+    for link in state["attempts"]:
+        rows = recent_attempts(data_dir, link["attempt_id"])
+        row = next((row for row in rows if row.get("attempt_id") == link["attempt_id"]), None)
+        if row is None or row.get("commit") != link["commit"]:
+            raise ValueError("registered attempt is missing or changed")
+        # An unfinished/missing receipt proves only that an attempt was registered.
+        trusted = row if row.get("receipt_seal") else {"attempt_id": link["attempt_id"]}
+        metrics = _metrics(trusted, audit=False)
+        if link["attempt_id"] not in audited_attempts:
+            measurements.append(metrics)
+        execution = trusted.get("provider_execution")
+        execution = execution if isinstance(execution, dict) else {}
+        labels = {key: value if isinstance(value := execution.get(key), str) and re.fullmatch(r"[a-z0-9_]{1,64}", value) else None
+                  for key in ("outcome", "category")}
+        attempts.append({**link, "state": row["state"], "audit_id": row.get("audit_id"), **labels, "metrics": metrics})
+    budget_status = {}
+    for name in METRICS:
+        known = sum(item[name] for item in measurements if item[name] is not None)
+        unknown = sum(item[name] is None for item in measurements)
+        limit = state["budgets"].get(name)
+        budget_status[name] = {"limit": limit, "known": known, "unknown_receipts": unknown,
+                               "remaining": max(0, limit - known) if limit is not None and not unknown else None}
+    return {**state, "completion_reason": state.get("completion_reason", ""), "audits": audits,
+            "attempts": attempts, "revisions": revisions, "budget_status": budget_status}
+
+
+def get(data_dir, investigation_id):
+    """Read a case by ID without creating a missing profile."""
+    _id(investigation_id, "investigation ID")
+    store = _store(data_dir)
+    if _missing(store):
+        raise ValueError("unknown investigation ID")
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            state = _row(conn, investigation_id)
+            revisions = _revisions(conn, investigation_id)
+        finally:
+            conn.rollback()
+    policy._ensure_untracked(store, state["repository"])
+    return _enrich(data_dir, state, revisions)
+
+
+def list_for_repo(data_dir, repo, limit=50):
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    location, root, _, _ = _location(repo)
+    store = _store(data_dir)
+    if _missing(store):
+        return []
+    policy._ensure_untracked(store, policy._repository(root))
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_investigations"):
+                return []
+            rows = conn.execute("SELECT state_json FROM anaconda_investigations WHERE repository=? ORDER BY rowid DESC LIMIT 1000",
+                                (policy._repository(root),)).fetchall()
+            result = []
+            for row in rows:
+                state = json.loads(row[0])
+                try:
+                    _access(state, location, root)
+                except ValueError:
+                    continue
+                result.append({key: state[key] for key in ("id", "repository", "scope", "commit", "status", "next_action", "updated_at")})
+                if len(result) == limit:
+                    break
+            return result
+        finally:
+            conn.rollback()
+
+
+def _pending(data_dir, state):
+    store = _store(data_dir)
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_audits"):
+                return [], False
+            rows = conn.execute("SELECT audit_id FROM anaconda_audits WHERE instr(report_json, ?) > 0 ORDER BY rowid DESC LIMIT 101",
+                                (state["id"],)).fetchall()
+        finally:
+            conn.rollback()
+    linked = {item["audit_id"] for item in state["audits"]}
+    result = []
+    for row in rows[:100]:
+        if row[0] in linked:
+            continue
+        report = load(data_dir, row[0])
+        if (report.get("investigation_id") == state["id"] and report.get("evidence_seal", {}).get("root")
+                and policy._repository(report["repository"]) == state["repository"]):
+            result.append(row[0])
+    return result, len(rows) > 100
+
+
+def resume(data_dir, repo, investigation_id):
+    """Inspect a case and compare HEAD and policy without initiating any review."""
+    location, root, env, deadline = _location(repo)
+    state = get(data_dir, investigation_id)
+    commit, current_policy, reasons = _fresh(data_dir, state, location, root, env, deadline)
+    can_rebase = current_policy.includes(state["scope"])
+    if can_rebase:
+        try:
+            can_rebase = session_state._head(root, state["scope"], env, deadline) == commit
+        except ValueError:
+            can_rebase = False
+    pending, truncated = _pending(data_dir, state)
+    return {**state, "current_commit": commit, "current_policy": current_policy.as_dict(),
+            "stale": bool(reasons), "stale_reasons": reasons,
+            "can_rebase": can_rebase, "unlinked_audits": pending, "unlinked_audits_truncated": truncated}
+
+
+def export_state(data_dir, repo, investigation_id):
+    """Return JSON-compatible local state; writing an export is the caller's choice."""
+    return resume(data_dir, repo, investigation_id)
+
+
+def audit_context(data_dir, repo, investigation_id):
+    """Return only reusable operator context after current commit and policy checks."""
+    state = resume(data_dir, repo, investigation_id)
+    if state["stale"]:
+        raise ValueError("stale investigation: commit or policy changed; explicitly rebase first")
+    if state["status"] != "active":
+        raise ValueError("investigation is completed" if state["status"] == "completed" else "investigation is paused")
+    return {key: state[key] for key in ("id", "repository", "authorized_directory", "scope", "commit", "policy", "hypothesis", "contract",
+                                         "targets", "configs", "next_action", "status", "budgets", "budget_status")}
+
+
+def _mutate(data_dir, repo, investigation_id, event, request_id, apply):
+    _id(investigation_id, "investigation ID")
+    _id(request_id, "request ID")
+    encoded = _encode(event)
+    location, root, env, deadline = _location(repo)
+    store = _store(data_dir)
+    if _missing(store):
+        raise ValueError("unknown investigation ID")
+    policy._ensure_untracked(store, policy._repository(root))
+    with store.connect() as conn, store.transaction(conn):
+        store._checked_version(conn)
+        state = _row(conn, investigation_id)
+        _access(state, location, root)
+        prior = conn.execute("SELECT event_json FROM anaconda_investigation_revisions WHERE investigation_id=? AND request_id=?",
+                             (investigation_id, request_id)).fetchone()
+        if prior:
+            if prior[0] != encoded:
+                raise ValueError("request ID already used for a different event")
+        else:
+            count = conn.execute("SELECT count(*) FROM anaconda_investigation_revisions WHERE investigation_id=?",
+                                 (investigation_id,)).fetchone()[0]
+            if count >= MAX_REVISIONS:
+                raise ValueError("investigation revision limit exceeded")
+            commit, current_policy, reasons = _fresh(data_dir, state, location, root, env, deadline)
+            apply(state, root, commit, current_policy, reasons, env, deadline)
+            _access(state, location, root)
+            state["updated_at"] = stamp = _stamp()
+            conn.execute("UPDATE anaconda_investigations SET state_json=? WHERE investigation_id=?", (_encode(state), investigation_id))
+            checkpoint = _encode({"commit": state["commit"], "policy": state["policy"]})
+            conn.execute("INSERT INTO anaconda_investigation_revisions VALUES (?, ?, ?, ?, ?, ?)",
+                         (investigation_id, count + 1, request_id, encoded, stamp, checkpoint))
+    return get(data_dir, investigation_id)
+
+
+def update(data_dir, repo, investigation_id, event, *, request_id):
+    """Apply a typed operator event once; event history is append-only."""
+    if not isinstance(event, dict):
+        raise ValueError("event must be an object")
+    kind = event.get("type")
+
+    def apply(state, root, commit, current_policy, reasons, env, deadline):
+        if kind == "set" and set(event) == {"type", "fields"}:
+            fields = event["fields"]
+            if reasons and isinstance(fields, dict) and set(fields) & {"sources", "targets", "configs"}:
+                raise ValueError("stale investigation cannot reuse evidence or paths")
+            state.update(_fields(fields, state, root, current_policy, env, deadline))
+        elif kind == "pause" and set(event) == {"type", "stop_reason", "next_action"}:
+            if state["status"] == "completed":
+                raise ValueError("investigation is completed; resume it first")
+            state.update(status="paused", stop_reason=_text(event["stop_reason"], "stop_reason", required=True),
+                         next_action=_text(event["next_action"], "next_action", required=True))
+        elif kind == "complete" and set(event) == {"type", "reason"}:
+            state.update(status="completed", completion_reason=_text(event["reason"], "reason", required=True))
+        elif kind == "resume" and set(event) == {"type"}:
+            if reasons:
+                raise ValueError("stale investigation must be rebased before resuming")
+            state.update(status="active", completion_reason="")
+        elif kind == "rebase" and set(event) == {"type", "authorized"} and event["authorized"] is True:
+            if not current_policy.includes(state["scope"]):
+                raise ValueError("scope is not permitted by policy")
+            if session_state._head(root, state["scope"], env, deadline) != commit:
+                raise ValueError("commit changed while rebasing investigation")
+            baseline = {"commit": commit, "policy": current_policy.as_dict()}
+            if baseline not in state["baselines"]:
+                state["baselines"].append(baseline)
+            state.update(commit=commit, policy=current_policy.as_dict(), sources=[], targets=[], configs=[])
+        else:
+            raise ValueError("invalid investigation event")
+
+    return _mutate(data_dir, repo, investigation_id, event, request_id, apply)
+
+
+def link_audit(data_dir, repo, investigation_id, audit_id, *, request_id):
+    """Link a locally sealed report; usage is derived from it on every read."""
+    _id(audit_id, "audit ID")
+    report = load(data_dir, audit_id)
+    root_hash = report.get("evidence_seal", {}).get("root")
+    if not root_hash:
+        raise ValueError("audit must have a verified seal")
+    event = {"type": "link_audit", "audit_id": audit_id}
+
+    def apply(state, root, commit, current_policy, reasons, env, deadline):
+        if policy._repository(report["repository"]) != state["repository"] or report.get("scope") != state["scope"]:
+            raise ValueError("audit repository or scope differs")
+        if {"commit": report.get("commit"), "policy": report.get("policy")} not in state["baselines"]:
+            raise ValueError("audit commit or policy differs from investigation history")
+        if report.get("investigation_id") not in (None, investigation_id):
+            raise ValueError("audit belongs to a different investigation")
+        coverage = report.get("coverage") or {}
+        context = report.get("context_selection") or {}
+        paths = [*coverage.get("submitted", []), *coverage.get("scanned", []), *context.get("configs", [])]
+        for finding in report["findings"]:
+            paths.extend(citation["path"] for citation in (finding, *finding.get("references", [])))
+        if any(not _within(path, state["authorized_directory"]) for path in paths):
+            raise ValueError("A auditoria contém fontes fora do diretório autorizado do caso.")
+        if not any(item["audit_id"] == audit_id for item in state["audits"]):
+            if len(state["audits"]) >= MAX_LINKS:
+                raise ValueError("audit link limit exceeded")
+            state["audits"].append({"audit_id": audit_id, "commit": report["commit"], "scope": report["scope"],
+                                    "policy": report["policy"], "evidence_seal": root_hash})
+
+    return _mutate(data_dir, repo, investigation_id, event, request_id, apply)
+
+
+def register_attempt(data_dir, repo, investigation_id, attempt_id, *, request_id):
+    """Bind a newly started attempt while its caller still holds the authorized context."""
+    _id(attempt_id, "attempt ID")
+    event = {"type": "register_attempt", "attempt_id": attempt_id}
+
+    def apply(state, root, commit, current_policy, reasons, env, deadline):
+        if reasons:
+            raise ValueError("stale investigation cannot start an attempt")
+        if state["status"] != "active":
+            raise ValueError("investigation is completed" if state["status"] == "completed" else "investigation is paused")
+        rows = recent_attempts(data_dir, attempt_id)
+        row = next((item for item in rows if item.get("attempt_id") == attempt_id), None)
+        if row is None or row.get("state") != "started" or row.get("commit") != state["commit"]:
+            raise ValueError("attempt must be started for the recorded commit")
+        if not any(item["attempt_id"] == attempt_id for item in state["attempts"]):
+            if len(state["attempts"]) >= MAX_LINKS:
+                raise ValueError("attempt link limit exceeded")
+            state["attempts"].append({"attempt_id": attempt_id, "commit": state["commit"],
+                                      "association": "authorized_caller"})
+
+    return _mutate(data_dir, repo, investigation_id, event, request_id, apply)

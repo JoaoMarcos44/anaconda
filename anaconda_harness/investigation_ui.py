@@ -1,0 +1,107 @@
+"""Human-facing, local-only operations for a selected investigation."""
+from pathlib import Path
+from uuid import uuid4
+
+from . import investigations
+from .inspection import audit_markdown, repository_report, write_markdown
+from .ledger import recent_attempts
+from .local_tools import _read_json
+from .reporting import investigation_sections
+
+
+def select_case(session, case_id, *, adopt_scope=False):
+    state = investigations.resume(session.data_dir, session.repo, case_id)
+    if adopt_scope:
+        session.select_repository(session.repo, state["scope"])
+    if state["scope"] != session.scope:
+        raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
+    session.investigation_id = case_id
+    return state
+
+
+def _active(session):
+    if not session.investigation_id:
+        raise ValueError("Selecione primeiro um caso com /caso ID.")
+    state = investigations.resume(session.data_dir, session.repo, session.investigation_id)
+    if state["scope"] != session.scope:
+        raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
+    return state
+
+
+def _case_markdown(data_dir, repo, state):
+    reports = [repository_report(data_dir, repo, item["audit_id"]) for item in state["audits"]]
+    attempt_ids = dict.fromkeys([*(item["attempt_id"] for item in state["attempts"]),
+                                 *(report["attempt_id"] for report in reports if report.get("attempt_id"))])
+    receipts = []
+    for attempt_id in attempt_ids:
+        rows = recent_attempts(data_dir, attempt_id)
+        if not rows:
+            raise ValueError("A tentativa associada ao caso não está disponível.")
+        receipts.append(rows[0])
+    overview, history = investigation_sections({**state, "provider_receipts": receipts})
+    sections = [overview, *(audit_markdown(data_dir, report, include_investigation=False) for report in reports)]
+    return "\n---\n\n".join([*sections, history]) + "\n"
+
+
+def handle_case(session, command, arg, *, authorized, show, path_label):
+    if command == "/casos":
+        rows = investigations.list_for_repo(session.data_dir, session.repo)
+        if not rows:
+            print("Nenhum caso encontrado para este repositório.")
+        for row in rows:
+            show({key: row[key] for key in ("id", "scope", "status", "next_action") if key in row})
+        return
+
+    if command == "/caso":
+        if arg and arg.casefold() == "off":
+            session.investigation_id = None
+            print("Caso desvinculado da sessão.")
+            return
+        case_id = arg or session.investigation_id
+        if not case_id:
+            raise ValueError("Selecione um caso com /caso ID ou consulte /casos.")
+        show(select_case(session, case_id))
+        return
+
+    if command == "/caso-criar":
+        data = _read_json(Path(arg))
+        if not isinstance(data, dict) or not {"hypothesis", "contract"} <= data.keys() <= {"hypothesis", "contract", "budgets"}:
+            raise ValueError("O JSON de criação exige hypothesis, contract e budgets opcional.")
+        if not authorized and input("Autoriza registrar este caso local? Digite sim: ").strip().casefold() != "sim":
+            raise ValueError("Criação do caso cancelada.")
+        state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
+                                      hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
+        session.investigation_id = state["id"]
+        show(state)
+        return
+
+    state = _active(session)
+    if command == "/caso-evento":
+        data = _read_json(Path(arg))
+        if not isinstance(data, dict) or set(data) != {"request_id", "event"}:
+            raise ValueError("O JSON de evento exige request_id e event.")
+        if isinstance(data["event"], dict) and data["event"].get("type") == "resume" and state["stale"]:
+            raise ValueError("O caso está desatualizado; revise commit e política antes de retomá-lo.")
+        result = investigations.update(session.data_dir, session.repo, state["id"], data["event"],
+                                       request_id=data["request_id"])
+        show(result)
+    elif command == "/caso-retomar":
+        if state["stale"]:
+            raise ValueError("O caso está desatualizado; revise commit e política antes de retomá-lo.")
+        if state["status"] == "active":
+            print("O caso já está ativo.")
+        else:
+            show(investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
+                                       request_id="console-" + uuid4().hex))
+    elif command == "/caso-vincular":
+        show(investigations.link_audit(session.data_dir, session.repo, state["id"], arg,
+                                       request_id="link-" + arg))
+    elif command == "/caso-exportar":
+        state = investigations.export_state(session.data_dir, session.repo, state["id"])
+        content = _case_markdown(session.data_dir, session.repo, state)
+        destination = Path(arg or f"anaconda-{state['id']}.md").expanduser()
+        try:
+            path = write_markdown(content, destination)
+        except FileExistsError:
+            raise ValueError("O arquivo já existe. Escolha outro caminho para /caso-exportar.") from None
+        print(f"Relatório exportado: {path_label(path)}")
