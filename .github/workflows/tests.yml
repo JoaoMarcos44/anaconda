@@ -1,18 +1,22 @@
-name: Verificação complementar em macOS 15 Intel
+name: Verificação complementar em macOS 15
 on: [push]
 permissions:
   contents: read
 jobs:
   regressao:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 3c4a388d9104f3488fbc19e42bc7b032dda3edfa
+          ref: ee7b78b8e5d20682a42624017ed2d1231093346b
           persist-credentials: false
       - name: Verificar a revisão do PR
-        run: test "$(git rev-parse HEAD)" = "3c4a388d9104f3488fbc19e42bc7b032dda3edfa"
+        run: test "$(git rev-parse HEAD)" = "ee7b78b8e5d20682a42624017ed2d1231093346b"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
