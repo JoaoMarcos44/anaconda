@@ -34,7 +34,7 @@ def verify_seal(report, expected=None):
     if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
         raise ValueError("Raiz Merkle esperada inválida.")
     if recorded is None and expected is None:
-        if report.get("method") == "static_ast":
+        if report.get("method") == "static_ast" or "invocation_id" in (report.get("provider_execution") or {}):
             raise ValueError("Selo de integridade ausente.")
         return {"status": "legacy_unsealed"}
     actual = seal(report)

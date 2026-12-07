@@ -103,7 +103,7 @@ def score(data: Any) -> dict[str, Any]:
             "precision": tp / (tp + fp) if tp + fp else None,
             "recall": tp / (tp + fn) if tp + fn else None,
         }
-    return {"metadata": metadata, "groups": results}
+    return {"mode": "offline_import", "identity_status": "not_observed", "metadata": metadata, "groups": results}
 
 
 def _read_json(path: str | Path) -> Any:

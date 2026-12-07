@@ -14,7 +14,7 @@ from uuid import uuid4
 from review_ledger.models import LedgerError
 from review_ledger.storage import Store
 
-from .integrity import seal, verify_seal
+from .integrity import merkle, seal, verify_seal
 from .privacy import display_path
 from .provenance import failure_category, identity
 from .review import ProviderError
@@ -202,9 +202,19 @@ def _failure_metrics(execution, exc, started, state):
                                     else identity(execution.get("requested_model"), execution["reported_model"]))
 
 
+def _receipt_seal(receipt_id, data, binding):
+    subject = {key: binding.get(key) for key in ("provider", "model", "commit", "selection_id")}
+    contents = {key: value for key, value in data.items() if key != "receipt_seal"}
+    return merkle([{"kind": "provider-receipt-v1", "id": receipt_id, **subject}, contents])
+
+
 def _save_audit_metrics(conn, attempt_id, started_at, execution):
+    binding = conn.execute('SELECT provider, model, commit_oid AS "commit", selection_id FROM anaconda_attempts '
+                           'WHERE attempt_id=?', (attempt_id,)).fetchone()
+    data = {"provider_execution": execution}
+    data["receipt_seal"] = _receipt_seal(attempt_id, data, dict(binding))
     conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, ?, ?, ?)",
-                 (attempt_id, attempt_id, started_at, _json({"provider_execution": execution})))
+                 (attempt_id, attempt_id, started_at, _json(data)))
 
 
 @contextmanager
@@ -233,6 +243,7 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
     finally:
         if record["state"] != "started":
             record.update(provider_execution=execution, finished_at=datetime.now(timezone.utc).isoformat())
+            record["receipt_seal"] = _receipt_seal(receipt_id, record, record)
             with store.connect() as conn, store.transaction(conn):
                 store._checked_version(conn)
                 conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?", (_json(record), receipt_id))
@@ -297,10 +308,17 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                 audits = {row["attempt_id"]: row for row in attempts}
                 for receipt in receipts:
                     row = json.loads(receipt["data_json"])
+                    key = receipt["receipt_id"]
+                    binding = audits.get(key) if receipt["audit_attempt_id"] is not None else row
+                    if binding is None:
+                        continue
+                    if "receipt_seal" in row or "evaluation_status" in (row.get("provider_execution") or {}):
+                        if row.get("receipt_seal") != _receipt_seal(key, row, binding):
+                            raise ValueError("Falha de integridade no recibo da execução do provedor.")
                     if receipt["audit_attempt_id"] is None:
                         attempts.append(row)
-                    elif receipt["receipt_id"] in audits:
-                        audits[receipt["receipt_id"]].update(row)
+                    else:
+                        binding.update(row)
                 attempts.sort(key=lambda row: row["started_at"], reverse=True)
                 del attempts[100:]
             return attempts

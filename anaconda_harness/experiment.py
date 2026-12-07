@@ -111,7 +111,7 @@ def results(design, rows):
         if row.get("trial_integrity") != trial_seal(row):
             raise ValueError("O selo da avaliação diverge dos dados registrados.")
         slot = (row["model"], row["case"], row["arm"], row["repetition"])
-        current = (row["run_id"], row["fixture_commit"])
+        current = (row["run_id"], row["fixture_commit"], row["mode"])
         if origin is None:
             origin = current
         receipt = row.get("provider_execution") or {}
@@ -121,7 +121,7 @@ def results(design, rows):
         if (row["design_sha256"] != design["design_sha256"] or row["split"] != design["split"]
                 or design["models"].get(row["model"]) != row["transport"] or row["case"] not in design["cases"]
                 or row["arm"] not in design["arms"] or not 1 <= row["repetition"] <= design["repetitions"]
-                or current != origin or slot in seen or not row["trial_id"] or row["trial_id"] in trial_ids
+                or row["mode"] not in {"live", "synthetic_transport"} or current != origin or slot in seen or not row["trial_id"] or row["trial_id"] in trial_ids
                 or (invocation and invocation in invocations) or (session[1] and session in sessions)):
             raise ValueError("Não combine ensaios, provedores ou repetições distintos na mesma comparação.")
         if row["status"] == "scored" and (
@@ -164,6 +164,7 @@ def run(design, folder, journal, limit, *, transport=submit):
     fixture = case_repository(repo, inputs)
     prepared, case_views, rows, disabled = {}, {}, [], set()
     state = "completed"
+    mode = "live" if transport is submit else "synthetic_transport"
     run_id = str(uuid4())
     with journal.open("x", encoding="utf-8", newline="\n") as stream:
 
@@ -175,13 +176,13 @@ def run(design, folder, journal, limit, *, transport=submit):
         record(
             "manifest",
             {
-                "mode": "live", "run_id": run_id,
+                "mode": mode, "run_id": run_id,
                 "design": design,
                 "fixture_commit": fixture,
                 "max_calls": limit,
                 "python": platform.python_version(),
                 "os": platform.system(),
-                "codex_cli": codex_version() if "codex" in design["models"].values() else None,
+                "codex_cli": codex_version() if mode == "live" and "codex" in design["models"].values() else None,
             },
         )
         for trial in schedule(design):
@@ -209,7 +210,7 @@ def run(design, folder, journal, limit, *, transport=submit):
                 )
             view = prepared[key, arm]
             row = {
-                **trial, "run_id": run_id, "trial_id": str(uuid4()), "split": design["split"],
+                **trial, "mode": mode, "run_id": run_id, "trial_id": str(uuid4()), "split": design["split"],
                 "design_sha256": design["design_sha256"], "fixture_commit": fixture,
                 "configuration_sha256": digest([design["design_sha256"], trial, view["prompt_sha256"]]),
                 "transport": design["models"][model],
@@ -224,7 +225,9 @@ def run(design, folder, journal, limit, *, transport=submit):
                 try:
                     reply = transport(model, row["transport"], view["prompt"])
                     if not isinstance(reply, Reply):
-                        # A locally supplied synthetic transport may use the historical tuple contract.
+                        if mode == "live":
+                            raise ProviderError("invalid_response", "O transporte nativo não forneceu um recibo.")
+                        # Synthetic inputs may use the historical tuple contract.
                         text, usage, observed = reply
                         metadata = begin(AUDIT_PROVIDERS[row["transport"]], model, {"design": design["design_sha256"], "arm": arm})
                         metadata["reported_model"] = observed
@@ -276,12 +279,12 @@ def run(design, folder, journal, limit, *, transport=submit):
         if state == "completed" and any(r["status"] != "scored" for r in rows):
             state = "finished_with_unscored"
         end = {
-            "mode": "live",
+            "mode": mode,
             "state": state, "run_id": run_id,
             "planned": design["planned_trials"],
             "attempted": len(rows),
             "unattempted": design["planned_trials"] - len(rows),
-            "run_integrity": merkle([{"run_id": run_id, "design": design["design_sha256"], "fixture_commit": fixture},
+            "run_integrity": merkle([{"run_id": run_id, "mode": mode, "design": design["design_sha256"], "fixture_commit": fixture},
                                      *[row["trial_integrity"]["root"] for row in rows]]),
             **results(design, rows),
         }

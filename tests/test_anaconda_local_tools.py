@@ -59,6 +59,7 @@ class LocalToolsTests(unittest.TestCase):
              patch("socket.socket", side_effect=AssertionError("must not use the network")):
             report = local_tools.benchmark(EXAMPLE)
         self.assertTrue(report["metadata"]["synthetic"])
+        self.assertEqual((report["mode"], report["identity_status"]), ("offline_import", "not_observed"))
         self.assertEqual(report["groups"]["codex_with_harness"], {
             "tp": 1, "fp": 1, "fn": 1, "precision": 0.5, "recall": 0.5,
         })

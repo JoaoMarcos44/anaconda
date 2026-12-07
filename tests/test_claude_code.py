@@ -17,7 +17,7 @@ from anaconda_harness import cli, terminal
 from anaconda_harness.claims import claim_graph
 from anaconda_harness.conversation import ChatSettings, Conversation
 from anaconda_harness.integrity import verify_seal
-from anaconda_harness.ledger import load, recent_attempts
+from anaconda_harness.ledger import _store, load, recent_attempts
 from anaconda_harness.policy import set_policy
 from anaconda_harness.review import ProviderError
 
@@ -251,6 +251,25 @@ def test_offline_policy_and_privacy_never_start_provider(project, monkeypatch, c
     forbidden.assert_not_called()
 
 
+def test_tampered_provider_receipt_fails_when_read(native, project, capsys):
+    native("evidence")
+    assert cli.main([*options(project), "--authorized"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    row, = recent_attempts(project[1])
+    assert row["receipt_seal"]["algorithm"] == "sha256-merkle-v1"
+    store = _store(project[1])
+    with store.connect() as conn, store.transaction(conn):
+        (raw,) = conn.execute("SELECT data_json FROM anaconda_provider_receipts WHERE receipt_id=?",
+                             (row["attempt_id"],)).fetchone()
+        data = json.loads(raw)
+        data["provider_execution"]["reported_model"] = "outro"
+        conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?",
+                     (json.dumps(data), row["attempt_id"]))
+    with pytest.raises(ValueError, match="integridade"):
+        recent_attempts(project[1], row["attempt_id"])
+    assert load(project[1], report["audit_id"])["provider_execution"]["reported_model"] == MODEL
+
+
 def test_scoped_prompt_receipt_records_commit_without_storing_question_or_source(native, project, capsys):
     native("chat")
     args = [*options(project), "--prompt", "Explique esta constante.", "--format", "json"]
@@ -273,7 +292,12 @@ def result_event(**fields):
     ([result_event(permission_denials=[{"tool_name": "x"}])], "provider_refusal"),
     ([result_event(api_error_status=401)], "authentication_rejected"),
     ([result_event(api_error_status=429)], "rate_limit"),
-    ([{"type": "system", "subtype": "api_retry"}], "provider_refusal"),
+    ([{"type": "system", "subtype": "api_retry", "error_status": 503}], "provider_error"),
+    ([{"type": "system", "subtype": "api_retry", "error_status": 429}], "rate_limit"),
+    ([result_event(stop_reason="refusal", modelUsage={MODEL: {}, "other": {}})], "provider_refusal"),
+    ([{"type": "assistant", "parent_tool_use_id": "fixture", "message": {"model": MODEL}}], "unexpected_output"),
+    ([{"type": "assistant", "message": {"model": MODEL, "content": [{"type": "text", "text": "texto A"}]}},
+      result_event(result="texto B")], "integrity_mismatch"),
     ([{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}], "rate_limit"),
     ([{"type": "system", "subtype": "init", "model": "different", "tools": []}], "model_mismatch"),
     ([{"type": "system", "subtype": "init", "tools": ["Write"]}], "provider_refusal"),

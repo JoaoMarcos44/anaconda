@@ -289,13 +289,14 @@ def test_benchmark_never_combines_runs_slots_or_provider_identities(catalog, tmp
     journal = tmp_path / "journal"
     experiment.run(design, tmp_path, journal, 2, transport=Mock(return_value=(response, None, "gpt-6.2-sol")))
     records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert records[0]["mode"] == records[-1]["mode"] == "synthetic_transport"
     a, b = [row for row in records if row["type"] == "trial_finished"]
     assert experiment.results(design, [a, b])["paired"]["gpt-6.2-sol"]["complete_pairs"] == 1
     with pytest.raises(ValueError, match="selo"):
         experiment.results(design, [a, {**b, "response_sha256": "0" * 64}])
     for other in (a, {**b, "run_id": "another"}, {**b, "reported_model": None}, {**b, "split": "evaluation"},
                   {**b, "transport": "claude-code"}, {**b, "design_sha256": "other"}, {**b, "fixture_commit": "different"},
-                  {**b, "trial_id": a["trial_id"]}, {**b, "provider_execution": a["provider_execution"]},
+                  {**b, "mode": "live"}, {**b, "trial_id": a["trial_id"]}, {**b, "provider_execution": a["provider_execution"]},
                   {**b, "response_sha256": "0" * 64}):
         with pytest.raises(ValueError):
             experiment.results(design, [a, {**other, "trial_integrity": experiment.trial_seal(other)}])

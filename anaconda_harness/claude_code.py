@@ -75,7 +75,7 @@ def _refusal(event):
         raise ProviderError("authentication_rejected", "O Claude Code recusou a autenticação. Confira claude auth status.")
     if code == 403 or kind in ("oauth_org_not_allowed", "model_not_found", "account_on_hold", "permission_error"):
         raise ProviderError("access_rejected", "A conta ou a política do Claude Code recusou o acesso.")
-    if code == 429 or kind == "rate_limit":
+    if code == 429 or kind in ("rate_limit", "rate_limit_error"):
         raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
     if event.get("stop_reason") == "refusal" or kind == "refusal" or event.get("permission_denials"):
         raise ProviderError("provider_refusal", "O Claude Code recusou a solicitação ou uma permissão.")
@@ -100,12 +100,16 @@ def _result(event, reply, requested):
     if type(cost) in (float, int) and 0 <= cost < 1e15 and math.isfinite(cost):
         reply.execution["estimated_cost_usd"] = cost
     model_usage = event.get("modelUsage")
+    if isinstance(model_usage, dict) and len(model_usage) == 1:
+        observed = next(iter(model_usage))
+        if _safe_model(observed):
+            reply.execution["reported_model"] = observed
+    _refusal(event)
     if model_usage is not None:
         if not isinstance(model_usage, dict) or len(model_usage) > 1:
             raise ProviderError("model_mismatch", "O Claude Code informou uso incompatível com um único modelo.")
         if model_usage:
             _model(reply, next(iter(model_usage)), requested)
-    _refusal(event)
     if event.get("deferred_tool_use"):
         raise ProviderError("provider_refusal", "O Claude Code informou uma ação pendente de permissão.")
     if (event.get("subtype") != "success" or event.get("is_error") is not False
@@ -121,6 +125,7 @@ def _result(event, reply, requested):
 def _read_events(stream, requested, reply):
     total = 0
     completed = False
+    last_text = last_model = None
     while line := stream.readline(MAX_STREAM_BYTES - total + 1):
         total += len(line)
         if total > MAX_STREAM_BYTES:
@@ -139,9 +144,15 @@ def _read_events(stream, requested, reply):
         if not isinstance(event, dict) or completed:
             raise ProviderError("invalid_response", "Fluxo de eventos inválido do Claude Code.")
         kind = event.get("type")
+        if event.get("parent_tool_use_id") is not None:
+            raise ProviderError("unexpected_output", "O Claude Code informou uma resposta de outra execução.")
         session(reply.execution, event.get("session_id"))
         if kind == "result":
             _result(event, reply, requested)
+            if last_text is not None and last_text != reply.text:
+                raise ProviderError("integrity_mismatch", "O texto final diverge da última mensagem textual do Claude Code.")
+            if not event.get("modelUsage"):
+                reply.execution["reported_model"] = last_model if last_text is not None else None
             completed = True
         elif kind == "assistant":
             message = event.get("message")
@@ -162,13 +173,20 @@ def _read_events(stream, requested, reply):
                 for block in blocks
             ):
                 raise ProviderError("provider_refusal", "O Claude Code solicitou uma ação fora da revisão textual.")
+            texts = [block.get("text") for block in blocks if block["type"] == "text"]
+            if any(not isinstance(value, str) for value in texts):
+                raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
+            last_text = texts[0] if len(texts) == 1 else None
+            last_model = message.get("model")
         elif kind == "system" and event.get("subtype") == "init":
             _model(reply, event.get("model"), requested, observed=False)
             if event.get("tools"):
                 raise ProviderError("provider_refusal", "O Claude Code iniciou com ferramentas ativas.")
         elif kind == "system" and event.get("subtype") in {"api_retry", "permission_denied"}:
             _refusal(event)
-            raise ProviderError("provider_refusal", "O Claude Code informou uma recusa ou uma nova tentativa.")
+            if event["subtype"] == "permission_denied":
+                raise ProviderError("provider_refusal", "O Claude Code recusou uma permissão.")
+            raise ProviderError("provider_error", "O Claude Code informou uma nova tentativa de transporte.")
         elif kind != "system":
             raise ProviderError("invalid_response", "Evento fora da revisão textual do Claude Code.")
     if not completed:
