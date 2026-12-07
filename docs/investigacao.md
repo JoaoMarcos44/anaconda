@@ -205,6 +205,8 @@ Após revisar conscientemente uma alteração de commit ou política, este event
 
 O checkpoint também guarda o ID do caso selecionado. Ao abrir outra sessão com o mesmo repositório e perfil, `/retomar` recupera esse ID e mostra se o commit ou a política mudou. Para concluir a investigação, registre um evento `{"type":"complete","reason":"Motivo da conclusão"}` em `/caso-evento`. O dossiê permanece disponível para exportação.
 
+Com um caso ativo, `/analisar` vincula a análise local ao caso. Use, por exemplo, `/analisar src/calculo.py` para examinar apenas esse arquivo ou `anaconda --repo . --case-id ID --analyze --authorized` para analisar o escopo do caso. As regras AST examinam arquivos Python e dão prioridade aos alvos Python registrados. O dossiê identifica os arquivos examinados e a revisão. O limite acumulado `analyzed_bytes` controla os bytes da análise local; a auditoria pelo provedor usa seus próprios limites de envio, tempo e tokens.
+
 O plano informa bytes UTF-8 por prompt. No caso, `budget_status` discrimina o total conhecido, o número de recibos com medição ausente e o saldo de cada limite. Uma tentativa iniciada e o relatório que ela produziu contam uma só vez. Chamadas e bytes de fonte conhecidos entram na verificação antes do próximo envio. Para tempo e tokens do modelo, a verificação usa o que as chamadas anteriores informaram. Uma chamada em andamento pode ultrapassar o saldo observado. Um recibo com medida desconhecida impede outro envio quando há limite para essa medida.
 
 Para o Claude Code, o total inclui entrada, leitura de cache, criação de cache e saída informadas no recibo. No Codex, os tokens lidos do cache já integram o contador de entrada. Os componentes permanecem disponíveis para consulta em separado.

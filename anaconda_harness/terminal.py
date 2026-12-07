@@ -415,11 +415,17 @@ class Session:
                 raise ValueError("O caminho está fora do escopo selecionado. Consulte /escopo.")
         if scope == "." and self.scope == ".":
             scope = self.repo.resolve().relative_to(repository_root(self.repo)).as_posix()
+        if self.investigation_id:
+            args.append(f"--case-id={self.investigation_id}")
         activity(f"Analisando {display_path(scope)} no commit local…")
         result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
         if result is not None:
             self.audit_id = result["audit_id"]
             print(f"{result['summary']} ID {self.audit_id}")
+            if result.get("selection_status") == "partial":
+                print("Seleção parcial. Consulte as omissões na cobertura do relatório.")
+            if result.get("omitted_findings"):
+                print(f"Observações omitidas pelo limite do relatório: {result['omitted_findings']}.")
             usage, planning = result["resource_usage"], result["planning"]
             print(f"Orçamento usado: {planning['spent_bytes']}/{planning['budget_bytes']} bytes · "
                   f"ASTs preparadas: {usage['ast_parses']} · ASTs reutilizadas: {usage['ast_cache_hits']}")

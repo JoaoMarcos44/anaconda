@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from functools import partial
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 
@@ -154,9 +154,9 @@ def _repository_action(args):
         if args.case_id:
             from . import investigations
             case = investigations.audit_context(args.ledger_dir, args.repo, args.case_id)
-            if scope is not None and _scope(scope) != case["scope"]:
+            scope = _scope(scope) if scope is not None else case["scope"]
+            if scope != case["scope"] and not (args.analyze and PurePosixPath(scope).is_relative_to(case["scope"])):
                 raise ValueError("O escopo deve corresponder ao da investigação.")
-            scope = case["scope"]
             authorized_repo = root / case["authorized_directory"]
             targets = list(dict.fromkeys([*case["targets"], *targets]))
             configs = list(dict.fromkeys([*case["configs"], *configs]))
@@ -189,8 +189,21 @@ def _repository_action(args):
         if include_config:
             stamp["include_config"] = True
         if args.analyze:
-            return analyze(index, policy, args.ledger_dir, budget=args.review_bytes if args.review_bytes is not None else 32000,
-                           rule_ids=args.rule, results_path=args.test_results, cache=args.ast_cache)
+            review_bytes = args.review_bytes if args.review_bytes is not None else 32000
+            if case:
+                allowance = case["budget_status"]["analyzed_bytes"]
+                if allowance["limit"] is not None:
+                    if not allowance["remaining"]:
+                        raise ValueError("Orçamento acumulado indisponível ou esgotado: analyzed_bytes")
+                    review_bytes = min(review_bytes, allowance["remaining"])
+            local_targets = [p for p in targets if p.casefold().endswith(".py") and PurePosixPath(p).is_relative_to(scope)]
+            report = analyze(index, policy, args.ledger_dir, budget=review_bytes, required=local_targets,
+                             investigation_id=args.case_id, rule_ids=args.rule, results_path=args.test_results,
+                             cache=args.ast_cache)
+            if case:
+                investigations.link_audit(args.ledger_dir, args.repo, case["id"], report["audit_id"],
+                                          request_id=report["audit_id"])
+            return report
         if args.index:
             return {**stamp, "mode": "offline_index", "eligible_count": len(index.entries), "skipped": index.skipped,
                     "files": [{"path": p, "oid": e.oid, "bytes": e.size} for p, e in index.entries.items()]}
@@ -222,10 +235,11 @@ def _repository_action(args):
         source_bytes = sum(len(source.encode("utf-8")) for source in selected.values())
         exhausted = []
         if case is not None:
+            planned_bytes = {"source_bytes": source_bytes, "prompt_bytes": selection["planning"]["prompt_reserve_bytes"]}
             for metric, status in case["budget_status"].items():
-                if status["limit"] is None:
+                if status["limit"] is None or metric == "analyzed_bytes":
                     continue
-                required = source_bytes if metric == "source_bytes" else 1
+                required = planned_bytes.get(metric, 1)
                 if status["remaining"] is None or status["remaining"] < required:
                     exhausted.append(metric)
             base["investigation_budget"] = case["budget_status"]
@@ -389,10 +403,11 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         question = args.prompt if args.prompt is not None else (None if command else positional)
         if args.target or args.config_path or args.case_id is not None:
             case_commands = {"/caso", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar", "/checkpoint",
-                             "/plano", "/privacidade", "/auditar"}
+                             "/plano", "/privacidade", "/auditar", "/analisar"}
             console_context = args.console or command is not None
             if (args.repo is None or other_mode or question is not None or args.case_id == ""
-                    or args.analyze or args.index or args.policy or args.set_policy or args.search is not None
+                    or (args.analyze and (args.target or args.config_path))
+                    or args.index or args.policy or args.set_policy or args.search is not None
                     or args.compare is not None or args.slice is not None
                     or (console_context and (args.target or args.config_path or command and command[0] not in case_commands))
                     or (not console_context and not args.authorized)):

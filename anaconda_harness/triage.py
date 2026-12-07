@@ -50,9 +50,11 @@ class AstCache:
         return tree, False
 
 
-def analyze(index, policy, profile, *, budget, rule_ids=None, results_path=None, cache=None):
+def analyze(index, policy, profile, *, budget, rule_ids=None, results_path=None, cache=None, required=(), investigation_id=None):
     report = inspect_snapshot(index, policy, profile, budget=budget, rule_ids=rule_ids,
-                              results_path=results_path, cache=cache)
+                              results_path=results_path, cache=cache, required=required)
+    if investigation_id is not None:
+        report["investigation_id"] = investigation_id
     return save(profile, report)
 
 
@@ -132,7 +134,9 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
         "harness_version": package_version(), "model": ENGINE, "provider": "local", "method": "static_ast",
         "rule_ids": [r.id for r in rules], "policy": policy.as_dict(), "started_at": started,
         "finished_at": datetime.now(timezone.utc).isoformat(), "evidence_check": "literal_source_line",
-        "eligible_count": len(python), "read_count": len(snap.files), "planning": {**plan, "review_order": order},
+        "eligible_count": len(python), "read_count": len(snap.files),
+        "selection_status": "partial" if skips or len(order) < len(python) else "selected_scope",
+        "planning": {**plan, "review_order": order},
         "architecture": {"edges": [{"source": p, "target": t} for p, ts in graph.items() for t in ts],
                          **structure, "import_coverage": imports["coverage"]},
         "coverage": {"scanned": order, "submitted": [], "source_bytes": 0, "skipped": skips,
