@@ -135,6 +135,8 @@ O importador verifica o commit do caso, o escopo, os selos disponíveis, a rela�
 
 Em 7 de dezembro de 2026, o ANACONDA 1.4.0 enviou os dois módulos de cada revisão pelo cliente oficial Claude Code 2.1.337 no Windows. As três respostas identificaram o modelo solicitado, `claude-sonnet-4-6`. Em cada caso, outro processo recuperou o relatório do Ledger e verificou o selo.
 
+Uma conferência posterior recuperou os três relatórios pelo comando `--report` e reencontrou as 26 citações, incluindo as referências adicionais, nos blobs Git das respectivas revisões. A exportação do caso reuniu os três selos e o histórico em um único dossiê. O SHA-256 do banco foi o mesmo antes e depois da leitura.
+
 Para um subtotal de 100, o teste funcional retornou 110 na revisão defeituosa e 90 na corrigida e no controle. No primeiro relatório, o modelo identificou a soma indevida, propôs subtrair o desconto e sugeriu validar entradas. O relatório da correção trouxe quatro observações sobre entrada, precisão, mutabilidade e faixa da taxa. O controle trouxe seis, incluindo importação e tipos. A relevância dessas observações, o impacto, as correções propostas e os possíveis falsos positivos aguardam julgamento humano.
 
 Das cinco tentativas, três produziram relatório. Uma falhou na limpeza do diretório temporário. A primeira tentativa do controle foi interrompida no processo local e ficou em `started`, sem recibo que confirmasse o processamento remoto. O histórico do caso registra o aumento do limite de quatro para cinco tentativas e a conclusão da nova chamada do controle.
