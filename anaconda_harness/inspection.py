@@ -86,6 +86,8 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
                   for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
         if type(usage.get("cache_creation_input_tokens")) is int and usage["cache_creation_input_tokens"] >= 0:
             values["cache_creation_input_tokens"] = usage["cache_creation_input_tokens"]
+        if "provider_execution" in report:
+            result["provider_execution"] = report["provider_execution"]
         result.update(provider=report.get("provider"), model=report.get("model"),
                       available=any(value is not None for value in values.values()), provider_usage=values,
                       notice="Valores ausentes ou inválidos estão indisponíveis; nenhuma estimativa foi feita.")

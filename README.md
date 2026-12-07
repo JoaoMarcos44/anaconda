@@ -63,7 +63,7 @@ No console, substitua o caminho pelo repositório que você quer revisar. O esco
 /privacidade
 ```
 
-O Codex é o provedor padrão e usa o login da CLI oficial. `/daybreak` solicita Daybreak Blue em contas habilitadas. Para usar a API da Anthropic, configure `ANTHROPIC_API_KEY` no ambiente e selecione `/provedor claude`. Você pode ajustar o modelo com `/modelo NOME`.
+O Codex é o provedor padrão e usa o login da CLI oficial. `/daybreak` solicita Daybreak Blue em contas habilitadas. Para usar a API da Anthropic, configure `ANTHROPIC_API_KEY` no ambiente e selecione `/provedor claude`. Para usar a instalação nativa do Claude Code, verifique o binário oficial e selecione `/provedor claude-code`. Você pode ajustar o modelo com `/modelo NOME`. [Configuração, autorização e termos do Claude Code](docs/claude-code.md)
 
 O adaptador Codex usa o OAuth do ChatGPT. `anaconda codex login status` verifica a sessão local. A autorização do serviço para o modelo escolhido é verificada ao fazer uma pergunta. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
 

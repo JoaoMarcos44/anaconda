@@ -7,6 +7,7 @@ import hashlib
 import json
 import ntpath
 import os
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -138,6 +139,10 @@ def _create_tables(conn) -> None:
         CHECK ((state = 'started') = (finished_at IS NULL)),
         CHECK ((state = 'completed') = (audit_id IS NOT NULL))
     )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_attempt_metrics (
+        attempt_id TEXT PRIMARY KEY REFERENCES anaconda_attempts(attempt_id),
+        data_json TEXT NOT NULL
+    )""")
     conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_findings (
         finding_id TEXT PRIMARY KEY,
         identity_json TEXT NOT NULL
@@ -168,7 +173,8 @@ def _create_tables(conn) -> None:
 
 
 @contextmanager
-def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: str, model: str, started_at: str):
+def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: str, model: str,
+                 started_at: str, execution: dict | None = None):
     """Commit intent before provider access; abrupt termination leaves an open attempt."""
     store = _store(data_dir)
     attempt_id = "attempt_" + uuid4().hex
@@ -179,17 +185,29 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
             (attempt_id, selection_id, commit_oid, provider, model, started_at, state)
             VALUES (?, ?, ?, ?, ?, ?, 'started')""",
             (attempt_id, selection_id, commit, provider, display_path(model), started_at))
+    started = time.monotonic()
     try:
         yield attempt_id
     except (Exception, KeyboardInterrupt) as exc:
         state = "failed"
         if isinstance(exc, KeyboardInterrupt):
             state = "interrupted"
-        elif isinstance(exc, ProviderError) and exc.kind in {"authentication_rejected", "access_rejected", "provider_refusal"}:
+        elif isinstance(exc, ProviderError) and exc.kind in {"authentication_rejected", "access_rejected", "provider_refusal", "model_mismatch"}:
             state = "refused"
         try:
             with store.connect() as conn, store.transaction(conn):
                 store._checked_version(conn)
+                if execution is not None:
+                    # Adapter fields are typed locally. Never journal upstream diagnostics or input.
+                    if isinstance(exc, (ProviderError, KeyboardInterrupt)):
+                        execution.update(getattr(exc, "execution", {}))
+                        if (usage := getattr(exc, "usage", None)) is not None:
+                            execution["usage"] = usage
+                    execution.setdefault("elapsed_ms", round((time.monotonic() - started) * 1000))
+                    execution.setdefault("reported_model", None)
+                    execution.setdefault("usage", None)
+                    execution["outcome"] = exc.kind if isinstance(exc, ProviderError) else state
+                    conn.execute("INSERT INTO anaconda_attempt_metrics VALUES (?, ?)", (attempt_id, _json(execution)))
                 conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
                     WHERE attempt_id=? AND state='started'""",
                     (state, datetime.now(timezone.utc).isoformat(), attempt_id))
@@ -215,7 +233,16 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                 rows = conn.execute(query + " WHERE attempt_id=?", (attempt_id,))
             else:
                 rows = conn.execute(query + " ORDER BY rowid DESC LIMIT 100")
-            return [dict(row) for row in rows]
+            attempts = [dict(row) for row in rows]
+            if attempts and _has_table(conn, "anaconda_attempt_metrics"):
+                ids = [row["attempt_id"] for row in attempts]
+                placeholders = ",".join("?" for _ in ids)
+                metrics = dict(conn.execute(
+                    f"SELECT attempt_id, data_json FROM anaconda_attempt_metrics WHERE attempt_id IN ({placeholders})", ids))
+                for row in attempts:
+                    if row["attempt_id"] in metrics:
+                        row["provider_execution"] = json.loads(metrics[row["attempt_id"]])
+            return attempts
         finally:
             conn.rollback()
 
@@ -287,6 +314,9 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
                 (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"]))
             if updated.rowcount != 1:
                 raise ValueError("A tentativa não corresponde à auditoria em andamento.")
+            if "provider_execution" in metadata:
+                conn.execute("INSERT INTO anaconda_attempt_metrics VALUES (?, ?)",
+                             (attempt_id, _json(metadata["provider_execution"])))
     return report
 
 

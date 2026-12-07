@@ -41,7 +41,7 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
 | `/login` ou `codex login status` | Consultar o estado local do login do Codex CLI. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. |
-| `/provedor [codex\|claude]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
+| `/provedor [codex\|claude\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os dez focos, aplicar um à revisão ou voltar à revisão geral. |
 | `/daybreak` ou `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
 | `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
@@ -84,7 +84,7 @@ não uma garantia de que todos os problemas foram encontrados.
 exercitar o benchmark sem modelo, abra a sessão na raiz do checkout e use
 `/benchmark benchmarks/synthetic.json`.
 
-Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. Para revisar com Codex, a CLI oficial precisa estar no PATH com o login feito pelo operador. No Windows o adaptador usa `codex.exe`. Para Claude, a integração usa diretamente a API HTTPS.
+Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. Para revisar com Codex, a CLI oficial precisa estar no PATH com o login feito pelo operador. No Windows o adaptador usa `codex.exe`. O provedor `claude` usa a API de mensagens da Anthropic. O provedor opcional `claude-code` usa a CLI nativa instalada pelo operador. [Claude Code e sua autenticação](claude-code.md)
 
 ```powershell
 python harness.py --help
@@ -141,6 +141,8 @@ Se o serviço recusar a autenticação, confira a conta com `codex login status`
 O processo do provedor recebe o texto por stdin, começa em uma pasta temporária vazia e usa política de shell somente leitura, modo efêmero e opções que desabilitam shell, pesquisa, apps, plugins e multiagentes. A saída JSONL é examinada. Um erro, uma ação de ferramenta registrada, uma resposta inválida ou uma citação incompatível interrompe o registro do relatório. O limite é de 180 segundos e uma auditoria por diretório de Ledger. A CLI possui suas próprias camadas de configuração. Para isolamento de máquina e credenciais, use um ambiente dedicado. O ANACONDA não fornece uma VM nem executa scripts de build, testes ou instalação do alvo.
 
 ### Claude, focos e confirmação do lote
+
+Para usar o executável local, selecione `/provedor claude-code`. O guia descreve a conferência do binário, o consentimento e os dados de execução registrados no Hermes. [Guia do Claude Code](claude-code.md)
 
 `/provedor claude` usa a API oficial de mensagens da Anthropic em `https://api.anthropic.com/v1/messages`. A credencial vem de `ANTHROPIC_API_KEY`. O modelo inicial é `claude-sonnet-4-6`. Para usar outro, escolha um modelo disponível na sua conta com suporte a saída estruturada. O cliente envia uma única requisição de texto com o esquema JSON, usa timeout de rede de 180 segundos e aceita somente uma resposta textual concluída. O relatório guarda os contadores retornados pela API. [API de mensagens](https://platform.claude.com/docs/en/api/messages/create)
 

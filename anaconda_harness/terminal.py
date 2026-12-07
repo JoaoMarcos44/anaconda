@@ -206,9 +206,12 @@ class Session:
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
 
-    def confirm_sources(self, context: SourceContext) -> bool:
-        revision = context.revision
+    def confirm_sources(self, context: SourceContext | None) -> bool:
         print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
+        if context is None:
+            return input("Autoriza enviar esta pergunta e o histórico da conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
+                "enviar", "sim"}
+        revision = context.revision
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
         for path in context.paths:
@@ -332,7 +335,7 @@ class Session:
             if arg:
                 provider = arg.casefold()
                 if provider not in DEFAULT_MODELS:
-                    raise ValueError("Escolha o provedor codex ou claude.")
+                    raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
             print(f"Destino: {DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")
@@ -464,6 +467,8 @@ class Session:
             return False
         if command == "/ajuda":
             _help(arg)
+        elif command == "/login" and self.provider == "claude-code":
+            print("Consulte o login no terminal com claude auth status. Para entrar, use claude auth login.")
         elif command == "/login":
             if not codex.logged_in():
                 raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. Use codex login no terminal.")

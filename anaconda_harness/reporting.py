@@ -51,6 +51,11 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None) -> str:
         ("evidence_check", "Verificação da evidência"),
     ):
         lines.append(f"- {label}: {_literal(report.get(field))}")
+    execution = report.get("provider_execution")
+    if isinstance(execution, dict):
+        for field, label in (("reported_model", "Modelo informado pelo provedor"), ("cli_version", "Versão da CLI"),
+                             ("elapsed_ms", "Duração local em ms"), ("outcome", "Resultado da execução")):
+            lines.append(f"- {label}: {_literal(execution.get(field))}")
     if report.get("skill"):
         lines.append(f"- Foco de revisão: {_literal(report['skill'])}")
 

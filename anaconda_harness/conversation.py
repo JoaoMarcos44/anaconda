@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 
-from . import claude, codex
+from . import claude, claude_code, codex
 from .commands import COMMANDS
 from .locking import audit_lock
 from .planning import inventory_order, plan
@@ -148,10 +148,15 @@ class Prompt:
                    if provider == "claude" else self.codex_text())
         return len(content.encode("utf-8"))
 
-    def submit(self, settings: ChatSettings) -> tuple[str, dict | None]:
+    def submit(self, settings: ChatSettings) -> tuple[str, dict | None, dict]:
+        if settings.provider == "claude-code":
+            reply = claude_code.complete(self.codex_text(), settings.model)
+            return reply.text, reply.usage, {"provider_execution": {**reply.execution, "outcome": "completed"}}
         if settings.provider == "claude":
-            return claude.complete(self.claude_messages(), settings.model, system=self.system)
-        return codex.complete(self.codex_text(), settings.model, settings.blue)
+            answer, usage = claude.complete(self.claude_messages(), settings.model, system=self.system)
+        else:
+            answer, usage = codex.complete(self.codex_text(), settings.model, settings.blue)
+        return answer, usage, {}
 
 
 @dataclass
@@ -188,7 +193,7 @@ class Conversation:
             self.hits += 1
 
     def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
-            *, confirm: Callable[[SourceContext], bool] | None = None) -> dict:
+            *, confirm: Callable[[SourceContext | None], bool] | None = None) -> dict:
         """Send one operator question. Only completed turns enter the history."""
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
@@ -207,14 +212,14 @@ class Conversation:
             history.pop(0)
         if privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
             raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
-        if self.context and not self.approved:
+        if (self.context or settings.provider == "claude-code") and not self.approved:
             if confirm is None or not confirm(self.context):
                 raise ValueError("Envio da conversa cancelado.")
         with audit_lock(revision.profile) if revision else nullcontext():
             if source and source.revision() != revision:
                 self.clear()
                 raise ValueError("O contexto mudou. Repita a pergunta para conferir a nova seleção.")
-            answer, usage = prompt.submit(settings)
+            answer, usage, metadata = prompt.submit(settings)
         if not answer.strip() or len(answer.encode("utf-8")) > MAX_REPLY_BYTES:
             raise ValueError("O provedor devolveu uma resposta vazia ou grande demais.")
         self.approved = self.context is not None
@@ -222,4 +227,4 @@ class Conversation:
         self.last_usage = usage
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(self.context.paths) if self.context else [],
-                "prompt_bytes": size, "provider_usage": usage}
+                "prompt_bytes": size, "provider_usage": usage, **metadata}

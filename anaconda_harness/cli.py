@@ -13,7 +13,7 @@ import sys
 
 from review_ledger.models import LedgerError
 
-from . import claude, sarif
+from . import claude, claude_code, sarif
 from .claims import claim_graph
 from .integrity import verify_seal
 from .slicing import committed_slice
@@ -31,7 +31,7 @@ from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
 from .privacy import display_path, privacy_flags
 from .reporting import compare_evidence, markdown
-from .review import DEFAULT_MODELS, SKILLS, TIMEOUT_SECONDS, render_prompt, validate_settings
+from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, SKILLS, TIMEOUT_SECONDS, ProviderError, render_prompt, unique_object, validate_settings
 from .snapshot import _scope, inventory, read_inventory, repository_root
 from .workflow import audit_decisions, prior_coverage, prior_git_blobs, status, transition
 
@@ -118,7 +118,7 @@ def _repository_action(args):
             snap = read_inventory(index, sorted(index.entries, key=lambda p: p not in cited))
             return compare_evidence(original, snap)
         history = prior_git_blobs(args.ledger_dir, str(root), index.entries)
-        render = partial(render_prompt, skill=args.skill)
+        render = partial(claude_code.audit_prompt if args.provider == "claude-code" else render_prompt, skill=args.skill)
         available = args.budget_tokens - len(render({}).encode("utf-8"))
         order = [p for p in inventory_order(index.entries, history) if index.entries[p].size <= available]
         snap = read_inventory(index, order)
@@ -129,7 +129,7 @@ def _repository_action(args):
         budget_skips = len(index.entries) - len(order) + len(snap.files) - len(selected)
         if budget_skips:
             skipped["prompt_budget"] = budget_skips
-        destination = {"provider": "codex-exec" if args.provider == "codex" else "anthropic-messages",
+        destination = {"provider": AUDIT_PROVIDERS[args.provider],
                        "model": args.model, "skill": args.skill,
                        "access_program_requested": "daybreak_blue" if args.blue else "default"}
         base = {**stamp, **destination, "harness": "ANACONDA",
@@ -155,15 +155,25 @@ def _repository_action(args):
         if args.expect_selection is not None and selection_id != args.expect_selection:
             raise ValueError("O lote, o commit ou o destino mudou. Confira uma nova prévia antes de enviar.")
         started = datetime.now(timezone.utc).isoformat()
+        execution = {} if args.provider == "claude-code" else None
         with audit_attempt(args.ledger_dir, selection_id=selection_id, commit=index.commit,
-                           provider=destination["provider"], model=args.model, started_at=started) as attempt_id:
-            if args.provider == "claude":
+                           provider=destination["provider"], model=args.model, started_at=started, execution=execution) as attempt_id:
+            if args.provider == "claude-code":
+                reply = claude_code.review(selected, args.model, skill=args.skill)
+                usage = reply.usage
+                execution.update(reply.execution, usage=usage)
+                try:
+                    answer = json.loads(reply.text, object_pairs_hook=unique_object)
+                except (ValueError, RecursionError):
+                    raise ProviderError("invalid_response", "O Claude Code devolveu um relatório JSON inválido.") from None
+            elif args.provider == "claude":
                 answer, usage = claude.review(selected, args.model, skill=args.skill)
             else:
                 answer, usage = review(selected, args.model, args.blue, skill=args.skill)
             verify(answer, selected)
             return save(args.ledger_dir, {
-                **base, "selection_id": selection_id, "started_at": started,
+                **base, **({"provider_execution": {**execution, "outcome": "completed"}} if execution is not None else {}),
+                "selection_id": selection_id, "started_at": started,
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": usage, "method": "static_inspection",
                 "policy": policy.as_dict(), "evidence_check": "literal_source_line", "coverage": {
@@ -283,6 +293,8 @@ def main(argv=None, *, ast_cache=None) -> int:
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
+            if args.provider == "claude-code" and not args.authorized:
+                raise ValueError("Para enviar uma pergunta ao Claude Code, informe --authorized.")
             if args.repo is not None and (not args.authorized or not args.scope):
                 raise ValueError("Para incluir fontes na pergunta, informe --repo, --scope e --authorized.")
             if args.scope is not None and args.repo is None:

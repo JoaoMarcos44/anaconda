@@ -8,12 +8,12 @@ import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import stat
 import sys
 from typing import Any
 
-from . import codex
+from . import claude_code, codex
+from .review import unique_object
 from .snapshot import _git_executable
 
 
@@ -38,24 +38,17 @@ def doctor() -> dict[str, Any]:
             except ValueError:
                 path = None
         else:
-            path = shutil.which(name)
+            path = claude_code.installed_path()
         executables[name] = {"available": path is not None, "path": path}
     return {
         "python": {"version": platform.python_version(), "executable": sys.executable},
         "package": {"version": package_version()},
         "executables": executables,
         "providers": {"codex": {"cli_available": executables["codex"]["available"]},
+                      "claude-code": {"cli_available": executables["claude"]["available"],
+                                      "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256"))},
                       "claude": {"api_key_configured": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())}},
     }
-
-
-def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
 
 
 def finding_ids(value: Any, location: str) -> set[str]:

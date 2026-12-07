@@ -1,15 +1,14 @@
 """Submit a bounded static-review prompt to the official Codex CLI."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import signal
 import subprocess
 import tempfile
 
 from .executables import select as select_executable
+from .processes import owned_process
 from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
@@ -91,24 +90,6 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
     return usage
 
 
-@contextmanager
-def _process(argv, **options):
-    if os.name == "nt":
-        from .windows_job import job_process
-        with job_process(argv, **options) as process:
-            yield process
-        return
-    with subprocess.Popen(argv, start_new_session=True, **options) as process:
-        try:
-            yield process
-        finally:
-            if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-
-
 def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> tuple[str, dict | None]:
     with tempfile.TemporaryDirectory(prefix="anaconda-codex-") as temp:
         scratch = Path(temp)
@@ -128,7 +109,7 @@ def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None)
         with (
             tempfile.TemporaryFile(dir=scratch) as events,
             tempfile.TemporaryFile(dir=scratch) as errors,
-            _process([*args, "-"], cwd=workspace, stdin=subprocess.PIPE, stdout=events,
+            owned_process([*args, "-"], cwd=workspace, stdin=subprocess.PIPE, stdout=events,
                      stderr=errors, env=_chatgpt_environment()) as process,
         ):
             try:

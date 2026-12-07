@@ -22,8 +22,7 @@ EXAMPLE = ROOT / "benchmarks" / "synthetic.json"
 
 class LocalToolsTests(unittest.TestCase):
     def test_doctor_reports_local_versions_and_executables_without_starting_them(self):
-        paths = {"git": "example/git", "codex": "example/unused-shim", "claude": "example/claude"}
-        with patch.object(local_tools.shutil, "which", side_effect=paths.get), \
+        with patch.object(local_tools.claude_code, "installed_path", return_value="example/claude"), \
              patch.object(local_tools, "_git_executable", return_value="example/git"), \
              patch.object(local_tools.codex, "executable", return_value=["example/codex-native"]), \
              patch.object(local_tools.metadata, "version", return_value="0.1.0"), \
@@ -38,10 +37,11 @@ class LocalToolsTests(unittest.TestCase):
             "available": True, "path": "example/codex-native",
         })
         self.assertEqual(report["executables"]["claude"], {"available": True, "path": "example/claude"})
+        self.assertTrue(report["providers"]["claude-code"]["cli_available"])
         json.dumps(report)
 
     def test_doctor_when_package_is_not_installed(self):
-        with patch.object(local_tools.shutil, "which", return_value=None), \
+        with patch.object(local_tools.claude_code, "installed_path", return_value=None), \
              patch.object(local_tools.codex, "executable", side_effect=ValueError("missing")), \
              patch.object(local_tools.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError):
             report = local_tools.doctor()
@@ -49,7 +49,7 @@ class LocalToolsTests(unittest.TestCase):
         self.assertEqual(report["executables"]["codex"], {"available": False, "path": None})
 
     def test_doctor_rejects_codex_shim_if_native_executable_is_missing(self):
-        with patch.object(local_tools.shutil, "which", return_value="example/shim"), \
+        with patch.object(local_tools.claude_code, "installed_path", return_value="example/claude"), \
              patch.object(local_tools.codex, "executable", side_effect=ValueError("missing")):
             report = local_tools.doctor()
         self.assertEqual(report["executables"]["codex"], {"available": False, "path": None})
