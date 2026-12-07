@@ -43,6 +43,10 @@ _BANNER = r"""
 """
 
 
+def _path_label(path) -> str:
+    return _safe(display_path(str(path)))
+
+
 def _argument(value: str) -> str | None:
     value = value.strip()
     if not value:
@@ -70,7 +74,8 @@ def _show_plan(result: dict) -> None:
     print("\nPlano offline")
     for key, label in (("repository", "Repositório"), ("commit", "Commit"),
                        ("scope", "Escopo"), ("model", "Modelo")):
-        print(f"{label}: {_safe(result[key])}")
+        value = _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key])
+        print(f"{label}: {value}")
     print(f"Provedor: {_safe(result['provider'])}")
     if result.get("skill"):
         print(f"Foco: {_safe(result['skill'])}")
@@ -79,7 +84,7 @@ def _show_plan(result: dict) -> None:
     print(f"Arquivos elegíveis: {result['eligible_count']} · Lidos no lote: {result['read_count']}")
     print(f"Arquivos selecionados: {len(selected)}")
     for path in selected:
-        print(f"  - {_safe(display_path(path))}")
+        print(f"  - {_path_label(path)}")
     planning = result["planning"]
     print(f"Reserva do prompt: {planning['prompt_reserve_bytes']} bytes "
           f"de {planning['budget_tokens']} unidades disponíveis")
@@ -102,10 +107,10 @@ def _show_report(result: dict, data_dir: Path) -> None:
 def _show_index(result: dict) -> None:
     print("\nÍndice local")
     print(f"Commit: {_safe(result['commit'])}")
-    print(f"Escopo: {_safe(result['scope'])}")
+    print(f"Escopo: {_path_label(result['scope'])}")
     print(f"Arquivos elegíveis: {_safe(result['eligible_count'])}")
     for item in result["files"][:60]:
-        print(f"  - {_safe(display_path(item['path']))} ({_safe(item['bytes'])} bytes, oid {_safe(item['oid'])})")
+        print(f"  - {_path_label(item['path'])} ({_safe(item['bytes'])} bytes, oid {_safe(item['oid'])})")
     if len(result["files"]) > 60:
         print("Exibindo os primeiros 60. Use Tab em ler para consultar os demais caminhos.")
     skipped = result["skipped"]
@@ -118,10 +123,10 @@ def _show_index(result: dict) -> None:
 def _show_privacy(result: dict) -> None:
     print("\nPrivacidade local")
     print(f"Commit: {_safe(result['commit'])}")
-    print(f"Escopo: {_safe(result['scope'])}")
+    print(f"Escopo: {_path_label(result['scope'])}")
     print("Arquivos selecionados:")
     for path in result["selected"]:
-        print(f"  - {_safe(display_path(path))}")
+        print(f"  - {_path_label(path)}")
     print("Sinais encontrados:")
     for flag in result["flags"]:
         location = _safe(flag["path"])
@@ -133,14 +138,14 @@ def _show_privacy(result: dict) -> None:
 
 def _show_policy(result: dict) -> None:
     print("\nPolítica local")
-    print(f"Repositório: {_safe(result['repository'])}")
+    print(f"Repositório: {_path_label(result['repository'])}")
     policy = result["policy"]
     print(f"Configurada: {'sim' if policy['configured'] else 'não'}")
     print(f"Envio permitido pela política: {'sim' if policy['allow_send'] else 'não'}")
     for key, label in (("allow", "Permitir"), ("deny", "Negar")):
         print(f"{label}:")
         for pattern in policy[key]:
-            print(f"  - {_safe(pattern)}")
+            print(f"  - {_path_label(pattern)}")
 
 
 def _help(topic: str | None = None) -> None:
@@ -205,9 +210,9 @@ class Session:
         revision = context.revision
         print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
         _show_program(self.blue)
-        print(f"Repositório: {_safe(display_path(str(revision.root)))}\nCommit: {revision.commit}\nEscopo: {_safe(revision.scope)}")
+        print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
         for path in context.paths:
-            print(f"  - {_safe(display_path(path))}")
+            print(f"  - {_path_label(path)}")
         if context.lines:
             print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
@@ -250,7 +255,7 @@ class Session:
         if previous and previous["commit"] != result["commit"]:
             print("O commit mudou. Use ler CAMINHO para recomeçar a leitura.")
             return
-        print(f"\n{_safe(result['path'])}  ·  {result['commit'][:12]}  ·  {result['total_lines']} linhas")
+        print(f"\n{_path_label(result['path'])}  ·  {result['commit'][:12]}  ·  {result['total_lines']} linhas")
         if result["withheld"]:
             print("Arquivo ocultado pela verificação de privacidade.")
             _fields(result["flags"])
@@ -308,7 +313,7 @@ class Session:
             if preview is None:
                 return
             print(f"\nDestino: {DESTINATIONS[self.provider]}\nModelo: {_safe(self.model)}")
-            print(f"Repositório: {_safe(display_path(str(self.repo)))}\nPerfil do relatório: {_safe(display_path(str(self.data_dir)))}")
+            print(f"Repositório: {_path_label(self.repo)}\nPerfil do relatório: {_path_label(self.data_dir)}")
             _show_program(self.blue)
             if self.skill:
                 print(f"Foco: {self.skill}")
@@ -373,7 +378,7 @@ class Session:
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True
                 self.chat.clear()
-                print(f"{_safe(result['path'])} · {result['commit'][:12]}")
+                print(f"{_path_label(result['path'])} · {result['commit'][:12]}")
                 for row in result["lines"]:
                     print(f"{row['line']:>5} │ {_safe(row['text'])}")
             return
@@ -389,7 +394,7 @@ class Session:
             print(f"Orçamento usado: {planning['spent_bytes']}/{planning['budget_bytes']} bytes · "
                   f"ASTs preparadas: {usage['ast_parses']} · ASTs reutilizadas: {usage['ast_cache_hits']}")
             for finding in result["findings"]:
-                print(f"{finding['rule_id']}  {_safe(finding['path'])}:{finding['line']}  {_safe(finding['observation'])}")
+                print(f"{finding['rule_id']}  {_path_label(finding['path'])}:{finding['line']}  {_safe(finding['observation'])}")
             print(f"Raiz Merkle {result['evidence_seal']['root']}")
 
     def inspect_saved(self, command, arg):
@@ -413,7 +418,7 @@ class Session:
                 print("Nenhuma auditoria encontrada para este repositório.")
             for row in rows:
                 print(f"{_safe(row['audit_id'])}  {_safe(row['started_at'])}  "
-                      f"{_safe(row['scope'])}  {_safe(row['model'])}")
+                      f"{_path_label(row['scope'])}  {_safe(row['model'])}")
         elif command == "/exportar":
             # Validate the ID before using it in a filename.
             parts = arg.split(maxsplit=1)
@@ -427,7 +432,7 @@ class Session:
                 result = export_report(self.data_dir, root, audit_id, Path(dest).expanduser())
             except FileExistsError:
                 raise ValueError("O arquivo já existe. Use /exportar AUDIT_ID OUTRO_ARQUIVO.md.") from None
-            print(f"Relatório exportado: {_safe(result['path'])}")
+            print(f"Relatório exportado: {_path_label(result['path'])}")
         else:
             _fields(inspect_report(self.data_dir, root, arg, command[1:]))
             self.audit_id = arg
@@ -489,7 +494,7 @@ class Session:
             print(f"Fontes Git na conversa: {'ativas' if self.use_sources else 'desativadas'}.")
         elif command == "/repo":
             self.select_repository(Path(arg))
-            print(f"Repositório selecionado: {_safe(display_path(str(self.repo)))}")
+            print(f"Repositório selecionado: {_path_label(self.repo)}")
         elif command == "/escopo":
             scope = _scope(arg.replace("\\", "/"))
             if self.scope != scope or not self.use_sources:
@@ -498,7 +503,7 @@ class Session:
             self.audit_id = None
             self.clear_navigation()
             self.use_sources = True
-            print(f"Escopo selecionado: {_safe(display_path(self.scope))}")
+            print(f"Escopo selecionado: {_path_label(self.scope)}")
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
             previous = self.chat_settings()
             self.configure_review(command, arg)
@@ -532,9 +537,9 @@ class Session:
             _fields(graph["report_integrity"] if command == "/integridade" else graph)
         elif command == "/arquitetura":
             graph = module_graph(self.repo, self.scope, self.data_dir)
-            print(f"\nArquitetura · {_safe(graph['scope'])} · {_safe(graph['commit'][:12])}")
+            print(f"\nArquitetura · {_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}")
             for directory in graph["directories"]:
-                print(f"  {_safe(directory['path'])}  ({directory['direct_files']} arquivos diretos)")
+                print(f"  {_path_label(directory['path'])}  ({directory['direct_files']} arquivos diretos)")
             print("Dependências Python")
             for edge in graph["edges"]:
                 print(f"  {_safe(edge['source'])} → {_safe(edge['target'])}")
@@ -548,7 +553,7 @@ class Session:
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
                                 slice_line=self.slice_line, use_sources=self.use_sources)
-            print(f"Checkpoint salvo · {_safe(stored['scope'])} · {_safe(stored['commit'][:12])}")
+            print(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}")
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
             self.scope, self.model, self.budget = saved["scope"], saved["model"], saved["budget_tokens"]
@@ -558,7 +563,7 @@ class Session:
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]
             self.chat.clear()
-            print(f"Sessão retomada · {_safe(display_path(self.scope))} · {_safe(self.model)} · orçamento {self.budget}")
+            print(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
             if self.slice_line is not None:
                 print(f"Fatia de contexto na linha {self.slice_line}.")
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
@@ -628,7 +633,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     else:
         print(_BANNER)
         print("Faça uma pergunta ao modelo ou digite /ajuda para ver os comandos.")
-        print(f"Repositório: {_safe(display_path(str(state.repo)))}\nEscopo: {_safe(display_path(state.scope))}\nModelo: {_safe(state.model)}")
+        print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
     try:
         while True:
             line = (console.read(state.repo, state.scope, state.model, paths=state.paths,

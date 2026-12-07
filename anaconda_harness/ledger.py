@@ -185,7 +185,7 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
         state = "failed"
         if isinstance(exc, KeyboardInterrupt):
             state = "interrupted"
-        elif isinstance(exc, ProviderError) and exc.kind in {"authentication_rejected", "access_rejected"}:
+        elif isinstance(exc, ProviderError) and exc.kind in {"authentication_rejected", "access_rejected", "provider_refusal"}:
             state = "refused"
         try:
             with store.connect() as conn, store.transaction(conn):

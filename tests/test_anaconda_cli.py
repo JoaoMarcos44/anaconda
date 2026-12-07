@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from anaconda_harness import cli, codex
+from anaconda_harness.ledger import _store
 
 
 class AnacondaTests(unittest.TestCase):
@@ -217,3 +218,45 @@ class AnacondaTests(unittest.TestCase):
             self.assertEqual(latest["state"], state)
             self.assertIsNone(latest["audit_id"])
             self.assertNotIn("synthetic-private-diagnostic", json.dumps(latest))
+
+
+    def test_closed_profile_never_sends_and_failed_report_is_not_recorded(self):
+        self.git_fixture()
+        with patch.object(cli, "review", return_value=(self.answer, None)):
+            self.assertEqual(self.run_cli(self.args)[0], 0)
+        store = _store(self.data)
+        with store.connect() as conn, store.transaction(conn):
+            conn.execute("""CREATE TRIGGER reject_test_audit BEFORE INSERT ON anaconda_audits
+                BEGIN SELECT RAISE(ABORT, 'synthetic report failure'); END""")
+        with patch.object(cli, "review", return_value=(self.answer, None)) as provider:
+            self.assertEqual(self.run_cli(self.args)[0], 1)
+            provider.assert_called_once()
+        failed, done = self.attempts()
+        self.assertEqual((failed["state"], failed["audit_id"], done["state"]), ("failed", None, "completed"))
+        with store.connect() as conn, store.transaction(conn):
+            self.assertEqual(conn.execute("SELECT count(*) FROM anaconda_audits").fetchone()[0], 1)
+            conn.execute("""CREATE TRIGGER reject_test_attempt BEFORE INSERT ON anaconda_attempts
+                BEGIN SELECT RAISE(ABORT, 'synthetic attempt failure'); END""")
+        with patch.object(cli, "review") as provider:
+            self.assertEqual(self.run_cli(self.args)[0], 1)
+            provider.assert_not_called()
+        self.assertEqual(self.attempts(), [failed, done])
+
+    def test_abrupt_exit_leaves_an_open_attempt_queryable_after_restart(self):
+        self.git_fixture()
+        child = subprocess.run([sys.executable, "-c",
+            "import os, sys\nfrom anaconda_harness import cli\n"
+            "cli.review = lambda *a, **kw: os._exit(52)\nraise SystemExit(cli.main(sys.argv[1:]))",
+            *self.args], capture_output=True, timeout=15)
+        self.assertEqual(child.returncode, 52, child.stderr)
+        pending, = self.attempts()
+        self.assertEqual(pending["state"], "started")
+        self.assertIsNone(pending["finished_at"])
+        self.assertIsNone(pending["audit_id"])
+        code, out, err = self.run_cli(["--ledger-dir", str(self.data), "--attempts", pending["attempt_id"]])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["attempts"], [pending])
+        code, text, err = self.run_cli(["/tentativas", pending["attempt_id"], "--ledger-dir", str(self.data)])
+        self.assertEqual(code, 0, err)
+        self.assertIn(pending["attempt_id"], text)
+        self.assertIn("started", text)

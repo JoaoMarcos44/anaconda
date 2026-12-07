@@ -285,6 +285,9 @@ def test_sensitive_path_is_withheld_from_preview_audit_and_chat(git_scope, codex
     preview = json.loads(preview_text)
     assert not preview["allowed_to_send"] and marker not in preview_text
     assert any(flag["rule"] == "sensitive_path" for flag in preview["flags"])
+    for command in ("/plano", "/indexar", "/privacidade"):
+        assert cli.main([command, *args]) == 0
+        assert marker not in capsys.readouterr().out
     assert cli.main(args) == 1
     assert cli.main([*args, "--prompt", "Qual o valor?"]) == 1
     assert cli.main([*args, "--slice", "1", "--prompt", "Qual o valor?"]) == 1

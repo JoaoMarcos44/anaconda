@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, submission_prompt
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt
 
 
 def prompt_fields(messages: list[dict], system: str | None) -> dict:
@@ -44,13 +44,20 @@ def complete(messages: list[dict], model: str, *, system: str | None = None,
                         404: "Confira o identificador e a disponibilidade do modelo.",
                         429: "O limite de uso foi atingido. Tente mais tarde.",
                     }.get(response.status, "Confira a disponibilidade da API.")
-                    raise ValueError(f"A API do Claude retornou HTTP {response.status}. {hint}")
+                    message = f"A API do Claude retornou HTTP {response.status}. {hint}"
+                    if response.status in (401, 403):
+                        kind = "authentication_rejected" if response.status == 401 else "access_rejected"
+                        raise ProviderError(kind, message)
+                    raise ValueError(message)
                 raw = response.read(MAX_REPLY_BYTES + 1)
     except (HTTPException, OSError) as exc:
         raise ValueError("A comunicação com api.anthropic.com falhou.") from exc
     if len(raw) > MAX_REPLY_BYTES:
         raise ValueError("Resposta do Claude grande demais.")
     message = json.loads(raw)
+    if (isinstance(message, dict) and message.get("type") == "message"
+            and message.get("role") == "assistant" and message.get("stop_reason") == "refusal"):
+        raise ProviderError("provider_refusal", "O Claude recusou esta revisão.")
     if (not isinstance(message, dict) or message.get("type") != "message"
             or message.get("role") != "assistant" or message.get("stop_reason") != "end_turn"):
         raise ValueError("O Claude não concluiu a revisão textual.")

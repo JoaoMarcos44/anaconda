@@ -59,3 +59,20 @@ def test_cancel_stops_entire_tree_without_searching_for_a_helper(tmp_path, monke
         assert len(handles) == 2
         assert all(_winapi.WaitForSingleObject(handle, 5000) == 0 for handle in handles)
         assert all(path.is_absolute() for path in cleanup_tools)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process ownership")
+def test_refused_job_assignment_never_starts_the_provider(tmp_path, monkeypatch):
+    from anaconda_harness import windows_job
+
+    marker = tmp_path / "provider-was-started"
+    command = f"from pathlib import Path; Path({str(marker)!r}).touch()"
+    monkeypatch.setattr(codex, "executable", lambda: [sys.executable, "-c", command])
+
+    def refuse_assignment(pid):
+        raise OSError("synthetic job assignment failure")
+
+    monkeypatch.setattr(windows_job, "_job_for", refuse_assignment)
+    with pytest.raises(OSError, match="assignment"):
+        codex.complete("regression", "synthetic", False)
+    assert not marker.exists()

@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from anaconda_harness import claude
-from anaconda_harness.review import render_prompt
+from anaconda_harness.review import ProviderError, render_prompt
 
 
 ANSWER = {"summary": "Revisão de exemplo.", "limitations": [], "findings": []}
@@ -69,6 +69,9 @@ def test_http_error_never_retries_redirects_or_echoes_body(connection, status):
     reply(connection, {"error": "private error details"}, status)
     with pytest.raises(ValueError, match=str(status)) as error:
         claude.review({}, "modelo")
+    if status in (401, 403):
+        assert isinstance(error.value, ProviderError)
+        assert error.value.kind == {401: "authentication_rejected", 403: "access_rejected"}[status]
     assert "private" not in str(error.value)
     assert "fixture-key" not in str(error.value)
     connection.return_value.request.assert_called_once()
@@ -88,3 +91,10 @@ def test_transport_failure_size_and_missing_credentials(connection, monkeypatch)
     with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
         claude.review({}, "modelo")
     connection.assert_not_called()
+
+
+def test_explicit_review_refusal_is_typed(connection):
+    reply(connection, {**MESSAGE, "stop_reason": "refusal"})
+    with pytest.raises(ProviderError) as error:
+        claude.review({}, "modelo")
+    assert error.value.kind == "provider_refusal"

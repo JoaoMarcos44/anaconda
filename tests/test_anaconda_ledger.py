@@ -254,3 +254,18 @@ def test_online_report_requires_its_seal_and_preserves_unsealed_history(tmp_path
     with pytest.raises(ValueError, match="integridade"):
         load(profile, aid)
     assert verify_seal(load(profile, "old"))["status"] == "legacy_unsealed"
+
+
+def test_online_report_detects_changed_content_and_an_independent_root(tmp_path, report):
+    profile = tmp_path / "profile"
+    report["method"] = "static_inspection"
+    saved = save(profile, report)
+    with pytest.raises(ValueError, match="integridade"):
+        verify_seal(saved, "0" * 64)
+    store = native_store(profile)
+    with store.connect() as conn, store.transaction(conn):
+        changed = dict(saved["findings"][0], observation="changed after the review")
+        conn.execute("UPDATE anaconda_audit_findings SET finding_json=? WHERE audit_id=?",
+                     (json.dumps(changed), saved["audit_id"]))
+    with pytest.raises(ValueError, match="integridade"):
+        load(profile, saved["audit_id"])

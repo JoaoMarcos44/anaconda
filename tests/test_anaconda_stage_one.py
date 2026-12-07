@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from anaconda_harness import cli
+from anaconda_harness.ledger import recent_attempts
 
 
 @pytest.fixture
@@ -124,9 +125,11 @@ def test_both_providers_use_privacy_policy_and_evidence_verification(workspace):
          "recommendation": "conferir o valor"}]}
     with patch.object(cli.claude, "review", return_value=(invalid, None)) as provider:
         assert "citação" in run(*options, ok=False)
-        assert not (data / "review-ledger.sqlite3").exists()
+        failed, = recent_attempts(data)
+        assert failed["state"] == "failed" and failed["audit_id"] is None
         commit({"a.py": '# -----BEGIN PRIVATE KEY-----\n'})
         assert "privacidade" in run(*options, ok=False)
         run("--set-policy", "--allow-path", ".", "--send-mode", "deny")
         assert "política" in run(*options, ok=False)
         assert provider.call_count == 1
+        assert recent_attempts(data) == [failed]
