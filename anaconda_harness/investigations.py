@@ -292,6 +292,30 @@ def _metrics(record, *, audit):
     else:
         token_counts = ()
     total_tokens = sum(token_counts) if token_counts and all(value is not None for value in token_counts) else None
+    elapsed = _number(execution.get("elapsed_ms"))
+    source_bytes = _number(coverage.get("source_bytes"))
+    if not audit and execution.get("phase") == "preflight":
+        raw_resources, raw_coverage = record.get("resource_usage"), record.get("coverage")
+        no_send = (
+            provider == "codex-exec" and record.get("state") == "failed" and record.get("audit_id") is None
+            and bool(record.get("receipt_seal")) and execution.get("client") == "codex-exec"
+            and execution.get("outcome") == "model_unverified" and execution.get("category") == "identity"
+            and execution.get("evaluation_status") == "inconclusive" and execution.get("identity_status") == "unreported"
+            and type(execution.get("provider_calls")) is int and execution["provider_calls"] == 0
+            and execution.get("usage") is None and record.get("provider_usage") is None and record.get("usage") is None
+            and all(execution.get(key) is None for key in ("reported_model", "provider_session_id", "invocation_id", "response_sha256"))
+            and (raw_resources is None or (type(raw_resources) is dict and not raw_resources))
+            and (raw_coverage is None or (type(raw_coverage) is dict and not raw_coverage))
+            and not any(key in record or key in execution for key in ("input_tokens", "output_tokens", "cached_input_tokens",
+                          "cache_creation_input_tokens", "cache_write_input_tokens", "total_tokens"))
+        )
+        if no_send:
+            inp = out = cached = created = written = total_tokens = source_bytes = elapsed = 0
+        else:
+            total_tokens = None
+            if provider_calls == 0:
+                provider_calls = None
+    local_only = False
     if provider == "local" or record.get("method") == "static_ast":
         raw_execution = record.get("provider_execution")
         local_only = (
@@ -303,15 +327,30 @@ def _metrics(record, *, audit):
             and record.get("attempt_id") is None and record.get("provider_usage") is None
             and record.get("usage") is None
             and (raw_execution is None or (type(raw_execution) is dict and not raw_execution))
+            and "prompt_reserve_bytes" not in planning and "prompt_bytes" not in record and "elapsed_ms" not in record
             and not any(key in record for key in ("input_tokens", "output_tokens", "cached_input_tokens",
                                                    "cache_creation_input_tokens", "cache_write_input_tokens", "total_tokens"))
         )
         inp = out = cached = created = written = total_tokens = 0 if local_only else None
+        if local_only:
+            prompt = elapsed = 0
+    analyzed = _number(coverage.get("analyzed_bytes"))
+    raw_resources, raw_execution = record.get("resource_usage"), record.get("provider_execution")
+    if (audit and provider in ("codex-exec", "claude-code-cli") and record.get("method") == "static_inspection"
+            and type(record.get("coverage")) is dict and "analyzed_bytes" not in coverage
+            and type(coverage.get("submitted")) is list and _number(coverage.get("source_bytes")) is not None
+            and ("scanned" not in coverage or (type(coverage["scanned"]) is list and not coverage["scanned"]))
+            and ("scanned_git_blobs" not in coverage
+                 or (type(coverage["scanned_git_blobs"]) is dict and not coverage["scanned_git_blobs"]))
+            and (raw_resources is None or (type(raw_resources) is dict and not raw_resources))
+            and (raw_execution is None or type(raw_execution) is dict)
+            and not any(key in record or key in execution for key in ("analyzed_bytes", "ast_parses", "ast_cache_hits"))):
+        analyzed = 0
     attempts = 1 if not audit or record.get("attempt_id") else (0 if record.get("method") == "static_ast" else None)
-    return {"prompt_bytes": prompt, "source_bytes": _number(coverage.get("source_bytes")),
-            "analyzed_bytes": _number(coverage.get("analyzed_bytes")), "attempts": attempts,
+    return {"prompt_bytes": prompt, "source_bytes": source_bytes,
+            "analyzed_bytes": analyzed, "attempts": attempts,
             "provider_calls": provider_calls,
-            "elapsed_ms": _number(execution.get("elapsed_ms")), "input_tokens": inp, "output_tokens": out,
+            "elapsed_ms": elapsed, "input_tokens": inp, "output_tokens": out,
             "cached_input_tokens": cached, "cache_creation_input_tokens": created,
             "cache_write_input_tokens": written, "total_tokens": total_tokens}
 
@@ -323,8 +362,8 @@ def _enrich(data_dir, state, revisions):
         report = load(data_dir, link["audit_id"])
         if report.get("evidence_seal", {}).get("root") != link["evidence_seal"]:
             raise ValueError("audit seal changed")
-        if report.get("attempt_id"):
-            audited_attempts.add(report["attempt_id"])
+        if isinstance(report.get("attempt_id"), str) and report["attempt_id"]:
+            audited_attempts.add((report["attempt_id"], report["audit_id"]))
         metrics = _metrics(report, audit=True)
         measurements.append(metrics)
         coverage = report.get("coverage") or {}
@@ -340,7 +379,7 @@ def _enrich(data_dir, state, revisions):
         # An unfinished/missing receipt proves only that an attempt was registered.
         trusted = row if row.get("receipt_seal") else {"attempt_id": link["attempt_id"]}
         metrics = _metrics(trusted, audit=False)
-        if link["attempt_id"] not in audited_attempts:
+        if (link["attempt_id"], row.get("audit_id")) not in audited_attempts:
             measurements.append(metrics)
         execution = trusted.get("provider_execution")
         execution = execution if isinstance(execution, dict) else {}
@@ -546,7 +585,11 @@ def link_audit(data_dir, repo, investigation_id, audit_id, *, request_id):
     event = {"type": "link_audit", "audit_id": audit_id}
 
     def apply(state, root, commit, current_policy, reasons, env, deadline):
-        if policy._repository(report["repository"]) != state["repository"] or report.get("scope") != state["scope"]:
+        report_scope = report.get("scope")
+        local_subscope = (isinstance(report_scope, str) and report.get("provider") == "local"
+                          and report.get("method") == "static_ast" and report.get("investigation_id") == investigation_id
+                          and snapshot._scope(report_scope) == report_scope and _within(report_scope, state["scope"]))
+        if policy._repository(report["repository"]) != state["repository"] or (report_scope != state["scope"] and not local_subscope):
             raise ValueError("audit repository or scope differs")
         if {"commit": report.get("commit"), "policy": report.get("policy")} not in state["baselines"]:
             raise ValueError("audit commit or policy differs from investigation history")

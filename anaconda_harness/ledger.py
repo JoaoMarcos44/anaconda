@@ -201,7 +201,7 @@ def _create_tables(conn) -> None:
 
 
 def _failure_state(exc):
-    if isinstance(exc, KeyboardInterrupt) or (isinstance(exc, ProviderError) and exc.kind == "interrupted"):
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)) or (isinstance(exc, ProviderError) and exc.kind == "interrupted"):
         return "interrupted"
     if isinstance(exc, ProviderError) and exc.kind in {
         "authentication_rejected", "access_rejected", "provider_refusal", "permission_denied",
@@ -239,6 +239,25 @@ def _save_audit_metrics(conn, attempt_id, started_at, execution):
     data["receipt_seal"] = _receipt_seal(attempt_id, data, dict(binding))
     conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, ?, ?, ?)",
                  (attempt_id, attempt_id, started_at, _json(data)))
+
+
+def _finish_open_attempt(store, attempt_id, started_at, execution, started, state, exc, *, unknown_elapsed=False):
+    with store.connect() as conn, store.transaction(conn):
+        store._checked_version(conn)
+        row = conn.execute("SELECT state FROM anaconda_attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+        if row is None:
+            raise LedgerError("missing_attempt", "Audit attempt is missing")
+        if row["state"] != "started":
+            return False
+        if execution is not None:
+            if unknown_elapsed:
+                execution.setdefault("elapsed_ms", None)
+            _failure_metrics(execution, exc, started, state)
+            _save_audit_metrics(conn, attempt_id, started_at, execution)
+        conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
+            WHERE attempt_id=? AND state='started'""",
+            (state, datetime.now(timezone.utc).isoformat(), attempt_id))
+        return True
 
 
 @contextmanager
@@ -289,20 +308,23 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
     started = time.monotonic()
     try:
         yield attempt_id
-    except (Exception, KeyboardInterrupt) as exc:
+    except BaseException as exc:
         state = _failure_state(exc)
         try:
-            with store.connect() as conn, store.transaction(conn):
-                store._checked_version(conn)
-                if execution is not None:
-                    _failure_metrics(execution, exc, started, state)
-                    _save_audit_metrics(conn, attempt_id, started_at, execution)
-                conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
-                    WHERE attempt_id=? AND state='started'""",
-                    (state, datetime.now(timezone.utc).isoformat(), attempt_id))
+            _finish_open_attempt(store, attempt_id, started_at, execution, started, state, exc,
+                                 unknown_elapsed=isinstance(exc, (SystemExit, GeneratorExit)))
         except (OSError, LedgerError) as journal_error:
             raise RuntimeError("O desfecho da tentativa não pôde ser gravado. Consulte --attempts.") from journal_error
         raise
+    else:
+        error = RuntimeError("Audit attempt ended without a saved report.")
+        try:
+            unfinished = _finish_open_attempt(store, attempt_id, started_at, execution, started, "failed", error,
+                                               unknown_elapsed=True)
+        except (OSError, LedgerError) as journal_error:
+            raise RuntimeError("O desfecho da tentativa não pôde ser gravado. Consulte --attempts.") from journal_error
+        if unfinished:
+            raise error
 
 
 def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
