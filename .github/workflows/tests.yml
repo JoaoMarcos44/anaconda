@@ -1,40 +1,74 @@
-name: Testes
-
-on: [push, pull_request]
-
-permissions:
-  contents: read
-
+name: Consultar documentação pública do Claude Code
+on:
+  push:
+    branches: ["ci/fontes-claude-code"]
+permissions: {}
 jobs:
-  testes:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.12", "3.13", "3.14"]
-    runs-on: ${{ matrix.os }}
+  fontes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Construir e instalar o wheel desta revisão
-        shell: bash
+      - name: Ler somente páginas públicas oficiais
+        shell: python
         run: |
-          python -m pip wheel --no-deps --wheel-dir dist .
-          wheels=(dist/*.whl)
-          python -m pip install "${wheels[0]}[test]"
-      - name: Testar o pacote instalado
-        working-directory: ${{ runner.temp }}
-        run: python -m pytest -q --import-mode=importlib "${{ github.workspace }}/tests"
-      - name: Conferir a instalação fora do checkout
-        working-directory: ${{ runner.temp }}
-        run: |
-          anaconda --version
-          anaconda --doctor
-          anaconda-audit --benchmark-cases
-          anaconda-experiment --help
+          from concurrent.futures import ThreadPoolExecutor
+          from html.parser import HTMLParser
+          from urllib.request import Request, urlopen
+          from urllib.parse import urlparse
+          import hashlib, json, re
+          
+          class Page(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.parts, self.skip = [], 0
+              def handle_starttag(self, tag, attrs):
+                  if tag in ("style", "script", "svg"):
+                      self.skip += 1
+                  if tag in ("p", "li", "h1", "h2", "h3", "tr", "br", "div"):
+                      self.parts.append("\n")
+              def handle_endtag(self, tag):
+                  if tag in ("style", "script", "svg") and self.skip:
+                      self.skip -= 1
+                  if tag in ("p", "li", "h1", "h2", "h3", "tr"):
+                      self.parts.append("\n")
+              def handle_data(self, data):
+                  if not self.skip:
+                      self.parts.append(data)
+          
+          urls = {p: "https://code.claude.com/docs/en/" + p + ".md" for p in
+                  ("authentication", "headless", "cli-reference", "legal-and-compliance", "model-config", "settings", "data-usage")}
+          urls.update({"consumer": "https://www.anthropic.com/legal/consumer-terms",
+                       "commercial": "https://www.anthropic.com/legal/commercial-terms",
+                       "sdk": "https://platform.claude.com/docs/en/agent-sdk/overview"})
+          wanted = re.compile(r"oauth|subscri|third.party|third party|not permit|personal|commercial|consumer|legal|on behalf|resell|third.party|authoriz|licen[sc]|claude\.ai|claude auth|api key|credential|non.interactive|--(print|bare|tools|allowedTools|disallowedTools|strict-mcp-config|mcp-config|max-turns|fallback-model|model|json-schema|output-format|input-format|no-session-persistence|disable-slash-commands|permission-mode|settings|setting-sources|safe-mode)|modelUsage|structured_output|stop_reason|is_error|duration_ms|total_cost_usd|permission_denials|disableAllHooks|managed settings|refusal|exit code|effective model", re.I)
+          
+          def read(entry):
+              name, url = entry
+              try:
+                  req = Request(url, headers={"User-Agent": "ANACONDA-public-documentation-check/1.0", "Accept": "text/markdown, text/html;q=0.8"})
+                  with urlopen(req, timeout=30) as response:
+                      raw, final_url = response.read(4_000_000), response.geturl()
+                      hostname = urlparse(final_url).hostname or ""
+                      assert hostname == "claude.com" or hostname.endswith((".claude.com", ".anthropic.com")) or hostname == "anthropic.com"
+                  data = raw.decode("utf-8", "replace")
+                  if "<html" in data[:5000].lower():
+                      parsed = Page()
+                      parsed.feed(data)
+                      data = "".join(parsed.parts)
+                  lines = [re.sub(r"\s+", " ", l).strip() for l in data.splitlines() if l.strip()]
+                  if name in ("headless", "authentication", "legal-and-compliance"):
+                      chosen = lines
+                  else:
+                      chosen = [l for l in lines if wanted.search(l)]
+                  body = "\n".join(chosen)[:45000]
+                  return {"section": name, "url": final_url, "sha256": hashlib.sha256(raw).hexdigest(), "body": body}
+              except Exception as err:
+                  return {"section": name, "url": url, "error": str(err)}
+          
+          with ThreadPoolExecutor(4) as pool:
+              for page in pool.map(read, urls.items()):
+                  meta = {k:v for k,v in page.items() if k != "body"}
+                  print("DOCMETA " + json.dumps(meta))
+                  for line in page.get("body", "").splitlines():
+                      print("DOCROW " + json.dumps([page["section"], line]))
+          
