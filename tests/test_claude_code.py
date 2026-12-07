@@ -149,7 +149,7 @@ def test_preview_consent_submission_and_sealed_receipt(native, project, capsys):
 @pytest.mark.parametrize("scenario,state,outcome", [
     ("no-auth", "refused", "authentication_rejected"), ("denied", "refused", "access_rejected"),
     ("bad-json", "failed", "invalid_response"), ("bad-citation", "failed", "failed"),
-    ("mismatch", "refused", "model_mismatch"),
+    ("mismatch", "failed", "model_mismatch"),
 ])
 def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, state, outcome, native, project, capsys):
     trace = native(scenario)

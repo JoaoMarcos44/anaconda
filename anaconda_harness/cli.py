@@ -13,7 +13,7 @@ import sys
 
 from review_ledger.models import LedgerError
 
-from . import claude, claude_code, sarif
+from . import claude_code, sarif
 from .claims import claim_graph
 from .integrity import verify_seal
 from .slicing import committed_slice
@@ -31,6 +31,7 @@ from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
 from .privacy import display_path, privacy_flags
 from .reporting import compare_evidence, markdown
+from .provenance import digest, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, SKILLS, TIMEOUT_SECONDS, ProviderError, render_prompt, unique_object, validate_settings
 from .snapshot import _scope, inventory, read_inventory, repository_root
 from .workflow import audit_decisions, prior_coverage, prior_git_blobs, status, transition
@@ -155,24 +156,24 @@ def _repository_action(args):
         if args.expect_selection is not None and selection_id != args.expect_selection:
             raise ValueError("O lote, o commit ou o destino mudou. Confira uma nova prévia antes de enviar.")
         started = datetime.now(timezone.utc).isoformat()
-        execution = {} if args.provider == "claude-code" else None
+        execution = {"requested_model": args.model, "request_configuration_sha256": digest([destination, args.budget_tokens, policy.as_dict()])}
         with audit_attempt(args.ledger_dir, selection_id=selection_id, commit=index.commit,
                            provider=destination["provider"], model=args.model, started_at=started, execution=execution) as attempt_id:
             if args.provider == "claude-code":
                 reply = claude_code.review(selected, args.model, skill=args.skill, authorized=args.authorized)
-                usage = reply.usage
-                execution.update(reply.execution, usage=usage)
-                try:
-                    answer = json.loads(reply.text, object_pairs_hook=unique_object)
-                except (ValueError, RecursionError):
-                    raise ProviderError("invalid_response", "O Claude Code devolveu um relatório JSON inválido.") from None
-            elif args.provider == "claude":
-                answer, usage = claude.review(selected, args.model, skill=args.skill)
             else:
-                answer, usage = review(selected, args.model, args.blue, skill=args.skill)
+                reply = review(selected, args.model, args.blue, skill=args.skill)
+            finish(reply, args.model)
+            usage = reply.usage
+            execution.update(reply.execution, usage=usage)
+            require_identity(args.model, execution)
+            try:
+                answer = json.loads(reply.text, object_pairs_hook=unique_object)
+            except (ValueError, RecursionError):
+                raise ProviderError("invalid_response", "O cliente oficial devolveu um relatório JSON inválido.") from None
             verify(answer, selected)
             return save(args.ledger_dir, {
-                **base, **({"provider_execution": {**execution, "outcome": "completed"}} if execution is not None else {}),
+                **base, "provider_execution": {**execution, "outcome": "completed"},
                 "selection_id": selection_id, "started_at": started,
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": usage, "method": "static_inspection",
@@ -360,6 +361,8 @@ def main(argv=None, *, ast_cache=None) -> int:
         if args.format == "sarif":
             print(json.dumps(sarif.export(result), ensure_ascii=True, indent=2))
         elif args.format == "text":
+            if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
+                print("ANACONDA: identidade do modelo inconclusiva nesta resposta de conversa.", file=sys.stderr)
             print_answer(result["answer"])
         elif args.format == "markdown":
             print(markdown(result, decisions=audit_decisions(args.ledger_dir, result)))

@@ -1,24 +1,19 @@
 """Text-only reviews through the operator's verified native Claude Code installation."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-import hashlib
-import hmac
 import json
 import math
 import os
 from pathlib import Path
-from queue import Empty, Queue
 import re
 import subprocess
-import sys
 import tempfile
-from threading import Thread
 import time
 
-from .executables import select
+from .executables import select, verified
+from .provenance import Reply, begin, finish, session
 from .privacy import display_path
-from .processes import owned_process
+from .processes import _remaining, capture as _capture, owned_process
 from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, render_prompt, submission_prompt, unique_object, validate_settings
 
 
@@ -44,39 +39,12 @@ def installed_path() -> str | None:
 
 
 def verified_binary() -> tuple[list[str], str]:
-    path = installed_path()
-    if not path:
-        raise ValueError("Instale o binário nativo oficial do Claude Code e confira o PATH.")
-    expected = os.environ.get("ANACONDA_CLAUDE_CODE_SHA256", "")
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
-        raise ValueError("Configure ANACONDA_CLAUDE_CODE_SHA256 com o checksum do manifesto oficial verificado.")
-    with Path(path).open("rb") as stream:
-        header = stream.read(4)
-        if os.name == "nt":
-            native = header.startswith(b"MZ")
-        elif sys.platform == "darwin":
-            native = header in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
-        else:
-            native = header == b"\x7fELF"
-        if not native:
-            raise ValueError("O arquivo selecionado não é um executável nativo do Claude Code para esta plataforma.")
-        stream.seek(0)
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if not hmac.compare_digest(actual, expected.lower()):
-        raise ValueError("O executável do Claude Code difere do checksum oficial configurado.")
-    return [path], actual
+    return verified(installed_path(), "ANACONDA_CLAUDE_CODE_SHA256", "Claude Code")
 
 
 def audit_prompt(files: dict[str, str], *, skill: str | None = None) -> str:
     contract = json.dumps(json.loads(SCHEMA.read_bytes()), ensure_ascii=False, separators=(",", ":"))
     return "Return only a JSON object matching this schema, without Markdown.\n" + contract + "\n" + render_prompt(files, skill=skill)
-
-
-@dataclass
-class Reply:
-    text: str = ""
-    usage: dict | None = None
-    execution: dict = field(default_factory=dict)
 
 
 def _safe_model(value):
@@ -92,6 +60,8 @@ def _model(reply, value, requested, *, observed=True):
     if observed:
         reply.execution["reported_model"] = value
     if value != requested:
+        if observed:
+            reply.execution["identity_status"] = "mismatch"
         raise ProviderError("model_mismatch", "O modelo informado pelo Claude Code difere do solicitado. Revisão interrompida.")
 
 
@@ -168,6 +138,7 @@ def _read_events(stream, requested, reply):
         if not isinstance(event, dict) or completed:
             raise ProviderError("invalid_response", "Fluxo de eventos inválido do Claude Code.")
         kind = event.get("type")
+        session(reply.execution, event.get("session_id"))
         if kind == "result":
             _result(event, reply, requested)
             completed = True
@@ -203,53 +174,6 @@ def _read_events(stream, requested, reply):
         raise ProviderError("incomplete_response", "O Claude Code encerrou sem um resultado final.")
 
 
-def _remaining(deadline):
-    return max(0.0, deadline - time.monotonic())
-
-
-def _capture(argv, cwd, data, reader, deadline):
-    """Bound both pipes without storing provider diagnostics, prompts or transcripts."""
-    if _remaining(deadline) == 0:
-        raise ProviderError("timeout", "O Claude Code excedeu o limite de execução.")
-    with owned_process(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL) as process:
-        done = Queue()
-
-        def read():
-            try:
-                done.put(("read", reader(process.stdout)))
-            except Exception as exc:
-                done.put(("error", exc))
-
-        def write():
-            try:
-                with process.stdin as stdin:
-                    stdin.write(data)
-                done.put(("wrote", True))
-            except (OSError, ValueError):
-                done.put(("wrote", False))
-
-        Thread(target=read, daemon=True).start()
-        Thread(target=write, daemon=True).start()
-        value = None
-        wrote = False
-        try:
-            for _ in range(2):
-                key, result = done.get(timeout=_remaining(deadline))
-                if key == "error":
-                    raise result
-                if key == "read":
-                    value = result
-                else:
-                    wrote = result
-            code = process.wait(timeout=_remaining(deadline))
-        except (Empty, subprocess.TimeoutExpired):
-            raise ProviderError("timeout", "O Claude Code excedeu o limite de execução.") from None
-        if code or not wrote:
-            raise ProviderError("provider_error", "A execução do Claude Code terminou com falha.")
-        return value
-
-
 def _version(stream):
     raw = stream.read(257)
     match = re.fullmatch(rb"(\d+)\.(\d+)\.(\d+)(?: \(Claude Code\))?\s*", raw) if len(raw) <= 256 else None
@@ -267,7 +191,8 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
         raise ValueError("O prompt do Claude Code está vazio ou excede o limite de stdin.")
     started = time.monotonic()
     deadline = started + TIMEOUT_SECONDS
-    reply = Reply(execution={"reported_model": None})
+    reply = Reply(execution=begin("claude-code-cli", model, {"protocol": "claude-print-text-v1", "model": model,
+                                 "settings": json.loads(_SETTINGS), "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
     try:
         argv, digest = verified_binary()
         reply.execution["binary_sha256"] = digest
@@ -295,7 +220,7 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
         raise
     finally:
         reply.execution["elapsed_ms"] = round((time.monotonic() - started) * 1000)
-    return reply
+    return finish(reply, model)
 
 
 def review(files: dict[str, str], model: str, *, skill: str | None = None, authorized: bool = False) -> Reply:

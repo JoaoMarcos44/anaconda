@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from anaconda_harness import cli, codex
 from anaconda_harness.ledger import _store
+from anaconda_harness.provenance import Reply
 
 
 class AnacondaTests(unittest.TestCase):
@@ -84,8 +85,16 @@ class AnacondaTests(unittest.TestCase):
             "pathlib.Path(args[args.index('-o')+1]).write_bytes(" +
             repr(json.dumps(self.answer).encode()) + ")\n"
             "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 55}}))\n", encoding="utf-8")
-        with patch.object(codex, "executable", return_value=[sys.executable, str(program)]):
+        with (patch.object(codex, "verified_binary", return_value=([sys.executable, str(program)], "a" * 64)),
+              patch.object(codex, "_login_status", return_value=True)):
             code, output, error = self.run_cli(self.args + ["--blue"])
+        self.assertEqual(code, 1)
+        unknown, = self.attempts()
+        self.assertEqual(unknown["provider_execution"]["evaluation_status"], "inconclusive")
+        self.assertIsNone(unknown["audit_id"])
+        positive = Reply(json.dumps(self.answer), {"input_tokens": 55}, {"reported_model": "fixture-model"})
+        with patch.object(cli.claude_code, "review", return_value=positive):
+            code, output, error = self.run_cli([*self.args, "--provider", "claude-code"])
         self.assertEqual(code, 0, error)
         report = json.loads(output)
         self.assertEqual(report["provider_usage"], {"input_tokens": 55})
@@ -150,7 +159,7 @@ class AnacondaTests(unittest.TestCase):
                           {"quote": "fabricated"}, {"quote": "\n"}, {"line": 0}):
             with self.subTest(overrides=overrides):
                 response = {**self.answer, "findings": [{**self.finding, **overrides}]}
-                with patch.object(cli, "review", return_value=(response, None)), patch.object(cli, "save") as save:
+                with patch.object(cli, "review", return_value=Reply(json.dumps(response), None, {"reported_model": "fixture-model"})), patch.object(cli, "save") as save:
                     code, _, _ = self.run_cli(self.args)
                 self.assertNotEqual(code, 0)
                 save.assert_not_called()
@@ -170,7 +179,8 @@ class AnacondaTests(unittest.TestCase):
 
     def test_provider_failure_leaves_an_attempt_without_a_report(self):
         self.git_fixture()
-        with patch.object(codex, "executable", return_value=[sys.executable, "-c", "raise SystemExit(8)"]):
+        with (patch.object(codex, "verified_binary", return_value=([sys.executable, "-c", "raise SystemExit(8)"], "a" * 64)),
+              patch.object(codex, "_login_status", return_value=True)):
             code, _, message = self.run_cli(self.args)
         self.assertNotEqual(code, 0)
         self.assertIn("8", message)
@@ -194,7 +204,7 @@ class AnacondaTests(unittest.TestCase):
             pending, = self.attempts()
             self.assertEqual(pending["state"], "started")
             self.assertIsNone(pending["audit_id"])
-            return self.answer, None
+            return Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})
 
         with patch.object(cli, "review", side_effect=provider):
             code, out, error = self.run_cli(self.args)
@@ -222,13 +232,13 @@ class AnacondaTests(unittest.TestCase):
 
     def test_closed_profile_never_sends_and_failed_report_is_not_recorded(self):
         self.git_fixture()
-        with patch.object(cli, "review", return_value=(self.answer, None)):
+        with patch.object(cli, "review", return_value=Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})):
             self.assertEqual(self.run_cli(self.args)[0], 0)
         store = _store(self.data)
         with store.connect() as conn, store.transaction(conn):
             conn.execute("""CREATE TRIGGER reject_test_audit BEFORE INSERT ON anaconda_audits
                 BEGIN SELECT RAISE(ABORT, 'synthetic report failure'); END""")
-        with patch.object(cli, "review", return_value=(self.answer, None)) as provider:
+        with patch.object(cli, "review", return_value=Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})) as provider:
             self.assertEqual(self.run_cli(self.args)[0], 1)
             provider.assert_called_once()
         failed, done = self.attempts()

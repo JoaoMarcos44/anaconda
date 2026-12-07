@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import statistics
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 from .experiment_context import CONTEXTS, INSTRUCTIONS, context, prepare
 from .experiment_data import BASELINE, PROTOCOL, SCHEMA, case_repository, cases, digest, labels
@@ -22,6 +22,7 @@ from .experiment_offline import offline
 from .experiment_resources import measured, peak_rss
 from .experiment_score import adjudicate, summarize
 from .local_tools import _read_json, package_version
+from .provenance import Reply, begin, failure_category, finish, identity, require_identity
 from .review import ProviderError
 
 
@@ -31,7 +32,7 @@ ARMS = ("conventional", "anaconda")
 def plan(inventory, requested, split, repetitions, seed, budget, *, context_ablations=False):
     if not 1 <= repetitions <= 100 or budget < 0:
         raise ValueError("Use 1 a 100 repetições e um orçamento de fonte não negativo.")
-    available = {v["model"]: v["transport"] for v in inventory["entries"] if v["status"] == "eligible"}
+    available = {v["model"]: v["transport"] for v in inventory["entries"] if v["status"] == "eligible" and v["transport"] in {"codex", "claude-code"}}
     names = sorted(set(requested) if requested else available)
     if set(names) - available.keys():
         raise ValueError("Um modelo solicitado está ausente ou reservado no inventário.")
@@ -97,6 +98,18 @@ def _contrast(arms, finished, reference, count):
 
 
 def results(design, rows):
+    seen, runs = set(), set()
+    for row in rows:
+        slot = (row["model"], row["case"], row["arm"], row["repetition"])
+        runs.add(row["run_id"])
+        if (row["design_sha256"] != design["design_sha256"] or row["split"] != design["split"]
+                or design["models"].get(row["model"]) != row["transport"] or row["case"] not in design["cases"]
+                or row["arm"] not in design["arms"] or not 1 <= row["repetition"] <= design["repetitions"]
+                or slot in seen or len(runs) > 1):
+            raise ValueError("Não combine ensaios, provedores ou repetições distintos na mesma comparação.")
+        if row["status"] == "scored" and identity(row["model"], row.get("reported_model")) != "matched":
+            raise ValueError("Uma avaliação pontuada exige identidade de modelo verificada.")
+        seen.add(slot)
     groups, paired = {}, {}
     count = len(design["cases"]) * design["repetitions"]
     for model in design["models"]:
@@ -125,6 +138,7 @@ def run(design, folder, journal, limit, *, transport=submit):
     fixture = case_repository(repo, inputs)
     prepared, case_views, rows, disabled = {}, {}, [], set()
     state = "completed"
+    run_id = str(uuid4())
     with journal.open("x", encoding="utf-8", newline="\n") as stream:
 
         def record(kind, data):
@@ -135,7 +149,7 @@ def run(design, folder, journal, limit, *, transport=submit):
         record(
             "manifest",
             {
-                "mode": "live",
+                "mode": "live", "run_id": run_id,
                 "design": design,
                 "fixture_commit": fixture,
                 "max_calls": limit,
@@ -169,7 +183,9 @@ def run(design, folder, journal, limit, *, transport=submit):
                 )
             view = prepared[key, arm]
             row = {
-                **trial,
+                **trial, "run_id": run_id, "trial_id": str(uuid4()), "split": design["split"],
+                "design_sha256": design["design_sha256"], "fixture_commit": fixture,
+                "configuration_sha256": digest([design["design_sha256"], trial, view["prompt_sha256"]]),
                 "transport": design["models"][model],
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "prompt_sha256": view["prompt_sha256"],
@@ -180,25 +196,47 @@ def run(design, folder, journal, limit, *, transport=submit):
             start = time.perf_counter()
             try:
                 try:
-                    text, row["usage"], row["reported_model"] = transport(
-                        model, row["transport"], view["prompt"]
-                    )
+                    reply = transport(model, row["transport"], view["prompt"])
+                    if not isinstance(reply, Reply):
+                        # A locally supplied synthetic transport may use the historical tuple contract.
+                        text, usage, observed = reply
+                        metadata = begin(row["transport"], model, {"design": design["design_sha256"], "arm": arm})
+                        metadata["reported_model"] = observed
+                        reply = Reply(text, usage, metadata)
+                    finish(reply, model)
+                    text, row["usage"] = reply.text, reply.usage
+                    row.update(reported_model=reply.execution.get("reported_model"), provider_execution=reply.execution,
+                               response_sha256=reply.execution["response_sha256"])
+                    require_identity(model, reply.execution)
                 finally:
                     row["provider_elapsed_ms"] = round((time.perf_counter() - start) * 1000, 3)
-                row["response_sha256"] = hashlib.sha256(text.encode()).hexdigest()
                 try:
                     row["score"] = adjudicate(text, view["lines"], oracle[key])
-                    row["status"] = "scored"
+                    row.update(status="scored", evaluation_status="verified")
                 except (ValueError, TypeError, RecursionError):
-                    row["status"] = "invalid_response"
+                    row.update(status="invalid_response", category="incomplete_response", evaluation_status="inconclusive")
             except ProviderError as exc:
-                row.update(status=exc.kind, usage=exc.usage, reported_model=exc.reported_model)
-                if exc.kind == "unsupported_protocol":
+                row["category"] = failure_category(exc.kind)
+                row["evaluation_status"] = "inconclusive"
+                row["reason"] = exc.kind
+                row["status"] = "inconclusive" if row["category"] == "identity" else exc.kind
+                if exc.execution:
+                    row["provider_execution"] = exc.execution
+                if exc.usage is not None:
+                    row["usage"] = exc.usage
+                if exc.reported_model is not None:
+                    row["reported_model"] = exc.reported_model
+                if exc.kind in {"model_mismatch", "session_mismatch"}:
+                    state = "stopped_" + exc.kind
+                elif exc.kind == "model_unverified":
+                    disabled.add(model)
+                elif exc.kind == "unsupported_protocol":
                     disabled.add(model)
                 elif exc.kind != "incomplete_response":
                     state = "stopped_" + exc.kind
             except (ValueError, OSError, RuntimeError):
-                row["status"], state = "transport_error", "stopped_transport_error"
+                row.update(status="transport_error", category="infrastructure", evaluation_status="inconclusive")
+                state = "stopped_transport_error"
             row.update(
                 elapsed_ms=round((time.perf_counter() - start) * 1000, 3), process_peak_rss_bytes=peak_rss()
             )
@@ -210,7 +248,7 @@ def run(design, folder, journal, limit, *, transport=submit):
             state = "finished_with_unscored"
         end = {
             "mode": "live",
-            "state": state,
+            "state": state, "run_id": run_id,
             "planned": design["planned_trials"],
             "attempted": len(rows),
             "unattempted": design["planned_trials"] - len(rows),
@@ -228,6 +266,7 @@ def main(argv=None):
     for name in ("catalog", "plan", "run"):
         p = sub.add_parser(name)
         p.add_argument("--codex-catalog", type=Path, help="catálogo local de codex debug models")
+        p.add_argument("--claude-model", action="append", default=[], help="ID exato para o cliente Claude Code local, repetível")
         p.add_argument("--api-catalog", type=Path, help="lista local de GET /v1/models")
         if name != "catalog":
             p.add_argument(
@@ -243,9 +282,10 @@ def main(argv=None):
                 help="incluir condições sem fatia e sem planejamento",
             )
         if name == "run":
+            p.add_argument("--authorized", action="store_true", help="autorizar o envio dos casos sintéticos às CLIs selecionadas")
             p.add_argument("--max-calls", type=int, required=True)
             p.add_argument("--output", type=Path, required=True, help="novo diário JSONL desta execução")
-    sub.add_parser("api-catalog", help="consultar GET /v1/models com OPENAI_API_KEY")
+    sub.add_parser("api-catalog", help="aviso de migração do antigo inventário HTTP")
     p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
     p.add_argument("--source-bytes", type=int, default=320)
     args = parser.parse_args(argv)
@@ -258,11 +298,13 @@ def main(argv=None):
             with tempfile.TemporaryDirectory(prefix="anaconda-offline-") as tmp:
                 value = offline(Path(tmp), args.source_bytes)
         else:
-            value = catalog(args.codex_catalog, args.api_catalog)
+            if args.operation == "run" and (not args.authorized or not (args.model or args.claude_model)):
+                raise ValueError("Um ensaio real exige --authorized e uma seleção explícita de modelo.")
+            value = catalog(args.codex_catalog, args.api_catalog, args.claude_model)
             if args.operation != "catalog":
                 value = plan(
                     value,
-                    args.model,
+                    (args.model or []) + args.claude_model,
                     args.split,
                     args.repetitions,
                     args.seed,

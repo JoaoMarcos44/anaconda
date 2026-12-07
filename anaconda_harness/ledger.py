@@ -16,6 +16,7 @@ from review_ledger.storage import Store
 
 from .integrity import seal, verify_seal
 from .privacy import display_path
+from .provenance import failure_category, identity
 from .review import ProviderError
 
 
@@ -179,7 +180,7 @@ def _failure_state(exc):
     if isinstance(exc, KeyboardInterrupt):
         return "interrupted"
     if isinstance(exc, ProviderError) and exc.kind in {
-        "authentication_rejected", "access_rejected", "provider_refusal", "model_mismatch",
+        "authentication_rejected", "access_rejected", "provider_refusal",
     }:
         return "refused"
     return "failed"
@@ -195,6 +196,9 @@ def _failure_metrics(execution, exc, started, state):
     execution.setdefault("reported_model", None)
     execution.setdefault("usage", None)
     execution["outcome"] = exc.kind if isinstance(exc, ProviderError) else state
+    execution["category"] = failure_category(execution["outcome"])
+    execution["evaluation_status"] = "inconclusive"
+    execution.setdefault("identity_status", identity(execution.get("requested_model"), execution["reported_model"]))
 
 
 def _save_audit_metrics(conn, attempt_id, started_at, execution):
@@ -215,7 +219,7 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
         store._checked_version(conn)
         _create_tables(conn)
         conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, NULL, ?, ?)", (receipt_id, started_at, _json(record)))
-    execution = {}
+    execution = {"requested_model": model}
     started = time.monotonic()
     try:
         yield receipt_id, execution

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from anaconda_harness import cli
+from anaconda_harness.provenance import Reply
 
 
 class ConsoleFlowsTests(unittest.TestCase):
@@ -161,7 +163,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         def review(_files, model, blue, *, skill):
             self.assertIsNone(skill)
             requests.append((model, blue))
-            return {"summary": "synthetic review", "findings": [], "limitations": []}, None
+            return Reply(json.dumps({"summary": "synthetic review", "findings": [], "limitations": []}), None, {"reported_model": model})
 
         commands = [f'/repo "{repo}"', "/daybreak status", "/daybreak", "/daybreak invalido",
                     "/modelo fixture-model", "/daybreak status", "/plano", "/auditar", "não",
@@ -186,7 +188,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         def fake_review(selected, _model, _blue, *, skill):
             self.assertIsNone(skill)
             submissions.append(set(selected))
-            return {"summary": "synthetic review", "findings": [], "limitations": []}, None
+            return Reply(json.dumps({"summary": "synthetic review", "findings": [], "limitations": []}), None, {"reported_model": _model})
 
         commands = [f'/repo "{first}"', "/escopo src", "/auditar", "sim", "/plano",
                     f'/repo "{second}"', "/plano", "/sair"]
@@ -207,17 +209,17 @@ class ConsoleFlowsTests(unittest.TestCase):
         answer = {"summary": "Valor constante.", "limitations": [], "findings": [
             {"path": "src/a.py", "line": 1, "quote": "valor = 1", "observation": "O valor é fixo.",
              "recommendation": "Conferir o contrato."}]}
-        with patch.object(cli.claude, "review", return_value=(answer, None)) as provider:
+        with patch.object(cli.claude_code, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": "fixture"})) as provider:
             code, output, error, _ = self.session([
-                f"/repo {repo}", "/daybreak", "/provedor claude", "/daybreak on", "/modelo fixture",
+                f"/repo {repo}", "/daybreak", "/provedor claude-code", "/daybreak on", "/modelo fixture",
                 "/skill evidence-review", "/plano", "/auditar", "sim", "/findings", "/checkpoint", "/sair",
             ], args=args)
         self.assertEqual((code, error), (0, ""))
-        provider.assert_called_once_with({"src/a.py": "valor = 1\n"}, "fixture", skill="evidence-review")
+        provider.assert_called_once_with({"src/a.py": "valor = 1\n"}, "fixture", skill="evidence-review", authorized=True)
         self.assertIn("Daybreak Blue exige o provedor Codex", output)
         finding_id = re.search(r"finding_[0-9a-f]{64}", output).group()
         audit_id = re.search(r"audit_[0-9a-f]{32}", output).group()
-        with patch.object(cli.claude, "review", side_effect=AssertionError("unexpected API call")):
+        with patch.object(cli.claude_code, "review", side_effect=AssertionError("unexpected API call")):
             code, output, error, _ = self.session([
                 f"/repo {repo}", "/retomar", "/provedor", f"/estado {finding_id}",
                 f"/decidir {finding_id} UNDER_REVIEW Conferindo o contrato.",
@@ -226,7 +228,7 @@ class ConsoleFlowsTests(unittest.TestCase):
                 f"/repo {repo}", f"/estado {finding_id}", "/sair",
             ], args=args)
         self.assertEqual((code, error), (0, ""))
-        self.assertIn("Claude (api.anthropic.com)", output)
+        self.assertIn("Claude Code (CLI local)", output)
         self.assertIn("evidence-review", output)
         self.assertIn("same_line", output)
         self.assertIn("outro repositório", output)

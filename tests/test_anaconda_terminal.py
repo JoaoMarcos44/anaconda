@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from anaconda_harness import cli, terminal
+from anaconda_harness.provenance import Reply
 
 
 class TerminalTests(unittest.TestCase):
@@ -88,7 +90,7 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(files, {"pasta com espacos/a.py": "def sample():\n    return 1\n"})
             self.assertEqual(model, "fixture-model")
             self.assertFalse(blue)
-            return answer, None
+            return Reply(json.dumps(answer), None, {"reported_model": model})
 
         with patch("sys.stdin", io.StringIO(commands)), redirect_stdout(stdout), \
              redirect_stderr(stderr), patch.object(cli, "review", side_effect=review) as provider:
@@ -109,7 +111,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_sim_also_confirms_an_audit(self):
         answer = {"summary": "Revisão de teste.", "findings": [], "limitations": []}
-        with patch.object(cli, "review", return_value=(answer, None)) as provider:
+        with patch.object(cli, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": cli.DEFAULT_MODEL})) as provider:
             code, output, error = self.run_session(f"/repo {self.repo}\n/auditar\nsim\n/sair\n")
         self.assertEqual(code, 0, error)
         provider.assert_called_once()

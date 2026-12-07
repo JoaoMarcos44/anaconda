@@ -39,7 +39,7 @@ def codex(monkeypatch):
 
 
 def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-only-value")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     log = tmp_path / "submitted.jsonl"
     child = tmp_path / "provider.py"
     child.write_text(
@@ -56,7 +56,8 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
         f"with pathlib.Path({str(log)!r}).open('a', encoding='utf-8') as f: print(json.dumps(prompt), file=f)\n"
         "pathlib.Path(args[args.index('-o')+1]).write_bytes(b'/sair\\nresposta\\x1b[2J')\n"
         "print(json.dumps({'type':'turn.completed','usage':{'cached_input_tokens':7}}))\n", encoding="utf-8")
-    monkeypatch.setattr(conversation.codex, "executable", lambda: [sys.executable, str(child)])
+    monkeypatch.setattr(conversation.codex, "verified_binary", lambda: ([sys.executable, str(child)], "a" * 64))
+    monkeypatch.setattr(conversation.codex, "_login_status", lambda *_: True)
     monkeypatch.setattr(sys, "stdin", io.StringIO(
         "/daybreak\n/comando-inexistente\nplano extra\nComo funciona?\nExplique de novo\n/perguntar /sair\n/cache\nsair\n"))
     monkeypatch.chdir(tmp_path)
@@ -69,7 +70,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
     assert len(prompts) == 3
     assert prompts[1].startswith(prompts[0] + "\n") and prompts[2].startswith(prompts[1] + "\n")
     assert [json.loads(p.splitlines()[-1])["content"] for p in prompts] == ["Como funciona?", "Explique de novo", "/sair"]
-    assert not (tmp_path / ".anaconda").exists()
+    assert len(cli.recent_attempts(tmp_path / ".anaconda")) == 3
 
 
 def test_context_reuses_blobs_rechecks_revision_and_excludes_dirty_and_out_of_scope(git_scope, codex, monkeypatch):
@@ -142,7 +143,7 @@ def test_cli_question_only_uses_authorized_scope_and_never_falls_through_to_audi
     data = json.loads(capsys.readouterr().out)
     assert data["selected"] == ["src/contador.py"] and data["provider_usage"] == {"cached_input_tokens": 0}
     assert data["prompt_bytes"] == len(codex.call_args.args[0].encode("utf-8"))
-    assert list(git_scope.profile.iterdir()) == [git_scope.profile / ".anaconda.lock"]
+    assert len(cli.recent_attempts(git_scope.profile)) == 1
 
 
 def test_cli_answer_on_a_legacy_redirected_stream(codex, monkeypatch):
@@ -238,33 +239,21 @@ def test_budget_counts_utf8_and_evicts_whole_oldest_turns(codex):
     assert len(chat.history) == conversation.MAX_PAIRS and chat.history[0][0] == "pergunta 2"
 
 
-def test_claude_native_history_cache_breakpoints_and_reported_usage(git_scope, monkeypatch):
-    def response(usage):
-        body = io.BytesIO(json.dumps({"type": "message", "role": "assistant", "stop_reason": "end_turn",
-            "content": [{"type": "text", "text": "resposta do Claude"}], "usage": usage}).encode())
-        body.status = 200
-        return body
+def test_claude_native_history_and_reported_cache_usage(git_scope, monkeypatch):
+    from anaconda_harness.provenance import Reply
 
-    client = Mock()
-    client.return_value.getresponse.side_effect = [response({"cache_creation_input_tokens": 73}),
-                                                   response({"cache_read_input_tokens": 73}), response({})]
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-key")
-    monkeypatch.setattr(conversation.claude, "HTTPSConnection", client)
+    replies = [Reply("resposta do Claude", usage, {"reported_model": "fixture"}) for usage in
+               ({"cache_creation_input_tokens": 73}, {"cached_input_tokens": 73}, None)]
+    client = Mock(side_effect=replies)
+    monkeypatch.setattr(conversation.claude_code, "complete", client)
     chat = Conversation()
-    settings = ChatSettings(provider="claude", model="fixture")
+    settings = ChatSettings(provider="claude-code", model="fixture")
     first = chat.ask("pergunta um", settings, git_scope, confirm=lambda _: True)
     second = chat.ask("pergunta dois", settings, git_scope)
-    bodies = [json.loads(call.args[2]) for call in client.return_value.request.call_args_list]
     assert first["provider_usage"] == {"cache_creation_input_tokens": 73}
     assert second["provider_usage"] == {"cached_input_tokens": 73}
-    assert bodies[0]["system"] == bodies[1]["system"] and bodies[0]["messages"][0] == bodies[1]["messages"][0]
-    assert bodies[1]["messages"][1:] == [{"role": "assistant", "content": "resposta do Claude"},
-                                         {"role": "user", "content": "pergunta dois"}]
-    for body in bodies:
-        assert body["cache_control"] == body["system"][0]["cache_control"] == {"type": "ephemeral"}
-        source = body["messages"][0]["content"][0]
-        assert "src/contador.py" in source["text"] and source["cache_control"] == body["cache_control"]
-        assert "src/contador.py" not in body["system"][0]["text"] and "tools" not in body and "output_config" not in body
+    assert client.call_args_list[1].args[0].startswith(client.call_args_list[0].args[0])
+    assert "src/contador.py" in client.call_args.args[0] and client.call_args.kwargs == {"authorized": True}
     assert chat.ask("mais uma", settings, git_scope)["provider_usage"] is None
 
 

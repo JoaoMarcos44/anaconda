@@ -8,13 +8,14 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import claude, claude_code, codex
+from . import claude_code, codex
 from .commands import COMMANDS
 from .ledger import conversation_receipt
 from .locking import audit_lock
 from .planning import inventory_order, plan
 from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
+from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice
 from .snapshot import _scope, inventory, read_inventory, repository_revision
@@ -135,38 +136,29 @@ class Prompt:
             parts.append(self.sources.text)
         return "\n".join([*parts, *(_json(msg) for msg in self.messages)])
 
-    def claude_messages(self) -> list[dict]:
-        if self.sources is None:
-            return self.messages
-        first = {"role": "user", "content": [
-            {"type": "text", "text": self.sources.text, "cache_control": {"type": "ephemeral"}},
-            {"type": "text", "text": self.messages[0]["content"]},
-        ]}
-        return [first, *self.messages[1:]]
-
     def size(self, provider: str) -> int:
-        # Include the native message framing when reserving a Claude prompt.
-        content = (_json(claude.prompt_fields(self.claude_messages(), self.system))
-                   if provider == "claude" else self.codex_text())
-        return len(content.encode("utf-8"))
+        return len(self.codex_text().encode("utf-8"))
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
-        if settings.provider == "claude-code":
-            if not authorized:
-                raise ValueError("Autorize explicitamente o envio da pergunta ao Claude Code.")
-            revision = self.sources.revision if self.sources else None
-            profile = data_dir if data_dir is not None else revision.profile if revision else Path(".anaconda")
-            selection_id = hashlib.sha256(self.sources.text.encode("utf-8")).hexdigest() if self.sources else None
-            with conversation_receipt(profile, provider=AUDIT_PROVIDERS[settings.provider], model=settings.model,
-                                      commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
+        if settings.provider == "claude-code" and not authorized:
+            raise ValueError("Autorize explicitamente o envio da pergunta ao Claude Code.")
+        revision = self.sources.revision if self.sources else None
+        profile = data_dir if data_dir is not None else revision.profile if revision else Path(".anaconda")
+        selection_id = hashlib.sha256(self.sources.text.encode("utf-8")).hexdigest() if self.sources else None
+        with conversation_receipt(profile, provider=AUDIT_PROVIDERS[settings.provider], model=settings.model,
+                                  commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
+            if settings.provider == "claude-code":
                 reply = claude_code.complete(self.codex_text(), settings.model, authorized=authorized)
-                execution.update(reply.execution, usage=reply.usage)
-            return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
-        if settings.provider == "claude":
-            answer, usage = claude.complete(self.claude_messages(), settings.model, system=self.system)
-        else:
-            answer, usage = codex.complete(self.codex_text(), settings.model, settings.blue)
-        return answer, usage, {}
+            else:
+                native = {}
+                answer, usage = codex.complete(self.codex_text(), settings.model, settings.blue, execution=native)
+                reply = Reply(answer, usage, native)
+            finish(reply, settings.model)
+            execution.update(reply.execution, usage=reply.usage)
+            if execution["identity_status"] == "mismatch":
+                require_identity(settings.model, execution)
+        return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
+
 
 
 @dataclass

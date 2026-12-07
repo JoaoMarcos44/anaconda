@@ -2,7 +2,12 @@
 from contextlib import contextmanager
 import os
 import signal
+from queue import Empty, Queue
+from threading import Thread
+import time
 import subprocess
+
+from .review import ProviderError
 
 
 @contextmanager
@@ -21,3 +26,50 @@ def owned_process(argv, **options):
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def _remaining(deadline):
+    return max(0.0, deadline - time.monotonic())
+
+
+def capture(argv, cwd, data, reader, deadline, *, label="Claude Code"):
+    """Bound both pipes without storing provider diagnostics, prompts or transcripts."""
+    if _remaining(deadline) == 0:
+        raise ProviderError("timeout", f"{label} excedeu o limite de execução.")
+    with owned_process(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL) as process:
+        done = Queue()
+
+        def read():
+            try:
+                done.put(("read", reader(process.stdout)))
+            except Exception as exc:
+                done.put(("error", exc))
+
+        def write():
+            try:
+                with process.stdin as stdin:
+                    stdin.write(data)
+                done.put(("wrote", True))
+            except (OSError, ValueError):
+                done.put(("wrote", False))
+
+        Thread(target=read, daemon=True).start()
+        Thread(target=write, daemon=True).start()
+        value = None
+        wrote = False
+        try:
+            for _ in range(2):
+                key, result = done.get(timeout=_remaining(deadline))
+                if key == "error":
+                    raise result
+                if key == "read":
+                    value = result
+                else:
+                    wrote = result
+            code = process.wait(timeout=_remaining(deadline))
+        except (Empty, subprocess.TimeoutExpired):
+            raise ProviderError("timeout", f"{label} excedeu o limite de execução.") from None
+        if code or not wrote:
+            raise ProviderError("provider_error", f"{label} terminou com código {code} ou com entrada interrompida.")
+        return value

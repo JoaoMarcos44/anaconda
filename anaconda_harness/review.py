@@ -12,9 +12,9 @@ from .privacy import display_path, privacy_flags
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
 TIMEOUT_SECONDS = 180
 MAX_REPLY_BYTES = 256 * 1024
-DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude": "claude-sonnet-4-6", "claude-code": "claude-sonnet-4-6"}
-DESTINATIONS = {"codex": "Codex CLI", "claude": "Claude (api.anthropic.com)", "claude-code": "Claude Code (CLI local)"}
-AUDIT_PROVIDERS = {"codex": "codex-exec", "claude": "anthropic-messages", "claude-code": "claude-code-cli"}
+DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude-code": "claude-sonnet-4-6"}
+DESTINATIONS = {"codex": "Codex CLI", "claude-code": "Claude Code (CLI local)"}
+AUDIT_PROVIDERS = {"codex": "codex-exec", "claude-code": "claude-code-cli"}
 
 
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

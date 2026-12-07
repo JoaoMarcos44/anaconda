@@ -224,6 +224,8 @@ class Session:
     def ask(self, question: str):
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line) if self.use_sources else None
         result = self.chat.ask(question, self.chat_settings(), source, confirm=self.confirm_sources, data_dir=self.data_dir)
+        if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
+            print("Identidade do modelo inconclusiva nesta resposta de conversa.")
         print_answer(result["answer"])
 
     def show_cache(self):

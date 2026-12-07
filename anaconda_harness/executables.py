@@ -1,9 +1,13 @@
 """Resolve command-line tools from trusted absolute PATH entries."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 from pathlib import Path
+import re
 import shutil
+import sys
 
 
 def select(name: str, *, native_windows: bool = False) -> str | None:
@@ -40,3 +44,26 @@ def select(name: str, *, native_windows: bool = False) -> str | None:
         except (OSError, RuntimeError):
             continue
     return None
+
+
+def verified(path: str | None, pin_name: str, label: str) -> tuple[list[str], str]:
+    if not path:
+        raise ValueError(f"Instale o binário nativo oficial de {label} e confira o PATH.")
+    expected = os.environ.get(pin_name, "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        raise ValueError(f"Configure {pin_name} com o checksum do binário da distribuição ou do manifesto oficial verificado.")
+    with Path(path).open("rb") as stream:
+        header = stream.read(4)
+        if os.name == "nt":
+            native = header.startswith(b"MZ")
+        elif sys.platform == "darwin":
+            native = header in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+        else:
+            native = header == b"\x7fELF"
+        if not native:
+            raise ValueError(f"O arquivo selecionado não é um executável nativo de {label} para esta plataforma.")
+        stream.seek(0)
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not hmac.compare_digest(actual, expected.lower()):
+        raise ValueError(f"O executável de {label} difere do checksum oficial configurado.")
+    return [path], actual

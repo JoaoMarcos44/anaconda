@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from anaconda_harness import cli
+from anaconda_harness.provenance import Reply
 from anaconda_harness.ledger import recent_attempts
 
 
@@ -51,7 +52,7 @@ def test_index_covers_all_candidates_and_audits_rotate(workspace):
     assert all(set(item) == {"path", "oid", "bytes"} for item in index["files"])
     assert not data.exists()
     answer = {"summary": "fixture", "limitations": [], "findings": []}
-    with patch.object(cli, "review", return_value=(answer, None)):
+    with patch.object(cli, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": cli.DEFAULT_MODEL})):
         first = run("--scope", "src")["coverage"]["submitted"]
     second = run("--scope", "src", "--plan")["selected"]
     assert len(first) == 32 and len(set(first) | set(second)) == 34
@@ -90,17 +91,17 @@ def test_preview_binds_scope_commit_destination_and_prompt(workspace):
     commit, run, data = workspace
     source = "valor = 10\n"
     commit({"src/a.py": source, "outside.py": "other = 0\n"})
-    options = ("--scope", "src", "--provider", "claude", "--model", "fixture", "--skill", "code-review")
+    options = ("--scope", "src", "--provider", "claude-code", "--model", "fixture", "--skill", "code-review")
     plan = run(*options, "--plan")
     preview = run(*options, "--privacy")
     assert preview["allowed_to_send"] and not data.exists()
-    assert (plan["provider"], plan["skill"]) == ("anthropic-messages", "code-review")
-    assert plan["planning"]["prompt_reserve_bytes"] == len(cli.render_prompt(
+    assert (plan["provider"], plan["skill"]) == ("claude-code-cli", "code-review")
+    assert plan["planning"]["prompt_reserve_bytes"] == len(cli.claude_code.audit_prompt(
         {"src/a.py": source}, skill="code-review").encode("utf-8"))
     approval = ("--expect-selection", preview["selection_id"])
     answer = {"summary": "Revisão sintética.", "limitations": [], "findings": []}
     with patch.object(cli, "review", side_effect=AssertionError), \
-         patch.object(cli.claude, "review", return_value=(answer, {"input_tokens": 7})) as provider:
+         patch.object(cli.claude_code, "review", return_value=Reply(json.dumps(answer), {"input_tokens": 7}, {"reported_model": "fixture"})) as provider:
         for change in (("--scope", "."), ("--provider", "codex"), ("--model", "other"),
                        ("--skill", "evidence-review")):
             assert "prévia" in run(*options, *change, *approval, ok=False)
@@ -108,7 +109,7 @@ def test_preview_binds_scope_commit_destination_and_prompt(workspace):
         assert run(*options, "--compare=", ok=False)
         provider.assert_not_called()
         report = run(*options, *approval)
-        provider.assert_called_once_with({"src/a.py": source}, "fixture", skill="code-review")
+        provider.assert_called_once_with({"src/a.py": source}, "fixture", skill="code-review", authorized=True)
         assert report["selection_id"] == preview["selection_id"]
         assert report["provider_usage"] == {"input_tokens": 7}
         commit({"src/a.py": "valor = 11\n"})
@@ -119,11 +120,11 @@ def test_preview_binds_scope_commit_destination_and_prompt(workspace):
 def test_both_providers_use_privacy_policy_and_evidence_verification(workspace):
     commit, run, data = workspace
     commit({"a.py": "x = 1\n"})
-    options = ("--scope", ".", "--provider", "claude")
+    options = ("--scope", ".", "--provider", "claude-code")
     invalid = {"summary": "Revisão sintética.", "limitations": [], "findings": [
         {"path": "a.py", "line": 1, "quote": "x = 2", "observation": "outro valor",
          "recommendation": "conferir o valor"}]}
-    with patch.object(cli.claude, "review", return_value=(invalid, None)) as provider:
+    with patch.object(cli.claude_code, "review", return_value=Reply(json.dumps(invalid), None, {"reported_model": cli.DEFAULT_MODELS["claude-code"]})) as provider:
         assert "citação" in run(*options, ok=False)
         failed, = recent_attempts(data)
         assert failed["state"] == "failed" and failed["audit_id"] is None

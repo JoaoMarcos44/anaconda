@@ -44,10 +44,10 @@ def doctor() -> dict[str, Any]:
         "python": {"version": platform.python_version(), "executable": sys.executable},
         "package": {"version": package_version()},
         "executables": executables,
-        "providers": {"codex": {"cli_available": executables["codex"]["available"]},
+        "providers": {"codex": {"cli_available": executables["codex"]["available"],
+                                "checksum_configured": bool(os.environ.get("ANACONDA_CODEX_SHA256"))},
                       "claude-code": {"cli_available": executables["claude"]["available"],
-                                      "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256"))},
-                      "claude": {"api_key_configured": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())}},
+                                      "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256"))}},
     }
 
 
