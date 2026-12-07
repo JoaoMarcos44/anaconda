@@ -113,6 +113,8 @@ python harness.py --repo C:\lab\meu-projeto --scope src --model gpt-6.2-astra --
 
 A auditoria envia o prompt ao provedor usando `codex exec`, consome uma chamada e imprime o relatório JSON com `audit_id`. O modelo é escolhido pelo operador. Para solicitar o programa oficial em uma conta habilitada, acrescente `--blue` e informe o modelo autorizado. O adaptador traduz essa opção para `--cyber-access-program daybreak_blue`. A disponibilidade depende da conta e do servidor. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
 
+Se o serviço recusar a autenticação, confira a conta com `codex login status`. Esse comando mostra o login salvo localmente. Uma auditoria também depende de o serviço aceitar a credencial para o modelo escolhido. Use `codex login` para renovar o acesso quando necessário.
+
 O processo do provedor recebe o texto por stdin, começa em uma pasta temporária vazia e usa política de shell somente leitura, modo efêmero e opções que desabilitam shell, pesquisa, apps, plugins e multiagentes. A saída JSONL é examinada. Um erro, uma ação de ferramenta registrada, uma resposta inválida ou uma citação incompatível interrompe o registro do relatório. O limite é de 180 segundos e uma auditoria por diretório de Ledger. A CLI possui suas próprias camadas de configuração. Para isolamento de máquina e credenciais, use um ambiente dedicado. O ANACONDA não fornece uma VM nem executa scripts de build, testes ou instalação do alvo.
 
 ### Claude, focos e confirmação do lote
