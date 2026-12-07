@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from review_ledger.storage import Store
 
+from .integrity import seal, verify_seal
+
 
 def _store(data_dir: Path) -> Store:
     data_dir = Path(data_dir)
@@ -62,7 +64,13 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
         evidence = [os.path.normcase(repository), path, finding["line"], finding["quote"]]
         legacy_identity = _json(evidence)
         legacy_id = "finding_" + hashlib.sha256(legacy_identity.encode("utf-8")).hexdigest()
-        identity = _json([*evidence, finding["observation"]])
+        identity_parts = [*evidence, finding["observation"]]
+        if report.get("method") == "static_ast":
+            if not isinstance(finding.get("rule_id"), str) or type(finding.get("column")) is not int or finding["column"] < 1:
+                raise ValueError("Achado AST requer regra e coluna válidas.")
+            identity_parts.extend([finding["rule_id"], finding["column"]])
+            legacy_id = ""
+        identity = _json(identity_parts)
         finding_id = "finding_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
         if finding_id in seen:
             if seen[finding_id] != finding:
@@ -130,6 +138,7 @@ def _create_tables(conn) -> None:
 def save(data_dir: Path, report: dict) -> dict:
     """Record one audit while sharing stable evidence identities across runs."""
     metadata, findings = _prepare(report)
+    metadata.pop("evidence_seal", None)
     metadata_json = _json(metadata)
     coverage = metadata.get("coverage")
     digests = coverage.get("digests") if isinstance(coverage, dict) else None
@@ -163,7 +172,7 @@ def save(data_dir: Path, report: dict) -> dict:
             existing = conn.execute(
                 "SELECT 1 FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
             ).fetchone()
-            if existing is None and _legacy_matches(conn, legacy_id, legacy_identity, observation):
+            if existing is None and legacy_id and _legacy_matches(conn, legacy_id, legacy_identity, observation):
                 finding_id, identity = legacy_id, legacy_identity
                 finding = json.loads(finding_json)
                 finding["finding_id"] = finding_id
@@ -181,9 +190,11 @@ def save(data_dir: Path, report: dict) -> dict:
             conn.execute("INSERT INTO anaconda_audit_findings VALUES (?, ?, ?, ?)",
                          (audit_id, finding_id, position, finding_json))
             stored_findings.append(finding_json)
-    metadata["audit_id"] = audit_id
-    metadata["findings"] = [json.loads(finding_json) for finding_json in stored_findings]
-    return metadata
+        report = {**metadata, "audit_id": audit_id, "findings": [json.loads(row) for row in stored_findings]}
+        if metadata.get("method") == "static_ast":
+            metadata["evidence_seal"] = report["evidence_seal"] = seal(report)
+            conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (_json(metadata), audit_id))
+    return report
 
 
 def load(data_dir: Path, audit_id: str) -> dict:
@@ -211,6 +222,7 @@ def load(data_dir: Path, audit_id: str) -> dict:
                 "SELECT finding_json FROM anaconda_audit_findings WHERE audit_id = ? ORDER BY position",
                 (audit_id,),
             )]
+            verify_seal(report)
             return report
         finally:
             conn.rollback()

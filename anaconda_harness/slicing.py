@@ -1,0 +1,195 @@
+"""A bounded backwards slice of Python statements, using only committed text."""
+from __future__ import annotations
+
+import ast
+from collections import defaultdict
+import warnings
+
+from .privacy import privacy_flags
+from .snapshot import inventory, read_inventory
+
+
+def parse_source(source):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return ast.parse(source)
+
+
+def physical_lines(source: str) -> list[str]:
+    """Use Python source newlines and keep physical line numbers identical to the Git blob."""
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.removesuffix("\n").split("\n") if normalized else []
+
+
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+_TRY = (ast.Try, ast.TryStar)
+_BLOCKS = {"body", "orelse", "handlers", "finalbody", "cases"}
+
+
+class StatementGraph:
+    def __init__(self, tree):
+        items = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.stmt, ast.ExceptHandler))),
+                       key=lambda n: (n.lineno, n.col_offset, n.end_lineno, n.end_col_offset))
+        if len(items) > 2048:
+            raise ValueError("O arquivo excede o limite de 2048 instruções para fatiamento.")
+        self.ids = {n: i for i, n in enumerate(items)}
+        self.nodes = items
+        self.pred = defaultdict(set)
+        self.parent, self.owner, self.reads, self.defs, self.end = {}, {}, {}, {}, {}
+        self.parameters = {}
+        self.approximate = set()
+        self.entries = set()
+        self.entries.update(self._suite(tree.body, (), None, None, None))
+
+    def _header(self, node, i):
+        fields = []
+        for name, value in ast.iter_fields(node):
+            if name in _BLOCKS:
+                continue
+            fields.extend(value if isinstance(value, list) else [value])
+        expressions = [n for f in fields if isinstance(f, ast.AST) for n in ast.walk(f)]
+        self.reads[i] = {n.id for n in expressions if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        self.defs[i] = {n.id for n in expressions if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))}
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            self.reads[i].add(node.target.id)
+        if isinstance(node, _SCOPES):
+            self.defs[i].add(node.name)
+            args = getattr(node, "args", None)
+            self.parameters[i] = {n.arg for n in ast.walk(args) if isinstance(n, ast.arg)} if args else set()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            self.defs[i].update(a.asname or a.name.split(".")[0] for a in node.names)
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            self.defs[i].add(node.name)
+        compound = any(isinstance(getattr(node, field, None), list) for field in _BLOCKS)
+        self.end[i] = (max([node.lineno, *(n.end_lineno for n in expressions if getattr(n, "end_lineno", None))])
+                       if compound else node.end_lineno)
+
+    def _suite(self, body, after, parent, owner, loop):
+        following = after
+        for node in reversed(body):
+            i = self.ids[node]
+            self.parent[i], self.owner[i] = parent, owner
+            self._header(node, i)
+            targets = following
+            if isinstance(node, _SCOPES):
+                self.entries.update(self._suite(node.body, (), i, i, None))
+            elif isinstance(node, ast.If):
+                targets = (*self._suite(node.body, following, i, owner, loop),
+                           *self._suite(node.orelse, following, i, owner, loop))
+            elif isinstance(node, _LOOPS):
+                targets = (*self._suite(node.body, (i,), i, owner, (following, (i,))),
+                           *self._suite(node.orelse, following, i, owner, loop))
+            elif isinstance(node, (ast.With, ast.AsyncWith, ast.ExceptHandler)):
+                targets = self._suite(node.body, following, i, owner, loop)
+            elif isinstance(node, _TRY):
+                self.approximate.add("exception_flow")
+                tail = self._suite(node.finalbody, following, i, owner, loop)
+                normal = self._suite(node.orelse, tail, i, owner, loop)
+                targets = list(self._suite(node.body, normal, i, owner, loop))
+                for handler in node.handlers:
+                    targets.extend(self._suite([handler], tail, i, owner, loop))
+            elif isinstance(node, ast.Match):
+                self.approximate.add("match_guards")
+                targets = list(following)
+                for case in node.cases:
+                    targets.extend(self._suite(case.body, following, i, owner, loop))
+            elif isinstance(node, (ast.Return, ast.Raise)):
+                targets = ()
+            elif isinstance(node, (ast.Break, ast.Continue)) and loop:
+                targets = loop[int(isinstance(node, ast.Continue))]
+            for target in targets:
+                self.pred[target].add(i)
+            following = (i,)
+        return following
+
+    def slice(self, line):
+        criteria = [i for i, n in enumerate(self.nodes) if n.lineno <= line <= self.end[i]]
+        if not criteria:
+            raise ValueError("Escolha uma linha que contenha uma instrução Python.")
+        selected, edges, unresolved = set(), set(), set()
+        pending = list(criteria)
+        global_defs = defaultdict(set)
+        for i, names in self.defs.items():
+            if self.owner[i] is None:
+                for name in names:
+                    global_defs[name].add(i)
+        steps = 0
+        while pending:
+            target = pending.pop()
+            if target in selected:
+                continue
+            selected.add(target)
+            parent = self.parent[target]
+            if parent is not None:
+                relation = "contains" if parent == self.owner[target] else "controls"
+                edges.add((parent, target, relation))
+                pending.append(parent)
+            for name in sorted(self.reads[target]):
+                origins, visited = set(), set()
+                previous = list(self.pred[target])
+                entry = target in self.entries or not previous
+                while previous:
+                    node = previous.pop()
+                    if node in visited:
+                        continue
+                    visited.add(node)
+                    steps += 1
+                    if steps > 150_000:
+                        raise ValueError("O fatiamento excedeu o limite de fluxo. Selecione um escopo menor.")
+                    if name in self.defs[node]:
+                        origins.add(node)
+                    if name not in self.defs[node] or isinstance(self.nodes[node], (ast.For, ast.AsyncFor)):
+                        entry |= node in self.entries or not self.pred[node]
+                        previous.extend(self.pred[node])
+                owner = self.owner[target]
+                if entry and owner is not None:
+                    if name in self.parameters[owner]:
+                        origins.add(owner)
+                    else:
+                        globals_found = global_defs[name] - {target}
+                        origins.update(globals_found)
+                        if not globals_found:
+                            unresolved.add(name)
+                if not origins or (entry and owner is None):
+                    unresolved.add(name)
+                for origin in origins:
+                    edges.add((origin, target, "data"))
+                    pending.append(origin)
+        for target in selected:
+            edges.update((p, target, "flow") for p in self.pred[target] if p in selected)
+        numbers = sorted({n for i in selected for n in range(self.nodes[i].lineno, self.end[i] + 1)})
+        return numbers, {"nodes": [{"id": i, "type": type(self.nodes[i]).__name__, "line": self.nodes[i].lineno,
+                                     "end_line": self.end[i]} for i in sorted(selected)],
+                         "edges": [{"from": a, "to": b, "kind": k} for a, b, k in sorted(edges)],
+                         "unresolved_names": sorted(unresolved), "approximations": sorted(self.approximate | {"intraprocedural_names", "no_alias_or_heap_tracking"})}
+
+
+def slice_text(source, line):
+    lines = physical_lines(source)
+    if type(line) is not int or not 1 <= line <= len(lines):
+        raise ValueError("Linha de fatiamento fora do arquivo.")
+    try:
+        numbers, graph = StatementGraph(parse_source(source)).slice(line)
+    except (SyntaxError, RecursionError):
+        raise ValueError("O arquivo não pôde ser analisado como Python.") from None
+    selected = [{"line": n, "text": lines[n-1]} for n in numbers]
+    return {"criterion": line, "lines": selected, "graph": graph,
+            "source_bytes": len(source.encode("utf-8")),
+            "selected_text_bytes": sum(len(row["text"].encode("utf-8")) for row in selected)}
+
+
+def committed_slice(revision, line):
+    path = revision.scope
+    if not path.casefold().endswith(".py") or not revision.policy.includes(path):
+        raise ValueError("Selecione um arquivo Python permitido pela política.")
+    index = inventory(revision.location, path, permits=revision.policy.includes)
+    if (index.repo, index.commit) != (revision.root, revision.commit):
+        raise ValueError("O commit mudou durante o fatiamento.")
+    if path not in index.entries:
+        raise ValueError("Arquivo Python fora da seleção elegível.")
+    source = read_inventory(index, [path]).files.get(path)
+    if source is None or privacy_flags({path: source}):
+        raise ValueError("O arquivo não está disponível para fatiamento após a verificação de privacidade.")
+    return {"path": path, "commit": revision.commit, **slice_text(source, line)}

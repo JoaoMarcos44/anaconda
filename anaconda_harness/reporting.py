@@ -56,15 +56,20 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None) -> str:
 
     coverage = report.get("coverage")
     coverage = coverage if isinstance(coverage, dict) else {}
-    submitted = coverage.get("submitted")
-    lines.extend(["", "## Escopo e cobertura", "Arquivos enviados para inspeção:"])
+    local = report.get("method") == "static_ast"
+    submitted = coverage.get("scanned" if local else "submitted")
+    lines.extend(["", "## Escopo e cobertura", "Arquivos analisados localmente:" if local else "Arquivos enviados para inspeção:"])
     if isinstance(submitted, list):
         lines.extend(f"- {_literal(path)}" for path in submitted)
         if not submitted:
             lines.append("- Nenhum arquivo registrado.")
     else:
         lines.append("- Não informado.")
-    lines.append(f"- Bytes de fonte enviados: {_literal(coverage.get('source_bytes'))}")
+    if local:
+        lines.append(f"- Bytes analisados localmente: {_literal(coverage.get('analyzed_bytes'))}")
+        lines.append(f"- Raiz Merkle do relatório: {_literal(report.get('evidence_seal', {}).get('root'))}")
+    else:
+        lines.append(f"- Bytes de fonte enviados: {_literal(coverage.get('source_bytes'))}")
     for field, label in (("eligible_count", "Arquivos elegíveis"), ("read_count", "Arquivos lidos no lote")):
         if field in report:
             lines.append(f"- {label}: {_literal(report[field])}")
@@ -97,6 +102,8 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None) -> str:
                 f"- Hipótese: {_literal(finding.get('observation'))}",
                 f"- Recomendação: {_literal(finding.get('recommendation'))}",
             ])
+            if finding.get("rule_id"):
+                lines.append(f"- Regra e severidade: {_literal(finding['rule_id'])} · {_literal(finding.get('severity'))}")
             if decisions is not None and decisions[finding["finding_id"]]["history"]:
                 decision = decisions[finding["finding_id"]]
                 lines.append(f"- Estado manual na exportação: {_literal(decision['state'])}")

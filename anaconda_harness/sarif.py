@@ -1,0 +1,23 @@
+"""SARIF 2.1.0 export of ANACONDA's local AST results."""
+from urllib.parse import quote
+
+from .static_rules import BY_ID
+
+
+def export(report):
+    if report.get("method") != "static_ast":
+        raise ValueError("O formato SARIF exige um relatório do analisador AST.")
+    rules = [BY_ID[i] for i in report["rule_ids"] if i in BY_ID]
+    results = []
+    for item in report["findings"]:
+        location = {"artifactLocation": {"uri": quote(item["path"], safe="/")},
+                    "region": {"startLine": item["line"], "startColumn": item["column"]}}
+        results.append({"ruleId": item["rule_id"], "level": "warning" if item["severity"] == "MEDIUM" else "note",
+                        "message": {"text": item["observation"]}, "locations": [{"physicalLocation": location}],
+                        "partialFingerprints": {"anacondaFinding/v1": item["finding_id"]}})
+    return {"version": "2.1.0", "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            "runs": [{"tool": {"driver": {"name": "ANACONDA", "version": report["model"],
+                              "rules": [{"id": rule.id, "shortDescription": {"text": rule.name}} for rule in rules]}},
+                      "columnKind": "unicodeCodePoints", "results": results,
+                      "properties": {"commit": report["commit"], "auditId": report["audit_id"],
+                                     "evidenceRoot": report["evidence_seal"]["root"]}}]}

@@ -2,6 +2,8 @@
 
 Harness de revisão defensiva para repositórios Git autorizados. O operador escolhe o escopo, o provedor e o foco. O ANACONDA planeja a revisão estática e inclui os arquivos selecionados no prompt. O Hermes Review Ledger guarda o commit, o modelo solicitado, as citações, as decisões humanas e a cobertura.
 
+Para investigar com regras locais, fatias Python, cobertura de testes e evidências contraditórias, consulte o guia da versão 1.2. [Investigação estática](investigacao.md)
+
 ## Começar pelo plano offline
 
 Para instalar o comando a partir deste checkout, execute `python -m pip install .`

@@ -5,8 +5,9 @@ import ast
 from collections import defaultdict
 import keyword
 from pathlib import Path
-import warnings
 
+from .dependencies import adjacency, topology
+from .slicing import parse_source
 from .policy import policy_for
 from . import snapshot
 
@@ -117,7 +118,7 @@ def _imports(path: str, module: str | None, tree: ast.AST,
     return edges, unresolved, ambiguous
 
 
-def analyze_imports(paths: list[str], files: dict[str, str], scope: str) -> dict:
+def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, trees=None) -> dict:
     """Resolve static imports against known paths using only the texts supplied."""
     python_paths = [path for path in paths if _python(path)]
     scope_directory = scope
@@ -139,10 +140,9 @@ def analyze_imports(paths: list[str], files: dict[str, str], scope: str) -> dict
         state = "not_read"
         if path in files:
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", SyntaxWarning)
-                    warnings.simplefilter("ignore", DeprecationWarning)
-                    tree = ast.parse(files[path])
+                tree = parse_source(files[path]) if trees is None else trees[path]
+                if tree is None:
+                    raise ValueError("syntax error")
             except (SyntaxError, ValueError, RecursionError):
                 state = "syntax_error"
                 syntax_errors += 1
@@ -181,6 +181,7 @@ def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
     paths = sorted(index.entries)
     batch = snapshot.read_inventory(index, [path for path in paths if _python(path)])
     graph = analyze_imports(paths, batch.files, index.scope)
+    graph["topology"] = topology(adjacency((m["path"] for m in graph["modules"]), graph["edges"]))
     graph["coverage"]["skipped"] = dict(sorted(batch.skipped.items()))
     return {
         **graph, "mode": "offline_architecture", "repository": str(index.repo),

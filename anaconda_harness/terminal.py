@@ -14,6 +14,8 @@ from review_ledger.models import LedgerError
 
 from . import cli, codex
 from .architecture import module_graph
+from .claims import claim_graph
+from .triage import AstCache
 from .commands import COMMANDS
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
@@ -52,11 +54,11 @@ def _argument(value: str) -> str | None:
     return value
 
 
-def _run(args: list[str]) -> dict | None:
+def _run(args: list[str], *, ast_cache=None) -> dict | None:
     """Use the CLI's validation and services, formatting its JSON for people."""
     output = io.StringIO()
     with redirect_stdout(output):
-        code = cli.main(args)
+        code = cli.main(args) if ast_cache is None else cli.main(args, ast_cache=ast_cache)
     return json.loads(output.getvalue()) if code == 0 else None
 
 
@@ -177,6 +179,8 @@ class Session:
     provider: str = "codex"
     skill: str | None = None
     use_sources: bool = False
+    slice_line: int | None = None
+    ast_cache: AstCache = field(default_factory=AstCache)
     chat: Conversation = field(default_factory=Conversation)
     clear_input_history: Callable[[], None] | None = None
 
@@ -190,16 +194,19 @@ class Session:
         print(f"Repositório: {_safe(revision.root)}\nCommit: {revision.commit}\nEscopo: {_safe(revision.scope)}")
         for path in context.paths:
             print(f"  - {_safe(path)}")
+        if context.lines:
+            print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
             "enviar", "sim"}
 
     def ask(self, question: str):
-        source = GitScope(self.repo, self.scope, self.data_dir) if self.use_sources else None
+        source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line) if self.use_sources else None
         result = self.chat.ask(question, self.chat_settings(), source, confirm=self.confirm_sources)
         print_answer(result["answer"])
 
     def show_cache(self):
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
+        print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
         usage = self.chat.last_usage or {}
         for key, label in (("cached_input_tokens", "Tokens lidos do cache"),
                            ("cache_creation_input_tokens", "Tokens gravados no cache")):
@@ -219,6 +226,8 @@ class Session:
     def clear_navigation(self):
         self.paths = ()
         self.page = None
+        self.slice_line = None
+        self.ast_cache = AstCache()
 
     def read_page(self, path: str, previous=None):
         self.page = None
@@ -339,6 +348,39 @@ class Session:
                 self.budget = int(arg)
             print(f"Orçamento por prompt: {self.budget} unidades (bytes UTF-8).")
 
+    def local_analysis(self, command, arg):
+        args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", f"--ledger-dir={self.data_dir}"]
+        if command == "/fatiar":
+            if arg.casefold() == "off":
+                self.slice_line = None
+                self.chat.clear()
+                print("Fatiamento desativado.")
+                return
+            if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
+                raise ValueError("Use /fatiar LINHA ou /fatiar off em um arquivo Python.")
+            result = _run([*args, f"--slice={arg}"])
+            if result is not None:
+                self.slice_line, self.use_sources = int(arg), True
+                self.chat.clear()
+                print(f"{_safe(result['path'])} · {result['commit'][:12]}")
+                for row in result["lines"]:
+                    print(f"{row['line']:>5} │ {_safe(row['text'])}")
+            return
+        if arg is not None:
+            if not arg.isascii() or not arg.isdecimal() or len(arg) > 18:
+                raise ValueError("Use /analisar [BYTES].")
+            args.append(f"--review-bytes={arg}")
+        result = _run([*args, "--analyze"], ast_cache=self.ast_cache)
+        if result is not None:
+            self.audit_id = result["audit_id"]
+            print(f"{result['summary']} ID {self.audit_id}")
+            usage, planning = result["resource_usage"], result["planning"]
+            print(f"Orçamento usado: {planning['spent_bytes']}/{planning['budget_bytes']} bytes · "
+                  f"ASTs preparadas: {usage['ast_parses']} · ASTs reutilizadas: {usage['ast_cache_hits']}")
+            for finding in result["findings"]:
+                print(f"{finding['rule_id']}  {_safe(finding['path'])}:{finding['line']}  {_safe(finding['observation'])}")
+            print(f"Raiz Merkle {result['evidence_seal']['root']}")
+
     def inspect_saved(self, command, arg):
         root = repository_root(self.repo)
         if command in {"/estado", "/decidir"}:
@@ -423,6 +465,7 @@ class Session:
             self.show_cache()
         elif command == "/limpar":
             self.chat = Conversation()
+            self.ast_cache = AstCache()
             if self.clear_input_history:
                 self.clear_input_history()
             print("Histórico do modelo e cache de contexto descartados.")
@@ -472,6 +515,21 @@ class Session:
             self.view(command)
         elif command in {"/plano", "/auditar", "/comparar"}:
             self.audit(command, arg)
+        elif command in {"/analisar", "/fatiar"}:
+            self.local_analysis(command, arg)
+        elif command in {"/regras", "/ochiai", "/minimizar"}:
+            args = {"/regras": ["--rules"], "/ochiai": [f"--ochiai={arg}"], "/minimizar": [f"--minimize={arg}"]}
+            result = self.run_cli(args[command])
+            if result is not None:
+                _fields(result)
+        elif command in {"/vinculos", "/vincular", "/integridade"}:
+            audit_id = self.audit_id if command == "/vincular" else arg
+            if not audit_id:
+                raise ValueError("Selecione primeiro a auditoria com /vinculos AUDIT_ID.")
+            graph = claim_graph(self.data_dir, audit_id, Path(arg) if command == "/vincular" else None,
+                                repository=repository_root(self.repo))
+            self.audit_id = audit_id
+            _fields(graph["report_integrity"] if command == "/integridade" else graph)
         elif command == "/arquitetura":
             graph = module_graph(self.repo, self.scope, self.data_dir)
             print(f"\nArquitetura · {_safe(graph['scope'])} · {_safe(graph['commit'][:12])}")
@@ -480,11 +538,16 @@ class Session:
             print("Dependências Python")
             for edge in graph["edges"]:
                 print(f"  {_safe(edge['source'])} → {_safe(edge['target'])}")
+            print("Componentes em ordem de dependência")
+            _fields(graph["topology"]["dependency_order"])
+            print("Dependências circulares")
+            _fields(graph["topology"]["cycles"])
             _fields(graph["coverage"])
             _fields(graph["limitations"])
         elif command == "/checkpoint":
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
-                                audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill)
+                                audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
+                                slice_line=self.slice_line)
             print(f"Checkpoint salvo · {_safe(stored['scope'])} · {_safe(stored['commit'][:12])}")
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
@@ -492,9 +555,12 @@ class Session:
             self.audit_id = saved["audit_id"]
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
             self.clear_navigation()
+            self.slice_line = saved.get("slice_line")
             self.use_sources = True
             self.chat.clear()
             print(f"Sessão retomada · {_safe(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
+            if self.slice_line is not None:
+                print(f"Fatia de contexto na linha {self.slice_line}.")
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
             _show_program(self.blue)
             if saved["stale"]:
