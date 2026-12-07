@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
 from dataclasses import dataclass, field
 import io
 from pathlib import Path
@@ -21,6 +21,7 @@ from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import activity, print_answer, safe_text as _safe
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
+from .locking import audit_lock
 from .privacy import display_path
 from .reader import read_source
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
@@ -82,6 +83,8 @@ def _show_plan(result: dict) -> None:
             print(f"  - {_path_label(omission.get('path') or omission.get('source'))} · {_safe(omission['reason'])}")
     if result.get("exhausted_budgets"):
         print("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]))
+    if result.get("capacity_blockers"):
+        print("Limite de registros do caso: " + ", ".join(_safe(item) for item in result["capacity_blockers"]))
     skipped = result["skipped"]
     if skipped:
         print("Omissões: " + ", ".join(f"{_safe(reason)}: {count}" for reason, count in skipped.items()))
@@ -127,11 +130,13 @@ def _show_privacy(result: dict) -> None:
         if flag["line"] is not None:
             location += ":" + _safe(flag["line"])
         print(f"  - {location} - {_safe(flag['rule'])}")
-    print(f"Permitido enviar: {'sim' if result['allowed_to_send'] else 'não'} (política e privacidade)")
+    print(f"Permitido enviar: {'sim' if result['allowed_to_send'] else 'não'} (política, privacidade e limites)")
     if result.get("selection_status") == "partial":
         print("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.")
     if result.get("exhausted_budgets"):
         print("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]))
+    if result.get("capacity_blockers"):
+        print("Limite de registros do caso: " + ", ".join(_safe(item) for item in result["capacity_blockers"]))
     if result.get("serving_model_metadata") == "unavailable":
         print("O transporte Codex não informa o modelo efetivo exigido por uma auditoria formal.")
 
@@ -531,7 +536,9 @@ class Session:
                     print("Nenhuma tentativa encontrada neste perfil.")
         elif command in {"/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"}:
             from .investigation_ui import handle_case
-            handle_case(self, command, arg, authorized=authorized, show=_fields, path_label=_path_label)
+            mutating = command in {"/caso-evento", "/caso-retomar", "/caso-vincular"}
+            with audit_lock(self.data_dir) if mutating else nullcontext():
+                handle_case(self, command, arg, authorized=authorized, show=_fields, path_label=_path_label)
         elif command == "/cache":
             self.show_cache()
         elif command == "/limpar":

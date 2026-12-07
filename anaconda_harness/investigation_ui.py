@@ -29,6 +29,17 @@ def _active(session):
     return state
 
 
+def _preserve_pending_capacity(state, request_id, *, audit_id=None):
+    pending = state["unlinked_audits"]
+    if not pending or audit_id in pending or any(item["request_id"] == request_id for item in state["revisions"]):
+        return
+    if len(state["revisions"]) + len(pending) + 1 > investigations.MAX_REVISIONS:
+        raise ValueError("As revisões restantes estão reservadas para auditorias pendentes.")
+    linked = {item["audit_id"] for item in state["audits"]}
+    if audit_id is not None and audit_id not in linked and len(linked) + len(pending) + 1 > investigations.MAX_LINKS:
+        raise ValueError("Os vínculos restantes estão reservados para auditorias pendentes.")
+
+
 def _case_markdown(data_dir, repo, state):
     root = repository_root(repo)
     directory = root / state["authorized_directory"]
@@ -97,6 +108,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             raise ValueError("O JSON de evento exige request_id e event.")
         if isinstance(data["event"], dict) and data["event"].get("type") == "resume" and state["stale"]:
             raise ValueError("O caso está desatualizado; revise commit e política antes de retomá-lo.")
+        _preserve_pending_capacity(state, data["request_id"])
         result = investigations.update(session.data_dir, session.repo, state["id"], data["event"],
                                        request_id=data["request_id"])
         show(result)
@@ -112,6 +124,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             show(investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
                                        request_id="console-" + uuid4().hex))
     elif command == "/caso-vincular":
+        _preserve_pending_capacity(state, "link-" + arg, audit_id=arg)
         show(investigations.link_audit(session.data_dir, session.repo, state["id"], arg,
                                        request_id="link-" + arg))
     elif command == "/caso-exportar":

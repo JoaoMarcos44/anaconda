@@ -150,10 +150,14 @@ def _repository_action(args):
         targets, configs = args.target or [], args.config_path or []
         case = None
         case_focus = None
+        capacity = []
         budget = args.budget_tokens
         if args.case_id:
             from . import investigations
             case = investigations.audit_context(args.ledger_dir, args.repo, args.case_id)
+            capacity = case["capacity_blockers"]["analysis" if args.analyze else "review"]
+            if args.analyze and capacity:
+                raise ValueError("Limite de registros do caso excedido: " + ", ".join(capacity))
             scope = _scope(scope) if scope is not None else case["scope"]
             if scope != case["scope"] and not (args.analyze and PurePosixPath(scope).is_relative_to(case["scope"])):
                 raise ValueError("O escopo deve corresponder ao da investigação.")
@@ -245,7 +249,7 @@ def _repository_action(args):
             base["investigation_budget"] = case["budget_status"]
         if args.plan:
             return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped,
-                    "exhausted_budgets": exhausted}
+                    "exhausted_budgets": exhausted, **({"capacity_blockers": capacity} if capacity else {})}
         flags = privacy_flags(selected)
         if case_focus:
             flags.extend(privacy_flags({"investigation.txt": "\n".join(case_focus.values())}))
@@ -256,7 +260,10 @@ def _repository_action(args):
                     **destination, **capability, "mode": "offline_privacy", "selected": [display_path(p) for p in selected],
                     "skipped": skipped, "selection_status": base["selection_status"], "exhausted_budgets": exhausted,
                     "selection_id": selection_id,
-                    "flags": flags, "allowed_to_send": bool(selected) and policy.allow_send and not flags and not exhausted}
+                    "flags": flags, **({"capacity_blockers": capacity} if capacity else {}),
+                    "allowed_to_send": bool(selected) and policy.allow_send and not flags and not exhausted and not capacity}
+        if capacity:
+            raise ValueError("Limite de registros do caso excedido: " + ", ".join(capacity))
         if exhausted:
             raise ValueError("Orçamento acumulado indisponível ou esgotado: " + ", ".join(exhausted))
         if flags:

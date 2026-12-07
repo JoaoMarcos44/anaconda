@@ -499,6 +499,18 @@ def export_state(data_dir, repo, investigation_id):
     return resume(data_dir, repo, investigation_id)
 
 
+def _capacity_blockers(state, *, review):
+    pending = len(state["unlinked_audits"])
+    blockers = []
+    if len(state["audits"]) + pending + 1 > MAX_LINKS:
+        blockers.append("audit_links")
+    if review and len(state["attempts"]) + 1 > MAX_LINKS:
+        blockers.append("attempt_links")
+    if len(state["revisions"]) + pending + (2 if review else 1) > MAX_REVISIONS:
+        blockers.append("revisions")
+    return blockers
+
+
 def audit_context(data_dir, repo, investigation_id):
     """Return only reusable operator context after current commit and policy checks."""
     state = resume(data_dir, repo, investigation_id)
@@ -506,8 +518,12 @@ def audit_context(data_dir, repo, investigation_id):
         raise ValueError("stale investigation: commit or policy changed; explicitly rebase first")
     if state["status"] != "active":
         raise ValueError("investigation is completed" if state["status"] == "completed" else "investigation is paused")
-    return {key: state[key] for key in ("id", "repository", "authorized_directory", "scope", "commit", "policy", "hypothesis", "contract",
-                                         "targets", "configs", "next_action", "status", "budgets", "budget_status")}
+    fields = ("id", "repository", "authorized_directory", "scope", "commit", "policy", "hypothesis", "contract",
+              "targets", "configs", "next_action", "status", "budgets", "budget_status")
+    context = {key: state[key] for key in fields}
+    context["capacity_blockers"] = {"analysis": _capacity_blockers(state, review=False),
+                                    "review": _capacity_blockers(state, review=True)}
+    return context
 
 
 def _mutate(data_dir, repo, investigation_id, event, request_id, apply):
