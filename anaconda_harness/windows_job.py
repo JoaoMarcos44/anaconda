@@ -1,5 +1,5 @@
 """Own a Windows provider process tree until the last job handle closes."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 from ctypes import wintypes
 import os
@@ -27,31 +27,56 @@ class _ExtendedLimits(ctypes.Structure):
     ]
 
 
-class _BasicAccounting(ctypes.Structure):
-    # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
-    _fields_ = [
-        ("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
-        ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
-        ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
-        ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD),
-    ]
+def _process_ids(kernel, job):
+    # JOBOBJECT_BASIC_PROCESS_ID_LIST ends with an array sized by the caller.
+    capacity = 16
+    while True:
+        class ProcessIds(ctypes.Structure):
+            _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("ids", ctypes.c_size_t * capacity)]
+
+        listing = ProcessIds()
+        try:
+            kernel.QueryInformationJobObject(job, 3, ctypes.byref(listing), ctypes.sizeof(listing), None)
+        except OSError as exc:
+            if exc.winerror != 234:  # ERROR_MORE_DATA means the process list grew.
+                raise
+        else:
+            if listing.listed >= listing.assigned:
+                return list(listing.ids[:listing.listed])
+        capacity = max(capacity * 2, listing.assigned)
 
 
 def _terminate_and_wait(kernel, job):
-    # Kill-on-close alone lets the caller try removing cwd while a descendant still holds it.
-    accounting = _BasicAccounting()
+    # Job accounting can reach zero before the kernel signals individual process handles.
+    with ExitStack() as stack:
+        handles = {}
+        def remember_members():
+            for pid in _process_ids(kernel, job):
+                if pid in handles:
+                    continue
+                try:
+                    handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+                except OSError as exc:
+                    if exc.winerror == 87:  # Already exited before OpenProcess.
+                        continue
+                    raise
+                stack.callback(kernel.CloseHandle, handle)
+                member = wintypes.BOOL()
+                kernel.IsProcessInJob(handle, job, ctypes.byref(member))
+                if member.value:
+                    handles[pid] = handle
 
-    def active_processes():
-        kernel.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None)
-        return accounting.ActiveProcesses
-
-    if active_processes():
+        remember_members()
         kernel.TerminateJobObject(job, 1)
+        remember_members()  # Include a descendant created while the first snapshot was collected.
         deadline = time.monotonic() + 5
-        while active_processes():
-            if time.monotonic() >= deadline:
+        for handle in handles.values():
+            remaining_ms = max(0, round((deadline - time.monotonic()) * 1000))
+            result = kernel.WaitForSingleObject(handle, remaining_ms)
+            if result == 0xFFFFFFFF:
+                raise ctypes.WinError(ctypes.get_last_error())
+            if result != 0:
                 raise OSError("O Windows não confirmou a saída dos processos do provedor no prazo de encerramento.")
-            time.sleep(0.01)
 
 
 def _checked(result, function, arguments):
@@ -71,11 +96,15 @@ def _job_for(pid):
         ("AssignProcessToJobObject", boolean, [handle, handle]),
         ("QueryInformationJobObject", boolean, [handle, dword, ctypes.c_void_p, dword, ctypes.POINTER(dword)]),
         ("TerminateJobObject", boolean, [handle, wintypes.UINT]),
+        ("IsProcessInJob", boolean, [handle, handle, ctypes.POINTER(boolean)]),
         ("CloseHandle", boolean, [handle]),
     )
     for name, result, arguments in signatures:
         function = getattr(kernel, name)
         function.restype, function.argtypes, function.errcheck = result, arguments, _checked
+
+    kernel.WaitForSingleObject.argtypes = [handle, dword]
+    kernel.WaitForSingleObject.restype = dword  # WAIT_OBJECT_0 (zero) is success.
 
     job = kernel.CreateJobObjectW(None, None)
     try:
