@@ -81,7 +81,8 @@ def build_editable(wheel_directory, config_settings=None, metadata_directory=Non
 
 
 def run(*args, cwd, env=None, check=True):
-    result = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, timeout=120)
+    result = subprocess.run(args, cwd=cwd, env=env, text=True, encoding="utf-8", errors="strict",
+                            capture_output=True, timeout=120)
     if check and result.returncode:
         raise AssertionError(f"command failed ({result.returncode}): {args}\n{result.stdout}\n{result.stderr}")
     return result
@@ -187,7 +188,7 @@ class UpdaterIntegrationTests(unittest.TestCase):
             "GIT_TERMINAL_PROMPT": "0", "PIP_NO_INDEX": "1",
             "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_CACHE_DIR": "1",
             "TEMP": str(self.root), "TMP": str(self.root),
-            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
         })
         self.work = self.root / "upstream"
         self.work.mkdir()
@@ -285,11 +286,15 @@ class UpdaterIntegrationTests(unittest.TestCase):
         script = env / ("Scripts/anaconda.exe" if os.name == "nt" else "bin/anaconda")
         return python, script
 
+    def python(self, python, *args, cwd, check=True):
+        # -I ignores PYTHONUTF8, so specify it explicitly for isolated children.
+        return run(str(python), "-X", "utf8", "-I", *args, cwd=cwd, env=self.env, check=check)
+
     def pip_install(self, python, source, *, editable=False):
-        args = [str(python), "-I", "-m", "pip", "install", "--no-index", "--no-deps", "--no-build-isolation"]
+        args = ["-m", "pip", "install", "--no-index", "--no-deps", "--no-build-isolation"]
         if editable:
             args.append("-e")
-        run(*args, source, cwd=self.root, env=self.env)
+        self.python(python, *args, source, cwd=self.root)
 
     def command(self, script):
         return run(str(script), cwd=self.audited, env=self.env, check=False)
@@ -323,8 +328,8 @@ class UpdaterIntegrationTests(unittest.TestCase):
         self.assertFalse((checkout / "hook_was_run").exists())
         extra = script.with_name("anaconda-extra.exe" if os.name == "nt" else "anaconda-extra")
         self.assertTrue(extra.exists(), "entry point from the new commit was not installed")
-        self.assertEqual(run(str(python), "-I", "-c", "import fixture_dependency; print(fixture_dependency.VALUE)",
-                             cwd=self.root, env=self.env).stdout.strip(), "42")
+        self.assertEqual(self.python(python, "-c", "import fixture_dependency; print(fixture_dependency.VALUE)",
+                                     cwd=self.root).stdout.strip(), "42")
         local.write_text("still here", encoding="utf-8")
         current = self.command(script)
         self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
@@ -352,7 +357,7 @@ import importlib.metadata as m, json
 x=m.distribution("anaconda-research-harness")
 print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("dir_info", {}).get("editable", False), "direct": json.loads(x.read_text("direct_url.json")), "entries": str(x.locate_file(next(p for p in x.files if str(p).endswith("entry_points.txt"))))}))
 '''
-        return json.loads(run(str(python), "-I", "-c", code, cwd=self.root, env=self.env).stdout)
+        return json.loads(self.python(python, "-c", code, cwd=self.root).stdout)
 
     def test_editable_missing_launcher_is_repaired_and_partial_success_is_rejected(self):
         checkout = self.root / "editable-partial"
@@ -363,7 +368,7 @@ print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("di
         command = "from anaconda_harness.cli import main; raise SystemExit(main())"
         local = checkout / "local-work.txt"
         local.write_text("preserve local work", encoding="utf-8")
-        blocked = run(str(python), "-I", "-c", command, cwd=self.audited, env=self.env, check=False)
+        blocked = self.python(python, "-c", command, cwd=self.audited, check=False)
         self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
         self.assertEqual(local.read_text(encoding="utf-8"), "preserve local work")
         local.unlink()
@@ -373,10 +378,10 @@ print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("di
             updater._install = lambda *args, **kwargs: None
             raise SystemExit(main())
         ''')
-        partial = run(str(python), "-I", "-c", partial_code, cwd=self.audited, env=self.env, check=False)
+        partial = self.python(python, "-c", partial_code, cwd=self.audited, check=False)
         self.assertNotEqual(partial.returncode, 0, partial.stdout + partial.stderr)
         self.assertFalse(script.exists())
-        repaired = run(str(python), "-I", "-c", command, cwd=self.audited, env=self.env, check=False)
+        repaired = self.python(python, "-c", command, cwd=self.audited, check=False)
         self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
         self.assertTrue(script.exists())
         self.assertTrue(self.distribution_info(python)["editable"])
@@ -398,7 +403,7 @@ print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("di
             updater._run = partial_run
             raise SystemExit(main())
         ''')
-        partial = run(str(python), "-I", "-c", partial_code, cwd=self.audited, env=self.env, check=False)
+        partial = self.python(python, "-c", partial_code, cwd=self.audited, check=False)
         self.assertNotEqual(partial.returncode, 0, partial.stdout + partial.stderr)
         self.assertEqual(self.distribution_info(python)["direct"]["vcs_info"]["commit_id"], self.first)
         updated = self.command(script)
@@ -445,7 +450,7 @@ print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("di
         self.assertEqual(metadata_file.read_text(encoding="utf-8"), complete)
         self.assertTrue(self.distribution_info(python)["editable"])
         code = "import importlib.util; print(importlib.util.find_spec('fixture_dependency') is None)"
-        self.assertEqual(run(str(python), "-I", "-c", code, cwd=self.root, env=self.env).stdout.strip(), "True")
+        self.assertEqual(self.python(python, "-c", code, cwd=self.root).stdout.strip(), "True")
         before = metadata_file.stat().st_mtime_ns
         current = self.command(script)
         self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
@@ -462,8 +467,8 @@ print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("di
         self.assertEqual(info["direct"]["vcs_info"]["commit_id"], expected)
         self.assertFalse(info["editable"])
         self.assertTrue(script.with_name("anaconda-extra.exe" if os.name == "nt" else "anaconda-extra").exists())
-        self.assertEqual(run(str(python), "-I", "-c", "import fixture_dependency; print(fixture_dependency.VALUE)",
-                             cwd=self.root, env=self.env).stdout.strip(), "42")
+        self.assertEqual(self.python(python, "-c", "import fixture_dependency; print(fixture_dependency.VALUE)",
+                                     cwd=self.root).stdout.strip(), "42")
         current = self.command(script)
         self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
         self.assertIn("atualiz", current.stdout.lower())
