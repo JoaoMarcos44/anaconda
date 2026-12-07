@@ -95,7 +95,7 @@ def test_no_gold_or_split_leakage_and_shared_budget(tmp_path):
             and "expected_findings" not in view["prompt"]
             and "e02" not in view["prompt"]
         )
-        assert sum(len(case.files[p].encode()) for p in view["selected"]) <= 190
+        assert view["source_bytes"] <= 190
         assert view["prompt_sha256"] == hashlib.sha256(view["prompt"].encode()).hexdigest()
         assert all(
             text == physical_lines(case.files[p])[n - 1]

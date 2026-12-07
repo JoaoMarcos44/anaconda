@@ -38,6 +38,8 @@ assert not list(Path.cwd().iterdir())
 if args == ["--version"]:
     print("2.1.300 (Claude Code)")
 elif args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": scenario != "no-auth", "authMethod": "api_key" if scenario == "api-route" else "claude.ai",
+                      "apiProvider": "firstParty", "subscriptionType": "Pro", "email": "DIAGNOSTICO-PRIVADO"}))
     print("DIAGNOSTICO-PRIVADO", file=sys.stderr)
     sys.exit(1 if scenario == "no-auth" else 0)
 else:
@@ -48,6 +50,7 @@ else:
     assert "--strict-mcp-config" in args and json.loads(option("--mcp-config")) == {"mcpServers": {}}
     assert option("--max-turns") == "1" and option("--input-format") == "text"
     assert option("--output-format") == "stream-json" and "--verbose" in args
+    assert "--include-hook-events" in args
     assert "--no-session-persistence" in args and "--disable-slash-commands" in args
     assert not any(a.startswith("--dangerously") or a in {"--bare", "--fallback-model"} for a in args)
     config = json.loads(option("--settings"))
@@ -193,17 +196,20 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
 def test_explicit_codex_login_in_claude_session_never_queries_claude(monkeypatch, tmp_path, capsys):
     status = Mock(return_value=True)
     monkeypatch.setattr(terminal.codex, "logged_in", status)
-    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected Claude CLI")))
+    claude_status = Mock(return_value={"auth_method": "claude.ai"})
+    monkeypatch.setattr(cc, "authentication_status", claude_status)
     args = ["--provider", "claude-code", "--ledger-dir", str(tmp_path / "profile")]
     assert cli.main([*args, "codex", "login", "status"]) == 0
     assert "Login local do Codex confirmado" in capsys.readouterr().out
+    claude_status.assert_not_called()
     assert cli.main([*args, "/login"]) == 0 and "claude auth status" in capsys.readouterr().out
     status.assert_called_once()
+    claude_status.assert_called_once()
 
 
 def test_expired_deadline_never_starts_a_process(monkeypatch, tmp_path):
     forbidden = Mock(side_effect=AssertionError("unexpected process"))
-    monkeypatch.setattr(cc, "owned_process", forbidden)
+    monkeypatch.setattr("anaconda_harness.processes.owned_process", forbidden)
     with pytest.raises(ProviderError) as ex:
         cc._capture(["unused"], tmp_path, b"", lambda stream: None, 0)
     assert ex.value.kind == "timeout"
@@ -287,9 +293,9 @@ def result_event(**fields):
 
 @pytest.mark.parametrize("events,kind", [
     ([result_event(stop_reason="refusal")], "provider_refusal"),
-    ([result_event(deferred_tool_use={"name": "x"})], "provider_refusal"),
+    ([result_event(deferred_tool_use={"name": "x"})], "unexpected_tool"),
     ([result_event(num_turns=True)], "incomplete_response"),
-    ([result_event(permission_denials=[{"tool_name": "x"}])], "provider_refusal"),
+    ([result_event(permission_denials=[{"tool_name": "x"}])], "permission_denied"),
     ([result_event(api_error_status=401)], "authentication_rejected"),
     ([result_event(api_error_status=429)], "rate_limit"),
     ([{"type": "system", "subtype": "api_retry", "error_status": 503}], "provider_error"),
@@ -300,8 +306,8 @@ def result_event(**fields):
       result_event(result="texto B")], "integrity_mismatch"),
     ([{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}], "rate_limit"),
     ([{"type": "system", "subtype": "init", "model": "different", "tools": []}], "model_mismatch"),
-    ([{"type": "system", "subtype": "init", "tools": ["Write"]}], "provider_refusal"),
-    ([{"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}], "provider_refusal"),
+    ([{"type": "system", "subtype": "init", "tools": ["Write"]}], "unexpected_tool"),
+    ([{"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}], "unexpected_tool"),
     ([result_event(modelUsage={MODEL: {}, "other": {}})], "model_mismatch"),
     ([result_event(terminal_reason="max_turns")], "incomplete_response"),
     ([result_event(), result_event()], "invalid_response"),

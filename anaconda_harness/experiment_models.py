@@ -151,7 +151,7 @@ def catalog(codex_path=None, api_path=None, claude_models=()):
 
 def submit(model, transport, prompt):
     if transport == "codex":
-        return codex.native(prompt, model, False, schema=SCHEMA)
+        codex.require_identity_transport()
     if transport == "claude-code":
         contract = json.dumps(_read_json(SCHEMA), ensure_ascii=False, separators=(",", ":"))
         return claude_code.complete("Return only JSON matching this schema.\n" + contract + "\n" + prompt, model, authorized=True)

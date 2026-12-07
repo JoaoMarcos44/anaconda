@@ -25,6 +25,7 @@ SOURCE_EXTENSIONS = frozenset({
     ".php", ".pl", ".ps1", ".py", ".rb", ".rs", ".scala", ".scss", ".sh",
     ".sql", ".svelte", ".swift", ".ts", ".tsx", ".vue", ".zig",
 })
+CONFIG_EXTENSIONS = frozenset({".json", ".toml", ".yaml", ".yml"})
 MAX_FILE_BYTES = 48 * 1024
 MAX_TOTAL_BYTES = 96 * 1024
 MAX_FILES = 32
@@ -232,8 +233,18 @@ def _secret(parts: list[str]) -> bool:
     return False
 
 
+def _config_path(path: str, parts: list[str], scope: str) -> bool:
+    """Allow an explicitly named config, or immediate workflow YAML in its named directory."""
+    extension = Path(parts[-1]).suffix.casefold()
+    if extension not in CONFIG_EXTENSIONS or parts[-1].startswith("."):
+        return False
+    if parts[:2] == [".github", "workflows"]:
+        return len(parts) == 3 and extension in {".yaml", ".yml"} and scope in {path, ".github/workflows"}
+    return scope == path and all(not part.startswith(".") for part in parts)
+
+
 def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float,
-                missing_ok: bool, permits: Callable[[str], bool] | None):
+                missing_ok: bool, permits: Callable[[str], bool] | None, include_config: bool):
     scope_bytes = scope.encode("utf-8")
     found = scope == "."
     skipped: Counter[str] = Counter()
@@ -259,11 +270,12 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
                 skipped["path_encoding"] += 1
                 continue
             parts = path.split("/")
+            config = include_config and _config_path(path, parts, scope)
             if any(part in ("", ".", "..") for part in parts) or "\\" in path:
                 skipped["invalid_path"] += 1
             elif permits is not None and not permits(path):
                 skipped["policy"] += 1
-            elif any(part.startswith(".") for part in parts):
+            elif not config and any(part.startswith(".") for part in parts):
                 skipped["hidden"] += 1
             elif _secret(parts):
                 skipped["secret"] += 1
@@ -273,7 +285,7 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
                 skipped["submodule"] += 1
             elif kind != b"blob" or mode not in (b"100644", b"100755"):
                 skipped["other"] += 1
-            elif "." not in parts[-1] or "." + parts[-1].rpartition(".")[2].casefold() not in SOURCE_EXTENSIONS:
+            elif not config and Path(parts[-1]).suffix.casefold() not in SOURCE_EXTENSIONS:
                 skipped["extension"] += 1
             else:
                 candidates.append((path, oid))
@@ -387,7 +399,7 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
 
 
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,
-               env: dict[str, str], deadline: float) -> Inventory:
+               env: dict[str, str], deadline: float, include_config: bool = False) -> Inventory:
     normalized = _scope(scope)
     if permits is not None and not callable(permits):
         raise TypeError("permits must be callable")
@@ -395,15 +407,15 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
     if not (root / normalized).is_relative_to(location):
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
     commit = _head(root, env, deadline)
-    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits)
+    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config)
     entries = _metadata(root, candidates, skipped, env, deadline)
     return Inventory(root, commit, normalized, entries, dict(skipped))
 
 
 def inventory(repo: Path, scope: str, *, missing_ok: bool = False,
-              permits: Callable[[str], bool] | None = None) -> Inventory:
+              permits: Callable[[str], bool] | None = None, include_config: bool = False) -> Inventory:
     """Index eligible HEAD blobs by object ID and size without reading contents."""
-    return _inventory(repo, scope, missing_ok, permits, _environment(), time.monotonic() + TIMEOUT_SECONDS)
+    return _inventory(repo, scope, missing_ok, permits, _environment(), time.monotonic() + TIMEOUT_SECONDS, include_config)
 
 
 def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], deadline: float) -> Snapshot:
@@ -423,7 +435,7 @@ def read_inventory(index: Inventory, paths: list[str]) -> Snapshot:
     return _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS)
 
 
-def capture(repo: Path, scope: str, *, missing_ok: bool = False) -> Snapshot:
+def capture(repo: Path, scope: str, *, missing_ok: bool = False, include_config: bool = False) -> Snapshot:
     """Read eligible source blobs from HEAD without inspecting worktree files.
 
     Scope is a literal POSIX path relative to the repository root. Its tree is
@@ -434,5 +446,5 @@ def capture(repo: Path, scope: str, *, missing_ok: bool = False) -> Snapshot:
     """
     deadline = time.monotonic() + TIMEOUT_SECONDS
     env = _environment()
-    index = _inventory(repo, scope, missing_ok, None, env, deadline)
+    index = _inventory(repo, scope, missing_ok, None, env, deadline, include_config)
     return _read_inventory(index, list(index.entries), env, deadline)

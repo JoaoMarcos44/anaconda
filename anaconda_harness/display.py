@@ -16,6 +16,12 @@ def safe_text(value: object, *, keep_newlines: bool = False) -> str:
     return "".join(result)
 
 
+def activity(message: str) -> None:
+    """Acknowledge slow commands on an interactive terminal without affecting JSON or pipes."""
+    if sys.stderr.isatty():
+        print(safe_text(message), file=sys.stderr, flush=True)
+
+
 def print_answer(answer: str) -> None:
     text = safe_text(answer, keep_newlines=True)
     encoding = getattr(sys.stdout, "encoding", None)

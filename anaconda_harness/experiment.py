@@ -15,6 +15,7 @@ import tempfile
 import time
 from uuid import uuid4
 
+from .codex import require_identity_transport as require_codex_identity
 from .experiment_context import CONTEXTS, INSTRUCTIONS, context, prepare
 from .experiment_data import BASELINE, PROTOCOL, SCHEMA, case_repository, cases, digest, labels
 from .experiment_models import api_inventory, catalog, codex_version, submit
@@ -22,12 +23,14 @@ from .experiment_offline import offline
 from .experiment_resources import measured, peak_rss
 from .experiment_score import adjudicate, summarize
 from .integrity import merkle
-from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version, regular_input
+from .bounded_io import regular_input
+from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
 from .provenance import Reply, begin, failure_category, finish, identity, require_identity
 from .review import AUDIT_PROVIDERS, ProviderError, unique_object
 
 
 ARMS = ("conventional", "anaconda")
+MAX_JOURNAL_BYTES = 64 * 1024 * 1024
 
 
 def plan(inventory, requested, split, repetitions, seed, budget, *, context_ablations=False):
@@ -41,6 +44,7 @@ def plan(inventory, requested, split, repetitions, seed, budget, *, context_abla
     arms = list(CONTEXTS) if context_ablations else list(ARMS)
     design = {
         "protocol": PROTOCOL,
+        "context_version": "whole-function-v1",
         "baseline": BASELINE,
         "version": package_version(),
         "split": split,
@@ -161,12 +165,18 @@ def _journal_root(record_digests, summary):
     return merkle([{"kind": "native-run-v1"}, *record_digests, digest(fields)])
 
 
-def verify_journal(path, expected_root=None):
+def verify_journal(path, expected_root=None, *, max_bytes=MAX_JOURNAL_BYTES):
     """Check the recorded experiment offline, including incomplete or mixed journal detection."""
     manifest = pending = summary = None
     rows, hashes = [], []
-    with regular_input(path) as stream:
-        for line in iter(lambda: stream.readline(MAX_BENCHMARK_BYTES + 1), b""):
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("O limite do diário deve ser positivo.")
+    remaining = max_bytes
+    with regular_input(path, byte_limit=max_bytes) as stream:
+        while line := stream.readline(min(MAX_BENCHMARK_BYTES, remaining) + 1):
+            remaining -= len(line)
+            if remaining < 0:
+                raise ValueError("O diário excede o limite de leitura.")
             if len(line) > MAX_BENCHMARK_BYTES:
                 raise ValueError("Registro de ensaio grande demais.")
             record = json.loads(line, object_pairs_hook=unique_object)
@@ -216,6 +226,8 @@ def verify_journal(path, expected_root=None):
 def run(design, folder, journal, limit, *, transport=submit):
     if limit <= 0 or not design["models"]:
         raise ValueError("O ensaio exige ao menos um modelo elegível e um limite de chamadas positivo.")
+    if transport is submit and "codex" in design["models"].values():
+        require_codex_identity()
     inputs, oracle = cases(design["split"]), labels(design["split"])
     repo, profile = folder / "repo", folder / "profile"
     fixture = case_repository(repo, inputs)
@@ -263,7 +275,7 @@ def run(design, folder, journal, limit, *, transport=submit):
                     {
                         "case": key,
                         "arm": arm,
-                        "selected": view["selected"],
+                        "selected": view["selected"], "coverage": view["coverage"], "source_bytes": view["source_bytes"],
                         "prompt_bytes": view["prompt_bytes"],
                         "prompt_sha256": view["prompt_sha256"],
                         **costs,
@@ -284,6 +296,8 @@ def run(design, folder, journal, limit, *, transport=submit):
             start = time.perf_counter()
             try:
                 try:
+                    if not view["coverage"]["target_complete"]:
+                        raise ProviderError("context_incomplete", "O contrato completo não cabe no orçamento de fontes.")
                     reply = transport(model, row["transport"], view["prompt"])
                     if not isinstance(reply, Reply):
                         if mode == "live":
@@ -322,7 +336,7 @@ def run(design, folder, journal, limit, *, transport=submit):
                     disabled.add(model)
                 elif exc.kind == "unsupported_protocol":
                     disabled.add(model)
-                elif exc.kind != "incomplete_response":
+                elif exc.kind not in {"incomplete_response", "context_incomplete"}:
                     state = "stopped_" + exc.kind
             except (ValueError, OSError, RuntimeError):
                 row.update(status="transport_error", category="infrastructure", evaluation_status="inconclusive")
@@ -381,6 +395,7 @@ def main(argv=None):
             p.add_argument("--output", type=Path, required=True, help="novo diário JSONL desta execução")
     verify = sub.add_parser("verify", help="conferir offline um diário JSONL concluído")
     verify.add_argument("journal", type=Path)
+    verify.add_argument("--max-bytes", type=int, default=MAX_JOURNAL_BYTES, help="limite total de leitura do diário")
     verify.add_argument("--expected-root", help="raiz Merkle guardada separadamente")
     sub.add_parser("api-catalog", help="aviso de migração do antigo inventário HTTP")
     p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
@@ -388,7 +403,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.operation == "verify":
-            value = verify_journal(args.journal, args.expected_root)
+            value = verify_journal(args.journal, args.expected_root, max_bytes=args.max_bytes)
         elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "offline":

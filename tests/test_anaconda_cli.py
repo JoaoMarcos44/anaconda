@@ -69,34 +69,16 @@ class AnacondaTests(unittest.TestCase):
 
     def test_audit_and_offline_recall(self):
         self.git_fixture()
-        program = self.root / "fixture_provider.py"
-        program.write_text(
-            "import json, os, pathlib, sys\n"
-            "args = sys.argv[1:]\n"
-            "assert args[-1] == '-' and '--json' in args\n"
-            "assert args[args.index('--sandbox')+1] == 'read-only'\n"
-            "assert args[args.index('--model')+1] == 'fixture-model'\n"
-            "assert args[args.index('--cyber-access-program')+1] == 'daybreak_blue'\n"
-            "assert not list(pathlib.Path.cwd().iterdir())\n"
-            "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
-            "assert 'PRIVATE_SCOPE_MARKER' not in prompt and 'def sample():' in prompt\n"
-            "schema = json.loads(pathlib.Path(args[args.index('--output-schema')+1]).read_text())\n"
-            "assert 'findings' in schema['properties']\n"
-            "pathlib.Path(args[args.index('-o')+1]).write_bytes(" +
-            repr(json.dumps(self.answer).encode()) + ")\n"
-            "print(json.dumps({'type': 'thread.started', 'thread_id': 'b1234567-1234-4234-8234-123456789abc'}))\n"
-            "print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message','text': 'Model: fixture-model'}}))\n"
-            "print(json.dumps({'type': 'turn.completed', 'model': 'fixture-model', 'usage': {'input_tokens': 55}}))\n", encoding="utf-8")
-        with (patch.object(codex, "verified_binary", return_value=([sys.executable, str(program)], "a" * 64)),
-              patch.object(codex, "_login_status", return_value=True)):
+        with patch.object(codex, "verified_binary", side_effect=AssertionError("preflight launched a client")):
             code, output, error = self.run_cli(self.args + ["--blue"])
         self.assertEqual(code, 1)
         unknown, = self.attempts()
         self.assertEqual(unknown["provider_execution"]["evaluation_status"], "inconclusive")
         self.assertIsNone(unknown["audit_id"])
         self.assertIsNone(unknown["provider_execution"]["reported_model"])
-        self.assertEqual(unknown["provider_execution"]["provider_session_id"], "b1234567-1234-4234-8234-123456789abc")
-        self.assertEqual(unknown["provider_execution"]["usage"], {"input_tokens": 55})
+        self.assertIsNone(unknown["provider_execution"].get("provider_session_id"))
+        self.assertIsNone(unknown["provider_execution"].get("usage"))
+        self.assertEqual(unknown["provider_execution"]["provider_calls"], 0)
         positive = Reply(json.dumps(self.answer), {"input_tokens": 55}, {"reported_model": "fixture-model"})
         with patch.object(cli.claude_code, "review", return_value=positive):
             code, output, error = self.run_cli([*self.args, "--provider", "claude-code"])

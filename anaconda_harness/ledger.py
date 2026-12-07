@@ -177,10 +177,10 @@ def _create_tables(conn) -> None:
 
 
 def _failure_state(exc):
-    if isinstance(exc, KeyboardInterrupt):
+    if isinstance(exc, KeyboardInterrupt) or (isinstance(exc, ProviderError) and exc.kind == "interrupted"):
         return "interrupted"
     if isinstance(exc, ProviderError) and exc.kind in {
-        "authentication_rejected", "access_rejected", "provider_refusal",
+        "authentication_rejected", "access_rejected", "provider_refusal", "permission_denied",
     }:
         return "refused"
     return "failed"

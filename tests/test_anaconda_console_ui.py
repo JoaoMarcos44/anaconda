@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
-from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import ColorDepth, DummyOutput
 from prompt_toolkit.data_structures import Size
@@ -198,7 +197,7 @@ class ConsoleKeyboardTests(unittest.TestCase):
 
     def test_arrows_browse_in_memory_history(self):
         with console_input() as (console, pipe, _):
-            self.assertIsInstance(console._session.history, InMemoryHistory)
+            self.assertEqual(console._session.history.get_strings(), [])
             pipe.send_text("/plano\r")
             self.assertEqual(console.read("repo", ".", "modelo"), "/plano")
             pipe.send_text("/ajuda\r")

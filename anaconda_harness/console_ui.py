@@ -4,27 +4,27 @@ from __future__ import annotations
 import os
 import re
 import sys
+from collections import deque
 from collections.abc import Iterable
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import FormattedText
-from prompt_toolkit.history import InMemoryHistory
+from prompt_toolkit.history import History
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .display import safe_text as _safe
-from .commands import COMMANDS, command_name
+from .commands import COMMANDS, START_ACTIONS, command_name
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
 
 _STYLE = Style.from_dict({
     "brand": "bold #d7ffe2",
-    "snake": "#63d58a",
     "context": "#a6b9aa",
     "prompt": "bold #8de5a6",
     "hint": "#7f9785",
@@ -94,7 +94,7 @@ class _ConsoleCompleter(Completer):
                 if option.startswith(argument.casefold()):
                     yield Completion(option, start_position=-len(argument))
             return
-        if command not in {"escopo", "ler"}:
+        if command not in {"analisar", "escopo", "ler"}:
             return
         quote = argument[0] if argument.startswith(('"', "'")) else ""
         prefix = argument[1:] if quote else argument
@@ -112,6 +112,34 @@ class _ConsoleCompleter(Completer):
                 break
 
 
+class _CommandHistory(History):
+    """One bounded navigation buffer. Questions and command arguments stay out of arrow history."""
+
+    def __init__(self):
+        super().__init__()
+        self._commands = deque(maxlen=64)
+
+    def store_string(self, string):
+        if len(string) > 40:
+            return
+        word = string.strip()
+        if command_name(word) in COMMANDS and (not self._commands or self._commands[-1] != word):
+            self._commands.append(word)
+
+    def append_string(self, string):
+        self.store_string(string)
+
+    def get_strings(self):
+        return list(self._commands)
+
+    def load_history_strings(self):
+        return reversed(tuple(self._commands))
+
+    async def load(self):
+        for command in self.load_history_strings():
+            yield command
+
+
 class _ConsoleUI:
     def __init__(self, commands: dict[str, str], *, input=None, output=None):
         self._output = output if output is not None else get_app_session().output
@@ -124,11 +152,11 @@ class _ConsoleUI:
             message=self._message,
             completer=self._completer,
             complete_while_typing=False,
-            history=InMemoryHistory(),
+            history=_CommandHistory(),
             style=_STYLE,
             color_depth=self._color_depth,
             show_frame=True,
-            placeholder=[("class:hint", "Faça uma pergunta ou digite /ajuda")],
+            placeholder=[("class:hint", "Digite um comando ou uma pergunta")],
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
             input=input,
@@ -152,16 +180,20 @@ class _ConsoleUI:
 
     def _toolbar(self):
         hint = f" Fontes Git {'on' if self._sources else 'off'} · {self._destination}  |  Tab completar  ·  /ajuda "
-        text = self._session.default_buffer.text.lstrip()
-        if text.startswith("/"):
+        text = self._session.default_buffer.text[:128].lstrip()
+        if text:
             name = command_name(text.split(maxsplit=1)[0])
             if name in COMMANDS:
                 param, description = COMMANDS[name]
                 hint = f" {name} {param}".rstrip() + f"  ·  {description}"
-            elif name != "/":
+            elif text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
-                if matches:
-                    hint = " Tab completar  ·  " + "  ".join(matches[:4])
+                hint = (" Tab completar  ·  " + "  ".join(matches[:4]) if matches
+                        else " Comando local desconhecido · /ajuda")
+            elif text.casefold().split() == ["codex", "login", "status"]:
+                hint = " /login codex · consultar autenticação local"
+            else:
+                hint = f" Pergunta para {self._destination} · Fontes Git {'on' if self._sources else 'off'}"
         return [("class:hint", _fit(hint, self._width()))]
 
     def _print(self, text):
@@ -171,20 +203,14 @@ class _ConsoleUI:
 
     def welcome(self, repo, scope, model) -> None:
         width = self._width()
-        banner = []
-        if width < 25:
-            banner.append(("class:brand", _fit("ANACONDA", width) + "\n"))
-        banner.append(("class:snake", _fit("    /^\\/^\\", width) + "\n"))
-        banner.append(("class:snake", _fit("  _|  o  |__<", width)))
-        if width >= 25:
-            banner.append(("class:brand", "   ANACONDA"))
-        banner.extend([
-            ("class:snake", "\n" + _fit(" /  \\___/   \\", width) + "\n"),
-            ("class:snake", _fit(" \\__________/~~~~", width) + "\n\n"),
-        ])
+        banner = [("class:brand", _fit("ANACONDA · Revisão defensiva", width) + "\n")]
         for label, value in (("Repositório", display_path(str(repo))), ("Escopo", display_path(str(scope))), ("Modelo", model)):
             banner.append(("class:context", _fit(f"{label}: {_safe(value)}", width) + "\n"))
-        banner.append(("class:hint", _fit("Faça uma pergunta ou use /ajuda para ver os comandos.", width)))
+        for command, purpose in START_ACTIONS:
+            if width >= 54:
+                banner.extend([("class:prompt", command.ljust(18)), ("class:hint", _fit(purpose, width - 18) + "\n")])
+            else:
+                banner.append(("class:prompt", _fit(command, width) + "\n"))
         self._print(FormattedText(banner))
 
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
@@ -196,7 +222,7 @@ class _ConsoleUI:
         return self._session.prompt()
 
     def clear_history(self) -> None:
-        self._session.history = InMemoryHistory()
+        self._session.history = _CommandHistory()
         self._session.default_buffer.history = self._session.history
         self._session.default_buffer.reset()
 

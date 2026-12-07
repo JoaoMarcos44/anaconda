@@ -42,10 +42,10 @@ def identity(requested, reported):
 
 def finish(reply, requested):
     try:
-        raw = reply.text.encode("utf-8") if isinstance(reply.text, str) else b""
+        raw = reply.text.encode("utf-8") if isinstance(reply.text, str) and len(reply.text) <= MAX_REPLY_BYTES else b""
     except UnicodeError:
         raw = b""
-    if not raw.strip() or len(raw) > MAX_REPLY_BYTES:
+    if len(raw) > MAX_REPLY_BYTES or not raw.strip():
         raise ProviderError("invalid_response", "O cliente oficial devolveu uma resposta vazia, inválida ou grande demais.")
     actual = hashlib.sha256(raw).hexdigest()
     previous = reply.execution.get("response_sha256")
@@ -75,6 +75,12 @@ def failure_category(kind):
         return "authentication"
     if kind in {"access_rejected", "unavailable_or_unauthorized"}:
         return "authorization"
+    if kind == "permission_denied":
+        return "permission"
+    if kind == "unexpected_tool":
+        return "unexpected_tool"
+    if kind == "context_incomplete":
+        return "incomplete_context"
     if kind == "provider_refusal":
         return "safety_refusal"
     if kind in {"rate_limited", "rate_limit"}:

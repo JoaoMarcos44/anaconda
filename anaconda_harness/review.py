@@ -12,6 +12,7 @@ from .privacy import display_path, privacy_flags
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
 TIMEOUT_SECONDS = 180
 MAX_REPLY_BYTES = 256 * 1024
+MAX_INPUT_BYTES = 10_000_000
 DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude-code": "claude-sonnet-4-6"}
 DESTINATIONS = {"claude": "Claude (API retirada)", "codex": "Codex CLI", "claude-code": "Claude Code (CLI local)"}
 AUDIT_PROVIDERS = {"codex": "codex-exec", "claude-code": "claude-code-cli"}
@@ -75,6 +76,19 @@ def validate_settings(provider: str, model: str, blue: bool, skill: str | None) 
         raise ValueError("Daybreak Blue exige o provedor Codex.")
     if skill is not None and (not isinstance(skill, str) or skill not in SKILLS):
         raise ValueError("Foco de revisão desconhecido. Consulte /skill.")
+
+
+def input_bytes(prompt: str) -> bytes:
+    """Apply the same UTF-8 stdin ceiling before either native client can start."""
+    if not isinstance(prompt, str) or not prompt or len(prompt) > MAX_INPUT_BYTES:
+        raise ValueError("O prompt está vazio ou excede o limite de entrada do cliente.")
+    try:
+        data = prompt.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("O prompt contém texto UTF-8 inválido.") from None
+    if len(data) > MAX_INPUT_BYTES:
+        raise ValueError("O prompt excede o limite de entrada do cliente.")
+    return data
 
 
 def render_prompt(files: dict[str, str], *, skill: str | None = None) -> str:
