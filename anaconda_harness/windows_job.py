@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 
 class _BasicLimits(ctypes.Structure):
@@ -26,6 +27,33 @@ class _ExtendedLimits(ctypes.Structure):
     ]
 
 
+class _BasicAccounting(ctypes.Structure):
+    # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+
+def _terminate_and_wait(kernel, job):
+    # Kill-on-close alone lets the caller try removing cwd while a descendant still holds it.
+    accounting = _BasicAccounting()
+
+    def active_processes():
+        kernel.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None)
+        return accounting.ActiveProcesses
+
+    if active_processes():
+        kernel.TerminateJobObject(job, 1)
+        deadline = time.monotonic() + 5
+        while active_processes():
+            if time.monotonic() >= deadline:
+                raise OSError("O Windows não confirmou a saída dos processos do provedor no prazo de encerramento.")
+            time.sleep(0.01)
+
+
 def _checked(result, function, arguments):
     if not result:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -41,6 +69,8 @@ def _job_for(pid):
         ("SetInformationJobObject", boolean, [handle, dword, ctypes.c_void_p, dword]),
         ("OpenProcess", handle, [dword, boolean, dword]),
         ("AssignProcessToJobObject", boolean, [handle, handle]),
+        ("QueryInformationJobObject", boolean, [handle, dword, ctypes.c_void_p, dword, ctypes.POINTER(dword)]),
+        ("TerminateJobObject", boolean, [handle, wintypes.UINT]),
         ("CloseHandle", boolean, [handle]),
     )
     for name, result, arguments in signatures:
@@ -57,7 +87,10 @@ def _job_for(pid):
             kernel.AssignProcessToJobObject(job, process)
         finally:
             kernel.CloseHandle(process)
-        yield
+        try:
+            yield
+        finally:
+            _terminate_and_wait(kernel, job)
     finally:
         kernel.CloseHandle(job)
 

@@ -57,7 +57,7 @@ def test_cancel_stops_entire_tree_without_searching_for_a_helper(tmp_path, monke
         with pytest.raises(KeyboardInterrupt if interrupt else ValueError):
             codex.complete("regression", "synthetic", False)
         assert len(handles) == 2
-        assert all(_winapi.WaitForSingleObject(handle, 5000) == 0 for handle in handles)
+        assert all(_winapi.WaitForSingleObject(handle, 0) == 0 for handle in handles)
         assert all(path.is_absolute() for path in cleanup_tools)
 
 

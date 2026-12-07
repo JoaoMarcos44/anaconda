@@ -156,7 +156,7 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
     assert cli.main([*options(project), "--authorized"]) == 1
     error = capsys.readouterr().err
     row, = recent_attempts(project[1])
-    assert row["model"] == MODEL and row["state"] == state and row["audit_id"] is None
+    assert row["model"] == MODEL and row["state"] == state and row["audit_id"] is None, (row, error)
     metrics = row["provider_execution"]
     assert metrics["outcome"] == outcome and metrics["elapsed_ms"] >= 0
     assert "RAW-DIAGNOSTIC" not in str(row) + error and "DIAGNOSTICO-PRIVADO" not in str(row) + error
