@@ -16,8 +16,11 @@ from .ledger import _store
 from .review import validate_settings
 
 
-def _validate(scope: str, budget_tokens: int, audit_id: str | None) -> str:
+def _validate(scope: str, budget_tokens: int, audit_id: str | None, slice_line: int | None) -> str:
     scope = snapshot._scope(scope)
+    if slice_line is not None and (type(slice_line) is not int or not 1 <= slice_line < 2**63
+                                   or not scope.casefold().endswith(".py")):
+        raise ValueError("invalid checkpoint slice")
     if type(budget_tokens) is not int or not 0 <= budget_tokens < 2**63:
         raise ValueError("budget must be a nonnegative SQLite integer")
     if audit_id is not None and (not isinstance(audit_id, str) or not audit_id.strip()
@@ -55,9 +58,9 @@ def _head(root: Path, scope: str, env: dict[str, str], deadline: float) -> str:
 
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
-               skill: str | None = None) -> dict:
+               skill: str | None = None, slice_line: int | None = None) -> dict:
     """Atomically replace one repository's operator state without saving source text."""
-    scope = _validate(scope, budget_tokens, audit_id)
+    scope = _validate(scope, budget_tokens, audit_id, slice_line)
     validate_settings(provider, model, blue, skill)
     location, root, env, deadline = _repository(repo)
     _check_scope(data_dir, location, root, scope)
@@ -73,7 +76,7 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             repository TEXT PRIMARY KEY, commit_id TEXT NOT NULL, scope TEXT NOT NULL,
             model TEXT NOT NULL, budget_tokens INTEGER NOT NULL, audit_id TEXT,
             updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
-            provider TEXT NOT NULL DEFAULT 'codex', skill TEXT
+            provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER
         )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
         if "blue" not in columns:
@@ -82,17 +85,20 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN provider TEXT NOT NULL DEFAULT 'codex'")
         if "skill" not in columns:
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN skill TEXT")
+        if "slice_line" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN slice_line INTEGER")
         conn.execute("""INSERT INTO anaconda_session_state
-            (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at, blue, provider, skill)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at, blue, provider, skill, slice_line)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
-                provider=excluded.provider, skill=excluded.skill""",
+                provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line""",
             (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
-             int(blue), provider, skill))
+             int(blue), provider, skill, slice_line))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
-            "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill}
+            "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
+            **({"slice_line": slice_line} if slice_line is not None else {})}
 
 
 def _read(data_dir: Path, root: Path) -> dict:
@@ -132,9 +138,10 @@ def _read(data_dir: Path, root: Path) -> dict:
     blue = row["blue"] if "blue" in row.keys() else 0
     provider = row["provider"] if "provider" in row.keys() else "codex"
     skill = row["skill"] if "skill" in row.keys() else None
+    slice_line = row["slice_line"] if "slice_line" in row.keys() else None
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise ValueError("invalid checkpoint commit")
-    if _validate(scope, budget_tokens, audit_id) != scope:
+    if _validate(scope, budget_tokens, audit_id, slice_line) != scope:
         raise ValueError("invalid checkpoint scope")
     try:
         timestamp = datetime.fromisoformat(updated_at) if len(updated_at) <= 64 else None
@@ -146,7 +153,8 @@ def _read(data_dir: Path, root: Path) -> dict:
         raise ValueError("invalid checkpoint blue flag")
     validate_settings(provider, model, bool(blue), skill)
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
-            "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill}
+            "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
+            **({"slice_line": slice_line} if slice_line is not None else {})}
 
 
 def resume(data_dir: Path, repo: Path) -> dict:

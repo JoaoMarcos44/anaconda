@@ -138,7 +138,7 @@ def test_legacy_checkpoint_resumes_and_migrates_on_next_save(git_state):
     repo, profile, _, _ = git_state
     saved = checkpoint(profile, repo, "src", "fixture-model", 100)
     with _store(profile).connect() as conn:
-        for column in ("blue", "provider", "skill"):
+        for column in ("blue", "provider", "skill", "slice_line"):
             conn.execute(f"ALTER TABLE anaconda_session_state DROP COLUMN {column}")
     assert resume(profile, repo) == {**saved, "blue": False, "current_commit": "a" * 40,
                                      "stale": False}

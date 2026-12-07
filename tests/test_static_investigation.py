@@ -1,0 +1,315 @@
+from copy import deepcopy
+from itertools import combinations
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness import cli, codex, snapshot, terminal
+from anaconda_harness.claims import claim_graph
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.dependencies import adjacency, maximum_coverage, topology
+from anaconda_harness.integrity import verify_seal
+from anaconda_harness.ledger import _store, load
+from anaconda_harness.policy import set_policy
+from anaconda_harness.slicing import parse_source, slice_text
+from anaconda_harness.static_rules import RULES, dispatch, inspect_tree
+from anaconda_harness.triage import AstCache
+from anaconda_harness.validation import minimize, ochiai
+from anaconda_harness.workflow import prior_coverage, transition
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def commit(repo):
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+        "-c", "core.hooksPath=", "commit", "-qm", "fixture")
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def project(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "core.autocrlf", "false")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("from . import b\n\ndef soma(valor, itens=[]):\n"
+        "    dispensavel = 45678\n    total = valor + 2\n    assert total > 0\n    return total\n", encoding="utf-8")
+    (repo / "src" / "b.py").write_text("from . import a\nq = 2\n", encoding="utf-8")
+    (repo / "fora.py").write_text("assert segredo_externo\n", encoding="utf-8")
+    return repo, tmp_path / "ledger", commit(repo)
+
+
+def invoke(args, capsys, **kw):
+    code = cli.main(list(map(str, args)), **kw)
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    return json.loads(captured.out)
+
+
+def test_complete_local_audit_scope_evidence_graph_and_sarif(project, tmp_path, monkeypatch, capsys):
+    repo, profile, sha = project
+    monkeypatch.setattr(codex, "complete", Mock(side_effect=AssertionError("provider invoked")))
+    set_policy(profile, repo, ["src"], [], False)
+    sample = tmp_path / "coverage.json"
+    sample.write_text(json.dumps({"commit": sha, "tests": [
+        {"id": "f", "outcome": "fail", "covered": [{"path": "src/a.py", "line": 6}]},
+        {"id": "p", "outcome": "pass", "covered": [{"path": "fora.py", "line": 1}]}]}), encoding="utf-8")
+    base = ["--repo", repo, "--scope", "src", "--authorized", "--ledger-dir", profile]
+    report = invoke([*base, "--analyze", "--test-results", sample], capsys)
+    assert report["method"] == "static_ast" and report["commit"] == sha
+    assert [f["rule_id"] for f in report["findings"]] == ["ANA101", "ANA104"]
+    assert report["coverage"]["submitted"] == [] and prior_coverage(profile, str(repo)) == {}
+    assert report["architecture"]["cycles"] == [["src/a.py", "src/b.py"]]
+    assert report["test_spectrum"]["ranking"] == [{"path": "src/a.py", "line": 6, "ef": 1, "nf": 0, "ep": 0, "score": 1.0}]
+    audit = report["audit_id"]
+    fid = report["findings"][1]["finding_id"]
+    assert verify_seal(load(profile, audit), report["evidence_seal"]["root"])["status"] == "verified"
+    sarif = invoke(["--report", audit, "--format", "sarif", "--ledger-dir", profile], capsys)["runs"][0]
+    assert [r["ruleId"] for r in sarif["results"]] == ["ANA101", "ANA104"]
+    assert sarif["results"][1]["locations"][0]["physicalLocation"]["region"] == {"startLine": 6, "startColumn": 5}
+    transition(profile, fid, "UNDER_REVIEW", "Triagem local")
+    records = [
+        {"id": "b", "kind": "negative_control", "relation": "contradicts", "alternative": "a",
+         "text": "Controle de fronteira.", "source": "ensaio-1", "finding_id": fid},
+        {"id": "a", "kind": "alternative", "relation": "alternative_to", "text": "Invariante de depuração.",
+         "source": "contrato-1", "finding_id": fid}]
+    evidence = tmp_path / "evidence.json"
+    def write(records):
+        evidence.write_text(json.dumps({"audit_id": audit, "commit": sha, "records": records}), encoding="utf-8")
+    write(records)
+    graph = invoke(["--claims", audit, "--evidence-file", evidence, "--ledger-dir", profile], capsys)
+    assert claim_graph(profile, audit, evidence) == graph
+    assert {"from": "record:b", "to": "record:a", "relation": "contradicts"} in graph["edges"]
+    assert {n["kind"] for n in graph["nodes"]} >= {"human_decision", "hypothesis", "source_quote", "imported_test_coverage"}
+    assert claim_graph(profile, audit, expected_root=graph["graph_seal"]["root"]) == graph
+    with pytest.raises(ValueError, match="raiz externa"):
+        claim_graph(profile, audit, expected_root="0" * 64)
+    write([{**records[0], "id": "c"}, {**records[1], "text": "alteração conflitante"}])
+    with pytest.raises(ValueError, match="outro conteúdo"):
+        claim_graph(profile, audit, evidence)
+    assert claim_graph(profile, audit) == graph
+    with pytest.raises(ValueError, match="outro repositório"):
+        claim_graph(profile, audit, repository=tmp_path)
+    with _store(profile).connect() as db:
+        db.execute("UPDATE anaconda_audit_findings SET finding_json=replace(finding_json,'assert total','assert TAMPER') WHERE finding_id=?", (fid,))
+    with pytest.raises(ValueError, match="integridade"):
+        load(profile, audit)
+
+
+def test_legacy_unsealed_and_external_pin():
+    report = {"findings": [], "commit": "old"}
+    assert verify_seal(report) == {"status": "legacy_unsealed"}
+    with pytest.raises(ValueError, match="integridade"):
+        verify_seal(report, "1" * 64)
+
+
+def test_lru_parses_by_blob_across_commits_without_reusing_changed_or_denied_content(project, capsys):
+    repo, profile, _ = project
+    args = ["--repo", repo, "--scope", "src", "--authorized", "--ledger-dir", profile, "--analyze"]
+    cache = AstCache(capacity=2)
+    first = invoke(args, capsys, ast_cache=cache)
+    second = invoke(args, capsys, ast_cache=cache)
+    assert first["resource_usage"]["ast_parses"] == second["resource_usage"]["ast_cache_hits"] == 2
+    (repo / "src" / "b.py").write_text("assert updated\n", encoding="utf-8")
+    commit(repo)
+    third = invoke(args, capsys, ast_cache=cache)
+    assert third["resource_usage"] == {"ast_cache_hits": 1, "ast_parses": 1, "provider_calls": 0}
+    set_policy(profile, repo, ["src"], ["src/a.py"], False)
+    last = invoke(args, capsys, ast_cache=cache)
+    assert last["resource_usage"]["ast_cache_hits"] == 0 and last["coverage"]["scanned"] == ["src/b.py"]
+    assert "src/a.py" not in json.dumps(last["architecture"])
+
+
+def test_console_accounts_for_local_cache_separately_from_provider_tokens(project, monkeypatch, capsys):
+    repo, profile, _ = project
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src\n/analisar\n/analisar\n/cache\n/limpar\n/cache\n/sair\n"))
+    assert terminal.session(data_dir=profile) == 0
+    output = capsys.readouterr().out
+    assert "ASTs preparadas: 2 · ASTs reutilizadas: 0" in output
+    assert "ASTs preparadas: 0 · ASTs reutilizadas: 2" in output
+    assert "cache de AST da sessão: 2/32" in output and "cache de AST da sessão: 0/32" in output
+    assert "Tokens lidos do cache na última resposta: não informado" in output
+
+
+def test_privacy_syntax_dirty_code_and_budget_are_accounted(project, capsys):
+    repo, profile, _ = project
+    (repo / "src" / "bad.py").write_text("def incomplete(:\n", encoding="utf-8")
+    (repo / "src" / "hidden.py").write_text('password = "fixture-sensitive-value"\nassert x\n', encoding="utf-8")
+    commit(repo)
+    (repo / "src" / "a.py").write_text("raise RuntimeError('DIRTY')", encoding="utf-8")
+    args = ["--repo", repo, "--scope", "src", "--authorized", "--ledger-dir", profile, "--analyze"]
+    report = invoke([*args, "--review-bytes", "0"], capsys)
+    assert not report["findings"] and not report["coverage"]["scanned"]
+    assert report["coverage"]["skipped"] == {"syntax_error": 1, "privacy": 1, "review_budget": 2}
+    report = invoke([*args, "--rule", "ANA101"], capsys)
+    assert len(report["findings"]) == 1 and "DIRTY" not in str(report) and "fixture-sensitive-value" not in str(report)
+
+
+def test_observed_coverage_prioritizes_capture_and_invalid_locations_never_persist(project, tmp_path, monkeypatch, capsys):
+    repo, profile, sha = project
+    args = list(map(str, ["--repo", repo, "--scope", "src", "--authorized", "--ledger-dir", profile, "--analyze"]))
+    monkeypatch.setattr(snapshot, "MAX_FILES", 1)
+    assert invoke(args, capsys)["coverage"]["scanned"] == ["src/b.py"]
+    sample = tmp_path / "spectrum.json"
+    def write(revision, line):
+        sample.write_text(json.dumps({"commit": revision, "tests": [
+            {"id": "f", "outcome": "fail", "covered": [{"path": "src/a.py", "line": line}]}]}), encoding="utf-8")
+    args += ["--test-results", str(sample)]
+    write(sha, 7)
+    active = invoke(args, capsys)
+    assert active["coverage"]["scanned"] == ["src/a.py"] and active["coverage"]["skipped"]["file_limit"] == 1
+    for revision, line, error in (("0" * 40, 7, "commit"), (sha, 8, "linha inexistente")):
+        write(revision, line)
+        assert cli.main(args) == 1 and error in capsys.readouterr().err
+    with _store(profile).connect() as conn:
+        assert conn.execute("SELECT count(*) FROM anaconda_audits").fetchone()[0] == 2
+
+
+def test_bandit_style_dispatch_positive_negative_and_unicode_columns():
+    src = ('def élève(a=[], *, b={}):\n    try:\n        pass\n    except:\n        pass\n'
+           '    return a is 7\n')
+    findings, omitted = inspect_tree("file.py", src, parse_source(src), dispatch(RULES), 10)
+    assert [r["rule_id"] for r in findings] == ["ANA101", "ANA101", "ANA102", "ANA103"] and omitted == 0
+    assert findings[0]["column"] == src.splitlines()[0].index("[") + 1
+    safe = "def sample(a=None):\n    assert a is None\n    try:\n        return a == 1\n    except ValueError:\n        raise\n"
+    assert inspect_tree("tests/test_sample.py", safe, parse_source(safe), dispatch(RULES), 10) == ([], 0)
+
+
+def test_tarjan_deep_chain_cycles_self_edges_and_dependency_order():
+    graph = {f"{i:04}": (f"{i+1:04}",) if i < 1399 else () for i in range(1400)}
+    graph.update({"x": ("y",), "y": ("x",), "z": ("z",)})
+    result = topology(graph)
+    assert result["cycles"] == [["x", "y"], ["z"]]
+    assert result["dependency_order"][0] == ["1399"]
+    assert len(set(result["bfs"])) == len(set(result["dfs"])) == len(graph)
+    g = adjacency(list("abcd"), [{"source": a, "target": b} for a, b in ("ab", "ac", "bd")])
+    assert topology(g)["bfs"] == list("abcd") and topology(g)["dfs"] == list("abdc")
+
+
+def test_exact_coverage_matches_exhaustive_oracle_and_greedy_respects_budget():
+    goals = {"a": {"1", "2", "3"}, "b": {"3", "4"}, "c": {"1", "5"}, "d": {"2", "6"}}
+    costs = {"a": 4, "b": 2, "c": 3, "d": 3}
+    weights = {str(i): i for i in range(1, 7)}
+    for budget in range(15):
+        result = maximum_coverage(goals, costs, weights, budget)
+        optimal = max(sum(weights[k] for k in set().union(*(goals[p] for p in subset))) for n in range(5)
+                      for subset in combinations(goals, n) if sum(costs[p] for p in subset) <= budget)
+        assert result["covered_weight"] == optimal and result["spent_bytes"] <= budget
+    many = {str(i): {str(i)} for i in range(18)}
+    result = maximum_coverage(many, {k: 1 for k in many}, {k: int(k)+1 for k in many}, 2)
+    assert result["method"] == "greedy_with_best_singleton" and set(result["selected"]) == {"17", "16"}
+
+
+def test_slice_tracks_branch_redefinitions_and_loop_and_omits_unrelated_code():
+    source = ("def calc(x, ok):\n    noise = 999\n    n = 0\n    n = x + 1\n    if ok:\n"
+              "        n = x + 2\n    result = n * 3\n    return result\n")
+    part = slice_text(source, 8)
+    assert [r["line"] for r in part["lines"]] == [1, 4, 5, 6, 7, 8]
+    assert {e["kind"] for e in part["graph"]["edges"]} >= {"flow", "data", "controls", "contains"}
+    loop = slice_text("def calc(xs):\n    n = 0\n    for x in xs:\n        n += x\n    return n\n", 5)
+    assert [r["line"] for r in loop["lines"]] == [1, 2, 3, 4, 5]
+    with pytest.raises(ValueError):
+        slice_text(source, 9999)
+
+
+def test_console_and_cli_slice_deliver_only_selected_lines_after_consent(project, monkeypatch, capsys):
+    repo, profile, sha = project
+    args = ["--repo", repo, "--scope", "src/a.py", "--authorized", "--ledger-dir", profile, "--slice", "7"]
+    part = invoke(args, capsys)
+    assert part["commit"] == sha and [r["line"] for r in part["lines"]] == [3, 5, 7]
+    transport = Mock(return_value=("Resposta sintética.", None))
+    monkeypatch.setattr(codex, "complete", transport)
+    result = invoke([*args, "--prompt", "Explique o cálculo", "--format", "json"], capsys)
+    assert result["selected"] == ["src/a.py"]
+    prompt = transport.call_args.args[0]
+    assert "valor + 2" in prompt and "45678" not in prompt and '"line":7' in prompt
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src/a.py\n/fatiar 7\nPor quê?\nsim\n/sair\n"))
+    assert terminal.session(data_dir=profile) == 0
+    assert "Linhas da fatia: 3, 5, 7" in capsys.readouterr().out
+    set_policy(profile, repo, ["src"], [], False)
+    with pytest.raises(ValueError, match="política"):
+        Conversation().ask("pergunta", ChatSettings(), GitScope(repo, "src/a.py", profile, 7), confirm=lambda _: True)
+    assert transport.call_count == 2
+
+
+def test_resumed_terminal_preserves_slice_until_explicitly_cleared(project, monkeypatch, capsys):
+    repo, profile, _ = project
+    transport = Mock(return_value=("Resposta sintética.", None))
+    monkeypatch.setattr(codex, "complete", transport)
+    for script in (f"/repo {repo}\n/escopo src/a.py\n/fatiar 7\n/checkpoint\n/sair",
+                   f"/repo {repo}\n/retomar\nPergunta?\nsim\n/fatiar off\n/checkpoint\n/sair",
+                   f"/repo {repo}\n/retomar\nPergunta?\nsim\n/sair"):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(script + "\n"))
+        assert terminal.session(data_dir=profile) == 0
+    output = capsys.readouterr().out
+    assert "Fatia de contexto na linha 7" in output and "Linhas da fatia: 3, 5, 7" in output
+    assert transport.call_count == 2
+    sliced, whole = (call.args[0] for call in transport.call_args_list)
+    assert "valor + 2" in sliced and "45678" not in sliced and "45678" in whole
+
+
+def test_ochiai_equation_dedup_empty_and_wrong_revision(project):
+    _, _, revision = project
+    a, b = {"path": "a.py", "line": 1}, {"path": "b.py", "line": 2}
+    data = {"commit": revision, "tests": [{"id":"f1","outcome":"fail","covered":[a,a,b]},
+        {"id":"f2","outcome":"fail","covered":[a]}, {"id":"p","outcome":"pass","covered":[b]},
+        {"id":"s","outcome":"skip"}]}
+    ranking = ochiai(data)["ranking"]
+    assert [(r["path"], r["score"]) for r in ranking] == [("a.py", 1.0), ("b.py", .5)]
+    assert ochiai({"commit": revision, "tests": data["tests"][2:]})["ranking"][0]["score"] is None
+    with pytest.raises(ValueError, match="commit"):
+        ochiai(data, commit="0" * 40)
+    invalid = deepcopy(data)
+    invalid["tests"][0]["covered"][0]["path"] = "../outside.py"
+    with pytest.raises(ValueError):
+        ochiai(invalid)
+    with pytest.raises(ValueError, match="duplicado"):
+        ochiai({**data, "tests": [data["tests"][0]] * 2})
+
+
+def test_recorded_ddmin_preserves_signature_and_handles_unknown_and_conflict(tmp_path):
+    case = tmp_path / "case.json"
+    all_ids = ["limite", "arredondar", "ruido", "formato"]
+    rows = []
+    for n in range(5):
+        for subset in combinations(all_ids, n):
+            fail = {"limite", "arredondar"} <= set(subset)
+            rows.append({"conditions": list(subset), "outcome": "fail" if fail else "pass",
+                         **({"failure_id": "total-errado"} if fail else {})})
+    def run(observed):
+        case.write_text(json.dumps({"conditions": all_ids, "failure_id": "total-errado", "observations": observed}))
+        return minimize(case)
+    result = run(rows)
+    assert result["reduced"] == ["limite", "arredondar"] and result["one_minimal"]
+    assert not run([rows[-1]])["one_minimal"]
+    alt = {"conditions": ["ruido"], "outcome": "fail", "failure_id": "outra-falha"}
+    assert run([rows[-1], alt])["reduced"] == all_ids
+    with pytest.raises(ValueError, match="contraditórios"):
+        run([*rows, alt])
+
+
+def test_benchmark_reproducible_labels_and_offline_ablations(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "ignored fixture override")
+    script = Path(__file__).resolve().parents[1] / "benchmarks" / "medir_estatica.py"
+    result = runpy.run_path(str(script))["measure"](tmp_path)
+    assert result["commit"] == "f6569b0c32cec90511781915af09ab808d0a6939"
+    cold, warm, limited = (result["runs"][key] for key in ("cold", "warm", "limited"))
+    for entry in (cold, warm):
+        assert (entry["tp"], entry["fp"], entry["fn"]) == (4, 1, 1)
+        assert entry["literal_quotes"] == entry["findings"] and entry["evidence_integrity"] == "verified"
+    assert cold["ast_parses"] == warm["ast_cache_hits"] == 8
+    assert limited["spent_bytes"] <= limited["budget"] and (limited["tp"], limited["fp"], limited["fn"]) == (3, 0, 2)
+    prompts = result["codex_prompt_bytes"]
+    assert prompts["slice"] < prompts["whole_file"]
+    assert result["coverage_ablation"] == {"budget": 2, "alphabetical": 1, "planned": 3}
+    assert result["provider_calls"] == 0 and result["delta"]["one_minimal"]

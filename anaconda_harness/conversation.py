@@ -14,6 +14,7 @@ from .planning import inventory_order, plan
 from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
 from .review import DEFAULT_MODELS, MAX_REPLY_BYTES, SKILLS, validate_settings
+from .slicing import committed_slice
 from .snapshot import _scope, inventory, read_inventory, repository_revision
 
 
@@ -54,6 +55,7 @@ class GitScope:
     location: Path
     scope: str
     profile: Path
+    line: int | None = None
 
     def revision(self) -> Revision:
         location = self.location.resolve(strict=True)
@@ -62,7 +64,7 @@ class GitScope:
         if not (root / scope).is_relative_to(location):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         profile = self.profile.absolute()
-        return Revision(location, root, commit, scope, profile, policy_for(profile, root))
+        return Revision(location, root, commit, scope, profile, policy_for(profile, root), self.line)
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,7 @@ class Revision:
     scope: str
     profile: Path
     policy: ScopePolicy
+    line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -80,9 +83,18 @@ class SourceContext:
     revision: Revision
     paths: tuple[str, ...]
     text: str
+    lines: tuple[int, ...] = ()
 
 
 def _build_context(revision: Revision, budget: int) -> SourceContext:
+    if revision.line is not None:
+        excerpt = committed_slice(revision, revision.line)
+        text = "Fatia estática com números de linha do commit em JSON\n" + _json(
+            {"path": revision.scope, "lines": excerpt["lines"],
+             "unresolved_names": excerpt["graph"]["unresolved_names"], "approximations": excerpt["graph"]["approximations"]})
+        if len(text.encode("utf-8")) > budget:
+            raise ValueError("A fatia excede o orçamento de contexto. Ajuste /orcamento.")
+        return SourceContext(revision, (revision.scope,), text, tuple(row["line"] for row in excerpt["lines"]))
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")

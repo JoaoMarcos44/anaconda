@@ -1,6 +1,6 @@
 # ANACONDA
 
-O ANACONDA 1.1 permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode fazer perguntas, ler arquivos e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
+O ANACONDA 1.2 permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode fazer perguntas, ler arquivos e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
 
 ## Começar no PowerShell
 
@@ -32,6 +32,21 @@ Para perguntar sobre seu código, use `/repo CAMINHO` e `/escopo CAMINHO`. A pri
 ```shell
 anaconda --prompt "Como uso o comando /ler?"
 ```
+
+## Investigar bugs com regras locais
+
+Escolha um repositório Git e o escopo Python. O motor percorre a AST do commit, planeja por cobertura dentro do orçamento e registra os achados no Hermes Review Ledger.
+
+```text
+/repo C:\projetos\meu-projeto
+/escopo src
+/regras
+/analisar 32000
+/vinculos
+/integridade
+```
+
+Para investigar uma linha, selecione o arquivo com `/escopo src/total.py` e use `/fatiar 17`. A próxima pergunta pode usar o excerto com a numeração original. A CLI também analisa offline com `anaconda --repo . --scope src --authorized --analyze`. [Guia de investigação, formatos e exemplos](docs/investigacao.md) · [Medições e classificação das técnicas](docs/tecnicas.md)
 
 ## Primeira revisão
 

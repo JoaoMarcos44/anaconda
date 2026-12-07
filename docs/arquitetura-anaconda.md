@@ -2,7 +2,7 @@
 
 ANACONDA apoia a revisão defensiva estática de código autorizado. Ele captura fontes Git, organiza o contexto para o provedor escolhido e registra observações para revisão humana.
 
-A versão 1.1 conecta conversa em texto, planejamento offline, mapa de importações Python, focos de revisão e adaptadores Codex e Claude ao console. A persistência local permite retomar configurações de revisão, comparar citações em outro commit e exportar as decisões tomadas. O pacote inclui um corpus versionado para avaliações controladas.
+O console conecta conversa em texto, planejamento offline, mapa de importações Python, focos de revisão e adaptadores Codex e Claude ao console. A persistência local permite retomar configurações de revisão, comparar citações em outro commit e exportar as decisões tomadas. O pacote inclui um corpus versionado para avaliações controladas.
 
 ## Componentes e responsabilidades
 
@@ -79,18 +79,7 @@ O operador seleciona um foco com `/skill NOME` ou `--skill NOME`. Cada foco acre
 
 ## Técnicas implementadas e candidatas
 
-| Técnica | Situação e uso |
-| --- | --- |
-| **BFS** | Implementado para percorrer diretórios e organizar candidatos. |
-| **DFS** | Candidato para aprofundar um caminho de revisão dentro dos limites definidos. |
-| **Set Cover** | Candidato para formular seleção de arquivos que cubram objetivos. Não garante seleção mínima. |
-| **Greedy** | Implementado para selecionar arquivos inteiros conforme pontuação e orçamento. |
-| **Orienteering** | Candidato para planejar prioridades sob orçamento limitado. |
-| **Delta Debugging** | Candidato para reduzir exemplos textuais ou dados sintéticos sem executar o código auditado. |
-| **Property-Based Testing** | Candidato para testar invariantes do próprio harness com entradas sintéticas controladas. |
-| **Differential** | Implementado para comparar literalmente citações entre capturas. |
-| **Hash** | SHA-256 implementado para identificar conteúdo e apoiar cobertura anterior e identidade de achados. |
-| **Máquina de estados** | Implementada para registrar as transições manuais com justificativas. |
+O motor AST da versão 1.2 compartilha a captura, política e identidades de achado com as auditorias assistidas. O armazenamento usa a implementação de `Store` e as transações do Hermes. As referências nativas do fluxo de revisão de PR do Hermes exigem `run_id`, escopo de PR e ator. Os vínculos do ANACONDA usam os IDs já existentes de auditoria local e preservam as decisões históricas. [Pipeline e contratos](investigacao.md) · [Classificação individual e ablações](tecnicas.md)
 
 ## Roadmap
 
@@ -105,8 +94,9 @@ O operador seleciona um foco com `/skill NOME` ou `--skill NOME`. Cada foco acre
 | **0.7** | Pontuação offline, corpus sintético versionado, exportação das entradas e conferência da identidade da referência. |
 | **1.0** | Ciclo completo pelo console, da prévia do lote à decisão e exportação, com retomada de sessão e testes dos pacotes instaláveis. |
 | **1.1** | Perguntas no console e na CLI, histórico com orçamento, reutilização de contexto Git, contadores de cache dos provedores e testes do wheel em seis ambientes. |
+| **1.2** | Analisador AST local, cobertura ponderada, grafos de dependência e de evidências, fatias, espectros de teste, oráculo registrado e exportação SARIF. |
 
-Os marcos agrupam as funcionalidades disponíveis na distribuição 1.1. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
+Os marcos agrupam as funcionalidades disponíveis na distribuição 1.2. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
 
 ## Benchmark
 

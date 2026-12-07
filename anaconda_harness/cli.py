@@ -13,13 +13,19 @@ import sys
 
 from review_ledger.models import LedgerError
 
-from . import claude
+from . import claude, sarif
+from .claims import claim_graph
+from .integrity import verify_seal
+from .slicing import committed_slice
+from .static_rules import BY_ID, catalog
+from .triage import analyze
+from .validation import minimize, ochiai
 from .codex import review
 from .conversation import ChatSettings, Conversation, GitScope
 from .display import print_answer, safe_text
 from .ledger import load, save
 from .locking import audit_lock
-from .local_tools import benchmark, benchmark_cases, doctor, package_version
+from .local_tools import _read_json, benchmark, benchmark_cases, doctor, package_version
 from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
 from .privacy import privacy_flags
@@ -73,8 +79,8 @@ def _repository_action(args):
             policy = set_policy(args.ledger_dir, root, args.allow_path, args.deny_path or [], args.send_mode == "allow")
         return {"repository": str(root), "policy": policy.as_dict()}
 
-    offline = args.plan or args.privacy or args.index or args.policy or args.compare is not None
-    with nullcontext() if offline else audit_lock(args.ledger_dir):
+    offline = args.analyze or args.plan or args.privacy or args.index or args.policy or args.compare is not None
+    with nullcontext() if offline and not args.analyze else audit_lock(args.ledger_dir):
         policy = policy_for(args.ledger_dir, root)
         if args.policy:
             return {"repository": str(root), "policy": policy.as_dict()}
@@ -95,6 +101,9 @@ def _repository_action(args):
         if index.repo != root:
             raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
         stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
+        if args.analyze:
+            return analyze(index, policy, args.ledger_dir, budget=args.review_bytes if args.review_bytes is not None else 32000,
+                           rule_ids=args.rule, results_path=args.test_results, cache=args.ast_cache)
         if args.index:
             return {**stamp, "mode": "offline_index", "eligible_count": len(index.entries), "skipped": index.skipped,
                     "files": [{"path": p, "oid": e.oid, "bytes": e.size} for p, e in index.entries.items()]}
@@ -155,7 +164,7 @@ def _repository_action(args):
         })
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, ast_cache=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     if not argv:
@@ -177,7 +186,19 @@ def main(argv=None) -> int:
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
+    mode.add_argument("--rules", action="store_true", help="listar regras AST locais")
+    mode.add_argument("--minimize", type=Path, metavar="JSON", help="reduzir um caso com resultados registrados")
+    mode.add_argument("--ochiai", type=Path, metavar="JSON", help="classificar linhas pela cobertura importada")
+    mode.add_argument("--claims", metavar="AUDIT_ID", help="consultar o grafo de hipóteses e evidências")
+    mode.add_argument("--verify-evidence", metavar="AUDIT_ID", help="verificar a integridade do relatório")
+    parser.add_argument("--evidence-file", type=Path, help="incluir registros de evidência em --claims")
+    parser.add_argument("--expected-root", help="comparar a raiz Merkle com uma cópia independente")
+    parser.add_argument("--slice", type=int, metavar="LINHA", help="isolar o contexto de uma linha Python no escopo")
+    parser.add_argument("--review-bytes", type=int, help="orçamento em bytes de fonte da análise AST")
+    parser.add_argument("--rule", choices=BY_ID, action="append", help="restringir regras da análise, repetível")
+    parser.add_argument("--test-results", type=Path, help="usar cobertura de testes do mesmo commit na análise")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument("--analyze", action="store_true", help="registrar uma análise AST local pelo catálogo de regras")
     action.add_argument("--index", action="store_true", help="listar o inventário autorizado sem ler o conteúdo")
     action.add_argument("--privacy", action="store_true", help="avaliar localmente o lote que seria enviado")
     action.add_argument("--policy", action="store_true", help="consultar política de escopo do perfil")
@@ -204,11 +225,24 @@ def main(argv=None) -> int:
                         help="diretório de dados do Ledger (padrão: .anaconda no diretório atual)")
     parser.add_argument("--to", metavar="STATE", help="estado solicitado pelo operador")
     parser.add_argument("--note", help="justificativa da transição")
-    parser.add_argument("--format", choices=("json", "markdown", "text"), help="formato de saída")
+    parser.add_argument("--format", choices=("json", "markdown", "text", "sarif"), help="formato de saída")
     args = parser.parse_args(argv)
     try:
-        repo_action = any((args.plan, args.compare is not None, args.index, args.privacy, args.policy, args.set_policy))
-        other_mode = any((args.console, args.doctor, args.skills, args.benchmark is not None, args.benchmark_cases,
+        args.ast_cache = ast_cache
+        if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
+            raise ValueError("--rule, --review-bytes e --test-results exigem --analyze.")
+        if args.review_bytes is not None and args.review_bytes < 0:
+            raise ValueError("O orçamento de revisão deve ser não negativo.")
+        if (args.evidence_file is not None and not args.claims
+                or args.expected_root is not None and not (args.verify_evidence or args.claims)
+                or args.expected_root is not None and args.evidence_file is not None):
+            raise ValueError("--evidence-file exige --claims. Para conferir uma raiz em modo de leitura, "
+                             "use --expected-root com --claims ou --verify-evidence.")
+        repo_action = any((args.analyze, args.plan, args.compare is not None, args.index, args.privacy, args.policy, args.set_policy))
+        if args.slice is not None and (repo_action or args.repo is None or not args.authorized or not args.scope):
+            raise ValueError("--slice exige --repo, --scope e --authorized e aceita uma pergunta opcional.")
+        other_mode = any((args.rules, args.minimize, args.ochiai, args.claims is not None,
+                          args.verify_evidence is not None, args.console, args.doctor, args.skills, args.benchmark is not None, args.benchmark_cases,
                           args.report is not None, args.status is not None, args.transition is not None))
         question = args.prompt if args.prompt is not None else args.question
         if question is not None:
@@ -226,14 +260,16 @@ def main(argv=None) -> int:
             raise ValueError("O formato text exige uma pergunta.")
         if repo_action and args.repo is None:
             raise ValueError("A operação solicitada exige --repo.")
-        if args.expect_selection is not None and (args.repo is None or repo_action or question is not None
+        if args.expect_selection is not None and (args.repo is None or repo_action or args.slice is not None or question is not None
                 or not re.fullmatch(r"[0-9a-f]{64}", args.expect_selection)):
             raise ValueError("--expect-selection exige uma auditoria e o SHA-256 da prévia --privacy.")
         if not args.set_policy and any((args.allow_path, args.deny_path, args.send_mode)):
             raise ValueError("Alterações de política exigem --set-policy.")
         if (args.to or args.note) and not args.transition:
             raise ValueError("--to e --note exigem --transition.")
-        if args.format == "markdown" and (repo_action or question is not None or (args.repo is None and args.report is None)):
+        if args.format == "sarif" and not (args.analyze or args.report):
+            raise ValueError("Use SARIF com --analyze ou --report.")
+        if args.format == "markdown" and not args.analyze and (args.slice is not None or repo_action or question is not None or (args.repo is None and args.report is None)):
             raise ValueError("O formato Markdown se aplica ao relatório da auditoria.")
         if args.model is None:
             args.model = DEFAULT_MODELS[args.provider]
@@ -247,8 +283,20 @@ def main(argv=None) -> int:
                            scope=_scope(args.scope) if args.scope is not None else None)
         if question is not None:
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
-            source = GitScope(args.repo, args.scope, args.ledger_dir) if args.repo is not None else None
+            source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice) if args.repo is not None else None
             result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized)
+        elif args.slice is not None:
+            result = committed_slice(GitScope(args.repo, args.scope, args.ledger_dir).revision(), args.slice)
+        elif args.rules:
+            result = {"rules": catalog()}
+        elif args.minimize is not None:
+            result = minimize(args.minimize)
+        elif args.ochiai is not None:
+            result = ochiai(_read_json(args.ochiai))
+        elif args.claims is not None:
+            result = claim_graph(args.ledger_dir, args.claims, args.evidence_file, expected_root=args.expected_root)
+        elif args.verify_evidence is not None:
+            result = verify_seal(load(args.ledger_dir, args.verify_evidence), args.expected_root)
         elif args.doctor:
             result = doctor()
         elif args.skills:
@@ -267,7 +315,9 @@ def main(argv=None) -> int:
             result = transition(args.ledger_dir, args.transition, args.to, args.note)
         else:
             result = _repository_action(args)
-        if args.format == "text":
+        if args.format == "sarif":
+            print(json.dumps(sarif.export(result), ensure_ascii=True, indent=2))
+        elif args.format == "text":
             print_answer(result["answer"])
         elif args.format == "markdown":
             print(markdown(result, decisions=audit_decisions(args.ledger_dir, result)))

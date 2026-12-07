@@ -1,0 +1,115 @@
+# Investigação estática no ANACONDA 1.2
+
+O motor local percorre a AST do Python e despacha cada tipo de nó às regras que o registraram. Cada regra tem ID estável, critério, severidade de triagem, observação e recomendação. É o padrão de organização do Bandit, com catálogo e formato de configuração próprios do ANACONDA. A análise funciona sem credencial de modelo e com a política de envio desativada. [Arquitetura de plugins do Bandit](https://bandit.readthedocs.io/en/latest/plugins/index.html)
+
+```mermaid
+flowchart LR
+  A[Política e commit Git] --> B[Inventário e AST]
+  B --> C[Imports, SCCs e cobertura]
+  T[Resultados de testes importados] --> C
+  C --> D[Regras locais]
+  D --> E[Achados e evidências no Hermes]
+  E --> H[Revisão humana e SARIF]
+  B --> F[Fatia por linha]
+  F --> G[Conversa após confirmação]
+```
+
+## Primeira investigação
+
+```shell
+anaconda --rules
+anaconda --repo . --scope src --authorized --analyze --review-bytes 32000
+anaconda --repo . --scope src --authorized --analyze --rule ANA101 --format sarif
+anaconda --claims AUDIT_ID
+anaconda --verify-evidence AUDIT_ID
+```
+
+No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A saída contém o ID da auditoria e a raiz Merkle. `/findings`, `/estado`, `/decidir`, `/relatorio` e `/exportar` usam as identidades e transições do Ledger. A cobertura local fica em `coverage.scanned`. A contagem de arquivos enviados ao provedor fica em `coverage.submitted`.
+
+| Regra | Sinal observado | Pergunta de revisão |
+| --- | --- | --- |
+| ANA101 | Coleção mutável literal ou compreensão em valor padrão de função | O contrato permite compartilhar o objeto entre chamadas? |
+| ANA102 | `except:` com um único `pass` | Que falhas o componente precisa tratar ou propagar? |
+| ANA103 | Comparação de identidade com número, texto ou bytes literais | A condição deveria comparar valores? |
+| ANA104 | `assert` em arquivo fora das convenções de testes | A verificação precisa funcionar com Python otimizado? |
+
+A captura lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. Resultados Ochiai do mesmo commit priorizam a leitura antes desses limites. Arquivos com sinais de segredo ou sintaxe ilegível são omitidos. O relatório contabiliza omissões de captura, orçamento e achados além do limite de 128. Cada citação conserva até 480 caracteres da linha original. As colunas no relatório e no SARIF contam caracteres Unicode a partir de 1. Edições locais sem commit ficam fora da captura.
+
+## Grafo e planejamento por cobertura
+
+A unidade do orçamento de revisão é um byte UTF-8 de fonte, com custo mínimo 1 para arquivos vazios. O inventário e a análise preliminar de possíveis tipos de nó antecedem a aplicação do orçamento. O custo limita os arquivos que efetivamente passam pelas regras. O orçamento de conversa continua sendo controlado por `/orcamento`.
+
+Os objetivos são arquivos, pastas, tipos de regra potencialmente aplicáveis e interfaces locais identificadas pelos imports. Os pesos iniciais são 1 por arquivo, 2 por pasta, 3 por regra e 2 por interface. A maior suspeição Ochiai do arquivo acrescenta de 0 a 4 ao peso do arquivo. São escolhas configuradas nesta versão do motor. Uma regra potencialmente aplicável pode produzir zero achados.
+
+Para até 12 objetivos, programação dinâmica por máscara calcula uma seleção de peso máximo dentro do orçamento. Acima disso, o motor escolhe ganho marginal por byte e compara o resultado com o melhor arquivo individual. O relatório identifica a estratégia usada, pesos cobertos e descobertos, custo e ordem de revisão. Tarjan agrupa componentes fortemente conexos. A ordenação topológica dos componentes coloca as dependências antes de seus consumidores. Ciclos permanecem agrupados. `/arquitetura` exibe o mapa, a ordem e os ciclos. O JSON da análise registra também BFS e DFS.
+
+A sessão conserva até 32 ASTs em LRU, por OID Git. A chave da partição inclui raiz, perfil, escopo e política. Inventário, elegibilidade e privacidade são reavaliados em cada análise. A CLI avulsa começa com cache vazio. `/analisar` informa o orçamento usado, quantas ASTs foram preparadas e quantas foram reutilizadas. `/cache` mostra a ocupação do cache local e os tokens de cache informados pelo provedor na última resposta. `/limpar` esvazia o cache. A saída JSON inclui os contadores em `resource_usage`.
+
+## Fatia que pode alimentar uma pergunta
+
+```shell
+anaconda --repo . --scope src/total.py --authorized --slice 17
+anaconda --repo . --scope src/total.py --authorized --slice 17 --prompt "Como este valor é calculado?"
+```
+
+No console, selecione o arquivo em `/escopo`, use `/fatiar 17` e confira as linhas. A próxima pergunta apresenta o destino, o commit e os números de linha para confirmação. `/checkpoint` guarda o número da linha e `/retomar` recalcula a fatia no commit atual antes do próximo envio. `/fatiar off` volta à seleção de arquivos inteiros. A conversa inclui a fatia inteira ou informa que ela excedeu a reserva de contexto.
+
+A consulta segue nomes lidos, definições que alcançam a instrução no fluxo modelado e cabeçalhos de controle. Conserva os números de linha do Git e lista nomes sem origem resolvida. A parte do grafo retornada contém instruções, contenção, fluxo, controle e dependência de dados. A precisão diminui com aliasing, mutação através de atributos, closures, chamadas interprocedurais, exceções e guardas de `match`. Uma fatia é um excerto para leitura. Uma linha física pode conter várias instruções. A quantidade de bytes de texto selecionado e o tamanho final do prompt são métricas diferentes.
+
+## Testes observados e oráculo
+
+O importador aceita resultados já obtidos pelo operador. O SHA completo do commit vincula a cobertura à captura. Cada teste precisa de um ID distinto e resultado `pass`, `fail` ou `skip`. A cobertura de cada teste aprovado ou reprovado é explícita. Linhas repetidas pelo mesmo teste contam uma vez.
+
+```json
+{"commit":"0123456789abcdef0123456789abcdef01234567","tests":[
+  {"id":"limite-inferior","outcome":"fail","covered":[{"path":"src/total.py","line":17}]},
+  {"id":"valor-interior","outcome":"pass","covered":[{"path":"src/total.py","line":9}]}
+]}
+```
+
+Use `anaconda --ochiai cobertura.json` para consultar o ranking ou acrescente `--test-results cobertura.json` a `--analyze`. O escore é `ef / sqrt((ef + nf) * (ef + ep))`. Quando não há testes reprovados, o valor é `null`. O escore mede associação com falhas observadas. O resultado registra o SHA-256 do JSON canônico recebido. Ao associar cobertura e fonte no Ledger, a aresta `covers` só informa que a linha foi executada segundo o arquivo importado.
+
+Para Delta Debugging, o oráculo é uma tabela de subconjuntos de condições com resultados registrados e assinatura da falha funcional. O operador pode incluir observações `unresolved`. O arquivo contém rótulos dos dados do teste.
+
+```json
+{"conditions":["limite","arredondar","cor"],"failure_id":"total-incorreto","observations":[
+  {"conditions":["limite","arredondar","cor"],"outcome":"fail","failure_id":"total-incorreto"},
+  {"conditions":["limite","arredondar"],"outcome":"fail","failure_id":"total-incorreto"},
+  {"conditions":["limite"],"outcome":"pass"},
+  {"conditions":["arredondar"],"outcome":"pass"}
+]}
+```
+
+`anaconda --minimize caso.json` e `/minimizar caso.json` preservam a mesma assinatura. O redutor consulta partições e complementos e aproveita subconjuntos menores já observados. Observações contraditórias invalidam o oráculo. O resultado só certifica `one_minimal` quando a remoção isolada de cada condição tem resultado conhecido e deixa de preservar a falha. O arquivo aceita até 256 condições. Um mínimo global depende do conjunto de observações.
+
+## Hipóteses, alternativas e integridade
+
+Cada achado começa como hipótese. A citação guarda commit, caminho, linha e texto. A máquina de estados aceita decisões humanas justificadas. Para registrar explicações alternativas, controles negativos e observações de um revisor, importe um arquivo local associado à auditoria e ao commit exatos.
+
+```json
+{"audit_id":"AUDIT_ID","commit":"SHA_DO_COMMIT","records":[
+  {"id":"alt-1","finding_id":"FINDING_ID","kind":"alternative","relation":"alternative_to",
+   "source":"contrato v2, seção 4","text":"A condição é uma invariante de depuração."},
+  {"id":"controle-1","finding_id":"FINDING_ID","kind":"negative_control","relation":"contradicts",
+   "alternative":"alt-1","source":"resultado de CI 42, caso controle","text":"O requisito de produção também cobre este caminho."}
+]}
+```
+
+```shell
+anaconda --claims AUDIT_ID --evidence-file vinculos.json
+anaconda --claims AUDIT_ID --expected-root RAIZ_DO_GRAFO
+anaconda --verify-evidence AUDIT_ID --expected-root RAIZ_DO_RELATORIO
+anaconda --report AUDIT_ID --format sarif
+```
+
+`/vinculos AUDIT_ID` seleciona uma auditoria do repositório. `/vincular ARQUIVO_JSON` inclui o lote de vínculos em uma transação. Repetir os mesmos IDs com os mesmos conteúdos é idempotente. Conflitos ou destinos inexistentes abortam todo o lote. Os tipos `test_observation`, `negative_control` e `reviewer_note` usam `supports`, `contradicts` ou `inconclusive`. A origem é uma referência declarada pelo operador. Nenhuma referência é aberta pelo importador. A decisão e a nota continuam sendo registradas por `/decidir`.
+
+As auditorias AST novas gravam uma raiz Merkle do cabeçalho e dos achados na transação do Hermes. A leitura recalcula o selo. O grafo de evidências tem uma segunda raiz que muda com os vínculos ou decisões. Guarde a raiz esperada separadamente para comparar com uma referência independente. Quem pode alterar o banco e a única cópia da raiz pode reescrever ambos. Relatórios antigos continuam legíveis e exibem `legacy_unsealed`. O formato SARIF 2.1.0 está disponível para os resultados AST.
+
+## Custos e avaliação
+
+A construção e travessia do grafo de imports dependem de vértices e arestas do lote. Tarjan e as travessias são lineares depois de ordenar os nomes. A fila da ordenação topológica acrescenta custo logarítmico por componente. A seleção exata usa até `2^12` estados e considera cada arquivo por estado. O caminho guloso recalcula ganhos no conjunto limitado de até 32 arquivos. O fatiamento aceita até 2.048 instruções e 150.000 visitas a predecessores. Ao atingir o limite, a operação falha antes de enviar a fatia.
+
+Com o projeto instalado, execute `python -m benchmarks.medir_estatica` na raiz do checkout. O ensaio cria um commit sintético local com oito arquivos, inclui uma invariante intencional como controle negativo e um erro fora do catálogo. Registra versão, configuração, SHA do corpus, matriz de acertos e erros, correspondência das citações, validade do selo, bytes de prompt, tempo, alocações Python e pico de memória residente do processo. O pico residente é cumulativo. As medições de tempo incluem a persistência local. O número de tokens do provedor fica em `null` porque o ensaio é offline.
+
+Consulte as medições do lançamento e a classificação de todas as candidatas. [Inventário de técnicas](tecnicas.md)
