@@ -1,4 +1,4 @@
-name: Consultar documentação pública do Claude Code
+name: Consultar autenticação, protocolo e termos oficiais
 on:
   push:
     branches: ["ci/fontes-claude-code"]
@@ -35,13 +35,15 @@ jobs:
                   if not self.skip:
                       self.parts.append(data)
           
-          urls = {p: "https://code.claude.com/docs/en/" + p + ".md" for p in
-                  ("model-config", "settings-reference", "env-vars", "restricted-mode", "agent-sdk/structured-outputs", "agent-sdk/cost-tracking", "setup", "permission-modes")}
-          urls.update({"consumer": "https://www.anthropic.com/legal/consumer-terms",
-                       "commercial": "https://www.anthropic.com/legal/commercial-terms",
-                       "sdk": "https://platform.claude.com/docs/en/agent-sdk/overview"})
-          wanted = re.compile(r"oauth|subscri|third.party|third party|not permit|personal|commercial|consumer|legal|on behalf|resell|third.party|authoriz|licen[sc]|claude\.ai|claude auth|api key|credential|non.interactive|--(print|bare|tools|allowedTools|disallowedTools|strict-mcp-config|mcp-config|max-turns|fallback-model|model|json-schema|output-format|input-format|no-session-persistence|disable-slash-commands|permission-mode|settings|setting-sources|safe-mode)|modelUsage|structured_output|stop_reason|is_error|duration_ms|total_cost_usd|permission_denials|disableAllHooks|managed settings|refusal|exit code|effective model", re.I)
-          
+          urls = {
+              "openai-auth": "https://developers.openai.com/codex/auth/",
+              "openai-exec": "https://developers.openai.com/codex/noninteractive/",
+              "openai-terms": "https://openai.com/policies/terms-of-use/",
+              "openai-services": "https://openai.com/policies/services-agreement/",
+              "openai-cli": "https://developers.openai.com/codex/cli/",
+              "claude-legal": "https://code.claude.com/docs/en/legal-and-compliance.md"
+          }
+
           def read(entry):
               name, url = entry
               try:
@@ -49,17 +51,14 @@ jobs:
                   with urlopen(req, timeout=30) as response:
                       raw, final_url = response.read(4_000_000), response.geturl()
                       hostname = urlparse(final_url).hostname or ""
-                      assert hostname == "claude.com" or hostname.endswith((".claude.com", ".anthropic.com")) or hostname == "anthropic.com"
+                      assert hostname in {"openai.com", "claude.com", "anthropic.com"} or hostname.endswith((".openai.com", ".claude.com", ".anthropic.com"))
                   data = raw.decode("utf-8", "replace")
                   if "<html" in data[:5000].lower():
                       parsed = Page()
                       parsed.feed(data)
                       data = "".join(parsed.parts)
                   lines = [re.sub(r"\s+", " ", l).strip() for l in data.splitlines() if l.strip()]
-                  if name in ("model-config", "restricted-mode", "agent-sdk/structured-outputs"):
-                      chosen = lines
-                  else:
-                      chosen = [l for l in lines if re.search(r"fallback|auto.?switch|model.*pin|API_RETRIES|MAX_RETRIES|supported.{0,15}model|output.tool|structured.output|API.*usage|modelUsage|cost|verify.*binary|signatur|checksum", l, re.I)]
+                  chosen = [l for l in lines if re.search(r"license|credential|subscription|commercial|public|resell|third.party|share|consumer|permissio|rate limit|usage limit|entitlement|binary|unmodified|auth|model|chatgpt|jsonl|thread|turn|stdout|non.interactive|refus|paid", l, re.I)]
                   body = "\n".join(chosen)[:140000]
                   return {"section": name, "url": final_url, "sha256": hashlib.sha256(raw).hexdigest(), "body": body}
               except Exception as err:
