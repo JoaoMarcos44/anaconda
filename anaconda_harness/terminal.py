@@ -1,6 +1,7 @@
 """Interactive, local-first terminal for the existing ANACONDA commands."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
 import io
@@ -8,13 +9,15 @@ import json
 from pathlib import Path
 import re
 import sys
-import unicodedata
 
 from review_ledger.models import LedgerError
 
-from . import cli
+from . import cli, codex
 from .architecture import module_graph
+from .commands import COMMANDS
 from .console_ui import interactive_console
+from .conversation import ChatSettings, Conversation, GitScope, SourceContext
+from .display import print_answer, safe_text as _safe
 from .inspection import export_report, history, inspect_report
 from .local_tools import benchmark, benchmark_cases, doctor
 from .reader import read_source
@@ -35,47 +38,6 @@ _BANNER = r"""
                \_______________\~~~~
             ANACONDA
 """
-
-COMMANDS = {
-    "/ajuda": ("", "mostrar os comandos disponíveis"),
-    "/repo": ("CAMINHO", "escolher o repositório Git"),
-    "/escopo": ("CAMINHO", "selecionar uma pasta ou arquivo no repositório"),
-    "/indexar": ("", "listar arquivos elegíveis e completar seus caminhos com Tab"),
-    "/ler": ("CAMINHO", "ler as linhas de um arquivo do commit HEAD"),
-    "/mais": ("", "ler a próxima página do arquivo"),
-    "/arquitetura": ("", "mapear diretórios e importações locais do Python"),
-    "/cobertura": ("", "contar arquivos enviados e alterações desde o envio"),
-    "/provedor": ("[codex|claude]", "consultar ou selecionar o destino da revisão"),
-    "/modelo": ("NOME", "selecionar o modelo do provedor"),
-    "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
-    "/daybreak": ("[on|off|status]", "ativar, desativar ou consultar o programa Daybreak Blue"),
-    "/orcamento": ("[UNIDADES]", "consultar ou definir a reserva por prompt"),
-    "/plano": ("", "planejar uma revisão offline"),
-    "/politica": ("", "consultar a política do repositório"),
-    "/privacidade": ("", "examinar o lote em busca de dados sensíveis"),
-    "/auditar": ("", "enviar a seleção para revisão após confirmação"),
-    "/checkpoint": ("", "salvar escopo, modelo e orçamento"),
-    "/retomar": ("", "restaurar o checkpoint do repositório"),
-    "/historico": ("", "listar as auditorias locais do repositório"),
-    "/findings": ("[AUDIT_ID]", "consultar hipóteses de uma auditoria"),
-    "/estado": ("FINDING_ID", "consultar decisões e próximos estados possíveis"),
-    "/decidir": ("FINDING_ID ESTADO NOTA", "registrar uma decisão humana com justificativa"),
-    "/evidencias": ("[AUDIT_ID]", "consultar citações e suas origens"),
-    "/critico": ("[AUDIT_ID]", "examinar as evidências e limitações registradas"),
-    "/tokens": ("[AUDIT_ID]", "consultar o consumo informado pelo provedor"),
-    "/comparar": ("[AUDIT_ID]", "comparar as citações com o commit atual"),
-    "/relatorio": ("[AUDIT_ID]", "ler um relatório salvo"),
-    "/exportar": ("[AUDIT_ID [ARQUIVO]]", "gravar o relatório e as decisões em Markdown"),
-    "/benchmark": ("[CAMINHO_JSON]", "ver casos de referência ou pontuar resultados offline"),
-    "/doctor": ("", "verificar a instalação local"),
-    "/sair": ("", "encerrar a sessão"),
-}
-
-
-def _safe(value: object) -> str:
-    """Avoid interpreting terminal control characters in untrusted paths."""
-    return "".join(f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf", "Cs"}
-                   else char for char in str(value))
 
 
 def _argument(value: str) -> str | None:
@@ -214,6 +176,34 @@ class Session:
     blue: bool = False
     provider: str = "codex"
     skill: str | None = None
+    use_sources: bool = False
+    chat: Conversation = field(default_factory=Conversation)
+    clear_input_history: Callable[[], None] | None = None
+
+    def chat_settings(self) -> ChatSettings:
+        return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
+
+    def confirm_sources(self, context: SourceContext) -> bool:
+        revision = context.revision
+        print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
+        _show_program(self.blue)
+        print(f"Repositório: {_safe(revision.root)}\nCommit: {revision.commit}\nEscopo: {_safe(revision.scope)}")
+        for path in context.paths:
+            print(f"  - {_safe(path)}")
+        return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
+            "enviar", "sim"}
+
+    def ask(self, question: str):
+        source = GitScope(self.repo, self.scope, self.data_dir) if self.use_sources else None
+        result = self.chat.ask(question, self.chat_settings(), source, confirm=self.confirm_sources)
+        print_answer(result["answer"])
+
+    def show_cache(self):
+        print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
+        usage = self.chat.last_usage or {}
+        for key, label in (("cached_input_tokens", "Tokens lidos do cache"),
+                           ("cache_creation_input_tokens", "Tokens gravados no cache")):
+            print(f"{label} na última resposta: {usage.get(key, 'não informado')}")
 
     def run_cli(self, args: list[str]) -> dict | None:
         return _run([*args, f"--ledger-dir={self.data_dir}"])
@@ -394,14 +384,23 @@ class Session:
         parts = line.strip().split(maxsplit=1)
         if not parts:
             return
-        command = "/" + parts[0].casefold().lstrip("/")
+        explicit = parts[0].startswith("/")
+        command = parts[0].casefold() if explicit else "/" + parts[0].casefold()
+        if command == "/codex" and line.casefold().split() == ["codex", "login", "status"]:
+            command, parts = "/login", ["/login"]
         if command not in COMMANDS:
-            print("Comando desconhecido. Digite /ajuda.")
+            if explicit:
+                print("Comando desconhecido. Digite /ajuda.")
+            else:
+                self.ask(line.strip())
             return
         param, _ = COMMANDS[command]
         value = parts[1] if len(parts) == 2 else ""
         if value and not param:
-            print(f"{command} não recebe argumentos. Veja /ajuda.")
+            print(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
+            return
+        if command == "/perguntar" and value:
+            self.ask(value)
             return
         arg = _argument(value)
         if not arg and param and (value or not param.startswith("[")):
@@ -417,22 +416,51 @@ class Session:
             return False
         if command == "/ajuda":
             _help()
+        elif command == "/login":
+            print("Login local do Codex confirmado." if codex.logged_in() else
+                  "O Codex CLI não confirmou um login local. Consulte codex login status.")
+        elif command == "/cache":
+            self.show_cache()
+        elif command == "/limpar":
+            self.chat = Conversation()
+            if self.clear_input_history:
+                self.clear_input_history()
+            print("Histórico do modelo e cache de contexto descartados.")
+        elif command == "/contexto":
+            if arg:
+                if arg.casefold() not in {"on", "off"}:
+                    raise ValueError("Use /contexto [on|off].")
+                enabled = arg.casefold() == "on"
+                if enabled != self.use_sources:
+                    self.chat.clear()
+                    self.use_sources = enabled
+            print(f"Fontes Git na conversa: {'ativas' if self.use_sources else 'desativadas'}.")
         elif command == "/repo":
             candidate = Path(arg).expanduser().resolve()
             if not candidate.is_dir():
                 print("O diretório do repositório não existe.")
                 return
+            if self.repo != candidate or not self.use_sources:
+                self.chat.clear()
             if self.repo != candidate:
                 self.repo, self.scope, self.audit_id = candidate, ".", None
                 self.clear_navigation()
+            self.use_sources = True
             print(f"Repositório selecionado: {_safe(self.repo)}")
         elif command == "/escopo":
-            self.scope = _scope(arg.replace("\\", "/"))
+            scope = _scope(arg.replace("\\", "/"))
+            if self.scope != scope or not self.use_sources:
+                self.chat.clear()
+            self.scope = scope
             self.audit_id = None
             self.clear_navigation()
+            self.use_sources = True
             print(f"Escopo selecionado: {_safe(self.scope)}")
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
+            previous = self.chat_settings()
             self.configure_review(command, arg)
+            if self.chat_settings() != previous:
+                self.chat.clear()
         elif command == "/ler":
             self.read_page(arg)
         elif command == "/mais":
@@ -464,6 +492,8 @@ class Session:
             self.audit_id = saved["audit_id"]
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
             self.clear_navigation()
+            self.use_sources = True
+            self.chat.clear()
             print(f"Sessão retomada · {_safe(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
             _show_program(self.blue)
@@ -482,19 +512,20 @@ class Session:
 
 
 def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
-            blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str = ".") -> int:
+            blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None) -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
     state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
-                    blue=blue, skill=skill, budget=budget, scope=scope)
+                    blue=blue, skill=skill, budget=budget, scope=scope or ".", use_sources=scope is not None)
     # Windows text pipelines can have a legacy encoding without box-drawing characters.
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():
         sys.stdout.reconfigure(errors="backslashreplace")
     console = interactive_console({name: desc for name, (_, desc) in COMMANDS.items()})
     if console:
+        state.clear_input_history = console.clear_history
         console.welcome(state.repo, state.scope, state.model)
     else:
         print(_BANNER)
-        print("Auditoria estática local-first. Digite /ajuda para ver os comandos.")
+        print("Faça uma pergunta ao modelo ou digite /ajuda para ver os comandos.")
         print(f"Repositório: {_safe(state.repo)}\nEscopo: {_safe(state.scope)}\nModelo: {_safe(state.model)}")
     try:
         while True:

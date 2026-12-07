@@ -20,8 +20,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install ".[test]"
-      - run: python -m pytest -q
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Construir e instalar o wheel desta revisão
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          wheels=(dist/*.whl)
+          python -m pip install "${wheels[0]}[test]"
+      - name: Testar o pacote instalado
+        working-directory: ${{ runner.temp }}
+        run: python -m pytest -q --import-mode=importlib "${{ github.workspace }}/tests"
       - name: Conferir a instalação fora do checkout
         working-directory: ${{ runner.temp }}
         run: |

@@ -1,0 +1,265 @@
+"""Exercise conversation routing, provider protocols and context reuse without an account."""
+from dataclasses import replace
+import io
+import json
+import subprocess
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness import cli, conversation, terminal
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.policy import set_policy
+
+
+@pytest.fixture
+def git_scope(tmp_path):
+    repo = tmp_path / "fixture"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "contador.py").write_text("return_value = 41\n", encoding="utf-8")
+    (repo / "fora.py").write_text("only_outside_scope = 1\n", encoding="utf-8")
+    commit(repo)
+    return GitScope(repo, "src", tmp_path / "profile")
+
+
+def commit(repo):
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                    "-c", "core.hooksPath=", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], check=True)
+
+
+@pytest.fixture
+def codex(monkeypatch):
+    transport = Mock(return_value=("Texto do modelo.", {"cached_input_tokens": 0}))
+    monkeypatch.setattr(conversation.codex, "complete", transport)
+    return transport
+
+
+def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "submitted.jsonl"
+    child = tmp_path / "provider.py"
+    child.write_text(
+        "import json, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "assert '--output-schema' not in args and args[-1] == '-'\n"
+        "assert 'include_environment_context=false' in args\n"
+        "assert '--ephemeral' in args and args[args.index('--sandbox') + 1] == 'read-only'\n"
+        "assert args[args.index('--cyber-access-program') + 1] == 'daybreak_blue'\n"
+        "assert not list(pathlib.Path.cwd().iterdir())\n"
+        "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
+        f"with pathlib.Path({str(log)!r}).open('a', encoding='utf-8') as f: print(json.dumps(prompt), file=f)\n"
+        "pathlib.Path(args[args.index('-o')+1]).write_bytes(b'/sair\\nresposta\\x1b[2J')\n"
+        "print(json.dumps({'type':'turn.completed','usage':{'cached_input_tokens':7}}))\n", encoding="utf-8")
+    monkeypatch.setattr(conversation.codex, "executable", lambda: [sys.executable, str(child)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(
+        "/daybreak\n/comando-inexistente\nplano extra\nComo funciona?\nExplique de novo\n/perguntar /sair\n/cache\nsair\n"))
+    monkeypatch.chdir(tmp_path)
+    assert cli.main([]) == 0
+    printed = capsys.readouterr().out
+    assert "Comando desconhecido" in printed and "Até logo!" in printed and "/plano não recebe argumentos" in printed
+    assert "Tokens lidos do cache na última resposta: 7" in printed
+    assert "/sair\nresposta\\u001b[2J" in printed and "\x1b" not in printed
+    prompts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(prompts) == 3
+    assert prompts[1].startswith(prompts[0] + "\n") and prompts[2].startswith(prompts[1] + "\n")
+    assert [json.loads(p.splitlines()[-1])["content"] for p in prompts] == ["Como funciona?", "Explique de novo", "/sair"]
+    assert not (tmp_path / ".anaconda").exists()
+
+
+def test_context_reuses_blobs_rechecks_revision_and_excludes_dirty_and_out_of_scope(git_scope, codex, monkeypatch):
+    reader = Mock(wraps=conversation.read_inventory)
+    monkeypatch.setattr(conversation, "read_inventory", reader)
+    chat, settings = Conversation(), ChatSettings()
+    confirm = Mock(return_value=True)
+    first = chat.ask("Primeira pergunta?", settings, git_scope, confirm=confirm)
+    path = git_scope.location / "src" / "contador.py"
+    path.write_text("changed_after_commit = 42\n", encoding="utf-8")
+    second = chat.ask("Mais detalhes?", settings, git_scope, confirm=confirm)
+    assert first["commit"] == second["commit"] and second["selected"] == ["src/contador.py"]
+    assert (chat.builds, chat.hits, reader.call_count, confirm.call_count) == (1, 1, 1, 1)
+    for call in codex.call_args_list:
+        assert "return_value = 41" in call.args[0]
+        assert "changed_after_commit" not in call.args[0] and "only_outside_scope" not in call.args[0]
+    commit(git_scope.location)
+    last = chat.ask("Qual versão?", settings, git_scope, confirm=confirm)
+    assert first["commit"] != last["commit"] and reader.call_count == confirm.call_count == 2
+    assert "changed_after_commit = 42" in codex.call_args.args[0]
+    assert all(s not in codex.call_args.args[0] for s in ("return_value = 41", "Mais detalhes?", "Primeira pergunta?"))
+
+
+@pytest.mark.parametrize("change", ["policy", "commit"])
+def test_changed_context_during_confirmation_aborts_send(git_scope, codex, change):
+    def confirm(context):
+        assert context.paths == ("src/contador.py",)
+        if change == "policy":
+            set_policy(git_scope.profile, git_scope.location, ["src"], [], False)
+        else:
+            (git_scope.location / "src" / "novo.py").write_text("a = 2\n", encoding="utf-8")
+            commit(git_scope.location)
+        return True
+
+    chat = Conversation()
+    with pytest.raises(ValueError, match="contexto mudou"):
+        chat.ask("pergunta", ChatSettings(), git_scope, confirm=confirm)
+    codex.assert_not_called()
+    assert not chat.history and chat.context is None and not chat.approved
+
+
+def test_denied_send_and_subsequent_policy_change_discard_prior_scope(git_scope, codex):
+    chat, settings = Conversation(), ChatSettings()
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask("turno recusado", settings, git_scope, confirm=lambda _: False)
+    codex.assert_not_called()
+    assert not git_scope.profile.exists()
+    chat.ask("turno permitido", settings, git_scope, confirm=lambda _: True)
+    set_policy(git_scope.profile, git_scope.location, ["src"], [], False)
+    with pytest.raises(ValueError, match="política"):
+        chat.ask("turno bloqueado", settings, git_scope, confirm=lambda _: True)
+    assert not chat.history and chat.context is None and codex.call_count == 1
+    chat.ask("conversa avulsa", settings)
+    assert "turno permitido" not in codex.call_args.args[0] and "return_value" not in codex.call_args.args[0]
+
+
+def test_cli_question_only_uses_authorized_scope_and_never_falls_through_to_audit(git_scope, codex, capsys):
+    opts = ["--repo", str(git_scope.location), "--scope", "src", "--ledger-dir", str(git_scope.profile)]
+    for args in (["--prompt", ""], [*opts, "--prompt", "pergunta"], [*opts, "--authorized", "--prompt", " "],
+                 [*opts, "--authorized", "--plan", "pergunta"], ["--report", "audit_id", "pergunta"],
+                 ["--prompt", "um", "dois"], ["--scope", "src", "pergunta"], ["--format", "text", "--doctor"],
+                 [*opts, "--authorized", "--expect-selection", "0" * 64, "pergunta"]):
+        assert cli.main(args) == 1
+        assert capsys.readouterr().err
+    codex.assert_not_called()
+    assert not git_scope.profile.exists()
+    assert cli.main(["pergunta livre"]) == 0
+    assert capsys.readouterr().out.strip() == "Texto do modelo."
+    assert cli.main([*opts, "--authorized", "--prompt", "Qual valor?", "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["selected"] == ["src/contador.py"] and data["provider_usage"] == {"cached_input_tokens": 0}
+    assert data["prompt_bytes"] == len(codex.call_args.args[0].encode("utf-8"))
+    assert list(git_scope.profile.iterdir()) == [git_scope.profile / ".anaconda.lock"]
+
+
+def test_cli_answer_on_a_legacy_redirected_stream(codex, monkeypatch):
+    codex.return_value = ("Emojis e 日本語.", None)
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert cli.main(["--prompt", "pergunta"]) == 0
+    stream.flush()
+    assert raw.getvalue().decode("cp1252").strip() == r"Emojis e \u65e5\u672c\u8a9e."
+
+
+def test_session_config_change_and_clear_require_fresh_consent(git_scope, codex, monkeypatch, capsys):
+    state = terminal.Session(data_dir=git_scope.profile)
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr(state, "confirm_sources", confirm)
+    for line in (f"/repo {git_scope.location}", "/escopo src", "primeira", "/modelo fixture", "segunda",
+                 "/contexto off", "terceira", "/contexto on", "quarta", "/limpar", "/perguntar \"quinta\""):
+        state.execute(line)
+    assert confirm.call_count == 4 and codex.call_count == 5
+    for index in range(1, codex.call_count):
+        text = codex.call_args_list[index].args[0]
+        assert "Texto do modelo." not in text
+        assert ("src/contador.py" in text) == (index != 2)
+    assert json.loads(text.splitlines()[-1])["content"] == '"quinta"'
+    state.execute("/cache")
+    assert "na última resposta: 0" in capsys.readouterr().out
+
+
+def test_failed_or_unsafe_turn_does_not_poison_history_or_reach_provider(codex):
+    chat, settings = Conversation(), ChatSettings()
+    codex.side_effect = [("resposta válida", None), ValueError("falha temporária"), ("  ", None), ("depois", None)]
+    chat.ask("início", settings)
+    for question in ("falha do serviço", "resposta vazia", 'password = "fixture-sensivel-1234"'):
+        with pytest.raises(ValueError):
+            chat.ask(question, settings)
+    chat.ask("continuar", settings)
+    assert chat.history == [("início", "resposta válida"), ("continuar", "depois")]
+    assert codex.call_count == 4 and chat.last_usage is None
+    assert all(word not in codex.call_args.args[0] for word in ("falha do serviço", "resposta vazia", "fixture-sensivel"))
+
+
+@pytest.mark.parametrize(("exitcode", "message"), [(0, "confirmado"), (1, "não confirmou")])
+def test_login_spelling_and_command_stay_local(exitcode, message, codex, monkeypatch, capsys):
+    script = f"import sys; print('upstream-private-detail'); sys.exit({exitcode})"
+    monkeypatch.setattr(conversation.codex, "executable", lambda: [sys.executable, "-c", script])
+    state = terminal.Session()
+    state.execute("codex login status")
+    state.execute("/login")
+    printed = capsys.readouterr().out
+    assert printed.count(message) == 2 and "upstream-private-detail" not in printed
+    codex.assert_not_called()
+
+
+def test_new_policy_filters_previously_approved_files_and_history(git_scope, codex):
+    extra = git_scope.location / "src" / "anterior.py"
+    extra.write_text("private_in_new_policy = 2\n", encoding="utf-8")
+    commit(git_scope.location)
+    chat, settings = Conversation(), ChatSettings()
+    approved = Mock(return_value=True)
+    chat.ask("primeira pergunta", settings, git_scope, confirm=approved)
+    assert "private_in_new_policy" in codex.call_args.args[0]
+    set_policy(git_scope.profile, git_scope.location, ["src"], ["src/anterior.py"], True)
+    last = chat.ask("segunda pergunta", settings, git_scope, confirm=approved)
+    assert approved.call_count == 2 and last["selected"] == ["src/contador.py"]
+    assert "private_in_new_policy" not in codex.call_args.args[0]
+    assert "primeira pergunta" not in codex.call_args.args[0]
+
+
+def test_flagged_source_and_busy_profile_block_provider(git_scope, codex):
+    with cli.audit_lock(git_scope.profile):
+        with pytest.raises(ValueError, match="bloqueio"):
+            Conversation().ask("pergunta", ChatSettings(), git_scope, confirm=lambda _: True)
+    (git_scope.location / "src" / "contador.py").write_text('api_key = "fixture-sensitive-1234"\n', encoding="utf-8")
+    commit(git_scope.location)
+    with pytest.raises(ValueError, match="privacidade"):
+        Conversation().ask("pergunta", ChatSettings(), git_scope, confirm=lambda _: True)
+    codex.assert_not_called()
+
+
+def test_budget_counts_utf8_and_evicts_whole_oldest_turns(codex):
+    chat, settings = Conversation(), ChatSettings()
+    measure = chat.ask("olá", settings)["prompt_bytes"]
+    chat.clear()
+    tight = replace(settings, budget=measure)
+    assert chat.ask("olá", tight)["prompt_bytes"] == measure
+    assert chat.ask("olá", tight)["prompt_bytes"] == measure and len(chat.history) == 1
+    with pytest.raises(ValueError, match="orçamento"):
+        chat.ask("oláá", tight)
+    chat.clear()
+    for i in range(conversation.MAX_PAIRS + 2):
+        chat.ask(f"pergunta {i}", settings)
+    assert len(chat.history) == conversation.MAX_PAIRS and chat.history[0][0] == "pergunta 2"
+
+
+def test_claude_native_history_cache_breakpoints_and_reported_usage(git_scope, monkeypatch):
+    def response(usage):
+        body = io.BytesIO(json.dumps({"type": "message", "role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "resposta do Claude"}], "usage": usage}).encode())
+        body.status = 200
+        return body
+
+    client = Mock()
+    client.return_value.getresponse.side_effect = [response({"cache_creation_input_tokens": 73}),
+                                                   response({"cache_read_input_tokens": 73}), response({})]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-key")
+    monkeypatch.setattr(conversation.claude, "HTTPSConnection", client)
+    chat = Conversation()
+    settings = ChatSettings(provider="claude", model="fixture")
+    first = chat.ask("pergunta um", settings, git_scope, confirm=lambda _: True)
+    second = chat.ask("pergunta dois", settings, git_scope)
+    bodies = [json.loads(call.args[2]) for call in client.return_value.request.call_args_list]
+    assert first["provider_usage"] == {"cache_creation_input_tokens": 73}
+    assert second["provider_usage"] == {"cached_input_tokens": 73}
+    assert bodies[0]["system"] == bodies[1]["system"] and bodies[0]["messages"][0] == bodies[1]["messages"][0]
+    assert bodies[1]["messages"][1:] == [{"role": "assistant", "content": "resposta do Claude"},
+                                         {"role": "user", "content": "pergunta dois"}]
+    for body in bodies:
+        assert body["cache_control"] == body["system"][0]["cache_control"] == {"type": "ephemeral"}
+        source = body["messages"][0]["content"][0]
+        assert "src/contador.py" in source["text"] and source["cache_control"] == body["cache_control"]
+        assert "src/contador.py" not in body["system"][0]["text"] and "tools" not in body and "output_config" not in body
+    assert chat.ask("mais uma", settings, git_scope)["provider_usage"] is None

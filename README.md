@@ -1,6 +1,6 @@
 # ANACONDA
 
-O ANACONDA 1.0 ajuda a revisar um commit Git. Você escolhe os arquivos e o foco da revisão, confere o lote e decide se quer enviá-lo ao Codex ou ao Claude. O ANACONDA confere as citações contra as linhas do commit. As hipóteses, as decisões do operador e o histórico ficam em SQLite.
+O ANACONDA 1.1 permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode fazer perguntas, ler arquivos e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
 
 ## Começar no PowerShell
 
@@ -15,6 +15,23 @@ python -m venv .venv
 No Linux ou macOS, use `python3 -m venv .venv`, `.venv/bin/python -m pip install .` e `.venv/bin/anaconda`. Para conferir a instalação em qualquer plataforma, execute `anaconda --version` e `anaconda --doctor` com o ambiente virtual ativo. O plano offline precisa apenas da instalação local e de um repositório Git com um commit.
 
 Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. O histórico de comandos fica somente em memória.
+
+## Fazer uma pergunta
+
+Digite uma pergunta e pressione Enter. O próximo turno pode fazer referência à resposta anterior. Comandos com barra são tratados pelo console.
+
+```text
+Como escolho o escopo de uma revisão?
+E como vejo quais arquivos foram selecionados?
+/cache
+/sair
+```
+
+Para perguntar sobre seu código, use `/repo CAMINHO` e `/escopo CAMINHO`. A primeira pergunta mostra o commit, os arquivos selecionados e o destino para sua confirmação. Use `/contexto off` para voltar à conversa sem arquivos e `/limpar` para descartar o histórico e o cache local. Uma pergunta avulsa também funciona fora de um repositório.
+
+```shell
+anaconda --prompt "Como uso o comando /ler?"
+```
 
 ## Primeira revisão
 

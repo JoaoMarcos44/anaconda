@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -16,7 +15,10 @@ from review_ledger.models import LedgerError
 
 from . import claude
 from .codex import review
+from .conversation import ChatSettings, Conversation, GitScope
+from .display import print_answer, safe_text
 from .ledger import load, save
+from .locking import audit_lock
 from .local_tools import benchmark, benchmark_cases, doctor, package_version
 from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
@@ -28,25 +30,6 @@ from .workflow import audit_decisions, prior_coverage, prior_git_blobs, status, 
 
 
 DEFAULT_MODEL = DEFAULT_MODELS["codex"]
-
-
-@contextmanager
-def audit_lock(data_dir: Path):
-    """One live provider invocation per ledger directory; the OS releases on exit."""
-    data_dir.mkdir(parents=True, exist_ok=True)
-    with (data_dir / ".anaconda.lock").open("a+b") as handle:
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise ValueError("Não foi possível obter o bloqueio exclusivo do Ledger. "
-                             "Confira se já há uma auditoria em andamento.") from exc
-        yield
 
 
 def _text(value, max_chars):
@@ -184,7 +167,7 @@ def main(argv=None) -> int:
         description="ANACONDA · auditoria estática. Execute anaconda sem argumentos para abrir o terminal interativo.",
     )
     parser.add_argument("--version", action="version", version="%(prog)s " + (package_version() or "(checkout local)"))
-    mode = parser.add_mutually_exclusive_group(required=True)
+    mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--console", action="store_true", help="abrir o console usando --ledger-dir")
     mode.add_argument("--doctor", action="store_true", help="conferir a instalação local")
     mode.add_argument("--skills", action="store_true", help="listar os focos de revisão disponíveis")
@@ -201,6 +184,8 @@ def main(argv=None) -> int:
     action.add_argument("--set-policy", action="store_true", help="substituir política de escopo do repositório")
     action.add_argument("--plan", action="store_true", help="planejar em modo offline")
     action.add_argument("--compare", metavar="AUDIT_ID", help="conferir citações salvas contra HEAD")
+    action.add_argument("--prompt", metavar="TEXTO", help="enviar uma pergunta e imprimir a resposta")
+    parser.add_argument("question", nargs="?", metavar="PERGUNTA", help="pergunta entre aspas para uma única resposta")
     parser.add_argument("--scope", help="arquivo ou diretório relativo ao repositório em HEAD")
     parser.add_argument("--allow-path", action="append", help="caminho relativo permitido na política, repetível")
     parser.add_argument("--deny-path", action="append", help="caminho relativo excluído da política, repetível")
@@ -219,20 +204,36 @@ def main(argv=None) -> int:
                         help="diretório de dados do Ledger (padrão: .anaconda no diretório atual)")
     parser.add_argument("--to", metavar="STATE", help="estado solicitado pelo operador")
     parser.add_argument("--note", help="justificativa da transição")
-    parser.add_argument("--format", choices=("json", "markdown"), default="json", help="formato do relatório")
+    parser.add_argument("--format", choices=("json", "markdown", "text"), help="formato de saída")
     args = parser.parse_args(argv)
     try:
         repo_action = any((args.plan, args.compare is not None, args.index, args.privacy, args.policy, args.set_policy))
+        other_mode = any((args.console, args.doctor, args.skills, args.benchmark is not None, args.benchmark_cases,
+                          args.report is not None, args.status is not None, args.transition is not None))
+        question = args.prompt if args.prompt is not None else args.question
+        if question is not None:
+            if other_mode or repo_action or (args.prompt is not None and args.question is not None):
+                raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
+            if args.repo is not None and (not args.authorized or not args.scope):
+                raise ValueError("Para incluir fontes na pergunta, informe --repo, --scope e --authorized.")
+            if args.scope is not None and args.repo is None:
+                raise ValueError("Um escopo de fontes exige --repo e --authorized.")
+        elif args.repo is None and not other_mode:
+            raise ValueError("Informe uma pergunta ou escolha uma operação em --help.")
+        if args.format is None:
+            args.format = "text" if question is not None else "json"
+        if args.format == "text" and question is None:
+            raise ValueError("O formato text exige uma pergunta.")
         if repo_action and args.repo is None:
             raise ValueError("A operação solicitada exige --repo.")
-        if args.expect_selection is not None and (args.repo is None or repo_action
+        if args.expect_selection is not None and (args.repo is None or repo_action or question is not None
                 or not re.fullmatch(r"[0-9a-f]{64}", args.expect_selection)):
             raise ValueError("--expect-selection exige uma auditoria e o SHA-256 da prévia --privacy.")
         if not args.set_policy and any((args.allow_path, args.deny_path, args.send_mode)):
             raise ValueError("Alterações de política exigem --set-policy.")
         if (args.to or args.note) and not args.transition:
             raise ValueError("--to e --note exigem --transition.")
-        if args.format == "markdown" and (repo_action or (args.repo is None and args.report is None)):
+        if args.format == "markdown" and (repo_action or question is not None or (args.repo is None and args.report is None)):
             raise ValueError("O formato Markdown se aplica ao relatório da auditoria.")
         if args.model is None:
             args.model = DEFAULT_MODELS[args.provider]
@@ -243,8 +244,12 @@ def main(argv=None) -> int:
                 raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
             return session(data_dir=args.ledger_dir, provider=args.provider, model=args.model,
                            blue=args.blue, skill=args.skill, budget=args.budget_tokens,
-                           scope=_scope(args.scope) if args.scope is not None else ".")
-        if args.doctor:
+                           scope=_scope(args.scope) if args.scope is not None else None)
+        if question is not None:
+            settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
+            source = GitScope(args.repo, args.scope, args.ledger_dir) if args.repo is not None else None
+            result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized)
+        elif args.doctor:
             result = doctor()
         elif args.skills:
             result = SKILLS
@@ -262,13 +267,15 @@ def main(argv=None) -> int:
             result = transition(args.ledger_dir, args.transition, args.to, args.note)
         else:
             result = _repository_action(args)
-        if args.format == "markdown":
+        if args.format == "text":
+            print_answer(result["answer"])
+        elif args.format == "markdown":
             print(markdown(result, decisions=audit_decisions(args.ledger_dir, result)))
         else:
             print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
     except (LedgerError, ValueError, OSError, RecursionError) as exc:
-        print(f"ANACONDA: {exc}", file=sys.stderr)
+        print(f"ANACONDA: {safe_text(exc)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("ANACONDA: revisão interrompida.", file=sys.stderr)

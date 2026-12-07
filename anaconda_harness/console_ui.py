@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import re
 import sys
-import unicodedata
 from collections.abc import Iterable
 
 from prompt_toolkit import PromptSession
@@ -17,6 +16,7 @@ from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
+from .display import safe_text as _safe
 from .review import DEFAULT_MODELS, SKILLS
 
 
@@ -33,19 +33,6 @@ _STYLE = Style.from_dict({
     "completion-menu.meta.completion": "#a5bdaa bg:#263b2b",
     "completion-menu.meta.completion.current": "#ffffff bg:#377a50",
 })
-
-
-def _safe(value: object, *, keep_newlines: bool = False) -> str:
-    result = []
-    for char in str(value):
-        code = ord(char)
-        if keep_newlines and char == "\n":
-            result.append(char)
-        elif code < 32 or 127 <= code < 160 or unicodedata.category(char) in {"Cf", "Cs"}:
-            result.append(f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}")
-        else:
-            result.append(char)
-    return "".join(result)
 
 
 def _fit(text: str, width: int) -> str:
@@ -92,7 +79,8 @@ class _ConsoleCompleter(Completer):
             return
         command = match.group(1).casefold()
         argument = match.group(2).lstrip()
-        choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off")}
+        choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
+                   "contexto": ("on", "off")}
         if command in choices:
             for option in choices[command]:
                 if option.startswith(argument.casefold()):
@@ -130,7 +118,7 @@ class _ConsoleUI:
             style=_STYLE,
             color_depth=self._color_depth,
             show_frame=True,
-            placeholder=[("class:hint", "Digite um comando ou /ajuda")],
+            placeholder=[("class:hint", "Faça uma pergunta ou digite /ajuda")],
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
             input=input,
@@ -176,13 +164,18 @@ class _ConsoleUI:
         ])
         for label, value in (("Repositório", repo), ("Escopo", scope), ("Modelo", model)):
             banner.append(("class:context", _fit(f"{label}: {_safe(value)}", width) + "\n"))
-        banner.append(("class:hint", _fit("Digite /ajuda para ver os comandos.", width)))
+        banner.append(("class:hint", _fit("Faça uma pergunta ou use /ajuda para ver os comandos.", width)))
         self._print(FormattedText(banner))
 
     def read(self, repo, scope, model, paths: Iterable[str] = ()) -> str:
         self._context = (repo, scope, model)
         self._completer.paths = tuple(paths)
         return self._session.prompt()
+
+    def clear_history(self) -> None:
+        self._session.history = InMemoryHistory()
+        self._session.default_buffer.history = self._session.history
+        self._session.default_buffer.reset()
 
     def write(self, text: object) -> None:
         self._print(_safe(text, keep_newlines=True))
