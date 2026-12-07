@@ -133,12 +133,10 @@ O importador verifica o commit do caso, o escopo, os selos disponíveis, a rela�
 
 ### Execução real na fixture de desconto
 
-Em 7 de dezembro de 2026, o ANACONDA 1.4.0 enviou os dois módulos de `discount_bug` pelo Claude Code oficial 2.1.337 no Windows. O cliente informou a rota de assinatura `firstParty` e o modelo `claude-sonnet-4-6`. A chamada concluída durou 59,5 segundos. Em outro processo, o ANACONDA recuperou a auditoria e verificou o selo.
+Em 7 de dezembro de 2026, o ANACONDA 1.4.0 enviou os dois módulos de cada revisão pelo cliente oficial Claude Code 2.1.337 no Windows. As três respostas identificaram o modelo solicitado, `claude-sonnet-4-6`. Em cada caso, outro processo recuperou o relatório do Ledger e verificou o selo.
 
-| Registro | Identificador |
-| --- | --- |
-| Auditoria no perfil da execução | `audit_520992c8617f44d4b9b1a6b5c4f7d59b` |
-| SHA-256 da resposta | `4cf0c120512f2c0c8289e106bcac31a908ffb09c22c72783c1a9f90e4789287d` |
-| Raiz do relatório recuperado | `bd7ed8ea001c7b5acedcdbb6a70607b11ae47460104b7af87f63be0a6d08a051` |
+Para um subtotal de 100, o teste funcional retornou 110 na revisão defeituosa e 90 na corrigida e no controle. No primeiro relatório, o modelo identificou a soma indevida, propôs subtrair o desconto e sugeriu validar entradas. O relatório da correção trouxe quatro observações sobre entrada, precisão, mutabilidade e faixa da taxa. O controle trouxe seis, incluindo importação e tipos. A relevância dessas observações, o impacto, as correções propostas e os possíveis falsos positivos aguardam julgamento humano.
 
-O relatório citou a soma indevida em `src/total.py:7` e propôs a subtração. Também apresentou duas sugestões sobre validação de entradas que o contrato da fixture não exige. Uma verificação local independente executou o mesmo cálculo com subtotal 100 e observou 110 no defeito, 90 na correção e 90 no controle. O recibo foi associado ao achado original. A primeira tentativa também consta no Ledger como `transport_error` após um processo auxiliar impedir a limpeza do diretório temporário.
+Das cinco tentativas, três produziram relatório. Uma falhou na limpeza do diretório temporário. A primeira tentativa do controle foi interrompida no processo local e ficou em `started`, sem recibo que confirmasse o processamento remoto. O histórico do caso registra o aumento do limite de quatro para cinco tentativas e a conclusão da nova chamada do controle.
+
+Quatro recibos informaram, em conjunto, 342.264 ms, 12 tokens de entrada, 22.110 de saída, zero de leitura de cache e 82.886 de criação de cache. A tentativa sem recibo tem uso e tempo desconhecidos, por isso os totais completos permanecem `null`. A avaliação comparativa de qualidade continua em aberto.

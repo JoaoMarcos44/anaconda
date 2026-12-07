@@ -2,6 +2,8 @@
 
 O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
 
+A versão 1.4.0 está em piloto para revisão assistida de Python. O ensaio com Claude Code cobre um defeito de cálculo, a correção e um controle negativo. [Resultados do piloto](docs/experimentos.md#execução-real-na-fixture-de-desconto)
+
 Com o pacote instalado, estes comandos partem de um projeto Git com um commit.
 
 ```shell

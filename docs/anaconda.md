@@ -76,6 +76,8 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
 
+Ao abrir uma subpasta, o console limita o histórico, as decisões e a exportação às auditorias cujas fontes e vínculos cabem nesse diretório. Um caso iniciado em `src/` pode ser exportado a partir de `src/` ou da raiz Git. Se a auditoria abrange outra pasta, abra o diretório que contém as fontes autorizadas.
+
 O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orçamento, commit, caso selecionado e o último ID de auditoria,
 sem copiar o código-fonte. Ao retomar, o console verifica se o `HEAD` mudou e se o
 escopo ainda existe. A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
