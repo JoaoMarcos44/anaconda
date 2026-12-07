@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import re
+import socket
 import subprocess
 
 import pytest
 
-from anaconda_harness import investigations
+from anaconda_harness import cli, investigations
+from anaconda_harness.integrity import verify_seal
 from anaconda_harness.ledger import _store, audit_attempt, save
 from anaconda_harness.policy import policy_for
 from anaconda_harness.review import ProviderError
@@ -125,3 +128,61 @@ def test_existing_budget_metadata_needs_no_migration(project):
     restored = investigations.get(profile, case["id"])
     assert restored["budget_status"]["total_tokens"]["limit"] == 30000
     assert restored["budget_status"]["cache_creation_input_tokens"]["limit"] is None
+
+
+def test_local_analysis_does_not_block_a_token_budget_through_public_cli(project, tmp_path, capsys, monkeypatch):
+    repo, profile = project
+    case_file = tmp_path / "case.json"
+    case_file.write_text(json.dumps({"hypothesis": "Check value", "contract": "Preserve value",
+                                     "budgets": {"total_tokens": 100}}), encoding="utf-8")
+    monkeypatch.setattr(socket.socket, "connect", lambda *args, **kwargs: pytest.fail("unexpected network"))
+    monkeypatch.setattr(cli.claude_code, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
+    monkeypatch.setattr(cli, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
+
+    def run(*args):
+        result = cli.main([str(arg) for arg in args])
+        out = capsys.readouterr()
+        assert result == 0, out.err
+        return out.out
+
+    repo_options = ["--repo", repo, "--ledger-dir", profile]
+    created = run("caso-criar", case_file, *repo_options, "--scope", "src", "--authorized")
+    iid = re.search(r"investigation_[0-9a-f]{32}", created).group()
+    preview_options = [*repo_options, "--case-id", iid, "--authorized", "--provider", "claude-code", "--privacy"]
+    before = json.loads(run(*preview_options))
+    assert before["allowed_to_send"] and before["exhausted_budgets"] == []
+    report = json.loads(run(*repo_options, "--scope", "src", "--authorized", "--analyze"))
+    assert report["provider"] == "local" and report["method"] == "static_ast"
+    assert report["resource_usage"]["provider_calls"] == 0 and verify_seal(report)["status"] == "verified"
+    run("caso-vincular", report["audit_id"], *repo_options, "--case-id", iid, "--authorized")
+    after = json.loads(run(*preview_options))
+    assert after["allowed_to_send"] and after["exhausted_budgets"] == []
+    state = investigations.get(profile, iid)
+    assert state["budget_status"]["total_tokens"] == {
+        "limit": 100, "known": 0, "unknown_receipts": 0, "remaining": 100}
+    assert all(state["audits"][0]["metrics"][key] == 0 for key in (
+        "input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens", "cache_write_input_tokens"))
+
+
+@pytest.mark.parametrize("changes", [
+    {"provider": None}, {"provider": "codex-exec"}, {"method": "static_inspection"},
+    {"resource_usage": {}}, {"resource_usage": {"provider_calls": 1}},
+    {"resource_usage": {"provider_calls": False}}, {"resource_usage": {"provider_calls": 0, "unknown_counter": 1}},
+    {"provider_execution": {"provider_calls": 0}}, {"provider_execution": {"provider_calls": 1}},
+    {"provider_execution": "unrecognized"}, {"provider_usage": {}},
+    {"provider_usage": {"input_tokens": 0, "output_tokens": 0}}, {"usage": {"input_tokens": 1}},
+    {"attempt_id": "attempt_fixture"}, {"coverage": {"submitted": ["src/a.py"], "source_bytes": 0}},
+    {"coverage": {"submitted": [], "source_bytes": 1}}, {"coverage": {}},
+])
+def test_ambiguous_local_metadata_never_implies_zero_tokens(changes):
+    record = {"provider": "local", "method": "static_ast", "resource_usage": {"provider_calls": 0},
+              "coverage": {"submitted": [], "source_bytes": 0}}
+    record.update(changes)
+    metrics = investigations._metrics(record, audit=True)
+    assert metrics["total_tokens"] is None
+
+
+def test_running_attempt_does_not_imply_zero_tokens():
+    record = {"provider": "local", "method": "static_ast", "resource_usage": {"provider_calls": 0},
+              "coverage": {"submitted": [], "source_bytes": 0}}
+    assert investigations._metrics(record, audit=False)["total_tokens"] is None

@@ -292,6 +292,21 @@ def _metrics(record, *, audit):
     else:
         token_counts = ()
     total_tokens = sum(token_counts) if token_counts and all(value is not None for value in token_counts) else None
+    if provider == "local" or record.get("method") == "static_ast":
+        raw_execution = record.get("provider_execution")
+        local_only = (
+            audit and provider == "local" and record.get("method") == "static_ast"
+            and type(resources.get("provider_calls")) is int and resources["provider_calls"] == 0
+            and not (set(resources) - {"provider_calls", "ast_parses", "ast_cache_hits"})
+            and type(coverage.get("submitted")) is list and not coverage["submitted"]
+            and type(coverage.get("source_bytes")) is int and coverage["source_bytes"] == 0
+            and record.get("attempt_id") is None and record.get("provider_usage") is None
+            and record.get("usage") is None
+            and (raw_execution is None or (type(raw_execution) is dict and not raw_execution))
+            and not any(key in record for key in ("input_tokens", "output_tokens", "cached_input_tokens",
+                                                   "cache_creation_input_tokens", "cache_write_input_tokens", "total_tokens"))
+        )
+        inp = out = cached = created = written = total_tokens = 0 if local_only else None
     attempts = 1 if not audit or record.get("attempt_id") else (0 if record.get("method") == "static_ast" else None)
     return {"prompt_bytes": prompt, "source_bytes": _number(coverage.get("source_bytes")),
             "analyzed_bytes": _number(coverage.get("analyzed_bytes")), "attempts": attempts,

@@ -7,6 +7,7 @@ from .inspection import audit_markdown, repository_report, write_markdown
 from .ledger import recent_attempts
 from .local_tools import _read_json
 from .reporting import investigation_sections
+from .snapshot import repository_root
 
 
 def select_case(session, case_id, *, adopt_scope=False):
@@ -29,7 +30,8 @@ def _active(session):
 
 
 def _case_markdown(data_dir, repo, state):
-    reports = [repository_report(data_dir, repo, item["audit_id"]) for item in state["audits"]]
+    root = repository_root(repo)
+    reports = [repository_report(data_dir, root, item["audit_id"]) for item in state["audits"]]
     attempt_ids = dict.fromkeys([*(item["attempt_id"] for item in state["attempts"]),
                                  *(report["attempt_id"] for report in reports if report.get("attempt_id"))])
     receipts = []
