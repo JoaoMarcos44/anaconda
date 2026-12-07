@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=75,<82"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anaconda-research-harness"
+version = "0.1.0"
+description = "Harness local-first de auditoria defensiva de código"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "hermes-review-ledger @ git+https://github.com/JoaoMarcos44/hermes-review-ledger.git@ad1b1069508a13a63e68a4809215fe79ad024b9a",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.4,<10"]
+
+[project.scripts]
+anaconda = "anaconda_harness.cli:main"
+anaconda-audit = "anaconda_harness.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["anaconda_harness*"]
+
+[tool.setuptools.package-data]
+anaconda_harness = ["schema.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
