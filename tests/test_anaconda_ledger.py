@@ -4,9 +4,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import hashlib
+import json
 
 import pytest
 
+from anaconda_harness.integrity import verify_seal
 from anaconda_harness.ledger import load, save
 from review_ledger.models import LedgerError
 from review_ledger.storage import SCHEMA_VERSION, Store
@@ -49,7 +51,7 @@ def test_roundtrip_preserves_metadata_and_does_not_mutate_input(tmp_path, report
     assert report == original
     assert saved["audit_id"]
     assert saved["findings"][0]["finding_id"]
-    assert {k: v for k, v in saved.items() if k not in {"audit_id", "findings"}} == {
+    assert {k: v for k, v in saved.items() if k not in {"audit_id", "findings", "evidence_seal"}} == {
         k: v for k, v in original.items() if k != "findings"
     }
     assert {k: v for k, v in saved["findings"][0].items() if k != "finding_id"} == original["findings"][0]
@@ -233,3 +235,22 @@ def test_two_workers_can_save_the_same_evidence(tmp_path, report):
     assert results[0]["audit_id"] != results[1]["audit_id"]
     assert results[0]["findings"][0]["finding_id"] == results[1]["findings"][0]["finding_id"]
     assert all(load(data_dir, saved["audit_id"]) == saved for saved in results)
+
+
+def test_online_report_requires_its_seal_and_preserves_unsealed_history(tmp_path, report):
+    profile = tmp_path / "profile"
+    report["method"] = "static_inspection"
+    saved = save(profile, report)
+    aid = saved["audit_id"]
+    root = saved["evidence_seal"]["root"]
+    assert verify_seal(load(profile, aid), root)["status"] == "verified"
+    native = native_store(profile)
+    with native.connect() as conn, native.transaction(conn):
+        meta = json.loads(conn.execute("SELECT report_json FROM anaconda_audits WHERE audit_id=?", (aid,)).fetchone()[0])
+        meta.pop("evidence_seal")
+        encoded = json.dumps(meta)
+        conn.execute("UPDATE anaconda_audits SET report_json=? WHERE audit_id=?", (encoded, aid))
+        conn.execute("INSERT INTO anaconda_audits(audit_id,report_json) VALUES (?,?)", ("old", encoded))
+    with pytest.raises(ValueError, match="integridade"):
+        load(profile, aid)
+    assert verify_seal(load(profile, "old"))["status"] == "legacy_unsealed"

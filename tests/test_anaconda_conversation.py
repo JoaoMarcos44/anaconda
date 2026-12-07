@@ -266,3 +266,29 @@ def test_claude_native_history_cache_breakpoints_and_reported_usage(git_scope, m
         assert "src/contador.py" in source["text"] and source["cache_control"] == body["cache_control"]
         assert "src/contador.py" not in body["system"][0]["text"] and "tools" not in body and "output_config" not in body
     assert chat.ask("mais uma", settings, git_scope)["provider_usage"] is None
+
+
+@pytest.mark.parametrize("in_directory", [False, True])
+def test_sensitive_path_is_withheld_from_preview_audit_and_chat(git_scope, codex, monkeypatch, capsys, in_directory):
+    marker = "gh" + "p_" + "SYNTHETIC0123456789abcdefghij"
+    path = ("src/" + marker + "/module.py") if in_directory else ("src/" + marker + ".py")
+    source = git_scope.location / path
+    source.parent.mkdir(exist_ok=True)
+    source.write_text("value = 1\n", encoding="utf-8")
+    commit(git_scope.location)
+    args = ["--repo", str(git_scope.location), "--scope", path, "--authorized",
+            "--ledger-dir", str(git_scope.profile)]
+    audit = Mock(return_value=({"summary": "ok", "findings": [], "limitations": []}, None))
+    monkeypatch.setattr(cli, "review", audit)
+    assert cli.main([*args, "--privacy"]) == 0
+    preview_text = capsys.readouterr().out
+    preview = json.loads(preview_text)
+    assert not preview["allowed_to_send"] and marker not in preview_text
+    assert any(flag["rule"] == "sensitive_path" for flag in preview["flags"])
+    assert cli.main(args) == 1
+    assert cli.main([*args, "--prompt", "Qual o valor?"]) == 1
+    assert cli.main([*args, "--slice", "1", "--prompt", "Qual o valor?"]) == 1
+    audit.assert_not_called()
+    codex.assert_not_called()
+    out = capsys.readouterr()
+    assert marker not in out.out + out.err

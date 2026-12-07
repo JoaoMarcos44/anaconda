@@ -167,10 +167,53 @@ class AnacondaTests(unittest.TestCase):
         with cli.audit_lock(self.data):
             pass
 
-    def test_provider_failure_does_not_persist(self):
+    def test_provider_failure_leaves_an_attempt_without_a_report(self):
         self.git_fixture()
         with patch.object(codex, "executable", return_value=[sys.executable, "-c", "raise SystemExit(8)"]):
             code, _, message = self.run_cli(self.args)
         self.assertNotEqual(code, 0)
         self.assertIn("8", message)
-        self.assertFalse((self.data / "review-ledger.sqlite3").exists())
+        attempts = self.attempts()
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(attempts[0]["state"], "failed")
+        self.assertIsNone(attempts[0]["audit_id"])
+        self.assertNotIn(self.line, json.dumps(attempts))
+
+    def attempts(self):
+        code, out, error = self.run_cli(["--attempts", "--ledger-dir", str(self.data)])
+        self.assertEqual(code, 0, error)
+        return json.loads(out)["attempts"]
+
+    def test_attempt_is_durable_before_submission_and_finishes_with_report(self):
+        self.git_fixture()
+        self.assertEqual(self.attempts(), [])
+        self.assertFalse(self.data.exists())
+
+        def provider(*args, **kwargs):
+            pending, = self.attempts()
+            self.assertEqual(pending["state"], "started")
+            self.assertIsNone(pending["audit_id"])
+            return self.answer, None
+
+        with patch.object(cli, "review", side_effect=provider):
+            code, out, error = self.run_cli(self.args)
+        self.assertEqual(code, 0, error)
+        report = json.loads(out)
+        done, = self.attempts()
+        self.assertEqual(done["state"], "completed")
+        self.assertEqual(done["audit_id"], report["audit_id"])
+        self.assertEqual(done["selection_id"], report["selection_id"])
+        self.assertEqual(done["commit"], report["commit"])
+        self.assertNotIn(self.line, json.dumps(done))
+
+    def test_interrupted_and_refused_attempts_have_no_report(self):
+        self.git_fixture()
+        for failure, exit_code, state in [(KeyboardInterrupt(), 130, "interrupted"),
+                (codex.ProviderError("access_rejected", "synthetic-private-diagnostic"), 1, "refused")]:
+            with patch.object(cli, "review", side_effect=failure):
+                code, _, _ = self.run_cli(self.args)
+            self.assertEqual(code, exit_code)
+            latest = self.attempts()[0]
+            self.assertEqual(latest["state"], state)
+            self.assertIsNone(latest["audit_id"])
+            self.assertNotIn("synthetic-private-diagnostic", json.dumps(latest))
