@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 
 from .local_tools import CORPUS, _read_json
+from .snapshot import _git_executable
 
 
 BASELINE = "2c0007a696e96576d6a0531c7712a424770b2e2f"
@@ -75,7 +76,8 @@ def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
     def git(*args):
         try:
             return subprocess.check_output(
-                ["git", "-C", str(repo), *args], env=env, text=True, timeout=30, stderr=subprocess.DEVNULL
+                [_git_executable(), "-C", str(repo), *args], env=env, text=True, timeout=30,
+                stderr=subprocess.DEVNULL
             ).strip()
         except subprocess.SubprocessError:
             raise ValueError("O Git não concluiu a criação da fixture sintética.") from None

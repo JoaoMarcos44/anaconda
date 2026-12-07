@@ -102,7 +102,7 @@ class TerminalTests(unittest.TestCase):
         audit_id = re.search(r"audit_[0-9a-f]{32}", output)
         self.assertIsNotNone(audit_id)
         with patch.object(cli, "review", side_effect=AssertionError("unexpected provider")):
-            code, report, error = self.run_session(f"/relatorio {audit_id.group()}\n/sair\n")
+            code, report, error = self.run_session(f"/repo {self.repo}\n/relatorio {audit_id.group()}\n/sair\n")
         self.assertEqual(code, 0, error)
         self.assertIn("Revisão de teste", report)
         self.assertIn(audit_id.group(), report)

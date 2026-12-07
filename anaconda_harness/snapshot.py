@@ -11,10 +11,11 @@ import os
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
-import shutil
 import subprocess
 from threading import Event, Thread
 import time
+
+from .executables import select as select_executable
 
 
 SOURCE_EXTENSIONS = frozenset({
@@ -106,26 +107,8 @@ def _environment() -> dict[str, str]:
 def _git_executable() -> str:
     """Select native Git from an absolute PATH entry, never the current directory."""
     name = "git.exe" if os.name == "nt" else "git"
-    cwd = Path.cwd().resolve()
-    for entry in os.get_exec_path():
-        directory = Path(entry)
-        if not directory.is_absolute():
-            continue
-        try:
-            if directory.resolve() == cwd:
-                continue
-            found = shutil.which(str(directory / name))
-            if not found:
-                continue
-            path = Path(found)
-            if not path.is_absolute() or path.name.casefold() != name.casefold():
-                continue
-            path = path.resolve()
-            if path.parent == cwd or (os.name == "nt" and path.suffix.casefold() != ".exe"):
-                continue
-            return str(path)
-        except (OSError, RuntimeError):
-            continue
+    if path := select_executable(name, native_windows=os.name == "nt"):
+        return path
     raise ValueError("Git executable not found in absolute PATH entries")
 
 

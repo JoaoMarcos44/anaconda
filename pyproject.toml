@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anaconda-research-harness"
-version = "1.3.0"
+version = "1.3.1"
 description = "Harness local-first de auditoria defensiva de código"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"

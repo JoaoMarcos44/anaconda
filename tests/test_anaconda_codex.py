@@ -2,11 +2,13 @@
 from pathlib import Path
 import io
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from anaconda_harness import codex
+from anaconda_harness import codex, executables
 
 
 def events(*items):
@@ -17,6 +19,28 @@ def events(*items):
 
 
 class CodexTests(unittest.TestCase):
+    def test_chatgpt_login_excludes_key_and_endpoint_overrides(self):
+        with (patch.dict("os.environ", {"OPENAI_API_KEY": "fixture", "OPENAI_BASE_URL": "fixture"}),
+              patch.object(codex, "executable", return_value=["codex"]),
+              patch("subprocess.run") as run):
+            run.return_value = subprocess.CompletedProcess([], 0, b"", b"Logged in using an API key")
+            self.assertFalse(codex.logged_in())
+            args, options = run.call_args
+            self.assertIn('forced_login_method="chatgpt"', args[0])
+            self.assertNotIn("OPENAI_API_KEY", options["env"])
+            self.assertNotIn("OPENAI_BASE_URL", options["env"])
+
+    def test_executable_rejects_checkout_binary_without_running_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            binary = checkout / ("codex.exe" if codex.os.name == "nt" else "codex")
+            binary.write_text("fixture that must not run", encoding="utf-8")
+            binary.chmod(0o755)
+            with (patch.object(Path, "cwd", return_value=checkout),
+                  patch.object(executables.os, "get_exec_path", return_value=[str(checkout)]),
+                  self.assertRaisesRegex(ValueError, "codex")):
+                codex.executable()
+
     def test_completed_text_turn(self):
         codex.check_events(events({"type": "thread.started"}, {"type": "turn.started"},
                                   {"type": "item.completed", "item": {"type": "agent_message"}},

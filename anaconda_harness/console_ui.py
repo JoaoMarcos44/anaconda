@@ -17,6 +17,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .display import safe_text as _safe
+from .commands import COMMANDS, command_name
 from .review import DEFAULT_MODELS, SKILLS
 
 
@@ -75,10 +76,16 @@ class _ConsoleCompleter(Completer):
             return
 
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
-        if not match or "/" + match.group(1).casefold() not in self.commands:
+        if not match or command_name(match.group(1)) not in self.commands:
             return
-        command = match.group(1).casefold()
+        command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
+        if command == "ajuda":
+            for name, description in self.commands.items():
+                candidate = name if argument.startswith("/") else name[1:]
+                if candidate.startswith(argument.casefold()):
+                    yield Completion(candidate, start_position=-len(argument), display_meta=_safe(description))
+            return
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
                    "contexto": ("on", "off")}
         if command in choices:
@@ -110,6 +117,8 @@ class _ConsoleUI:
         self._color_depth = ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else None
         self._completer = _ConsoleCompleter(commands)
         self._context: tuple[object, object, object] = ("", "", "")
+        self._destination = "codex"
+        self._sources = False
         self._session = PromptSession(
             message=self._message,
             completer=self._completer,
@@ -141,7 +150,17 @@ class _ConsoleUI:
         ]
 
     def _toolbar(self):
-        hint = " Tab completar  •  ↑↓ histórico  •  /ajuda "
+        hint = f" Fontes Git {'on' if self._sources else 'off'} · {self._destination}  |  Tab completar  ·  /ajuda "
+        text = self._session.default_buffer.text.lstrip()
+        if text.startswith("/"):
+            name = command_name(text.split(maxsplit=1)[0])
+            if name in COMMANDS:
+                param, description = COMMANDS[name]
+                hint = f" {name} {param}".rstrip() + f"  ·  {description}"
+            elif name != "/":
+                matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
+                if matches:
+                    hint = " Tab completar  ·  " + "  ".join(matches[:4])
         return [("class:hint", _fit(hint, self._width()))]
 
     def _print(self, text):
@@ -167,8 +186,11 @@ class _ConsoleUI:
         banner.append(("class:hint", _fit("Faça uma pergunta ou use /ajuda para ver os comandos.", width)))
         self._print(FormattedText(banner))
 
-    def read(self, repo, scope, model, paths: Iterable[str] = ()) -> str:
+    def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
+             sources: bool = False, blue: bool = False) -> str:
         self._context = (repo, scope, model)
+        self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
+        self._sources = sources
         self._completer.paths = tuple(paths)
         return self._session.prompt()
 

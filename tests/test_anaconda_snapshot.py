@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from anaconda_harness import snapshot
+from anaconda_harness import executables, snapshot
 
 
 def test_git_executable_uses_absolute_path_entries_without_cwd_or_batch_shims(
@@ -19,6 +19,8 @@ def test_git_executable_uses_absolute_path_entries_without_cwd_or_batch_shims(
 ) -> None:
     shim_dir = tmp_path / "shim"
     trusted_dir = tmp_path / "trusted"
+    trusted_dir.mkdir()
+    (trusted_dir / "git.exe").write_bytes(b"fixture")
     entries = ["", ".", "relative", str(Path.cwd()), str(shim_dir), str(trusted_dir)]
     checked = []
 
@@ -27,7 +29,8 @@ def test_git_executable_uses_absolute_path_entries_without_cwd_or_batch_shims(
         return candidate + ".bat" if Path(candidate).parent == shim_dir else candidate
 
     monkeypatch.setattr(snapshot, "os", SimpleNamespace(name="nt", get_exec_path=lambda: entries))
-    monkeypatch.setattr(shutil, "which", which)
+    monkeypatch.setattr(executables, "os", SimpleNamespace(get_exec_path=lambda: entries))
+    monkeypatch.setattr(executables.shutil, "which", which)
 
     assert snapshot._git_executable() == str(trusted_dir / "git.exe")
     assert checked == [str(shim_dir / "git.exe"), str(trusted_dir / "git.exe")]
@@ -36,11 +39,45 @@ def test_git_executable_uses_absolute_path_entries_without_cwd_or_batch_shims(
 def test_git_executable_fails_if_no_absolute_path_entry_contains_native_git(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(snapshot, "os", SimpleNamespace(name="nt", get_exec_path=lambda: ["", ".", "relative"]))
-    monkeypatch.setattr(shutil, "which", lambda _: pytest.fail("relative PATH entry was checked"))
+    monkeypatch.setattr(snapshot, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(executables, "os", SimpleNamespace(get_exec_path=lambda: ["", ".", "relative"]))
+    monkeypatch.setattr(executables.shutil, "which", lambda _: pytest.fail("relative PATH entry was checked"))
 
     with pytest.raises(ValueError, match="Git"):
         snapshot._git_executable()
+
+
+def test_git_executable_rejects_checkout_target_but_allows_external_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".git").mkdir()
+    subdir = checkout / "src"
+    subdir.mkdir()
+    name = "git.exe" if os.name == "nt" else "git"
+    checkout_bin = checkout / "bin"
+    checkout_bin.mkdir()
+    unsafe = checkout_bin / name
+    unsafe.write_text("fixture", encoding="utf-8")
+    unsafe.chmod(0o755)
+    external = tmp_path / "external"
+    external.mkdir()
+    target = external / ("git-real.exe" if os.name == "nt" else "git-real")
+    target.write_text("fixture", encoding="utf-8")
+    target.chmod(0o755)
+    trusted = tmp_path / "trusted"
+    trusted.mkdir()
+    try:
+        (trusted / name).symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    monkeypatch.chdir(subdir)
+    monkeypatch.setattr(executables, "os", SimpleNamespace(
+        get_exec_path=lambda: [str(checkout_bin), str(trusted)]))
+
+    assert snapshot._git_executable() == str(target.resolve())
 
 
 def test_git_environment_overrides_repository_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
