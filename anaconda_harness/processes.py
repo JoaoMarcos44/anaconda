@@ -1,5 +1,6 @@
 """Contain the lifetime of local non-interactive provider processes."""
 from contextlib import contextmanager
+import errno
 import os
 import signal
 from queue import Empty, Queue
@@ -46,6 +47,18 @@ def owned_process(argv, **options):
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except PermissionError as exc:
+                # macOS can report EPERM for a group containing only zombies.
+                # Reap our leader and tolerate it only if the group is gone.
+                if exc.errno != errno.EPERM or process.poll() is None:
+                    raise
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError as missing:
+                    if missing.errno != errno.ESRCH:
+                        raise
+                else:
+                    raise
 
 
 def _remaining(deadline):
