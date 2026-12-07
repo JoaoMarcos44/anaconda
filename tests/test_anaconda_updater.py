@@ -148,10 +148,13 @@ class UpdaterIntegrationTests(unittest.TestCase):
         (self.work / "anaconda_harness" / "review.py").write_text(
             "class ProviderError(ValueError):\n    pass\n", encoding="utf-8")
         (self.work / "anaconda_harness" / "cli.py").write_text(textwrap.dedent('''\
+            from importlib import metadata
             import os
             import sys
             from . import updater
             def main():
+                # The real CLI checks the installed version before dispatching update.
+                metadata.version("anaconda-research-harness")
                 updater.OFFICIAL_REPOSITORY = os.environ["FIXTURE_REMOTE"]
                 try:
                     return updater.update_package()
