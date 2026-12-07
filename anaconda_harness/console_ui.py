@@ -18,6 +18,7 @@ from prompt_toolkit.utils import get_cwidth
 
 from .display import safe_text as _safe
 from .commands import COMMANDS, command_name
+from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
 
@@ -102,7 +103,7 @@ class _ConsoleCompleter(Completer):
         prefix = prefix.replace("\\", "/").casefold()
         count = 0
         for path in self.paths:
-            if _safe(path) != path or not path.replace("\\", "/").casefold().startswith(prefix):
+            if display_path(path) != path or _safe(path) != path or not path.replace("\\", "/").casefold().startswith(prefix):
                 continue
             candidate = f"{quote}{path}{quote}"
             yield Completion(candidate, start_position=-len(argument), display=_safe(candidate))
@@ -181,14 +182,14 @@ class _ConsoleUI:
             ("class:snake", "\n" + _fit(" /  \\___/   \\", width) + "\n"),
             ("class:snake", _fit(" \\__________/~~~~", width) + "\n\n"),
         ])
-        for label, value in (("Repositório", repo), ("Escopo", scope), ("Modelo", model)):
+        for label, value in (("Repositório", display_path(str(repo))), ("Escopo", display_path(str(scope))), ("Modelo", model)):
             banner.append(("class:context", _fit(f"{label}: {_safe(value)}", width) + "\n"))
         banner.append(("class:hint", _fit("Faça uma pergunta ou use /ajuda para ver os comandos.", width)))
         self._print(FormattedText(banner))
 
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False) -> str:
-        self._context = (repo, scope, model)
+        self._context = (display_path(str(repo)), display_path(str(scope)), model)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._completer.paths = tuple(paths)

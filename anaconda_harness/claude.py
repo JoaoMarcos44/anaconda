@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, render_prompt
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, submission_prompt
 
 
 def prompt_fields(messages: list[dict], system: str | None) -> dict:
@@ -70,6 +70,6 @@ def complete(messages: list[dict], model: str, *, system: str | None = None,
 
 
 def review(files: dict[str, str], model: str, *, skill: str | None = None) -> tuple[dict, dict | None]:
-    messages = [{"role": "user", "content": render_prompt(files, skill=skill)}]
+    messages = [{"role": "user", "content": submission_prompt(files, skill=skill)}]
     text, usage = complete(messages, model, schema=SCHEMA)
     return json.loads(text), usage

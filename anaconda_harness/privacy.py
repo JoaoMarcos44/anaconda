@@ -8,8 +8,8 @@ _PRIVATE_KEY = re.compile(
     r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP|ED25519) )?"
     r"PRIVATE KEY(?: BLOCK)?-----"
 )
-_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
+_TOKEN_BODY = (
+    r"(?:"
     r"gh[pousr]_[A-Za-z0-9]{20,255}|"
     r"github_pat_[A-Za-z0-9_]{20,255}|"
     r"glpat-[A-Za-z0-9_-]{20,255}|"
@@ -17,8 +17,10 @@ _TOKEN = re.compile(
     r"sk-[A-Za-z0-9_-]{20,255}|"
     r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,255}|"
     r"(?:AKIA|ASIA)[A-Z0-9]{16}"
-    r")(?![A-Za-z0-9_])"
+    r")"
 )
+_TOKEN = re.compile(r"(?<![A-Za-z0-9_])" + _TOKEN_BODY + r"(?![A-Za-z0-9_])")
+_PATH_TOKEN = re.compile(_TOKEN_BODY)
 _ASSIGNMENT = re.compile(
     r"(?<![A-Za-z0-9_$-])(?P<name_quote>['\"]?)"
     r"(?P<name>[A-Za-z_$][A-Za-z0-9_$-]{0,127})(?P=name_quote)\s*"
@@ -97,6 +99,13 @@ def _has_assignment(line: str, path: str) -> bool:
     return False
 
 
+def display_path(path: str) -> str:
+    """Withhold a path containing a recognized credential, including embedded filename tokens."""
+    if _PRIVATE_KEY.search(path) or any(not _placeholder(match.group()) for match in _PATH_TOKEN.finditer(path)):
+        return "[caminho oculto]"
+    return path
+
+
 def privacy_flags(files: dict[str, str]) -> list[dict]:
     """Return deterministic path/line/rule warnings for possible sensitive content.
 
@@ -106,6 +115,10 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
     """
     flags = []
     for path in sorted(files):
+        shown = display_path(path)
+        if shown != path:
+            flags.append({"path": shown, "line": None, "rule": "sensitive_path"})
+            continue
         for number, line in enumerate(files[path].splitlines(), 1):
             if _PRIVATE_KEY.search(line):
                 flags.append({"path": path, "line": number, "rule": "private_key_header"})

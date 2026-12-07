@@ -50,6 +50,7 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | `/ler CAMINHO` e `/mais` | Ler uma página de um arquivo em `HEAD` e continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
+| `/tentativas [ID]` | Ver as últimas 100 tentativas de auditoria do perfil ou consultar um ID. Na CLI, use `--attempts [ID]`. |
 | `/cobertura` e `/historico` | Consultar envios anteriores, arquivos alterados e auditorias do repositório. |
 | `/findings AUDIT_ID` e `/evidencias AUDIT_ID` | Consultar achados, estados e citações de uma auditoria salva. |
 | `/estado FINDING_ID` | Ver o histórico do achado e os próximos estados permitidos. |
@@ -70,7 +71,7 @@ sem copiar o código-fonte. Ao retomar, o console verifica se o `HEAD` mudou e s
 escopo ainda existe. A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
 mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
-Esses registros são separados do histórico de comandos em memória.
+O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` ou pela CLI. Cada tentativa registra um ID, seleção por SHA-256, commit, provedor, modelo, horário e estado. Uma auditoria concluída referencia o relatório na mesma transação. Uma recusa aparece como `refused`, um cancelamento como `interrupted` e outra falha como `failed`. Se o processo terminar sem registrar o resultado, a linha fica em `started`. O recebimento do prompt e a cobrança dependem dos registros do provedor. Perguntas de conversa continuam em memória.
 
 A leitura respeita a política e o escopo ativos. Arquivos com sinais de privacidade
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
@@ -123,7 +124,7 @@ anaconda --repo C:\lab\meu-projeto --scope src --privacy --authorized
 
 Os caminhos são literais, relativos à raiz e comparados por componentes. Repita `--allow-path` ou `--deny-path` para informar várias regras. A negação tem precedência. Para permitir envio, substitua a política informando seus caminhos e `--send-mode allow`. Cada auditoria continua exigindo autorização do operador. O perfil inicial admite o escopo explícito da chamada. Um perfil separado tem regras próprias.
 
-A prévia de privacidade e a auditoria verificam os textos selecionados para o prompt. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
+A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
 
 ## Executar uma auditoria
 

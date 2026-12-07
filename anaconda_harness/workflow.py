@@ -8,7 +8,7 @@ from pathlib import Path
 
 from review_ledger.storage import now
 
-from .ledger import _store
+from .ledger import _has_table, _missing, _store
 
 
 _NEXT = {
@@ -20,16 +20,6 @@ _NEXT = {
     "REJECTED": {"UNDER_REVIEW"},
     "PATCHED": {"UNDER_REVIEW"},
 }
-
-
-def _missing(store) -> bool:
-    return not store.path.exists() and not store.path.is_symlink() and not store.data_dir.is_symlink()
-
-
-def _has_table(conn, name: str) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-    ).fetchone() is not None
 
 
 def prior_coverage(data_dir: Path, repository: str, paths=None) -> dict[str, str]:

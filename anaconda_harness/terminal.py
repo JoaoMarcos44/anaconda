@@ -22,6 +22,7 @@ from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import print_answer, safe_text as _safe
 from .inspection import export_report, history, inspect_report, repository_report
 from .local_tools import benchmark, benchmark_cases, doctor
+from .privacy import display_path
 from .reader import read_source
 from .reporting import markdown
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
@@ -78,7 +79,7 @@ def _show_plan(result: dict) -> None:
     print(f"Arquivos elegíveis: {result['eligible_count']} · Lidos no lote: {result['read_count']}")
     print(f"Arquivos selecionados: {len(selected)}")
     for path in selected:
-        print(f"  - {_safe(path)}")
+        print(f"  - {_safe(display_path(path))}")
     planning = result["planning"]
     print(f"Reserva do prompt: {planning['prompt_reserve_bytes']} bytes "
           f"de {planning['budget_tokens']} unidades disponíveis")
@@ -104,7 +105,7 @@ def _show_index(result: dict) -> None:
     print(f"Escopo: {_safe(result['scope'])}")
     print(f"Arquivos elegíveis: {_safe(result['eligible_count'])}")
     for item in result["files"][:60]:
-        print(f"  - {_safe(item['path'])} ({_safe(item['bytes'])} bytes, oid {_safe(item['oid'])})")
+        print(f"  - {_safe(display_path(item['path']))} ({_safe(item['bytes'])} bytes, oid {_safe(item['oid'])})")
     if len(result["files"]) > 60:
         print("Exibindo os primeiros 60. Use Tab em ler para consultar os demais caminhos.")
     skipped = result["skipped"]
@@ -120,10 +121,13 @@ def _show_privacy(result: dict) -> None:
     print(f"Escopo: {_safe(result['scope'])}")
     print("Arquivos selecionados:")
     for path in result["selected"]:
-        print(f"  - {_safe(path)}")
+        print(f"  - {_safe(display_path(path))}")
     print("Sinais encontrados:")
     for flag in result["flags"]:
-        print(f"  - {_safe(flag['path'])}:{_safe(flag['line'])} - {_safe(flag['rule'])}")
+        location = _safe(flag["path"])
+        if flag["line"] is not None:
+            location += ":" + _safe(flag["line"])
+        print(f"  - {location} - {_safe(flag['rule'])}")
     print(f"Permitido enviar: {'sim' if result['allowed_to_send'] else 'não'}")
 
 
@@ -201,9 +205,9 @@ class Session:
         revision = context.revision
         print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
         _show_program(self.blue)
-        print(f"Repositório: {_safe(revision.root)}\nCommit: {revision.commit}\nEscopo: {_safe(revision.scope)}")
+        print(f"Repositório: {_safe(display_path(str(revision.root)))}\nCommit: {revision.commit}\nEscopo: {_safe(revision.scope)}")
         for path in context.paths:
-            print(f"  - {_safe(path)}")
+            print(f"  - {_safe(display_path(path))}")
         if context.lines:
             print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
@@ -304,7 +308,7 @@ class Session:
             if preview is None:
                 return
             print(f"\nDestino: {DESTINATIONS[self.provider]}\nModelo: {_safe(self.model)}")
-            print(f"Repositório: {_safe(self.repo)}\nPerfil do relatório: {_safe(self.data_dir)}")
+            print(f"Repositório: {_safe(display_path(str(self.repo)))}\nPerfil do relatório: {_safe(display_path(str(self.data_dir)))}")
             _show_program(self.blue)
             if self.skill:
                 print(f"Foco: {self.skill}")
@@ -459,6 +463,13 @@ class Session:
             if not codex.logged_in():
                 raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. Use codex login no terminal.")
             print("Login local do Codex confirmado pelo ChatGPT.")
+        elif command == "/tentativas":
+            result = self.run_cli([f"--attempts={arg}"] if arg else ["--attempts"])
+            if result is not None:
+                if result["attempts"]:
+                    _fields(result["attempts"])
+                else:
+                    print("Nenhuma tentativa encontrada neste perfil.")
         elif command == "/cache":
             self.show_cache()
         elif command == "/limpar":
@@ -478,7 +489,7 @@ class Session:
             print(f"Fontes Git na conversa: {'ativas' if self.use_sources else 'desativadas'}.")
         elif command == "/repo":
             self.select_repository(Path(arg))
-            print(f"Repositório selecionado: {_safe(self.repo)}")
+            print(f"Repositório selecionado: {_safe(display_path(str(self.repo)))}")
         elif command == "/escopo":
             scope = _scope(arg.replace("\\", "/"))
             if self.scope != scope or not self.use_sources:
@@ -487,7 +498,7 @@ class Session:
             self.audit_id = None
             self.clear_navigation()
             self.use_sources = True
-            print(f"Escopo selecionado: {_safe(self.scope)}")
+            print(f"Escopo selecionado: {_safe(display_path(self.scope))}")
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
             previous = self.chat_settings()
             self.configure_review(command, arg)
@@ -547,7 +558,7 @@ class Session:
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]
             self.chat.clear()
-            print(f"Sessão retomada · {_safe(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
+            print(f"Sessão retomada · {_safe(display_path(self.scope))} · {_safe(self.model)} · orçamento {self.budget}")
             if self.slice_line is not None:
                 print(f"Fatia de contexto na linha {self.slice_line}.")
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
@@ -617,7 +628,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     else:
         print(_BANNER)
         print("Faça uma pergunta ao modelo ou digite /ajuda para ver os comandos.")
-        print(f"Repositório: {_safe(state.repo)}\nEscopo: {_safe(state.scope)}\nModelo: {_safe(state.model)}")
+        print(f"Repositório: {_safe(display_path(str(state.repo)))}\nEscopo: {_safe(display_path(state.scope))}\nModelo: {_safe(state.model)}")
     try:
         while True:
             line = (console.read(state.repo, state.scope, state.model, paths=state.paths,
