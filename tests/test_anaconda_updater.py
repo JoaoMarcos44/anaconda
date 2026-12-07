@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import venv
 import zipfile
 
@@ -86,6 +88,57 @@ def run(*args, cwd, env=None, check=True):
 
 
 class UpdaterMetadataTests(unittest.TestCase):
+    def test_launcher_must_be_in_scripts_directory_and_executable(self):
+        with tempfile.TemporaryDirectory(prefix="script-record-") as temp:
+            root = Path(temp)
+            site_dir = root / "site-packages"
+            info = site_dir / "anaconda_research_harness-1.0.0.dist-info"
+            info.mkdir(parents=True)
+            (info / "METADATA").write_text(
+                "Name: anaconda-research-harness\nVersion: 1.0.0\n", encoding="utf-8")
+            (info / "entry_points.txt").write_text(
+                "[console_scripts]\nanaconda = anaconda_harness.cli:main\n", encoding="utf-8")
+            record = info / "RECORD"
+            dist = metadata.PathDistribution(info)
+            scripts = root / "Scripts"
+            user_scripts = root / "user" / "Scripts"
+            other = root / "package"
+            for directory in (scripts, user_scripts, other):
+                directory.mkdir(parents=True)
+            filename = "anaconda.exe" if os.name == "nt" else "anaconda"
+
+            def write_record(path):
+                relative = os.path.relpath(path, site_dir).replace(os.sep, "/")
+                with record.open("w", newline="", encoding="utf-8") as stream:
+                    csv.writer(stream).writerow((relative, "", ""))
+
+            unrelated = other / filename
+            unrelated.write_text("not a launcher", encoding="utf-8")
+            write_record(unrelated)
+            def script_path(name, scheme=None):
+                return str(user_scripts if scheme == "fixture_user" else scripts)
+
+            with patch.object(updater.sysconfig, "get_path", side_effect=script_path), \
+                 patch.object(updater.sysconfig, "get_preferred_scheme", return_value="fixture_user"), \
+                 patch.object(updater.site, "ENABLE_USER_SITE", True):
+                self.assertFalse(updater._scripts_present(dist))
+                local = scripts / filename
+                local.write_text("launcher", encoding="utf-8")
+                local.chmod(0o755)
+                write_record(local)
+                self.assertTrue(updater._scripts_present(dist))
+                user = user_scripts / filename
+                user.write_text("user launcher", encoding="utf-8")
+                user.chmod(0o755)
+                write_record(user)
+                self.assertTrue(updater._scripts_present(dist))
+                posix = scripts / "anaconda"
+                posix.write_text("launcher", encoding="utf-8")
+                write_record(posix)
+                non_executable = SimpleNamespace(name="posix", access=lambda *_: False, X_OK=os.X_OK)
+                with patch.object(updater, "os", non_executable):
+                    self.assertFalse(updater._scripts_present(dist))
+
     def test_optional_requirements_compare_normalized_names_urls_and_markers(self):
         project = {
             "version": "1.0.0",
@@ -300,6 +353,64 @@ x=m.distribution("anaconda-research-harness")
 print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("dir_info", {}).get("editable", False), "direct": json.loads(x.read_text("direct_url.json")), "entries": str(x.locate_file(next(p for p in x.files if str(p).endswith("entry_points.txt"))))}))
 '''
         return json.loads(run(str(python), "-I", "-c", code, cwd=self.root, env=self.env).stdout)
+
+    def test_editable_missing_launcher_is_repaired_and_partial_success_is_rejected(self):
+        checkout = self.root / "editable-partial"
+        self.git(self.root, "clone", "-q", str(self.remote), str(checkout))
+        python, script = self.make_venv()
+        self.pip_install(python, str(checkout), editable=True)
+        script.unlink()
+        command = "from anaconda_harness.cli import main; raise SystemExit(main())"
+        local = checkout / "local-work.txt"
+        local.write_text("preserve local work", encoding="utf-8")
+        blocked = run(str(python), "-I", "-c", command, cwd=self.audited, env=self.env, check=False)
+        self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
+        self.assertEqual(local.read_text(encoding="utf-8"), "preserve local work")
+        local.unlink()
+        partial_code = textwrap.dedent('''\
+            from anaconda_harness import updater
+            from anaconda_harness.cli import main
+            updater._install = lambda *args, **kwargs: None
+            raise SystemExit(main())
+        ''')
+        partial = run(str(python), "-I", "-c", partial_code, cwd=self.audited, env=self.env, check=False)
+        self.assertNotEqual(partial.returncode, 0, partial.stdout + partial.stderr)
+        self.assertFalse(script.exists())
+        repaired = run(str(python), "-I", "-c", command, cwd=self.audited, env=self.env, check=False)
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertTrue(script.exists())
+        self.assertTrue(self.distribution_info(python)["editable"])
+
+    def test_vcs_rejects_fallback_without_target_commit_and_repairs_missing_launcher(self):
+        python, script = self.make_venv()
+        self.pip_install(python, f"git+{self.remote.as_uri()}@{self.first}")
+        target = self.advance()
+        partial_code = textwrap.dedent('''\
+            import subprocess
+            from anaconda_harness import updater
+            from anaconda_harness.cli import main
+            original_run = updater._run
+            updater._install = lambda *args, **kwargs: None
+            def partial_run(command, **kwargs):
+                if kwargs.get("description") == "instalar a revisão oficial no Python atual":
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                return original_run(command, **kwargs)
+            updater._run = partial_run
+            raise SystemExit(main())
+        ''')
+        partial = run(str(python), "-I", "-c", partial_code, cwd=self.audited, env=self.env, check=False)
+        self.assertNotEqual(partial.returncode, 0, partial.stdout + partial.stderr)
+        self.assertEqual(self.distribution_info(python)["direct"]["vcs_info"]["commit_id"], self.first)
+        updated = self.command(script)
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertEqual(self.distribution_info(python)["direct"]["vcs_info"]["commit_id"], target)
+        extra = script.with_name("anaconda-extra.exe" if os.name == "nt" else "anaconda-extra")
+        self.assertTrue(extra.exists())
+        extra.unlink()
+        repaired = self.command(script)
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertTrue(extra.exists())
+        self.assertEqual(self.distribution_info(python)["direct"]["vcs_info"]["commit_id"], target)
 
     def test_editable_refreshes_stale_extras_without_installing_them(self):
         self.make_dependency()

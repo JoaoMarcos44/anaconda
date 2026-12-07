@@ -145,6 +145,38 @@ def _same_commit(direct: dict, commit: str) -> bool:
             and isinstance(vcs, dict) and vcs.get("vcs") == "git" and vcs.get("commit_id") == commit)
 
 
+def _scripts_present(dist: metadata.Distribution) -> bool:
+    scripts = [entry.name for entry in dist.entry_points if entry.group == "console_scripts"]
+    records = dist.files
+    if "anaconda" not in scripts or not records:
+        return False
+    try:
+        script_path = sysconfig.get_path("scripts")
+        if not script_path:
+            return False
+        directories = {Path(script_path).resolve()}
+        if site.ENABLE_USER_SITE:
+            try:
+                user_path = sysconfig.get_path("scripts", sysconfig.get_preferred_scheme("user"))
+            except (KeyError, ValueError):
+                user_path = None
+            if user_path:
+                directories.add(Path(user_path).resolve())
+        expected = {name.casefold() + ".exe" if os.name == "nt" else name for name in scripts}
+        found = set()
+        for record in records:
+            name = record.name.casefold() if os.name == "nt" else record.name
+            if name not in expected:
+                continue
+            path = Path(dist.locate_file(record))
+            if (path.parent.resolve() in directories and path.is_file()
+                    and (os.name == "nt" or os.access(path, os.X_OK))):
+                found.add(name)
+        return expected <= found
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def _metadata_matches(dist: metadata.Distribution, project: dict, scratch: Path,
                       env: dict[str, str]) -> bool:
     if not isinstance(project.get("version"), str) or dist.version != project["version"]:
@@ -225,6 +257,13 @@ def _install(source: str, scratch: Path, env: dict[str, str], *, editable: bool)
     _run(command, cwd=scratch, env=env, description="instalar a atualização no Python atual", timeout=600)
 
 
+def _verify_editable(checkout: Path, project: dict, scratch: Path, env: dict[str, str]) -> None:
+    installed = _distribution()
+    if (_editable_checkout(_direct_url(installed)) != checkout or not _scripts_present(installed)
+            or not _metadata_matches(installed, project, scratch, env)):
+        raise UpdateError("A instalação editável está incompleta; não foi possível confirmar os metadados e comandos.")
+
+
 def _import_official_commit(git: str, checkout: Path, scratch: Path,
                             env: dict[str, str], commit: str) -> None:
     # Fetch in a new bare repository so the checkout cannot redirect the official URL.
@@ -249,16 +288,21 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
     dirty = bool(_git(git, checkout, env, "status", "--porcelain", "--untracked-files=normal").stdout)
     if head == commit:
         if dirty:
+            if not _scripts_present(dist):
+                raise UpdateError("A instalação está incompleta e o checkout tem alterações locais; preserve-as antes de reparar.")
             print("Nenhuma nova revisão oficial; o checkout contém alterações locais.")
             return 0
         project = _checkout_project(git, checkout, env, head)
-        if _metadata_matches(dist, project, scratch, env):
+        if _metadata_matches(dist, project, scratch, env) and _scripts_present(dist):
             print("ANACONDA já está atualizado na revisão oficial.")
             return 0
         _install(str(checkout), scratch, env, editable=True)
+        _verify_editable(checkout, project, scratch, env)
         print("ANACONDA já estava na revisão oficial; metadados e comandos foram atualizados.")
         return 0
     if _git(git, checkout, env, "merge-base", "--is-ancestor", commit, head, allow_failure=True).returncode == 0:
+        if not _scripts_present(dist):
+            raise UpdateError("A instalação está incompleta e o checkout contém commits locais; preserve-os antes de reparar.")
         print("A instalação editável está à frente da revisão publicada. Os commits locais foram preservados.")
         return 0
     if dirty:
@@ -269,10 +313,11 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
         raise UpdateError("A branch main local divergiu da oficial; nenhuma alteração foi aplicada.")
     if ancestor.returncode:
         raise UpdateError("Não foi possível verificar a continuidade da branch main.", ancestor.returncode)
-    _checkout_project(git, checkout, env, commit)
+    project = _checkout_project(git, checkout, env, commit)
     _git(git, checkout, env, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit)
     try:
         _install(str(checkout), scratch, env, editable=True)
+        _verify_editable(checkout, project, scratch, env)
     except UpdateError as exc:
         raise UpdateError("O checkout avançou, mas a atualização dos metadados falhou; execute update novamente. " + str(exc), exc.returncode) from None
     print("ANACONDA atualizado; instalação editável e comandos foram preservados.")
@@ -291,16 +336,20 @@ def update_package() -> int:
         commit = _upstream(git, scratch, env)
         if checkout is not None:
             return _update_editable(dist, checkout, commit, git, scratch, env)
-        if _same_commit(direct, commit):
+        if _same_commit(direct, commit) and _scripts_present(dist):
             print("ANACONDA já está atualizado na revisão oficial.")
             return 0
         _install(f"git+{OFFICIAL_REPOSITORY}@{commit}", scratch, env, editable=False)
-        if not _same_commit(_direct_url(_distribution()), commit):
+        installed = _distribution()
+        if not _same_commit(_direct_url(installed), commit) or not _scripts_present(installed):
             # pip may keep an installed release with the same version at an older commit.
             _release_windows_launcher()
             _run([sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
                   "--no-input", "--no-cache-dir", "install", "--force-reinstall", "--no-deps",
                   f"git+{OFFICIAL_REPOSITORY}@{commit}"], cwd=scratch, env=env,
                  description="instalar a revisão oficial no Python atual", timeout=600)
+        installed = _distribution()
+        if not _same_commit(_direct_url(installed), commit) or not _scripts_present(installed):
+            raise UpdateError("A instalação está incompleta; não foi possível confirmar a revisão oficial e os comandos.")
         print("ANACONDA atualizado a partir da revisão oficial.")
         return 0
