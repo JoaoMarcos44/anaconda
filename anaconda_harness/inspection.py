@@ -1,0 +1,133 @@
+"""Offline, repository-scoped inspection and export of saved audits."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from .ledger import _store, load
+from .reporting import markdown
+from .workflow import _has_table, _missing, status
+
+
+def _repository_key(repository) -> str:
+    try:
+        value = os.fspath(repository)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("repository must be a local path")
+        return os.path.normcase(str(Path(value).resolve()))
+    except TypeError as exc:
+        raise ValueError("repository must be a local path") from exc
+
+
+def _report(data_dir: Path, repo, audit_id: str) -> dict:
+    repository = _repository_key(repo)
+    report = load(data_dir, audit_id)
+    if _repository_key(report["repository"]) != repository:
+        raise ValueError("O repositório não corresponde à auditoria registrada.")
+    return report
+
+
+def history(data_dir: Path, repo, limit: int = 20) -> list[dict]:
+    """Return compact metadata for the most recently saved repository audits."""
+    repository = _repository_key(repo)
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit must be a positive integer")
+    store = _store(data_dir)
+    if _missing(store):
+        return []
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_audits"):
+                return []
+            result = []
+            rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits ORDER BY rowid DESC")
+            for row in rows:
+                report = json.loads(row["report_json"])
+                if _repository_key(report["repository"]) != repository:
+                    continue
+                count = conn.execute("SELECT COUNT(*) FROM anaconda_audit_findings WHERE audit_id = ?",
+                                     (row["audit_id"],)).fetchone()[0]
+                entry = {key: report.get(key) for key in (
+                    "repository", "commit", "scope", "provider", "model", "started_at", "finished_at")}
+                result.append({"audit_id": row["audit_id"], **entry, "finding_count": count})
+                if len(result) == limit:
+                    break
+            return result
+        finally:
+            conn.rollback()
+
+
+def _finding_states(data_dir: Path, report: dict) -> list[dict]:
+    return [{"finding_id": finding["finding_id"], "hypothesis": finding["observation"],
+             "state": status(data_dir, finding["finding_id"])["state"]}
+            for finding in report["findings"]]
+
+
+def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
+    """Return a JSON-safe local view without inferring behavioral correctness."""
+    if not isinstance(kind, str) or kind not in {"findings", "evidencias", "tokens", "critico"}:
+        raise ValueError("Tipo de inspeção inválido.")
+    report = _report(data_dir, repo, audit_id)
+    result = {"audit_id": report["audit_id"], "repository": report["repository"], "kind": kind}
+    if kind == "findings":
+        result["findings"] = _finding_states(data_dir, report)
+    elif kind == "evidencias":
+        result["evidencias"] = [{key: finding[key] for key in ("finding_id", "path", "line", "quote")}
+                                for finding in report["findings"]]
+    elif kind == "tokens":
+        usage = report.get("provider_usage")
+        usage = usage if isinstance(usage, dict) else {}
+        values = {key: usage.get(key) if type(usage.get(key)) is int and usage[key] >= 0 else None
+                  for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
+        result.update(provider=report.get("provider"), model=report.get("model"),
+                      available=any(value is not None for value in values.values()), provider_usage=values,
+                      notice="Valores ausentes ou inválidos estão indisponíveis; nenhuma estimativa foi feita.")
+    else:
+        method = report.get("evidence_check")
+        recorded = method == "literal_source_line"
+        coverage = report.get("coverage")
+        coverage = coverage if isinstance(coverage, dict) else {}
+        submitted = coverage.get("submitted")
+        questions = [
+            "O contexto e os contratos sustentam a hipótese ou existe outra explicação?",
+            "Que evidência independente ou teste autorizado poderia distinguir as explicações?",
+            "As limitações e omissões da auditoria afetam esta conclusão?",
+        ]
+        findings = [{**finding, "questions": list(questions)} for finding in _finding_states(data_dir, report)]
+        check_notice = ("A conferência literal registrada não confirma a hipótese e não foi repetida nesta consulta."
+                        if recorded else
+                        "Não há registro de conferência literal; esta consulta não executa verificação da fonte.")
+        limitations = report.get("limitations")
+        result.update(
+            evidence_check={"method": method, "recorded": recorded,
+                            "notice": check_notice},
+            findings=findings,
+            limitations=limitations if isinstance(limitations, list) else [],
+            limitations_recorded=isinstance(limitations, list),
+            coverage={"submitted_count": len(submitted) if isinstance(submitted, list) else None,
+                      "skipped": coverage.get("skipped") if isinstance(coverage.get("skipped"), dict) else None},
+            notice="Os estados são declarações manuais do operador; esta inspeção não confirma comportamento nem usa outro modelo.",
+        )
+    return result
+
+
+def export_report(data_dir: Path, repo, audit_id: str, out_path) -> dict:
+    """Write a complete local Markdown file without replacing an existing path."""
+    report = _report(data_dir, repo, audit_id)
+    content = markdown(report).encode("utf-8")
+    target = Path(out_path).absolute()
+    fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return {"audit_id": report["audit_id"], "repository": report["repository"],
+            "path": str(target.resolve())}

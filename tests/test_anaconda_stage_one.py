@@ -1,0 +1,85 @@
+"""Verify the index, scoped planning and privacy gate through the public CLI."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import subprocess
+from unittest.mock import patch
+
+import pytest
+
+from anaconda_harness import cli
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
+
+    git("init", "-q")
+    def commit(files):
+        for name, body in files.items():
+            p = repo / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "core.hooksPath=", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+
+    def run(*args, ok=True):
+        output, error = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            code = cli.main(["--repo", str(repo), "--authorized", "--ledger-dir", str(tmp_path / "data"), *args])
+        if ok:
+            assert code == 0, error.getvalue()
+            return json.loads(output.getvalue())
+        assert code != 0
+        return error.getvalue()
+
+    return commit, run, tmp_path / "data"
+
+
+def test_index_covers_all_candidates_and_audits_rotate(workspace):
+    commit, run, data = workspace
+    commit({f"src/a{i:02d}.py": f"value = {i}\n" for i in range(34)})
+    with patch.object(cli, "review", side_effect=AssertionError):
+        index = run("--scope", "src", "--index")
+    assert index["eligible_count"] == 34 and len(index["files"]) == 34
+    assert all(set(item) == {"path", "oid", "bytes"} for item in index["files"])
+    assert not data.exists()
+    answer = {"summary": "fixture", "limitations": [], "findings": []}
+    with patch.object(cli, "review", return_value=(answer, None)):
+        first = run("--scope", "src")["coverage"]["submitted"]
+    second = run("--scope", "src", "--plan")["selected"]
+    assert len(first) == 32 and len(set(first) | set(second)) == 34
+
+
+def test_persisted_rules_apply_to_inventory_plan_and_outbound(workspace):
+    commit, run, _ = workspace
+    commit({"src/a.py": "ok = 1", "src/private/b.py": "blocked = 1", "other/a.py": "other = 1"})
+    policy = run("--set-policy", "--allow-path", "src", "--deny-path", "src/private", "--send-mode", "deny")
+    assert policy["policy"]["configured"]
+    assert run("--policy")["policy"] == policy["policy"]
+    with patch.object(cli, "review", side_effect=AssertionError):
+        index = run("--scope", "src", "--index")
+        assert [item["path"] for item in index["files"]] == ["src/a.py"]
+        assert index["skipped"]["policy"] == 1
+        assert run("--scope", "src", "--plan")["selected"] == ["src/a.py"]
+        assert run("--scope", "src", "--privacy")["allowed_to_send"] is False
+        assert "política" in run("--scope", "src", ok=False).lower()
+        assert "política" in run("--scope", "other", "--index", ok=False).lower()
+
+
+def test_flagged_source_never_reaches_provider_or_report(workspace):
+    commit, run, data = workspace
+    marker = "-----BEGIN PRIVATE KEY-----"
+    commit({"a.py": '# synthetic header only\nheader = "' + marker + '"\n'})
+    with patch.object(cli, "review", side_effect=AssertionError):
+        privacy = run("--scope", ".", "--privacy")
+        assert privacy["flags"] == [{"path": "a.py", "line": 2, "rule": "private_key_header"}]
+        assert not privacy["allowed_to_send"] and marker not in str(privacy)
+        message = run("--scope", ".", ok=False)
+    assert marker not in message and "privacidade" in message.lower()
+    assert not (data / "review-ledger.sqlite3").exists()

@@ -59,7 +59,7 @@ class AnacondaTests(unittest.TestCase):
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_authorization_required_before_read_or_persistence(self):
-        with patch.object(cli, "capture", side_effect=AssertionError):
+        with patch.object(cli, "inventory", side_effect=AssertionError):
             code, _, message = self.run_cli([a for a in self.args if a != "--authorized"])
         self.assertNotEqual(code, 0)
         self.assertIn("--authorized", message)

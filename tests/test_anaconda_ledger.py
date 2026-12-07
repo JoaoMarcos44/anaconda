@@ -61,7 +61,6 @@ def test_stable_finding_identity_and_independent_audit_history(tmp_path, report)
     first = save(data_dir, report)
     later = deepcopy(report)
     later["commit"] = "b" * 40
-    later["findings"][0]["observation"] = "The exception is still reachable."
     later["findings"][0]["recommendation"] = "Reject missing keys."
     second = save(data_dir, later)
 
@@ -146,7 +145,7 @@ def test_identical_duplicate_is_deduplicated_and_conflict_is_rejected(tmp_path, 
     assert len(saved["findings"]) == 1
     assert load(data_dir, saved["audit_id"]) == saved
 
-    duplicate["findings"][1]["observation"] = "A conflicting observation."
+    duplicate["findings"][1]["recommendation"] = "A conflicting recommendation."
     with pytest.raises(ValueError, match="duplicate"):
         save(data_dir, duplicate)
     assert load(data_dir, saved["audit_id"]) == saved

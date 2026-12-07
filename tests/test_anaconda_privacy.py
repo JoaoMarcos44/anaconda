@@ -1,0 +1,135 @@
+"""Offline privacy detection using exclusively synthetic, in-memory source."""
+from __future__ import annotations
+
+import json
+import socket
+import unittest
+from unittest.mock import patch
+
+from anaconda_harness.privacy import privacy_flags
+
+
+def flag(path: str, line: int, rule: str) -> dict:
+    return {"path": path, "line": line, "rule": rule}
+
+
+class PrivacyTests(unittest.TestCase):
+    def test_private_key_header_variants_are_detected_without_key_material(self):
+        kinds = ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ", "PGP ")
+        source = "\n".join(
+            "-----BEGIN " + kind + "PRIVATE KEY" + (" BLOCK" if kind == "PGP " else "") + "-----"
+            for kind in kinds
+        )
+        self.assertEqual(
+            privacy_flags({"source.py": source}),
+            [flag("source.py", line, "private_key_header") for line in range(1, 8)],
+        )
+        self.assertEqual(privacy_flags({"source.py": "-----BEGIN PUBLIC KEY-----"}), [])
+
+    def test_recognized_prefixes_are_detected_anywhere_in_the_text(self):
+        payload = "SYNTHETIC0123456789abcdefghij"
+        tokens = [
+            "gh" + "p_" + payload,
+            "github" + "_pat_" + payload,
+            "gl" + "pat-" + payload,
+            "xo" + "xb-" + payload,
+            "s" + "k-" + payload,
+            "s" + "k_live_" + payload,
+            "AK" + "IA" + "SYNTHETIC0123456",
+        ]
+        files = {"src/sample.txt": "\n".join("literal: " + token for token in tokens)}
+        self.assertEqual(
+            privacy_flags(files),
+            [flag("src/sample.txt", line, "recognized_token") for line in range(1, 8)],
+        )
+
+    def test_sensitive_string_literals_cover_common_source_syntaxes(self):
+        files = {
+            "examples.py": "\n".join([
+                'password = "synthetic-value-password"',
+                'const apiKey = "synthetic-value-api";',
+                '{"client_secret": "synthetic-value-client"}',
+                'access_token: str = "synthetic-value-access"',
+                "dbPassword = 'synthetic-value-database'",
+                'SECRET_KEY = "synthetic-value-secret"',
+            ]),
+            "examples.sh": "export DB_PASSWORD=synthetic-unquoted-value\n"
+                           "API_TOKEN=synthetic-shell-literal\n",
+            "examples.js": "const apiKey = `synthetic-template-literal`;\n"
+                           "const password = `${process.env.PASSWORD}`;\n",
+            "examples.yaml": "password: synthetic-yaml-literal\n",
+        }
+        expected = [flag("examples.js", 1, "sensitive_assignment")]
+        expected += [flag("examples.py", line, "sensitive_assignment") for line in range(1, 7)]
+        expected += [flag("examples.sh", line, "sensitive_assignment") for line in (1, 2)]
+        expected += [flag("examples.yaml", 1, "sensitive_assignment")]
+        self.assertEqual(privacy_flags(files), expected)
+
+    def test_environment_references_placeholders_and_unrelated_names_are_safe(self):
+        source = "\n".join([
+            "password = os.environ['DB_PASSWORD']",
+            "apiKey = process.env.SERVICE_API_KEY",
+            "token = os.getenv('ACCESS_TOKEN')",
+            "client_secret = get_secret('CLIENT_SECRET')",
+            "password = other_password",
+            "api_key = ''",
+            "api_key = '<YOUR_API_KEY>'",
+            "api_key = '${API_KEY}'",
+            "api_key = '$API_KEY'",
+            "api_key = '{{ secrets.API_KEY }}'",
+            "api_key = 'YOUR_API_KEY_HERE'",
+            "api_key = 'replace-me'",
+            "api_key = 'change-me'",
+            "api_key = 'INSERT_API_KEY_HERE'",
+            "api_key = 'REDACTED'",
+            "api_key = '***'",
+            "api_key = 'example'",
+            "api_key = 'not-a-real-token'",
+            "api_key = 's" + "k-" + "x" * 40 + "'",
+            "token = None",
+            "max_tokens = '1000'",
+            "token_count = '12'",
+            "password_field = 'visible label'",
+        ])
+        self.assertEqual(privacy_flags({"safe.py": source}), [])
+        self.assertEqual(
+            privacy_flags({"safe.sh": "export API_KEY=$API_KEY\nTOKEN=${ACCESS_TOKEN}\n"
+                                     "TOKEN=$(printenv ACCESS_TOKEN)\n"
+                                     "TOKEN=`get_token`\n"}), []
+        )
+
+    def test_placeholder_words_inside_a_longer_literal_do_not_hide_it(self):
+        source = "password = 'synthetic-example-value'\n"
+        self.assertEqual(privacy_flags({"source.py": source}),
+                         [flag("source.py", 1, "sensitive_assignment")])
+
+    def test_output_never_contains_source_text_and_deduplicates_a_rule_per_line(self):
+        synthetic = "SYNTHETIC0123456789abcdefghij"
+        token = "gh" + "p_" + synthetic
+        files = {"b.py": f'token = "{token}"; print("{token}")',
+                 "a.py": "# safe\npassword = 'synthetic-private-value'\n"}
+        expected = [flag("a.py", 2, "sensitive_assignment"),
+                    flag("b.py", 1, "recognized_token"),
+                    flag("b.py", 1, "sensitive_assignment")]
+        flags = privacy_flags(files)
+        self.assertEqual(flags, expected)
+        self.assertEqual(privacy_flags(dict(reversed(list(files.items())))), flags)
+        self.assertNotIn(synthetic, json.dumps(flags))
+        self.assertNotIn("synthetic-private-value", json.dumps(flags))
+        self.assertTrue(all(set(item) == {"path", "line", "rule"} for item in flags))
+
+    def test_lines_and_capture_sized_adversarial_input(self):
+        source = "a\r\n\r\npassword = 'synthetic-local-value'\r\n"
+        self.assertEqual(privacy_flags({"a.py": source}), [flag("a.py", 3, "sensitive_assignment")])
+        adversarial = ("api_key" + " " * 1492 + "\n") * 64
+        self.assertEqual(privacy_flags({"large.py": adversarial}), [])
+        self.assertEqual(privacy_flags({}), [])
+
+    def test_inspection_does_not_access_files_or_network(self):
+        with patch("builtins.open", side_effect=AssertionError("unexpected file access")), \
+             patch.object(socket, "socket", side_effect=AssertionError("unexpected network access")):
+            self.assertEqual(privacy_flags({"source.py": "no sensitive content"}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

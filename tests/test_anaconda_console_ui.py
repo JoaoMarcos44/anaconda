@@ -1,0 +1,224 @@
+"""Exercise the local console without a real terminal or a provider."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import io
+import os
+import threading
+import unittest
+from unittest.mock import patch
+
+from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.document import Document
+from prompt_toolkit.history import InMemoryHistory
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import ColorDepth, DummyOutput
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.utils import get_cwidth
+
+from anaconda_harness import console_ui
+
+
+COMMANDS = {
+    "/ajuda": "mostrar ajuda",
+    "/auditar": "iniciar auditoria",
+    "/escopo": "selecionar escopo",
+    "/ler": "ler arquivo",
+    "/plano": "planejar",
+    "/repo": "selecionar repositório",
+    "/sair": "encerrar",
+}
+
+
+class RecordingOutput(DummyOutput):
+    def __init__(self, columns=80, rows=24):
+        self.columns = columns
+        self.rows = rows
+        self.text = []
+        self.depths = []
+
+    def get_size(self):
+        return Size(rows=self.rows, columns=self.columns)
+
+    def write(self, data):
+        self.text.append(data)
+
+    def write_raw(self, data):
+        self.text.append(data)
+
+    def set_attributes(self, attrs, color_depth):
+        self.depths.append(color_depth)
+
+
+class FakeStream(io.StringIO):
+    def __init__(self, tty):
+        super().__init__()
+        self.tty = tty
+
+    def isatty(self):
+        return self.tty
+
+
+@contextmanager
+def console_input(columns=80):
+    with create_pipe_input() as input_pipe:
+        output = RecordingOutput(columns=columns)
+        console = console_ui._ConsoleUI(COMMANDS, input=input_pipe, output=output)
+        yield console, input_pipe, output
+
+
+def completion_texts(completer, text):
+    return [item.text for item in completer.get_completions(
+        Document(text=text), CompleteEvent(completion_requested=True)
+    )]
+
+
+class ConsoleFactoryTests(unittest.TestCase):
+    def test_non_tty_or_dumb_terminal_uses_fallback(self):
+        cases = [(False, True, "xterm"), (True, False, "xterm"), (True, True, "dumb")]
+        for stdin_tty, stdout_tty, term in cases:
+            with self.subTest(stdin=stdin_tty, stdout=stdout_tty, term=term), \
+                 patch.object(console_ui.sys, "stdin", FakeStream(stdin_tty)), \
+                 patch.object(console_ui.sys, "stdout", FakeStream(stdout_tty)), \
+                 patch.dict(os.environ, {"TERM": term}):
+                self.assertIsNone(console_ui.interactive_console(COMMANDS))
+
+    def test_tty_creates_console(self):
+        with patch.object(console_ui.sys, "stdin", FakeStream(True)), \
+             patch.object(console_ui.sys, "stdout", FakeStream(True)), \
+             patch.dict(os.environ, {"TERM": "xterm"}), \
+             patch.object(console_ui, "_ConsoleUI") as console:
+            self.assertIs(console_ui.interactive_console(COMMANDS), console.return_value)
+        console.assert_called_once_with(COMMANDS)
+
+
+class CompletionTests(unittest.TestCase):
+    def test_commands_complete_with_or_without_slash(self):
+        completer = console_ui._ConsoleCompleter(COMMANDS)
+        self.assertEqual(completion_texts(completer, "/aj"), ["/ajuda"])
+        self.assertEqual(completion_texts(completer, "AJ"), ["ajuda"])
+        self.assertEqual(completion_texts(completer, "texto /aj"), [])
+
+    def test_only_inventoried_paths_are_suggested_and_quotes_work(self):
+        completer = console_ui._ConsoleCompleter(COMMANDS)
+        completer.paths = ("src/main.py", "src pasta/modulo.py", "docs/guia.md")
+        with patch("os.scandir", side_effect=AssertionError("acesso ao filesystem")), \
+             patch("os.listdir", side_effect=AssertionError("acesso ao filesystem")):
+            self.assertEqual(completion_texts(completer, "/escopo src/"), ["src/main.py"])
+            self.assertEqual(completion_texts(completer, "/ler docs/"), ["docs/guia.md"])
+            self.assertEqual(completion_texts(completer, 'escopo "src p'),
+                             ['"src pasta/modulo.py"'])
+            self.assertEqual(completion_texts(completer, "/escopo privado/"), [])
+            self.assertEqual(completion_texts(completer, "/repo src/"), [])
+            self.assertEqual(completion_texts(completer, "/ajuda src"), [])
+
+    def test_path_with_terminal_controls_is_not_suggested(self):
+        completer = console_ui._ConsoleCompleter(COMMANDS)
+        completer.paths = ("src/seguro.py", "src/\x1b[2J", "src/\u202eoculto.py", "src/\ud800.py")
+        self.assertEqual(completion_texts(completer, "/escopo src/"), ["src/seguro.py"])
+
+
+class ConsoleDisplayTests(unittest.TestCase):
+    def test_welcome_displays_context_and_escapes_terminal_controls(self):
+        with console_input() as (console, _, output):
+            console.welcome("C:/projeto\x1b[2J\u202e\ud800", "src", "modelo-local")
+        text = "".join(output.text)
+        for value in ("ANACONDA", "C:/projeto", "src", "modelo-local", "/ajuda"):
+            self.assertIn(value, text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("class:snake", text)
+        self.assertIn(r"\u001b", text)
+        self.assertIn(r"\u202e\ud800", text)
+
+    def test_prompt_adapts_to_narrow_and_resized_output(self):
+        with console_input(columns=18) as (console, _, output):
+            console._context = ("repositorio/longo", "diretorio/longo", "modelo-longo")
+            narrow = "".join(text for _, text in console._message())
+            output.columns = 38
+            wide = "".join(text for _, text in console._message())
+        for message, columns in ((narrow, 18), (wide, 38)):
+            for line in message.splitlines():
+                self.assertLessEqual(get_cwidth(line), columns - 2)
+        self.assertNotEqual(narrow, wide)
+
+    def test_context_uses_one_line_when_it_fits(self):
+        with console_input(columns=100) as (console, _, _):
+            console._context = ("repo", "src", "modelo")
+            message = "".join(text for _, text in console._message())
+        self.assertEqual(message.count("\n"), 1)
+        self.assertIn("Repositório: repo", message)
+        self.assertIn("Escopo: src", message)
+        self.assertIn("Modelo: modelo", message)
+
+    def test_no_color_uses_one_bit_output(self):
+        with patch.dict(os.environ, {"NO_COLOR": "1"}), console_input() as (console, pipe, output):
+            console.welcome("repo", ".", "modelo")
+            pipe.send_text("/sair\r")
+            self.assertEqual(console.read("repo", ".", "modelo"), "/sair")
+        self.assertTrue(output.depths)
+        self.assertTrue(all(depth == ColorDepth.DEPTH_1_BIT for depth in output.depths))
+
+    def test_narrow_terminal_draws_input_frame(self):
+        with console_input(columns=18) as (console, pipe, output):
+            pipe.send_text("/sair\r")
+            self.assertEqual(console.read("repo", ".", "modelo"), "/sair")
+        text = "".join(output.text)
+        for fragment in ("┌", "┐", "└", "┘", "Repositório", "Escopo", "Modelo", "›"):
+            self.assertIn(fragment, text)
+
+    def test_write_keeps_lines_but_escapes_terminal_controls(self):
+        with console_input() as (console, _, output):
+            console.write("primeira\nsegunda\x1b[2J")
+        text = "".join(output.text).replace("\r\n", "\n")
+        self.assertIn("primeira\nsegunda", text)
+        self.assertIn(r"\u001b", text)
+        self.assertNotIn("\x1b", text)
+
+
+class ConsoleKeyboardTests(unittest.TestCase):
+    def test_arrows_browse_in_memory_history(self):
+        with console_input() as (console, pipe, _):
+            self.assertIsInstance(console._session.history, InMemoryHistory)
+            pipe.send_text("/plano\r")
+            self.assertEqual(console.read("repo", ".", "modelo"), "/plano")
+            pipe.send_text("/ajuda\r")
+            self.assertEqual(console.read("repo", ".", "modelo"), "/ajuda")
+            arrows = threading.Timer(0.3, lambda: pipe.send_text("\x1b[A\x1b[A\x1b[B\r"))
+            arrows.start()
+            try:
+                self.assertEqual(console.read("repo", ".", "modelo"), "/ajuda")
+            finally:
+                arrows.join()
+
+    def test_tab_completes_a_command_in_a_real_prompt(self):
+        with console_input() as (console, pipe, _):
+            pipe.send_text("/aju\t")
+            enter = threading.Timer(0.3, lambda: pipe.send_text("\r"))
+            enter.start()
+            try:
+                self.assertEqual(console.read("repo", ".", "modelo"), "/ajuda")
+            finally:
+                enter.join()
+
+    def test_tab_uses_only_paths_passed_to_each_read(self):
+        with console_input() as (console, pipe, _):
+            for path in ("src/primeiro.py", "src/segundo.py"):
+                pipe.send_text("/escopo src/\t")
+                enter = threading.Timer(0.3, lambda: pipe.send_text("\r"))
+                enter.start()
+                try:
+                    self.assertEqual(console.read("repo", ".", "modelo", paths=(path,)),
+                                     f"/escopo {path}")
+                finally:
+                    enter.join()
+
+    def test_ctrl_c_and_ctrl_d_propagate_to_caller(self):
+        for key, exception in (("\x03", KeyboardInterrupt), ("\x04", EOFError)):
+            with self.subTest(key=key), console_input() as (console, pipe, _):
+                pipe.send_text(key)
+                with self.assertRaises(exception):
+                    console.read("repo", ".", "modelo")
+
+
+if __name__ == "__main__":
+    unittest.main()

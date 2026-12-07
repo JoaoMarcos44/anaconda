@@ -73,6 +73,47 @@ def prior_coverage(data_dir: Path, repository: str, paths=None) -> dict[str, str
             conn.rollback()
 
 
+def prior_git_blobs(data_dir: Path, repository: str, paths) -> dict[str, str | None]:
+    """Return submitted paths and their Git OIDs when the coverage still matches."""
+    if not isinstance(repository, str) or not repository.strip():
+        raise ValueError("repository must be a local path")
+    repository = os.path.normcase(str(Path(repository).resolve()))
+    if isinstance(paths, (str, bytes)):
+        raise ValueError("paths must be a collection of strings")
+    try:
+        paths = iter(paths)
+    except TypeError as exc:
+        raise ValueError("paths must be a collection of strings") from exc
+
+    store = _store(data_dir)
+    if _missing(store):
+        return {}
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_coverage"):
+                return {}
+            has_blobs = _has_table(conn, "anaconda_git_blobs")
+            select = ("SELECT c.path, b.oid FROM anaconda_coverage c "
+                      "LEFT JOIN anaconda_git_blobs b ON b.repository = c.repository "
+                      "AND b.path = c.path AND b.digest = c.digest " if has_blobs else
+                      "SELECT c.path, NULL FROM anaconda_coverage c ")
+            result = {}
+            while chunk := tuple(islice(paths, 32)):
+                if any(not isinstance(path, str) for path in chunk):
+                    raise ValueError("paths must be a collection of strings")
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    select + f"WHERE c.repository = ? AND c.path IN ({placeholders})",
+                    (repository, *chunk),
+                )
+                result.update((row[0], row[1]) for row in rows)
+            return result
+        finally:
+            conn.rollback()
+
+
 def _validate_finding(finding_id: str) -> None:
     if not isinstance(finding_id, str) or not finding_id.strip():
         raise ValueError("finding ID must be a nonempty string")

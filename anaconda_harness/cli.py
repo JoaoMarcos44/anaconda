@@ -14,10 +14,12 @@ from review_ledger.models import LedgerError
 
 from .codex import TIMEOUT_SECONDS, render_prompt, review
 from .ledger import load, save
-from .planning import plan
+from .planning import inventory_order, plan
+from .policy import policy_for, set_policy
+from .privacy import privacy_flags
 from .reporting import compare_evidence, markdown
-from .snapshot import capture
-from .workflow import prior_coverage, status, transition
+from .snapshot import _scope, inventory, read_inventory, repository_root
+from .workflow import prior_coverage, prior_git_blobs, status, transition
 
 
 DEFAULT_MODEL = "gpt-6.2-astra"
@@ -73,30 +75,70 @@ def verify(answer: dict, files: dict[str, str]) -> None:
 def _repository_action(args):
     if not args.authorized:
         raise ValueError("Informe --authorized para usar o repositório indicado.")
-    if args.compare:
-        original = load(args.ledger_dir, args.compare)
-        if args.scope is not None and args.scope != original["scope"]:
-            raise ValueError("A comparação usa o escopo registrado na auditoria.")
-        snap = capture(args.repo, original["scope"], missing_ok=True)
-        return compare_evidence(original, snap)
-    if not args.scope:
-        raise ValueError("Informe --scope para selecionar arquivos do commit.")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", args.model):
-        raise ValueError("Identificador de modelo inválido.")
-    with nullcontext() if args.plan else audit_lock(args.ledger_dir):
-        snap = capture(args.repo, args.scope)
-        previous = prior_coverage(args.ledger_dir, str(snap.repo), paths=list(snap.files))
+    root = repository_root(args.repo)
+    if args.set_policy:
+        if args.repo.resolve() != root:
+            raise ValueError("Informe a raiz Git em --repo para configurar a política.")
+        if not args.allow_path or args.send_mode is None:
+            raise ValueError("Para substituir a política, informe --allow-path e --send-mode.")
+        with audit_lock(args.ledger_dir):
+            policy = set_policy(args.ledger_dir, root, args.allow_path, args.deny_path or [], args.send_mode == "allow")
+        return {"repository": str(root), "policy": policy.as_dict()}
+
+    offline = args.plan or args.privacy or args.index or args.policy or args.compare
+    with nullcontext() if offline else audit_lock(args.ledger_dir):
+        policy = policy_for(args.ledger_dir, root)
+        if args.policy:
+            return {"repository": str(root), "policy": policy.as_dict()}
+        if not offline and not policy.allow_send:
+            raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", args.model):
+            raise ValueError("Identificador de modelo inválido.")
+
+        scope = args.scope
+        original = None
+        if args.compare:
+            original = load(args.ledger_dir, args.compare)
+            if root != Path(original["repository"]) or (scope is not None and _scope(scope) != original["scope"]):
+                raise ValueError("A comparação usa o repositório e o escopo registrados na auditoria.")
+            scope = original["scope"]
+        if not scope:
+            raise ValueError("Informe --scope para selecionar arquivos do commit.")
+        if not policy.includes(scope):
+            raise ValueError("O escopo solicitado está fora da política deste repositório.")
+        index = inventory(args.repo, scope, missing_ok=bool(args.compare), permits=policy.includes)
+        if index.repo != root:
+            raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
+        stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
+        if args.index:
+            return {**stamp, "mode": "offline_index", "eligible_count": len(index.entries), "skipped": index.skipped,
+                    "files": [{"path": p, "oid": e.oid, "bytes": e.size} for p, e in index.entries.items()]}
+        if original is not None:
+            cited = {finding["path"] for finding in original["findings"]}
+            snap = read_inventory(index, sorted(index.entries, key=lambda p: p not in cited))
+            return compare_evidence(original, snap)
+        history = prior_git_blobs(args.ledger_dir, str(root), index.entries)
+        available = args.budget_tokens - len(render_prompt({}).encode("utf-8"))
+        order = [p for p in inventory_order(index.entries, history) if index.entries[p].size <= available]
+        snap = read_inventory(index, order)
+        previous = prior_coverage(args.ledger_dir, str(root), paths=list(snap.files))
         selected, planning = plan(snap.files, args.budget_tokens, previous, render_prompt)
         digests = planning.pop("digests")
         skipped = dict(snap.skipped)
-        if omitted := len(snap.files) - len(selected):
-            skipped["prompt_budget"] = omitted
-        base = {"harness": "ANACONDA", "repository": str(snap.repo), "commit": snap.commit,
-                "scope": snap.scope, "provider": "codex-exec", "model": args.model,
+        budget_skips = len(index.entries) - len(order) + len(snap.files) - len(selected)
+        if budget_skips:
+            skipped["prompt_budget"] = budget_skips
+        base = {**stamp, "harness": "ANACONDA", "provider": "codex-exec", "model": args.model,
                 "access_program_requested": "daybreak_blue" if args.blue else "default",
-                "planning": planning}
+                "eligible_count": len(index.entries), "planning": planning}
         if args.plan:
             return {**base, "mode": "offline_plan", "selected": list(selected), "skipped": skipped}
+        flags = privacy_flags(selected)
+        if args.privacy:
+            return {**stamp, "mode": "offline_privacy", "selected": list(selected), "skipped": skipped,
+                    "flags": flags, "allowed_to_send": bool(selected) and policy.allow_send and not flags}
+        if flags:
+            raise ValueError("Envio bloqueado pela verificação de privacidade. Consulte --privacy ou /privacidade.")
         if not selected:
             raise ValueError("Nenhuma fonte cabe no escopo e orçamento. Omissões: " + json.dumps(skipped))
         started = datetime.now(timezone.utc).isoformat()
@@ -105,8 +147,9 @@ def _repository_action(args):
         return save(args.ledger_dir, {
             **base, "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
             "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": usage, "method": "static_inspection",
-            "evidence_check": "literal_source_line", "coverage": {
+            "policy": policy.as_dict(), "evidence_check": "literal_source_line", "coverage": {
                 "submitted": list(selected), "skipped": skipped, "digests": digests,
+                "git_blobs": {p: index.entries[p].oid for p in selected},
                 "source_bytes": sum(len(s.encode("utf-8")) for s in selected.values()),
             }, **answer,
         })
@@ -129,9 +172,16 @@ def main(argv=None) -> int:
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument("--index", action="store_true", help="listar o inventário autorizado sem ler o conteúdo")
+    action.add_argument("--privacy", action="store_true", help="avaliar localmente o lote que seria enviado")
+    action.add_argument("--policy", action="store_true", help="consultar política de escopo do perfil")
+    action.add_argument("--set-policy", action="store_true", help="substituir política de escopo do repositório")
     action.add_argument("--plan", action="store_true", help="planejar em modo offline")
     action.add_argument("--compare", metavar="AUDIT_ID", help="conferir citações salvas contra HEAD")
     parser.add_argument("--scope", help="arquivo ou diretório relativo ao repositório em HEAD")
+    parser.add_argument("--allow-path", action="append", help="caminho relativo permitido na política, repetível")
+    parser.add_argument("--deny-path", action="append", help="caminho relativo excluído da política, repetível")
+    parser.add_argument("--send-mode", choices=("allow", "deny"), help="política de envio ao provedor")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="modelo solicitado ao Codex")
     parser.add_argument("--budget-tokens", type=int, default=32_000,
                         help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
@@ -145,11 +195,14 @@ def main(argv=None) -> int:
     parser.add_argument("--format", choices=("json", "markdown"), default="json", help="formato do relatório")
     args = parser.parse_args(argv)
     try:
-        if (args.plan or args.compare) and args.repo is None:
-            raise ValueError("--plan e --compare exigem --repo.")
+        repo_action = any((args.plan, args.compare, args.index, args.privacy, args.policy, args.set_policy))
+        if repo_action and args.repo is None:
+            raise ValueError("A operação solicitada exige --repo.")
+        if not args.set_policy and any((args.allow_path, args.deny_path, args.send_mode)):
+            raise ValueError("Alterações de política exigem --set-policy.")
         if (args.to or args.note) and not args.transition:
             raise ValueError("--to e --note exigem --transition.")
-        if args.format == "markdown" and (args.plan or args.compare or args.status or args.transition):
+        if args.format == "markdown" and (repo_action or args.status or args.transition):
             raise ValueError("O formato Markdown se aplica ao relatório da auditoria.")
         if args.report is not None:
             result = load(args.ledger_dir, args.report)

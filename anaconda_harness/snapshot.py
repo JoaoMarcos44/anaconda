@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 import ntpath
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
+import shutil
 import subprocess
 from threading import Event, Thread
 import time
@@ -49,6 +51,21 @@ class Snapshot:
     skipped: dict[str, int]
 
 
+@dataclass(frozen=True)
+class Entry:
+    oid: str
+    size: int
+
+
+@dataclass(frozen=True)
+class Inventory:
+    repo: Path
+    commit: str
+    scope: str
+    entries: dict[str, Entry]
+    skipped: dict[str, int]
+
+
 def _scope(value: str) -> str:
     if not isinstance(value, str) or not value or "\x00" in value or "\\" in value:
         raise ValueError("scope must be a relative POSIX path")
@@ -72,6 +89,11 @@ def _environment() -> dict[str, str]:
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.fsmonitor",
+        "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "core.hooksPath",
+        "GIT_CONFIG_VALUE_1": os.devnull,
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_OPTIONAL_LOCKS": "0",
@@ -79,6 +101,32 @@ def _environment() -> dict[str, str]:
         "GIT_TERMINAL_PROMPT": "0",
     })
     return env
+
+
+def _git_executable() -> str:
+    """Select native Git from an absolute PATH entry, never the current directory."""
+    name = "git.exe" if os.name == "nt" else "git"
+    cwd = Path.cwd().resolve()
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        try:
+            if directory.resolve() == cwd:
+                continue
+            found = shutil.which(str(directory / name))
+            if not found:
+                continue
+            path = Path(found)
+            if not path.is_absolute() or path.name.casefold() != name.casefold():
+                continue
+            path = path.resolve()
+            if path.parent == cwd or (os.name == "nt" and path.suffix.casefold() != ".exe"):
+                continue
+            return str(path)
+        except (OSError, RuntimeError):
+            continue
+    raise ValueError("Git executable not found in absolute PATH entries")
 
 
 def _remaining(deadline: float) -> float:
@@ -91,7 +139,7 @@ def _remaining(deadline: float) -> float:
 def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data: bytes | None = None) -> bytes:
     try:
         result = subprocess.run(
-            ["git", "--no-pager", "-C", str(repo), *args],
+            [_git_executable(), "--no-pager", "-C", str(repo), *args],
             input=data,
             stdin=subprocess.DEVNULL if data is None else None,
             stdout=subprocess.PIPE,
@@ -108,7 +156,7 @@ def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data
 
 
 def _tree_records(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float):
-    command = ["git", "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", "-r", "-t", "-z", "--full-tree", commit]
+    command = [_git_executable(), "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", "-r", "-t", "-z", "--full-tree", commit]
     if scope != ".":
         command.extend(["--", scope])
     try:
@@ -197,7 +245,8 @@ def _secret(parts: list[str]) -> bool:
     return False
 
 
-def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float, missing_ok: bool):
+def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float,
+                missing_ok: bool, permits: Callable[[str], bool] | None):
     scope_bytes = scope.encode("utf-8")
     found = scope == "."
     skipped: Counter[str] = Counter()
@@ -225,6 +274,8 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
             parts = path.split("/")
             if any(part in ("", ".", "..") for part in parts) or "\\" in path:
                 skipped["invalid_path"] += 1
+            elif permits is not None and not permits(path):
+                skipped["policy"] += 1
             elif any(part.startswith(".") for part in parts):
                 skipped["hidden"] += 1
             elif _secret(parts):
@@ -246,7 +297,8 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
     return candidates, skipped
 
 
-def _read_files(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[str], env: dict[str, str], deadline: float) -> dict[str, str]:
+def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[str],
+              env: dict[str, str], deadline: float) -> dict[str, Entry]:
     if not candidates:
         return {}
     request = b"".join(oid + b"\n" for _, oid in candidates)
@@ -254,8 +306,7 @@ def _read_files(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counte
     lines = response.splitlines()
     if len(lines) != len(candidates):
         raise ValueError("Git objects could not be inspected")
-    selected: list[tuple[str, bytes, int]] = []
-    total = 0
+    entries = {}
     for (path, oid), line in zip(candidates, lines):
         fields = line.split(b" ")
         if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
@@ -263,12 +314,25 @@ def _read_files(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counte
         size = int(fields[2])
         if size > MAX_FILE_BYTES:
             skipped["file_size"] += 1
+        else:
+            entries[path] = Entry(oid.decode("ascii"), size)
+    return entries
+
+
+def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counter[str],
+                env: dict[str, str], deadline: float) -> dict[str, str]:
+    selected: list[tuple[str, bytes, int]] = []
+    total = 0
+    for path, entry in candidates:
+        size = entry.size
+        if size > MAX_FILE_BYTES:
+            skipped["file_size"] += 1
         elif len(selected) >= MAX_FILES:
             skipped["file_limit"] += 1
         elif total + size > MAX_TOTAL_BYTES:
             skipped["total_size"] += 1
         else:
-            selected.append((path, oid, size))
+            selected.append((path, entry.oid.encode("ascii"), size))
             total += size
     if not selected:
         return {}
@@ -298,6 +362,69 @@ def _read_files(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counte
     return files
 
 
+def _repository(repo: Path, env: dict[str, str], deadline: float) -> tuple[Path, Path]:
+    try:
+        location = Path(repo).resolve(strict=True)
+    except (OSError, TypeError, RuntimeError):
+        raise ValueError("invalid repository path") from None
+    if not location.is_dir():
+        raise ValueError("invalid repository path")
+    root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
+    try:
+        root = Path(root_bytes.decode("utf-8").rstrip("\n")).resolve(strict=True)
+    except (OSError, UnicodeError, RuntimeError):
+        raise ValueError("invalid repository root") from None
+    if not location.is_relative_to(root):
+        raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
+    return location, root
+
+
+def repository_root(repo: Path) -> Path:
+    """Resolve and validate the Git root without inventorying its files."""
+    _, root = _repository(repo, _environment(), time.monotonic() + TIMEOUT_SECONDS)
+    return root
+
+
+def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,
+               env: dict[str, str], deadline: float) -> Inventory:
+    normalized = _scope(scope)
+    if permits is not None and not callable(permits):
+        raise TypeError("permits must be callable")
+    location, root = _repository(repo, env, deadline)
+    if not (root / normalized).is_relative_to(location):
+        raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
+    commit_bytes = _run(root, ["rev-parse", "--verify", "HEAD^{commit}"], env, deadline).strip()
+    if not _OBJECT_ID.fullmatch(commit_bytes):
+        raise ValueError("invalid HEAD commit")
+    commit = commit_bytes.decode("ascii")
+    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits)
+    entries = _metadata(root, candidates, skipped, env, deadline)
+    return Inventory(root, commit, normalized, entries, dict(skipped))
+
+
+def inventory(repo: Path, scope: str, *, missing_ok: bool = False,
+              permits: Callable[[str], bool] | None = None) -> Inventory:
+    """Index eligible HEAD blobs by object ID and size without reading contents."""
+    return _inventory(repo, scope, missing_ok, permits, _environment(), time.monotonic() + TIMEOUT_SECONDS)
+
+
+def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], deadline: float) -> Snapshot:
+    if not isinstance(paths, list) or any(not isinstance(path, str) for path in paths):
+        raise ValueError("paths must be a list of inventory paths")
+    if len(paths) != len(set(paths)):
+        raise ValueError("duplicate inventory path")
+    if any(path not in index.entries for path in paths):
+        raise ValueError("unknown inventory path")
+    skipped = Counter(index.skipped)
+    files = _read_files(index.repo, [(path, index.entries[path]) for path in paths], skipped, env, deadline)
+    return Snapshot(index.repo, index.commit, index.scope, files, dict(skipped))
+
+
+def read_inventory(index: Inventory, paths: list[str]) -> Snapshot:
+    """Read requested inventoried blobs in order within the capture limits."""
+    return _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS)
+
+
 def capture(repo: Path, scope: str, *, missing_ok: bool = False) -> Snapshot:
     """Read eligible source blobs from HEAD without inspecting worktree files.
 
@@ -307,26 +434,7 @@ def capture(repo: Path, scope: str, *, missing_ok: bool = False) -> Snapshot:
     applicable filter winning. File and byte budgets are reserved before blob
     contents are examined, so binary or non-UTF-8 blobs also consume budget.
     """
-    normalized = _scope(scope)
     deadline = time.monotonic() + TIMEOUT_SECONDS
-    try:
-        location = Path(repo).resolve(strict=True)
-    except (OSError, TypeError, RuntimeError):
-        raise ValueError("invalid repository path") from None
-    if not location.is_dir():
-        raise ValueError("invalid repository path")
     env = _environment()
-    root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
-    try:
-        root = Path(root_bytes.decode("utf-8").rstrip("\n")).resolve(strict=True)
-    except (OSError, UnicodeError, RuntimeError):
-        raise ValueError("invalid repository root") from None
-    if not location.is_relative_to(root) or not (root / normalized).is_relative_to(location):
-        raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
-    commit_bytes = _run(root, ["rev-parse", "--verify", "HEAD^{commit}"], env, deadline).strip()
-    if not _OBJECT_ID.fullmatch(commit_bytes):
-        raise ValueError("invalid HEAD commit")
-    commit = commit_bytes.decode("ascii")
-    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok)
-    files = _read_files(root, candidates, skipped, env, deadline)
-    return Snapshot(root, commit, normalized, files, dict(skipped))
+    index = _inventory(repo, scope, missing_ok, None, env, deadline)
+    return _read_inventory(index, list(index.entries), env, deadline)

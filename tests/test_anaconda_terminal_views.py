@@ -1,0 +1,114 @@
+"""Exercise the local terminal views without calling a provider."""
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import call, patch
+
+from anaconda_harness import cli, terminal
+
+
+class TerminalLocalViewsTests(unittest.TestCase):
+    def run_session(self, commands, results):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("builtins.input", side_effect=commands), \
+             patch.object(terminal, "_run", side_effect=results) as run, \
+             patch.object(cli, "review", side_effect=AssertionError("unexpected provider")), \
+             redirect_stdout(stdout), redirect_stderr(stderr):
+            code = terminal.session()
+        return code, stdout.getvalue(), stderr.getvalue(), run.call_args_list
+
+    def test_commands_use_selected_repository_and_scope_and_show_local_results(self):
+        with tempfile.TemporaryDirectory(prefix="terminal-views-", dir=Path.cwd()) as folder:
+            repository = Path(folder) / "repo com espacos"
+            repository.mkdir()
+            index = {
+                "commit": "abc123", "scope": "src/modulo", "eligible_count": 2,
+                "files": [{"path": "src/modulo/a.py", "bytes": 37, "oid": "abcdef"}],
+                "skipped": {"file_limit": 1},
+            }
+            privacy = {
+                "commit": "abc123", "scope": "src/modulo",
+                "selected": ["src/modulo/a.py"],
+                "flags": [{"path": "src/modulo/a.py", "line": 7, "rule": "secret_pattern"}],
+                "allowed_to_send": False,
+            }
+            policy = {
+                "repository": str(repository),
+                "policy": {"allow": ["src/**"], "deny": ["src/private/**"],
+                           "allow_send": False, "configured": True},
+            }
+            commands = [f'/repo "{repository}"', "/escopo src\\modulo", "/ajuda",
+                        "/indexar", "/privacidade", "/politica", "/sair"]
+            code, output, error, calls = self.run_session(commands, [index, privacy, policy])
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual(error, "")
+        base = [f"--repo={repository.resolve()}", "--scope=src/modulo"]
+        self.assertEqual(calls, [call([*base, "--index", "--authorized"]),
+                                 call([*base, "--privacy", "--authorized"]),
+                                 call([*base, "--policy", "--authorized"])])
+        for command in ("/indexar", "/privacidade", "/politica"):
+            self.assertIn(command, output)
+        for value in ("abc123", "src/modulo/a.py", "abcdef", "37", "file_limit",
+                      "secret_pattern", "7", "src/**", "src/private/**"):
+            self.assertIn(value, output)
+        self.assertIn("Arquivos elegíveis: 2", output)
+        self.assertIn("Permitido enviar: não", output)
+        self.assertIn("Configurada: sim", output)
+
+    def test_local_views_escape_control_characters_and_omit_raw_content(self):
+        hostile = "path\x1b[2J\x9b2J\nnext\r\x7f"
+        index = {
+            "commit": hostile, "scope": hostile, "eligible_count": 1,
+            "files": [{"path": hostile, "bytes": 2, "oid": hostile,
+                       "content": "RAW_INDEX_CONTENT"}],
+            "skipped": {hostile: 1}, "raw": "RAW_INDEX_CONTENT",
+        }
+        privacy = {
+            "commit": hostile, "scope": hostile, "selected": [hostile],
+            "flags": [{"path": hostile, "line": 1, "rule": hostile,
+                       "excerpt": "RAW_PRIVACY_CONTENT"}],
+            "allowed_to_send": True, "raw": "RAW_PRIVACY_CONTENT",
+        }
+        policy = {
+            "repository": hostile,
+            "policy": {"allow": [hostile], "deny": [hostile], "allow_send": True,
+                       "configured": False, "raw": "RAW_POLICY_CONTENT"},
+        }
+        code, output, error, calls = self.run_session(
+            ["/indexar", "/privacidade", "/politica", "/sair"],
+            [index, privacy, policy],
+        )
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn("\x1b", output)
+        self.assertNotIn("\x9b", output)
+        self.assertNotIn("\r", output)
+        self.assertNotIn("\x7f", output)
+        self.assertIn(r"path\u001b[2J\u009b2J\u000anext\u000d\u007f", output)
+        for content in ("RAW_INDEX_CONTENT", "RAW_PRIVACY_CONTENT", "RAW_POLICY_CONTENT"):
+            self.assertNotIn(content, output)
+        self.assertIn("Permitido enviar: sim", output)
+        self.assertIn("Configurada: não", output)
+
+    def test_invalid_arguments_and_empty_result_do_not_stop_the_session(self):
+        policy = {"repository": "repo", "policy": {"allow": [], "deny": [],
+                                                      "allow_send": False, "configured": False}}
+        code, output, error, calls = self.run_session(
+            ["/indexar extra", "/privacidade extra", "/politica extra",
+             "/indexar", "/politica", "/sair"],
+            [None, policy],
+        )
+        self.assertEqual(code, 0, error)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(output.count("não recebe argumentos"), 3)
+        self.assertIn("Configurada: não", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

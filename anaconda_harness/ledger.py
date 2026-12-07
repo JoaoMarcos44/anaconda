@@ -21,7 +21,7 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str]]]:
+def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, str]]]:
     if not isinstance(report, dict):
         raise ValueError("report must be an object")
     try:
@@ -59,8 +59,10 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str]]]:
         if ("\\" in path or "\x00" in path or path.startswith("/") or ntpath.splitdrive(path)[0]
                 or any(part in {"", ".", ".."} for part in path.split("/"))):
             raise ValueError("finding path must be a relative Git path without traversal")
-        identity = _json([os.path.normcase(repository), path,
-                          finding["line"], finding["quote"]])
+        evidence = [os.path.normcase(repository), path, finding["line"], finding["quote"]]
+        legacy_identity = _json(evidence)
+        legacy_id = "finding_" + hashlib.sha256(legacy_identity.encode("utf-8")).hexdigest()
+        identity = _json([*evidence, finding["observation"]])
         finding_id = "finding_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
         if finding_id in seen:
             if seen[finding_id] != finding:
@@ -68,8 +70,27 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str]]]:
             continue
         seen[finding_id] = dict(finding)
         finding["finding_id"] = finding_id
-        prepared.append((finding_id, identity, _json(finding)))
+        prepared.append((finding_id, identity, legacy_id, legacy_identity,
+                         finding["observation"], _json(finding)))
     return report, prepared
+
+
+def _legacy_matches(conn, finding_id: str, identity: str, observation: str) -> bool:
+    row = conn.execute(
+        "SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
+    ).fetchone()
+    if row is None or row[0] != identity:
+        return False
+    found = False
+    for row in conn.execute("SELECT finding_json FROM anaconda_audit_findings WHERE finding_id = ?", (finding_id,)):
+        try:
+            finding = json.loads(row[0])
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(finding, dict) or finding.get("observation") != observation:
+            return False
+        found = True
+    return found
 
 
 def _create_tables(conn) -> None:
@@ -89,9 +110,18 @@ def _create_tables(conn) -> None:
         PRIMARY KEY (audit_id, finding_id),
         UNIQUE (audit_id, position)
     )""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS anaconda_audit_findings_by_finding
+        ON anaconda_audit_findings(finding_id)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_coverage (
         repository TEXT NOT NULL,
         path TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        PRIMARY KEY (repository, path)
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_git_blobs (
+        repository TEXT NOT NULL,
+        path TEXT NOT NULL,
+        oid TEXT NOT NULL,
         digest TEXT NOT NULL,
         PRIMARY KEY (repository, path)
     )""")
@@ -103,21 +133,41 @@ def save(data_dir: Path, report: dict) -> dict:
     metadata_json = _json(metadata)
     coverage = metadata.get("coverage")
     digests = coverage.get("digests") if isinstance(coverage, dict) else None
+    git_blobs = coverage.get("git_blobs") if isinstance(coverage, dict) else None
     coverage_rows = []
+    blob_rows = []
     if isinstance(digests, dict):
         for path, digest in digests.items():
             if (isinstance(path, str) and path and isinstance(digest, str) and len(digest) == 64
                     and all(char in "0123456789abcdefABCDEF" for char in digest)):
-                coverage_rows.append((os.path.normcase(metadata["repository"]), path, digest.lower()))
+                repository = os.path.normcase(metadata["repository"])
+                digest = digest.lower()
+                coverage_rows.append((repository, path, digest))
+                oid = git_blobs.get(path) if isinstance(git_blobs, dict) else None
+                if (isinstance(oid, str) and len(oid) in (40, 64)
+                        and all(char in "0123456789abcdef" for char in oid)):
+                    blob_rows.append((repository, path, oid, digest))
     audit_id = "audit_" + uuid4().hex
     store = _store(data_dir)
+    stored_findings = []
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         _create_tables(conn)
         conn.execute("INSERT INTO anaconda_audits VALUES (?, ?)", (audit_id, metadata_json))
         conn.executemany("""INSERT INTO anaconda_coverage VALUES (?, ?, ?)
             ON CONFLICT(repository, path) DO UPDATE SET digest = excluded.digest""", coverage_rows)
-        for position, (finding_id, identity, finding_json) in enumerate(findings):
+        conn.executemany("""INSERT INTO anaconda_git_blobs VALUES (?, ?, ?, ?)
+            ON CONFLICT(repository, path) DO UPDATE SET oid = excluded.oid, digest = excluded.digest""",
+            blob_rows)
+        for position, (finding_id, identity, legacy_id, legacy_identity, observation, finding_json) in enumerate(findings):
+            existing = conn.execute(
+                "SELECT 1 FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
+            ).fetchone()
+            if existing is None and _legacy_matches(conn, legacy_id, legacy_identity, observation):
+                finding_id, identity = legacy_id, legacy_identity
+                finding = json.loads(finding_json)
+                finding["finding_id"] = finding_id
+                finding_json = _json(finding)
             inserted = conn.execute(
                 "INSERT INTO anaconda_findings VALUES (?, ?) ON CONFLICT(finding_id) DO NOTHING",
                 (finding_id, identity),
@@ -130,8 +180,9 @@ def save(data_dir: Path, report: dict) -> dict:
                     raise ValueError("finding identity conflict")
             conn.execute("INSERT INTO anaconda_audit_findings VALUES (?, ?, ?, ?)",
                          (audit_id, finding_id, position, finding_json))
+            stored_findings.append(finding_json)
     metadata["audit_id"] = audit_id
-    metadata["findings"] = [json.loads(finding_json) for _, _, finding_json in findings]
+    metadata["findings"] = [json.loads(finding_json) for finding_json in stored_findings]
     return metadata
 
 

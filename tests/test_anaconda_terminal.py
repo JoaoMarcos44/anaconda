@@ -42,7 +42,7 @@ class TerminalTests(unittest.TestCase):
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_welcome_help_and_exit_do_not_inspect_or_call_provider(self):
-        with patch.object(cli, "capture", side_effect=AssertionError("unexpected capture")), \
+        with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")), \
              patch.object(cli, "review", side_effect=AssertionError("unexpected provider")):
             code, output, error = self.run_session("/ajuda\n/sair\n")
         self.assertEqual(code, 0)
@@ -115,7 +115,7 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("ID da auditoria: audit_", output)
 
     def test_invalid_commands_and_missing_arguments_keep_session_alive(self):
-        with patch.object(cli, "capture", side_effect=AssertionError("unexpected capture")):
+        with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")):
             code, output, _ = self.run_session("/repo\n/escopo\n/modelo\n/relatorio\n"
                                                 "/plano extra\n/qualquer\n/sair\n")
         self.assertEqual(code, 0)

@@ -3,12 +3,88 @@
 from dataclasses import FrozenInstanceError
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from anaconda_harness import snapshot
+
+
+def test_git_executable_uses_absolute_path_entries_without_cwd_or_batch_shims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shim_dir = tmp_path / "shim"
+    trusted_dir = tmp_path / "trusted"
+    entries = ["", ".", "relative", str(Path.cwd()), str(shim_dir), str(trusted_dir)]
+    checked = []
+
+    def which(candidate: str) -> str:
+        checked.append(candidate)
+        return candidate + ".bat" if Path(candidate).parent == shim_dir else candidate
+
+    monkeypatch.setattr(snapshot, "os", SimpleNamespace(name="nt", get_exec_path=lambda: entries))
+    monkeypatch.setattr(shutil, "which", which)
+
+    assert snapshot._git_executable() == str(trusted_dir / "git.exe")
+    assert checked == [str(shim_dir / "git.exe"), str(trusted_dir / "git.exe")]
+
+
+def test_git_executable_fails_if_no_absolute_path_entry_contains_native_git(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(snapshot, "os", SimpleNamespace(name="nt", get_exec_path=lambda: ["", ".", "relative"]))
+    monkeypatch.setattr(shutil, "which", lambda _: pytest.fail("relative PATH entry was checked"))
+
+    with pytest.raises(ValueError, match="Git"):
+        snapshot._git_executable()
+
+
+def test_git_environment_overrides_repository_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
+    monkeypatch.setenv("GIT_CONFIG_KEY_2", "core.fsmonitor")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_2", "untrusted-helper")
+
+    env = snapshot._environment()
+
+    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert env["GIT_CONFIG_KEY_0"] == "core.fsmonitor"
+    assert env["GIT_CONFIG_VALUE_0"] == "false"
+    assert env["GIT_CONFIG_KEY_1"] == "core.hooksPath"
+    assert env["GIT_CONFIG_VALUE_1"] == os.devnull
+    assert "GIT_CONFIG_KEY_2" not in env
+    assert "GIT_CONFIG_VALUE_2" not in env
+
+
+def test_snapshot_git_processes_use_the_selected_absolute_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = str(tmp_path / "trusted" / "git.exe")
+    calls = []
+
+    class SeenCommand(Exception):
+        pass
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout=b"ok")
+
+    def popen(command, **kwargs):
+        calls.append(command)
+        raise SeenCommand
+
+    monkeypatch.setattr(snapshot, "_git_executable", lambda: executable, raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+
+    assert snapshot._run(tmp_path, ["status"], {}, time.monotonic() + 1) == b"ok"
+    with pytest.raises(SeenCommand):
+        list(snapshot._tree_records(tmp_path, "a" * 40, ".", {}, time.monotonic() + 1))
+    assert len(calls) == 2
+    assert all(command[0] == executable for command in calls)
 
 
 def git(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes:

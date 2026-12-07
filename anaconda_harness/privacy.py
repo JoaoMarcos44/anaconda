@@ -1,0 +1,116 @@
+"""Find possible secrets in already captured source without returning content."""
+from __future__ import annotations
+
+import re
+
+
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP|ED25519) )?"
+    r"PRIVATE KEY(?: BLOCK)?-----"
+)
+_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"gh[pousr]_[A-Za-z0-9]{20,255}|"
+    r"github_pat_[A-Za-z0-9_]{20,255}|"
+    r"glpat-[A-Za-z0-9_-]{20,255}|"
+    r"xox[baprs]-[A-Za-z0-9-]{20,255}|"
+    r"sk-[A-Za-z0-9_-]{20,255}|"
+    r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,255}|"
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}"
+    r")(?![A-Za-z0-9_])"
+)
+_ASSIGNMENT = re.compile(
+    r"(?<![A-Za-z0-9_$-])(?P<name_quote>['\"]?)"
+    r"(?P<name>[A-Za-z_$][A-Za-z0-9_$-]{0,127})(?P=name_quote)\s*"
+    r"(?::\s*[A-Za-z_][A-Za-z0-9_.\[\], |]{0,127}\s*)?"
+    r"(?::|=(?!=))\s*(?:[rRuUbB]{1,2})?(?P<quote>['\"`])"
+    r"(?P<value>(?:\\[^\r\n]|(?!(?P=quote))[^\\\r\n])*)(?P=quote)"
+)
+_SHELL_ASSIGNMENT = re.compile(
+    r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})"
+    r"\s*=\s*(?P<value>[^\s;'\"#]+)"
+)
+_YAML_ASSIGNMENT = re.compile(
+    r"^\s*(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})\s*:\s*"
+    r"(?P<value>[^\s,'\"#{}\[\]]+)\s*(?:#.*)?$"
+)
+_PLACEHOLDER_PART = re.compile(
+    r"^(?:(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-(?:proj-)?|"
+    r"(?:sk|rk)_(?:live|test)_))?(?:your|replace|placeholder|example|dummy|"
+    r"changeme|change[-_]me|not[-_]a[-_]real|insert|todo|redacted)(?:[-_]|$)",
+    re.IGNORECASE,
+)
+_REPEATED_TOKEN = re.compile(r"(?:^|[-_])([A-Za-z0-9])\1{7,}$", re.IGNORECASE)
+_MASK = re.compile(r"[xX*#_]{3,}\Z")
+_REFERENCE = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|"
+                        r"\{\{[^{}]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]+>)\Z")
+_SENSITIVE_SUFFIXES = (
+    "password", "passwd", "token", "apikey", "secret", "secretkey", "privatekey",
+    "clientsecret", "accesskey", "authkey", "credential", "credentials",
+)
+
+
+def _placeholder(value: str) -> bool:
+    value = value.strip()
+    return (
+        not value
+        or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy"}
+        or _REFERENCE.fullmatch(value) is not None
+        or _MASK.fullmatch(value) is not None
+        or _PLACEHOLDER_PART.search(value) is not None
+        or _REPEATED_TOKEN.search(value) is not None
+    )
+
+
+def _sensitive(name: str) -> bool:
+    normalized = name.lower().replace("_", "").replace("-", "")
+    return normalized.endswith(_SENSITIVE_SUFFIXES)
+
+
+def _has_token(line: str) -> bool:
+    for match in _TOKEN.finditer(line):
+        start, end = match.span()
+        if start and end < len(line) and line[start - 1] == "<" and line[end] == ">":
+            continue
+        if not _placeholder(match.group()):
+            return True
+    return False
+
+
+def _has_assignment(line: str, path: str) -> bool:
+    shell = path.lower().endswith((".sh", ".bash")) or line.lstrip().startswith("export ")
+    for match in _ASSIGNMENT.finditer(line):
+        if shell and match.group("quote") == "`":
+            continue
+        if _sensitive(match.group("name")) and not _placeholder(match.group("value")):
+            return True
+    if shell:
+        match = _SHELL_ASSIGNMENT.match(line)
+        if match and _sensitive(match.group("name")):
+            value = match.group("value")
+            if not value.startswith(("$", "`")) and not _placeholder(value):
+                return True
+    if path.lower().endswith((".yaml", ".yml")):
+        match = _YAML_ASSIGNMENT.match(line)
+        if match and _sensitive(match.group("name")) and not _placeholder(match.group("value")):
+            return True
+    return False
+
+
+def privacy_flags(files: dict[str, str]) -> list[dict]:
+    """Return deterministic path/line/rule warnings for possible sensitive content.
+
+    Only in-memory text is inspected; no source snippets or matched values are
+    returned. Heuristics are conservative and do not establish that content is
+    safe or that a detected value is an active credential.
+    """
+    flags = []
+    for path in sorted(files):
+        for number, line in enumerate(files[path].splitlines(), 1):
+            if _PRIVATE_KEY.search(line):
+                flags.append({"path": path, "line": number, "rule": "private_key_header"})
+            if _has_token(line):
+                flags.append({"path": path, "line": number, "rule": "recognized_token"})
+            if _has_assignment(line, path):
+                flags.append({"path": path, "line": number, "rule": "sensitive_assignment"})
+    return flags

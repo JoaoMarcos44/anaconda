@@ -2,14 +2,14 @@
 
 ANACONDA apoia a revisão defensiva estática de código autorizado. Ele captura fontes Git, organiza contexto para o Codex oficial e registra observações para revisão humana.
 
-O código atual inclui captura, planejamento offline, gateway Codex, registro local, estados manuais e comparação textual de evidências. Há testes com dados sintéticos para esses módulos. As skills, a integração Claude e a comparação entre modelos são etapas futuras.
+O código atual inclui captura, planejamento offline, mapa estático de importações Python, gateway Codex, console interativo, registro local, estados manuais e comparação textual de evidências. Há testes com dados sintéticos para esses módulos. As skills, a integração Claude e a comparação entre modelos são etapas futuras.
 
 ## Componentes e responsabilidades
 
 | Componente | Implementação atual e evolução |
 | --- | --- |
-| **Scope & Policy Engine** | A CLI exige declaração de autorização para operar sobre o repositório. A captura restringe caminhos e tamanho. Um mecanismo geral de políticas é evolução futura. |
-| **Research Orchestrator** | A CLI combina captura Git, planejamento por diretórios, seleção de contexto e rechecagem de citações. Registra arquivos selecionados e omissões. |
+| **Scope & Policy Engine** | O perfil guarda caminhos permitidos e negados por repositório e uma regra de envio. A CLI aplica essas regras e verifica a privacidade do lote que segue ao Codex. |
+| **Research Orchestrator** | A CLI combina captura Git, planejamento por diretórios, seleção de contexto e rechecagem de citações. Registra arquivos selecionados e omissões. O console também apresenta um mapa estático parcial de importações Python. |
 | **Model Gateway** | `anaconda_harness/codex.py` chama a CLI oficial do Codex com revisão textual limitada. A integração oficial com Claude é futura e depende de acesso autorizado. |
 | **Hermes Review Ledger** | `ledger.py` persiste auditorias e achados localmente. `workflow.py` mantém cobertura anterior e histórico das transições manuais. |
 | **Revisão humana e divulgação** | A pessoa responsável avalia os achados, registra decisões e autoriza comunicações. A CLI registra estados e notas, mas não verifica a identidade do operador nem envia divulgações. |
@@ -19,13 +19,13 @@ O plano e a comparação são locais. Uma auditoria com Codex envia o contexto s
 ## Fluxo atual de revisão estática
 
 1. **Captura:** ler arquivos elegíveis do `HEAD` Git dentro do escopo informado. O registro identifica o commit e as omissões. Alterações não incluídas no commit ficam fora da captura.
-2. **Planejamento offline:** percorrer a árvore de diretórios em largura (**BFS**) e pontuar grupos por diretório. Uma seleção **greedy** escolhe arquivos inteiros usando essa pontuação, tamanho e hashes da cobertura anterior. O mapa representa diretórios, não dependências entre módulos.
+2. **Planejamento offline:** percorrer a árvore de diretórios em largura (**BFS**) e pontuar grupos por diretório. Uma seleção **greedy** escolhe arquivos inteiros usando essa pontuação, tamanho e hashes da cobertura anterior. O mapa do planejador representa diretórios. À parte, `/arquitetura` mostra um grafo parcial de importações Python analisadas por AST em um lote limitado, sem executar os arquivos.
 3. **Orçamento local:** `--budget-tokens` usa uma unidade para cada byte UTF-8 do prompt renderizado, incluindo instruções e JSON. Esse limite não mede tokens reais nem reserva resposta, janela adicional ou custo externo.
 4. **Validação literal:** cada observação recebida precisa citar um caminho, uma linha e um trecho presente nessa linha da captura. A correspondência confirma a referência textual, não a conclusão.
 5. **Comparação diferencial textual:** comparar citações registradas com uma nova captura do mesmo repositório e escopo. O resultado distingue `same_line`, `moved_line`, `evidence_changed`, `ambiguous` e `out_of_coverage`. A comparação não executa o código, não mede comportamento e não altera o estado do achado.
 6. **Registro:** guardar auditoria, cobertura e observações no Ledger. O operador pode consultar o histórico e registrar transições com justificativa.
 
-Filtros de nomes e tipos reduzem a exposição de dados sensíveis, mas não detectam todos os segredos. A pessoa responsável deve verificar a autorização e a política de dados antes do envio.
+O inventário de metadados antecede a seleção de até 32 arquivos. O histórico de objetos Git ajuda a priorizar fontes ainda não submetidas. A inspeção de privacidade examina o texto selecionado e bloqueia o envio diante de indicadores reconhecidos. Formatos desconhecidos continuam dependendo da revisão do operador.
 
 ## Ciclo de evidências implementado
 
@@ -91,12 +91,12 @@ As dez skills abaixo são propostas de especialização do fluxo. Seus nomes nã
 | --- | --- |
 | **0.1** | Captura estática delimitada e gateway oficial Codex implementados. |
 | **0.2** | Persistência e recuperação local de revisões implementadas. |
-| **0.3** | BFS de diretórios, seleção greedy e orçamento local em bytes implementados. Evoluir o planejamento por grafos e cobertura. |
+| **0.3** | BFS de diretórios, seleção greedy, orçamento em bytes e mapa AST parcial de Python implementados. Evoluir o uso de grafos no planejamento e a cobertura. |
 | **0.4** | Estados manuais e comparação textual de evidências implementados. Evoluir a revisão de evidências. |
 | **0.5** | Skills candidatas, com responsabilidades e limites explícitos. |
 | **0.6** | Gateway multiprovedor e integração futura com Claude por interface oficial. |
 | **0.7** | Avaliador offline e exemplo sintético implementados. Preparar benchmark controlado com dados autorizados. |
-| **1.0** | Interface de terminal (**TUI**) para operação e revisão humana. |
+| **1.0** | Console TTY inicial implementado. Evoluir a interface de terminal para operação e revisão humana. |
 
 As versões indicam áreas de evolução. A existência de componentes não implica conclusão integral de uma versão.
 

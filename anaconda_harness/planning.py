@@ -10,6 +10,22 @@ _CRITICAL = ("auth", "crypto", "security", "password", "permission", "token",
              "secret", "payment", "session", "database")
 
 
+def inventory_order(entries, history: dict[str, str | None]) -> list[str]:
+    """Give new and changed objects a turn before rereading submitted files."""
+    def priority(path):
+        entry = entries[path]
+        if path not in history or (history[path] is not None and history[path] != entry.oid):
+            rank = 0
+        elif history[path] is None:
+            rank = 1  # Legacy submission has no trustworthy Git object id.
+        else:
+            rank = 2
+        critical = any(marker in path.casefold() for marker in _CRITICAL)
+        return rank, not critical, entry.size, path
+
+    return sorted(entries, key=priority)
+
+
 def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
          render_prompt: Callable[[dict[str, str]], str]) -> tuple[dict[str, str], dict]:
     """Select whole files and report the planning metrics.
