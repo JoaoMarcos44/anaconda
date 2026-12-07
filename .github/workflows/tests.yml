@@ -9,10 +9,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: d72bdc6dd3e29e7a85260bd51dee89fffa5fd778
+          ref: c116516a20b1af970759695916a1a2f477687290
           persist-credentials: false
       - name: Verificar a revisão do PR
-        run: test "$(git rev-parse HEAD)" = "d72bdc6dd3e29e7a85260bd51dee89fffa5fd778"
+        run: test "$(git rev-parse HEAD)" = "c116516a20b1af970759695916a1a2f477687290"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
