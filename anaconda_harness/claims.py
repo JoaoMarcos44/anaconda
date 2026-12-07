@@ -120,10 +120,12 @@ def _checked(item, findings):
     return item
 
 
-def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expected_root=None):
+def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expected_root=None, _expected_report=None):
     if expected_root is not None and evidence_file is not None:
         raise ValueError("Confira a raiz externa em uma consulta separada da inclusão de evidência.")
     report = load(profile, audit_id)
+    if _expected_report is not None and report != _expected_report:
+        raise ValueError("A auditoria do grafo diverge do relatório selecionado.")
     if repository is not None and repository.resolve() != Path(report["repository"]):
         raise ValueError("A auditoria pertence a outro repositório.")
     findings = {f["finding_id"]: f for f in report["findings"]}
@@ -156,9 +158,15 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
                 target = records.get(item["alternative"], {})
                 if target.get("kind") != "alternative" or target.get("finding_id") != item["finding_id"]:
                     raise ValueError("Explicação alternativa inexistente para este achado.")
+        decisions = {fid: _status(conn, fid) for fid in findings}
+        graph = _build_graph(report, audit_id, findings, records, decisions, expected_root)
+        for item in pending:
             conn.execute("INSERT INTO anaconda_claim_records VALUES (?,?,?) ON CONFLICT DO NOTHING",
                          (audit_id, item["id"], _json(item)))
-        decisions = {fid: _status(conn, fid) for fid in findings}
+        return graph
+
+
+def _build_graph(report, audit_id, findings, records, decisions, expected_root):
     nodes, edges = [], []
     spectrum = (report.get("test_spectrum") or {}).get("ranking", ())
     locations = {(r["path"], r["line"]): r for r in spectrum}

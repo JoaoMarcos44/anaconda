@@ -208,7 +208,7 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str, *, directory=
             "Que evidência independente ou teste autorizado poderia distinguir as explicações?",
             "As limitações e omissões da auditoria afetam esta conclusão?",
         ]
-        graph = claim_graph(data_dir, audit_id)
+        graph = claim_graph(data_dir, audit_id, _expected_report=report)
         nodes = {node["id"]: node for node in graph["nodes"]}
         owners = {edge["from"]: edge["to"] for edge in graph["edges"] if edge["relation"] == "alternative_to"}
         findings = []
@@ -260,7 +260,7 @@ def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None =
     if include_investigation and investigation is None and report.get("investigation_id"):
         from .investigations import get
         investigation = get(data_dir, report["investigation_id"])
-    graph = claim_graph(data_dir, report["audit_id"])
+    graph = claim_graph(data_dir, report["audit_id"], _expected_report=report)
     nodes = {node["id"]: node for node in graph["nodes"]}
     decisions = {finding["finding_id"]: {"state": nodes[finding["finding_id"]]["state"], "history": []}
                  for finding in report["findings"]}

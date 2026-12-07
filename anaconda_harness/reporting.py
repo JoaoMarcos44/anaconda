@@ -26,7 +26,14 @@ def _literal(value) -> str:
         else char
         for char in text
     )
-    return _MARKDOWN.sub(r"\\\1", html.escape(text, quote=True))
+    return _MARKDOWN.sub(r"\\\1", html.escape(text, quote=False))
+
+
+def _citation(value):
+    if isinstance(value, str) and any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+                                      for char in value):
+        return "Citação literal (JSON)", _literal(json.dumps(value, ensure_ascii=True))
+    return "Citação literal", _literal(value)
 
 
 _DATA_LABELS = {
@@ -36,6 +43,7 @@ _DATA_LABELS = {
     "reference": "Referência declarada", "sha256": "SHA-256 declarado", "negative_control": "Controle negativo",
     "comparison": "Comparação pré/pós", "case_sha256": "SHA-256 do caso declarado", "before": "Antes", "after": "Depois",
     "commit": "Commit declarado", "source_sha256": "SHA-256 da cobertura importada",
+    "finding_id": "Achado associado", "source_id": "Referência citada",
 }
 
 
@@ -218,12 +226,13 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
         for index, finding in enumerate(findings, 1):
             if not isinstance(finding, dict):
                 raise ValueError("each finding must be an object")
+            citation_label, citation_text = _citation(finding.get("quote"))
             lines.extend([
                 "", f"### Observação {index}",
                 f"- Identificador: {_literal(finding.get('finding_id'))}",
                 f"- Fonte: {_literal(finding.get('path'))}",
                 f"- Linha original: {_literal(finding.get('line'))}",
-                f"- Citação literal: {_literal(finding.get('quote'))}",
+                f"- {citation_label}: {citation_text}",
                 f"- Hipótese: {_literal(finding.get('observation'))}",
                 f"- Recomendação: {_literal(finding.get('recommendation'))}",
             ])
@@ -239,10 +248,11 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
                 for reference in references:
                     if not isinstance(reference, dict):
                         raise ValueError("each finding reference must be an object")
+                    citation_label, citation_text = _citation(reference.get("quote"))
                     lines.append(f"  - Papel: {_literal(reference.get('role'))} · "
                                  f"Fonte: {_literal(reference.get('path'))} · "
                                  f"Linha: {_literal(reference.get('line'))} · "
-                                 f"Citação literal: {_literal(reference.get('quote'))}")
+                                 f"{citation_label}: {citation_text}")
             if finding.get("rule_id"):
                 lines.append(f"- Regra e severidade: {_literal(finding['rule_id'])} · {_literal(finding.get('severity'))}")
             if decisions is not None and decisions[finding["finding_id"]]["history"]:
@@ -279,20 +289,59 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
                       f"- Raiz Merkle do grafo: {_literal((graph.get('graph_seal') or {}).get('root'))}",
                       f"- Integridade local do relatório: {_literal((graph.get('report_integrity') or {}).get('status'))}"])
         coverage_nodes = [node for node in nodes if isinstance(node, dict) and node.get("kind") == "imported_test_coverage"]
+        citation_owners = {edge.get("to"): edge.get("from") for edge in graph["edges"]
+                           if isinstance(edge, dict) and edge.get("relation") == "cites"}
+        covered_sources = {edge.get("from"): edge.get("to") for edge in graph["edges"]
+                           if isinstance(edge, dict) and edge.get("relation") == "covers"}
         if coverage_nodes:
             lines.extend(["", "### Coberturas de teste importadas",
                           "Origem: dados de cobertura fornecidos; não comprovam a hipótese."])
             for node in coverage_nodes:
-                lines.extend(_data_lines({key: value for key, value in node.items() if key not in {"id", "kind", "audit_id"}},
+                source_id = covered_sources.get(node.get("id"))
+                data = {**{key: value for key, value in node.items() if key not in {"id", "kind", "audit_id"}},
+                        "finding_id": citation_owners.get(source_id), "source_id": source_id,
+                        "commit": report.get("commit"), "source_sha256": report.get("test_results_sha256")}
+                lines.extend(_data_lines(data,
                                          labels=_DATA_LABELS))
+        spectrum = report.get("test_spectrum")
+        ranking = spectrum.get("ranking", []) if isinstance(spectrum, dict) else []
+        locations = {}
+        if isinstance(ranking, list):
+            for item in ranking:
+                if isinstance(item, dict) and isinstance(item.get("path"), str) and type(item.get("line")) is int:
+                    locations[item["path"], item["line"]] = item
+        additional = []
+        for node in nodes:
+            if (isinstance(node, dict) and node.get("kind") == "source_quote" and node.get("role")
+                    and node.get("id") in citation_owners):
+                item = locations.get((node.get("path"), node.get("line")))
+                if item is not None:
+                    additional.append((node, item))
+        if additional:
+            lines.extend(["", "### Cobertura de referências adicionais",
+                          "Relação calculada pelo caminho e pela linha da citação a partir do relatório; "
+                          "não altera a raiz do grafo. Confira a integridade do relatório na seção do grafo. "
+                          "Cobertura não comprova a hipótese."])
+            for node, item in additional:
+                data = {**item, "finding_id": citation_owners[node["id"]], "source_id": node["id"],
+                        "commit": report.get("commit"), "source_sha256": report.get("test_results_sha256")}
+                lines.extend(_data_lines(data, labels=_DATA_LABELS))
         relations = {edge.get("from"): edge for edge in graph["edges"] if isinstance(edge, dict)}
+        finding_ids = {finding.get("finding_id") for finding in findings if isinstance(finding, dict)
+                       and isinstance(finding.get("finding_id"), str)} if isinstance(findings, list) else set()
+        alternative_owners = {edge.get("from"): edge.get("to") for edge in graph["edges"]
+                              if isinstance(edge, dict) and edge.get("relation") == "alternative_to"
+                              and edge.get("to") in finding_ids}
         for node in records:
             relation = relations.get(node["id"], {})
+            target = relation.get("to")
+            owner = target if target in finding_ids else alternative_owners.get(target)
             lines.extend(["", f"### Registro {_literal(node['id'])}",
                           f"- Tipo: {_literal(node.get('kind'))}",
                           f"- Origem declarada: {_literal(node.get('source'))}",
                           f"- Relação: {_literal(relation.get('relation'))}",
-                          f"- Destino: {_literal(relation.get('to'))}",
+                          f"- Destino: {_literal(target)}",
+                          f"- Achado associado: {_literal(owner)}",
                           f"- Declaração: {_literal(node.get('text'))}"])
             if "tested_commit" in node:
                 lines.append(f"- Commit pós-correção declarado: {_literal(node['tested_commit'])}")
