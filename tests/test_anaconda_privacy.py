@@ -137,7 +137,11 @@ class PrivacyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "privacidade"):
                     adapter.review(files, "fixture", *extra)
                 transport.assert_not_called()
-        self.assertEqual(privacy_flags({"src/credentials_parser.py": "count = 1"}), [])
+        self.assertEqual(privacy_flags({
+            "src/credentials_parser.py": "count = 1",
+            "task-configuration-validation.py": "count = 2",
+        }), [])
+        self.assertEqual(privacy_flags({"task-configuration-validation_" + marker + ".py": ""}), flags)
 
     def test_inspection_does_not_access_files_or_network(self):
         with patch("builtins.open", side_effect=AssertionError("unexpected file access")), \
