@@ -139,15 +139,16 @@ def test_adjudication_checks_the_label_and_the_actually_presented_line():
 
 
 @pytest.mark.parametrize(
-    "kind,code", [("authentication_rejected", 401), ("access_rejected", 403), ("rate_limited", 429)]
+    "kind,code", [("authentication_rejected", 401), ("access_rejected", 403), ("rate_limited", 429), ("provider_refusal", 400)]
 )
 def test_one_failed_call_stops_every_model_and_preserves_journal(catalog, tmp_path, kind, code):
     design = experiment.plan(catalog, None, "development", 1, 8, 320)
 
     def refusal(*args):
         raw = io.BytesIO()
+        detail = "safety_refusal" if kind == "provider_refusal" else f"HTTP {code}"
         raw.write(
-            json.dumps({"type": "turn.failed", "error": {"message": f"HTTP {code} private_detail"}}).encode()
+            json.dumps({"type": "turn.failed", "error": {"message": f"{detail} private_detail"}}).encode()
         )
         codex.check_events(raw, returncode=1)
 
@@ -162,6 +163,9 @@ def test_one_failed_call_stops_every_model_and_preserves_journal(catalog, tmp_pa
     rows = [json.loads(line) for line in content.splitlines()]
     assert [r["type"] for r in rows] == ["manifest", "context", "trial_started", "trial_finished", "summary"]
     assert rows[-2]["usage"] is None and "score" not in rows[-2] and rows[-2]["status"] == kind
+    assert rows[-2]["evaluation_status"] == "inconclusive"
+    assert rows[-2]["category"] == {"authentication_rejected": "authentication", "access_rejected": "authorization",
+                                   "rate_limited": "usage_limit", "provider_refusal": "safety_refusal"}[kind]
     another = tmp_path / "another"
     another.mkdir()
     with pytest.raises(FileExistsError):
@@ -286,7 +290,12 @@ def test_benchmark_never_combines_runs_slots_or_provider_identities(catalog, tmp
     experiment.run(design, tmp_path, journal, 2, transport=Mock(return_value=(response, None, "gpt-6.2-sol")))
     records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
     a, b = [row for row in records if row["type"] == "trial_finished"]
+    assert experiment.results(design, [a, b])["paired"]["gpt-6.2-sol"]["complete_pairs"] == 1
+    with pytest.raises(ValueError, match="selo"):
+        experiment.results(design, [a, {**b, "response_sha256": "0" * 64}])
     for other in (a, {**b, "run_id": "another"}, {**b, "reported_model": None}, {**b, "split": "evaluation"},
-                  {**b, "transport": "claude-code"}, {**b, "design_sha256": "other"}):
+                  {**b, "transport": "claude-code"}, {**b, "design_sha256": "other"}, {**b, "fixture_commit": "different"},
+                  {**b, "trial_id": a["trial_id"]}, {**b, "provider_execution": a["provider_execution"]},
+                  {**b, "response_sha256": "0" * 64}):
         with pytest.raises(ValueError):
-            experiment.results(design, [a, other])
+            experiment.results(design, [a, {**other, "trial_integrity": experiment.trial_seal(other)}])

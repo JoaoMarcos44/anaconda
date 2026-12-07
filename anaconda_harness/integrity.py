@@ -5,6 +5,11 @@ import json
 import re
 
 
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _hash(data):
     return hashlib.sha256(data).digest()
 

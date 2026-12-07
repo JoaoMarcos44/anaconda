@@ -34,7 +34,7 @@ def doctor() -> dict[str, Any]:
     for name in ("git", "codex", "claude"):
         if name in {"git", "codex"}:
             try:
-                path = _git_executable() if name == "git" else codex.executable()[0]
+                path = _git_executable() if name == "git" else codex.installed_path()
             except ValueError:
                 path = None
         else:

@@ -84,7 +84,9 @@ class AnacondaTests(unittest.TestCase):
             "assert 'findings' in schema['properties']\n"
             "pathlib.Path(args[args.index('-o')+1]).write_bytes(" +
             repr(json.dumps(self.answer).encode()) + ")\n"
-            "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 55}}))\n", encoding="utf-8")
+            "print(json.dumps({'type': 'thread.started', 'thread_id': 'b1234567-1234-4234-8234-123456789abc'}))\n"
+            "print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message','text': 'Model: fixture-model'}}))\n"
+            "print(json.dumps({'type': 'turn.completed', 'model': 'fixture-model', 'usage': {'input_tokens': 55}}))\n", encoding="utf-8")
         with (patch.object(codex, "verified_binary", return_value=([sys.executable, str(program)], "a" * 64)),
               patch.object(codex, "_login_status", return_value=True)):
             code, output, error = self.run_cli(self.args + ["--blue"])
@@ -92,6 +94,9 @@ class AnacondaTests(unittest.TestCase):
         unknown, = self.attempts()
         self.assertEqual(unknown["provider_execution"]["evaluation_status"], "inconclusive")
         self.assertIsNone(unknown["audit_id"])
+        self.assertIsNone(unknown["provider_execution"]["reported_model"])
+        self.assertEqual(unknown["provider_execution"]["provider_session_id"], "b1234567-1234-4234-8234-123456789abc")
+        self.assertEqual(unknown["provider_execution"]["usage"], {"input_tokens": 55})
         positive = Reply(json.dumps(self.answer), {"input_tokens": 55}, {"reported_model": "fixture-model"})
         with patch.object(cli.claude_code, "review", return_value=positive):
             code, output, error = self.run_cli([*self.args, "--provider", "claude-code"])

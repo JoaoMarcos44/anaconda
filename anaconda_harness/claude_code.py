@@ -1,6 +1,7 @@
 """Text-only reviews through the operator's verified native Claude Code installation."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -112,7 +113,7 @@ def _result(event, reply, requested):
             or event.get("terminal_reason") not in (None, "completed")):
         raise ProviderError("incomplete_response", "O Claude Code não concluiu a revisão textual.")
     value = event.get("result")
-    if not isinstance(value, str) or not value.strip() or len(value.encode("utf-8")) > MAX_REPLY_BYTES:
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_REPLY_BYTES:
         raise ProviderError("invalid_response", "A resposta final do Claude Code está vazia ou excede o limite.")
     reply.text = value
 
@@ -193,6 +194,7 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
     deadline = started + TIMEOUT_SECONDS
     reply = Reply(execution=begin("claude-code-cli", model, {"protocol": "claude-print-text-v1", "model": model,
                                  "settings": json.loads(_SETTINGS), "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
+    reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
     try:
         argv, digest = verified_binary()
         reply.execution["binary_sha256"] = digest
@@ -213,6 +215,11 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
                     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--permission-prompts", "none", "--max-turns", "1",
                     "--settings", _SETTINGS, "--model", model]
             _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply), deadline)
+        return finish(reply, model)
+    except OSError:
+        error = ProviderError("transport_error", "Falha local ao acessar o cliente Claude Code ou a sua saída.")
+        error.execution, error.usage, error.reported_model = reply.execution, reply.usage, reply.execution.get("reported_model")
+        raise error from None
     except (ProviderError, KeyboardInterrupt) as exc:
         exc.execution = reply.execution
         exc.usage = reply.usage
@@ -220,7 +227,6 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
         raise
     finally:
         reply.execution["elapsed_ms"] = round((time.monotonic() - started) * 1000)
-    return finish(reply, model)
 
 
 def review(files: dict[str, str], model: str, *, skill: str | None = None, authorized: bool = False) -> Reply:

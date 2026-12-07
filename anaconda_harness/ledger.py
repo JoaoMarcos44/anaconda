@@ -198,7 +198,8 @@ def _failure_metrics(execution, exc, started, state):
     execution["outcome"] = exc.kind if isinstance(exc, ProviderError) else state
     execution["category"] = failure_category(execution["outcome"])
     execution["evaluation_status"] = "inconclusive"
-    execution.setdefault("identity_status", identity(execution.get("requested_model"), execution["reported_model"]))
+    execution["identity_status"] = ("mismatch" if execution["outcome"] == "model_mismatch"
+                                    else identity(execution.get("requested_model"), execution["reported_model"]))
 
 
 def _save_audit_metrics(conn, attempt_id, started_at, execution):

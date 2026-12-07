@@ -4,7 +4,7 @@ O ponto de partida é o commit `2c0007a696e96576d6a0531c7712a424770b2e2f` da ver
 
 ## Modelos e acesso observado em 7 de dezembro de 2026
 
-O inventário cruza os IDs da página pública **All models**, o catálogo distribuído na CLI oficial e, quando fornecida, a lista da conta via `GET /v1/models`. O snapshot público contém a URL, a data e o SHA-256 da página. Cada linha registra suas fontes. Um alias e uma versão datada conservam seus IDs. Um ID que aparece em vários catálogos recebe uma linha. A seleção normal do Codex tem precedência quando o modelo aparece nos dois transportes. [Catálogo público](https://developers.openai.com/api/docs/models/all/) · [Lista da conta API](https://platform.openai.com/docs/api-reference/models/list)
+O inventário histórico da tabela abaixo cruzou o catálogo público, o catálogo da CLI e metadados opcionais da conta. O protocolo atual aceita catálogos de API previamente exportados somente como informação histórica. Os transportes de execução disponíveis são as duas CLIs oficiais. [Inventário histórico](../benchmarks/resultados-1.3/modelos.json) · [Protocolo de identidade](identidade.md)
 
 | Situação no inventário congelado | IDs | Verificação feita |
 | --- | ---: | --- |
@@ -13,7 +13,7 @@ O inventário cruza os IDs da página pública **All models**, o catálogo distr
 | Outra tarefa, modalidade ou requisito de ferramenta | 31 | Modelos de voz, imagem, vetores e outras tarefas exigem protocolos e métricas próprios. |
 | Entradas reservadas da CLI | 3 | Inclui as entradas de programa especial e revisão automática. |
 | Modelos de programa específico fora do seletor | 2 | Registrados com o requisito de acesso correspondente. |
-| Pesos abertos com outro ambiente de execução | 2 | O protocolo desta versão usa Codex ou Responses. |
+| Pesos abertos com outro ambiente de execução | 2 | Classificação histórica do protocolo v1. |
 | Encerrados segundo a documentação | 40 | O estado de encerramento consta da ficha pública. |
 | **Total** | **109** | 108 IDs da documentação e uma entrada adicional do Codex. |
 
@@ -30,9 +30,9 @@ Os seis contratos do corpus 1.2 compõem o desenvolvimento. O conjunto de avalia
 | `without_slice`, opcional | Mesmo planejamento de cobertura | Todas |
 | `without_planning`, opcional | Mesma seleção alfabética | Mesma fatia regressiva |
 
-As condições de um par compartilham a fonte, o contrato, o modelo solicitado, o transporte, o esquema de saída e o orçamento de bytes de fonte. A linha de base convencional usa a CLI oficial ou a API em modo textual com ferramentas desativadas. O resultado mede uma revisão de contrato sob essas condições. Dentro de um arquivo fatiado a numeração original é preservada. O critério do último retorno é fixo antes de consultar os rótulos e pode omitir um retorno antecipado. O custo mínimo por arquivo é um byte. Com orçamento de 320 bytes, a instrução e a serialização JSON aumentam o tamanho do prompt transmitido.
+As condições de um par compartilham a fonte, o contrato, o modelo solicitado, o transporte, o esquema de saída e o orçamento de bytes de fonte. A linha de base convencional usa a mesma CLI oficial e o mesmo ID solicitado do grupo comparado. O resultado mede uma revisão de contrato sob essas condições. Dentro de um arquivo fatiado a numeração original é preservada. O critério do último retorno é fixo antes de consultar os rótulos e pode omitir um retorno antecipado. O custo mínimo por arquivo é um byte. Com orçamento de 320 bytes, a instrução e a serialização JSON aumentam o tamanho do prompt transmitido.
 
-A ordem dos pares é embaralhada com semente registrada. A posição das condições gira entre casos, modelos e repetições. Cada chamada Codex abre uma sessão efêmera e cada requisição Responses é independente no cliente. O provedor pode reaproveitar cache entre chamadas. As dez funções e três repetições produzem 60 chamadas por modelo com duas condições, 120 para Astra e Sol e 660 para os onze modelos selecionáveis. `--context-ablations` acrescenta duas condições e dobra esses números. Três repetições da mesma função compartilham o mesmo caso experimental.
+A ordem dos pares é embaralhada com semente registrada. A posição das condições gira entre casos, modelos e repetições. Cada avaliação abre uma execução independente da CLI selecionada e recebe um ID próprio. O provedor pode reaproveitar cache entre chamadas. As dez funções e três repetições produzem 60 chamadas por modelo com duas condições, 120 para Astra e Sol e 660 para os onze modelos selecionáveis. `--context-ablations` acrescenta duas condições e dobra esses números. Três repetições da mesma função compartilham o mesmo caso experimental.
 
 ```shell
 anaconda-experiment catalog
@@ -41,19 +41,19 @@ anaconda-experiment plan --split evaluation --model gpt-6.2-astra --model gpt-6.
 anaconda-experiment offline
 ```
 
-Após autenticar a conta da API, `anaconda-experiment api-catalog > conta.json` obtém os metadados da conta. Use `--api-catalog conta.json` em `catalog`, `plan` ou `run` para incorporá-los. Use `--codex-catalog arquivo.json` para reproduzir uma lista previamente exportada por `codex debug models`. O catálogo embutido da CLI pode ser consultado offline. IDs disponíveis apenas pela API de texto usam o endpoint oficial Responses com ferramentas desativadas e `store=false`. Compatibilidade com saída estruturada depende do modelo. A comparação ocorre dentro do mesmo transporte.
+Use `--codex-catalog arquivo.json` para reproduzir um catálogo distribuído pelo Codex e `--claude-model ID` para indicar um candidato do Claude Code. A presença no catálogo não confirma o acesso da conta. `--api-catalog` lê somente um arquivo local histórico. Cada ensaio real exige autorização explícita e um limite de chamadas. O diário continua sendo o arquivo JSONL exclusivo da execução.
 
 O comando abaixo ilustra uma execução real de desenvolvimento com limite de duas chamadas. O arquivo de saída precisa ser novo. O diário JSONL guarda um registro antes e outro depois de cada chamada, com confirmação de gravação em disco. Uma interrupção pode deixar uma tentativa aberta. Recusa de autenticação, autorização ou limite de uso interrompe toda a execução. Uma incompatibilidade explícita de protocolo desativa o modelo no ensaio. O operador controla o reinício e o orçamento.
 
 ```shell
-anaconda-experiment run --split development --model gpt-6.2-sol --repetitions 1 --max-calls 2 --output ensaio.jsonl
+anaconda-experiment run --authorized --split development --model gpt-6.2-sol --repetitions 1 --max-calls 2 --output ensaio.jsonl
 ```
 
 ## Pontuação e recursos
 
 Cada caso pergunta se **um contrato especificado** é violado. A resposta contém veredicto, explicação e citações. Os contadores TP, FP e FN consideram a previsão de violação. Uma abstenção em caso positivo conta como FN e também aparece no contador de abstenções. Uma decisão negativa correta conta como TN. A precisão é TP/(TP+FP), o recall é TP/(TP+FN) e F1 é 2TP/(2TP+FP+FN). Denominadores nulos produzem `null`.
 
-A taxa de citações literais confere caminho, linha e texto integral visíveis na condição, com tolerância a espaços nas extremidades. A taxa de decisões corretas com evidência exige veredicto correto, todas as citações literais e ao menos uma linha de referência rotulada. A avaliação semântica da explicação continua dependendo de leitura humana. As métricas por grupo exigem todos os casos e repetições previstos. O contraste entre condições exige pares completos e compatibilidade dos IDs de modelo devolvidos pelo serviço, quando disponíveis. Incidentes de transporte, recusas e respostas fora do esquema ficam explícitos no diário.
+A taxa de citações literais confere caminho, linha e texto integral visíveis na condição, com tolerância a espaços nas extremidades. A taxa de decisões corretas com evidência exige veredicto correto, todas as citações literais e ao menos uma linha de referência rotulada. A avaliação semântica da explicação continua dependendo de leitura humana. As métricas por grupo exigem todos os casos e repetições previstos. O contraste entre condições exige pares completos e confirmação do mesmo ID solicitado nos metadados do cliente nas duas condições. Incidentes de transporte, recusas e respostas fora do esquema ficam explícitos no diário.
 
 Tokens vêm dos contadores devolvidos pelo provedor. Entradas em cache fazem parte dos tokens de entrada. Campos ausentes permanecem `null`. O diário conserva somas observadas, quantas chamadas informaram o campo e o total quando completo. Tempo de preparação e latência da resposta são medidos separadamente. As amostras locais incluem tempo, pico de alocações Python e pico residente cumulativo do processo do harness. A RAM do serviço remoto e do subprocesso Codex fica fora dessa medição.
 

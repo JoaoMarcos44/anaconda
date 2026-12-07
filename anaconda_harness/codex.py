@@ -1,6 +1,7 @@
 """Submit a bounded static-review prompt to the official Codex CLI."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import time
 from .executables import select as select_executable, verified
 from .processes import capture
 from .provenance import Reply, begin, finish, session
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt, unique_object
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt, unique_object, validate_settings
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
 
@@ -116,9 +117,13 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
 
 
 def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> Reply:
+    validate_settings("codex", model, blue, None)
     settings = {"protocol": "codex-exec-json-v1", "model": model, "access_program_requested": "daybreak_blue" if blue else "default",
                 "sandbox": "read-only", "approval": "never", "tools": [], "timeout": TIMEOUT_SECONDS}
+    if schema is not None:
+        settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()
     reply = Reply(execution=begin("codex-exec", model, settings))
+    reply.execution["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     started = time.monotonic()
     try:
         _check_route()
@@ -147,16 +152,23 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
                 raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
             if not result.is_file() or result.stat().st_size > MAX_REPLY_BYTES:
                 raise ProviderError("incomplete_response", "Resposta final do Codex ausente ou grande demais.")
-            reply.text = result.read_bytes().decode("utf-8")
+            try:
+                reply.text = result.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                raise ProviderError("invalid_response", "A resposta final do Codex contém UTF-8 inválido.") from None
             if not reply.text.strip():
                 raise ProviderError("incomplete_response", "Resposta final do Codex vazia.")
+        # The documented exec stream has no serving model ID.
+        return finish(reply, model)
+    except OSError:
+        error = ProviderError("transport_error", "Falha local ao acessar o cliente Codex ou a sua saída.")
+        error.execution, error.usage = reply.execution, reply.usage
+        raise error from None
     except (ProviderError, KeyboardInterrupt) as exc:
         exc.execution, exc.usage, exc.reported_model = reply.execution, reply.usage, None
         raise
     finally:
         reply.execution["elapsed_ms"] = round((time.monotonic() - started) * 1000)
-    # The documented exec stream has no serving model ID. Model-written text and --model are not attestations.
-    return finish(reply, model)
 
 
 def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None, execution=None) -> tuple[str, dict | None]:

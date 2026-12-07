@@ -21,9 +21,10 @@ from .experiment_models import api_inventory, catalog, codex_version, submit
 from .experiment_offline import offline
 from .experiment_resources import measured, peak_rss
 from .experiment_score import adjudicate, summarize
+from .integrity import merkle
 from .local_tools import _read_json, package_version
 from .provenance import Reply, begin, failure_category, finish, identity, require_identity
-from .review import ProviderError
+from .review import AUDIT_PROVIDERS, ProviderError
 
 
 ARMS = ("conventional", "anaconda")
@@ -97,19 +98,44 @@ def _contrast(arms, finished, reference, count):
     }
 
 
+def trial_seal(row):
+    return merkle([{"kind": "native-trial-v1"}, {k: v for k, v in row.items() if k not in {"type", "trial_integrity"}}])
+
+
 def results(design, rows):
-    seen, runs = set(), set()
+    if design.get("design_sha256") != digest({key: value for key, value in design.items() if key != "design_sha256"}):
+        raise ValueError("O digest do protocolo experimental não corresponde ao seu conteúdo.")
+    seen, trial_ids, invocations, sessions = set(), set(), set(), set()
+    origin = None
     for row in rows:
+        if row.get("trial_integrity") != trial_seal(row):
+            raise ValueError("O selo da avaliação diverge dos dados registrados.")
         slot = (row["model"], row["case"], row["arm"], row["repetition"])
-        runs.add(row["run_id"])
+        current = (row["run_id"], row["fixture_commit"])
+        if origin is None:
+            origin = current
+        receipt = row.get("provider_execution") or {}
+        client = AUDIT_PROVIDERS.get(row["transport"])
+        invocation = receipt.get("invocation_id")
+        session = (client, receipt.get("provider_session_id"))
         if (row["design_sha256"] != design["design_sha256"] or row["split"] != design["split"]
                 or design["models"].get(row["model"]) != row["transport"] or row["case"] not in design["cases"]
                 or row["arm"] not in design["arms"] or not 1 <= row["repetition"] <= design["repetitions"]
-                or slot in seen or len(runs) > 1):
+                or current != origin or slot in seen or not row["trial_id"] or row["trial_id"] in trial_ids
+                or (invocation and invocation in invocations) or (session[1] and session in sessions)):
             raise ValueError("Não combine ensaios, provedores ou repetições distintos na mesma comparação.")
-        if row["status"] == "scored" and identity(row["model"], row.get("reported_model")) != "matched":
-            raise ValueError("Uma avaliação pontuada exige identidade de modelo verificada.")
+        if row["status"] == "scored" and (
+                not invocation or receipt.get("client") != client or receipt.get("requested_model") != row["model"]
+                or identity(row["model"], row.get("reported_model")) != "matched"
+                or receipt.get("reported_model") != row["reported_model"] or not row.get("response_sha256")
+                or receipt.get("response_sha256") != row["response_sha256"]):
+            raise ValueError("Uma avaliação pontuada exige identidade e procedência verificadas.")
         seen.add(slot)
+        trial_ids.add(row["trial_id"])
+        if invocation:
+            invocations.add(invocation)
+        if session[1]:
+            sessions.add(session)
     groups, paired = {}, {}
     count = len(design["cases"]) * design["repetitions"]
     for model in design["models"]:
@@ -200,7 +226,7 @@ def run(design, folder, journal, limit, *, transport=submit):
                     if not isinstance(reply, Reply):
                         # A locally supplied synthetic transport may use the historical tuple contract.
                         text, usage, observed = reply
-                        metadata = begin(row["transport"], model, {"design": design["design_sha256"], "arm": arm})
+                        metadata = begin(AUDIT_PROVIDERS[row["transport"]], model, {"design": design["design_sha256"], "arm": arm})
                         metadata["reported_model"] = observed
                         reply = Reply(text, usage, metadata)
                     finish(reply, model)
@@ -237,9 +263,12 @@ def run(design, folder, journal, limit, *, transport=submit):
             except (ValueError, OSError, RuntimeError):
                 row.update(status="transport_error", category="infrastructure", evaluation_status="inconclusive")
                 state = "stopped_transport_error"
+            if "provider_execution" in row:
+                row["provider_execution"]["evaluation_status"] = row["evaluation_status"]
             row.update(
                 elapsed_ms=round((time.perf_counter() - start) * 1000, 3), process_peak_rss_bytes=peak_rss()
             )
+            row["trial_integrity"] = trial_seal(row)
             rows.append(row)
             record("trial_finished", row)
             if state.startswith("stopped_"):
@@ -252,6 +281,8 @@ def run(design, folder, journal, limit, *, transport=submit):
             "planned": design["planned_trials"],
             "attempted": len(rows),
             "unattempted": design["planned_trials"] - len(rows),
+            "run_integrity": merkle([{"run_id": run_id, "design": design["design_sha256"], "fixture_commit": fixture},
+                                     *[row["trial_integrity"]["root"] for row in rows]]),
             **results(design, rows),
         }
         record("summary", end)

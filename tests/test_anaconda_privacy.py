@@ -6,7 +6,7 @@ import socket
 import unittest
 from unittest.mock import patch
 
-from anaconda_harness import claude, codex
+from anaconda_harness import claude_code, codex
 from anaconda_harness.privacy import privacy_flags
 
 
@@ -132,8 +132,8 @@ class PrivacyTests(unittest.TestCase):
         flags = privacy_flags(files)
         self.assertEqual([item["rule"] for item in flags], ["sensitive_path"])
         self.assertNotIn(marker, json.dumps(flags))
-        for adapter, extra in ((codex, [False]), (claude, [])):
-            with self.subTest(adapter=adapter.__name__), patch.object(adapter, "complete") as transport:
+        for adapter, method, extra in ((codex, "native", [False]), (claude_code, "complete", [])):
+            with self.subTest(adapter=adapter.__name__), patch.object(adapter, method) as transport:
                 with self.assertRaisesRegex(ValueError, "privacidade"):
                     adapter.review(files, "fixture", *extra)
                 transport.assert_not_called()
@@ -147,7 +147,7 @@ class PrivacyTests(unittest.TestCase):
         for family in ("proj", "svcacct", "admin", "ant"):
             marker = "s" + "k-" + family + "-" + "SYNTHETIC0123456789abcdefghij"
             files = {"src/model" + marker + ".py": "count = 1"}
-            with self.subTest(family=family), patch.object(codex, "complete") as transport:
+            with self.subTest(family=family), patch.object(codex, "native") as transport:
                 with self.assertRaisesRegex(ValueError, "privacidade") as error:
                     codex.review(files, "fixture", False)
                 self.assertNotIn(marker, str(error.exception))

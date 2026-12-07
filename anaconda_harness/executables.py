@@ -9,6 +9,8 @@ import re
 import shutil
 import sys
 
+from .review import ProviderError
+
 
 def select(name: str, *, native_windows: bool = False) -> str | None:
     """Return a canonical executable outside the current checkout.
@@ -48,10 +50,10 @@ def select(name: str, *, native_windows: bool = False) -> str | None:
 
 def verified(path: str | None, pin_name: str, label: str) -> tuple[list[str], str]:
     if not path:
-        raise ValueError(f"Instale o binário nativo oficial de {label} e confira o PATH.")
+        raise ProviderError("client_unavailable", f"Instale o binário nativo oficial de {label} e confira o PATH.")
     expected = os.environ.get(pin_name, "")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
-        raise ValueError(f"Configure {pin_name} com o checksum do binário da distribuição ou do manifesto oficial verificado.")
+        raise ProviderError("binary_integrity", f"Configure {pin_name} com o checksum do binário da distribuição ou do manifesto oficial verificado.")
     with Path(path).open("rb") as stream:
         header = stream.read(4)
         if os.name == "nt":
@@ -61,9 +63,9 @@ def verified(path: str | None, pin_name: str, label: str) -> tuple[list[str], st
         else:
             native = header == b"\x7fELF"
         if not native:
-            raise ValueError(f"O arquivo selecionado não é um executável nativo de {label} para esta plataforma.")
+            raise ProviderError("binary_integrity", f"O arquivo selecionado não é um executável nativo de {label} para esta plataforma.")
         stream.seek(0)
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if not hmac.compare_digest(actual, expected.lower()):
-        raise ValueError(f"O executável de {label} difere do checksum oficial configurado.")
+        raise ProviderError("binary_integrity", f"O executável de {label} difere do checksum oficial configurado.")
     return [path], actual

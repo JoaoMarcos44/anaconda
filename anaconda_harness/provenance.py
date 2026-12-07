@@ -1,11 +1,12 @@
 """Local receipts derived from official client metadata, independent of model-written text."""
 from dataclasses import dataclass, field
 import hashlib
-import json
+import hmac
 from uuid import UUID, uuid4
 
+from .integrity import digest
 from .privacy import display_path
-from .review import ProviderError
+from .review import MAX_REPLY_BYTES, ProviderError
 
 
 @dataclass
@@ -13,11 +14,6 @@ class Reply:
     text: str = ""
     usage: dict | None = None
     execution: dict = field(default_factory=dict)
-
-
-def digest(value):
-    data = json.dumps(value, ensure_ascii=True, sort_keys=True, allow_nan=False, separators=(",", ":"))
-    return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
 def begin(provider, model, configuration):
@@ -45,8 +41,20 @@ def identity(requested, reported):
 
 
 def finish(reply, requested):
+    try:
+        raw = reply.text.encode("utf-8") if isinstance(reply.text, str) else b""
+    except UnicodeError:
+        raw = b""
+    if not raw.strip() or len(raw) > MAX_REPLY_BYTES:
+        raise ProviderError("invalid_response", "O cliente oficial devolveu uma resposta vazia, inválida ou grande demais.")
+    actual = hashlib.sha256(raw).hexdigest()
+    previous = reply.execution.get("response_sha256")
+    if previous is not None and (not isinstance(previous, str) or not previous.isascii() or not hmac.compare_digest(previous, actual)):
+        raise ProviderError("integrity_mismatch", "O texto recebido diverge do digest do recibo da execução.")
+    if reply.execution.get("requested_model", requested) != requested:
+        raise ProviderError("model_mismatch", "O recibo pertence a uma solicitação de modelo diferente.")
     state = identity(requested, reply.execution.get("reported_model"))
-    reply.execution.update(identity_status=state, response_sha256=hashlib.sha256(reply.text.encode("utf-8")).hexdigest(),
+    reply.execution.update(identity_status=state, response_sha256=actual,
                            evaluation_status="verified" if state == "matched" else "inconclusive")
     return reply
 
@@ -59,6 +67,8 @@ def require_identity(requested, execution):
 
 
 def failure_category(kind):
+    if kind in {"integrity_mismatch", "binary_integrity"}:
+        return "integrity"
     if kind in {"model_mismatch", "model_unverified", "session_mismatch"}:
         return "identity"
     if kind in {"authentication_missing", "authentication_rejected"}:

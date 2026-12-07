@@ -142,11 +142,16 @@ def test_legacy_checkpoint_resumes_and_migrates_on_next_save(git_state):
             conn.execute(f"ALTER TABLE anaconda_session_state DROP COLUMN {column}")
     assert resume(profile, repo) == {**saved, "blue": False, "use_sources": True, "current_commit": "a" * 40,
                                      "stale": False}
-    checkpoint(profile, repo, "src", "another-model", 100, provider="claude", skill="evidence-review",
+    checkpoint(profile, repo, "src", "another-model", 100, provider="claude-code", skill="evidence-review",
                use_sources=False)
     restored = resume(profile, repo)
     assert restored["use_sources"] is False
-    assert (restored["provider"], restored["skill"], restored["blue"]) == ("claude", "evidence-review", False)
+    assert (restored["provider"], restored["skill"], restored["blue"]) == ("claude-code", "evidence-review", False)
+    with _store(profile).connect() as conn:
+        conn.execute("UPDATE anaconda_session_state SET provider='claude'")
+    assert resume(profile, repo)["provider"] == "claude"
+    with pytest.raises(ValueError, match="retirado"):
+        checkpoint(profile, repo, "src", "fixture", 100, provider="claude")
 
 
 @pytest.mark.parametrize("blue", [None, 0, 1, "true"])

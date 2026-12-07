@@ -171,7 +171,10 @@ def _repository_action(args):
                 answer = json.loads(reply.text, object_pairs_hook=unique_object)
             except (ValueError, RecursionError):
                 raise ProviderError("invalid_response", "O cliente oficial devolveu um relatório JSON inválido.") from None
-            verify(answer, selected)
+            try:
+                verify(answer, selected)
+            except ValueError as exc:
+                raise ProviderError("invalid_response", str(exc)) from None
             return save(args.ledger_dir, {
                 **base, "provider_execution": {**execution, "outcome": "completed"},
                 "selection_id": selection_id, "started_at": started,

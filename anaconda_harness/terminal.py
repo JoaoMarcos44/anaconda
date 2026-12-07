@@ -569,6 +569,8 @@ class Session:
             self.scope, self.model, self.budget = saved["scope"], saved["model"], saved["budget_tokens"]
             self.audit_id = saved["audit_id"]
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
+            if self.provider == "claude":
+                print("O checkpoint guarda a antiga API. Escolha /provedor claude-code ou /provedor codex antes de enviar.")
             self.clear_navigation()
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]

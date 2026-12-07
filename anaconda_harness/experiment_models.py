@@ -1,4 +1,4 @@
-"""Catalog reconciliation and text-only OpenAI transports for the synthetic experiment."""
+"""Catalog reconciliation and native client transports for the synthetic experiment."""
 
 from __future__ import annotations
 
