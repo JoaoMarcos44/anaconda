@@ -181,3 +181,29 @@ def test_case_local_analysis_checks_status_scope_and_prioritizes_recorded_python
                                                        "next_action": "Reler o total"}, request_id="pausa")
     assert cli.main(["analisar", *options]) == 1
     assert len(investigations.get(profile, case["id"])["audits"]) == 1
+
+
+def test_case_recovers_report_if_process_stops_between_save_and_link(project, tmp_path, capsys, monkeypatch):
+    from anaconda_harness import investigations
+
+    repo, profile = project
+    case = investigations.create(profile, repo, "src", authorized=True, hypothesis="Conferir um desconto",
+                                 contract="Manter o total", budgets={"analyzed_bytes": 512})
+    options = ["--repo", str(repo), "--case-id", case["id"], "--ledger-dir", str(profile), "--authorized"]
+    with monkeypatch.context() as patch:
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+        patch.setattr(investigations, "link_audit", interrupt)
+        assert cli.main(["--analyze", *options]) == 130
+    state = investigations.resume(profile, repo, case["id"])
+    audit_id, = state["unlinked_audits"]
+    assert not state["audits"]
+    assert state["budget_status"]["analyzed_bytes"]["known"] > 0
+    dossier = tmp_path / "interrompido.md"
+    assert cli.main(["caso-exportar", str(dossier), *options]) == 0, capsys.readouterr().err
+    content = dossier.read_text(encoding="utf-8")
+    assert "vínculo pendente" in content and "## Escopo e cobertura" in content
+    assert cli.main(["caso-retomar", *options]) == 0
+    restored = investigations.resume(profile, repo, case["id"])
+    assert [audit["audit_id"] for audit in restored["audits"]] == [audit_id]
+    assert not restored["unlinked_audits"] and restored["budget_status"] == state["budget_status"]
