@@ -1,6 +1,7 @@
 """Evaluate ordinary, sealed audits of inert multi-file Git revisions."""
 import hashlib
 import json
+import sqlite3
 import subprocess
 from copy import deepcopy
 
@@ -9,7 +10,7 @@ import pytest
 from review_ledger.models import LedgerError
 
 from anaconda_harness import claude_code, cli, experiment
-from anaconda_harness.ledger import recent_attempts
+from anaconda_harness.ledger import _store, audit_attempt, recent_attempts
 from anaconda_harness.provenance import Reply
 from anaconda_harness.review import ProviderError
 
@@ -113,8 +114,23 @@ def test_normal_audit_and_structured_judgment_keep_semantics_separate(tmp_path, 
     assert result["summary"]["states"]["refused"] == 1
     assert result["summary"]["categories"]["safety_refusal"] == 1
     assert result["summary"]["inconclusive"] == 1
+    assert result["summary"]["unjudged"] == 0
     assert result["summary"]["usage"]["input_tokens"] == {"observed_sum": 120, "reported": 3, "total": None}
     assert result["records"][-1]["category"] == "safety_refusal"
+
+    mixed = deepcopy(records)
+    del mixed[0]["judgment"]
+    with pytest.raises(ProviderError, match="stop synthetic attempt"):
+        with audit_attempt(profile, selection_id="a" * 64, commit=manifest["cases"][-1]["commit"],
+                           provider="claude-code-cli", model=MODEL, started_at="2026-01-01T00:00:00+00:00",
+                           execution={}) as attempt_id:
+            mixed.append({"case_id": "discount_control", "attempt_id": attempt_id})
+            path.write_text(json.dumps({"version": 1, "records": mixed}), encoding="utf-8")
+            assert experiment.main(["audit-evaluate", "--profile", str(profile), "--input", str(path)]) == 0
+            summary = json.loads(capsys.readouterr().out)["summary"]
+            assert summary["unjudged"] == 1
+            assert summary["states"] == {"completed": 3, "refused": 1, "started": 1}
+            raise ProviderError("interrupted", "stop synthetic attempt")
 
     altered = deepcopy(records)
     altered[0]["response_sha256"] = "0" * 64
@@ -144,6 +160,18 @@ def test_missing_fields_duplicate_trials_and_unverified_hash_are_rejected(tmp_pa
                     [{**entry, "response_sha256": "bogus"}]):
         path.write_text(json.dumps({"version": 1, "records": records}), encoding="utf-8")
         assert experiment.main(["audit-evaluate", "--profile", str(profile), "--input", str(path)]) == 1
+    path.write_text(json.dumps({"version": 1, "records": [entry]}), encoding="utf-8")
+    assert experiment.main(["audit-evaluate", "--profile", str(profile), "--input", str(path)]) == 0
+    capsys.readouterr()
+    with sqlite3.connect(_store(profile).path) as conn:
+        raw, = conn.execute("SELECT data_json FROM anaconda_provider_receipts WHERE receipt_id=?",
+                            (report["attempt_id"],)).fetchone()
+        receipt = json.loads(raw)
+        receipt["provider_execution"]["response_sha256"] = "0" * 64
+        conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?",
+                     (json.dumps(receipt), report["attempt_id"]))
+    assert experiment.main(["audit-evaluate", "--profile", str(profile), "--input", str(path)]) == 1
+    assert "integridade" in capsys.readouterr().err.lower()
 
 
 def test_unknown_label_is_not_an_approval():
@@ -169,7 +197,8 @@ def test_explicit_labels_distinguish_humans_and_incomplete_context(tmp_path, mon
             "--provider", "claude-code", "--model", MODEL]
     assert cli.main(args, on_json=reports.append) == 0
     assert cli.main(args, on_json=reports.append) == 0
-    labels = [judgment(origin="human", context="insufficient"), judgment(origin="synthetic")]
+    labels = [judgment(origin="human", context="insufficient", reviewer="synthetic-test-reviewer",
+                       notes="Simulated reviewer record"), judgment(origin="synthetic")]
     records = [{"case_id": case["case_id"], "audit_id": report["audit_id"],
                 "response_sha256": report["provider_execution"]["response_sha256"], "judgment": label}
                for report, label in zip(reports, labels)]
@@ -179,6 +208,7 @@ def test_explicit_labels_distinguish_humans_and_incomplete_context(tmp_path, mon
     result = json.loads(capsys.readouterr().out)
     assert result["summary"]["by_origin"]["human"]["count"] == 1
     assert result["summary"]["by_origin"]["synthetic"]["count"] == 1
+    assert result["records"][0]["judgment"] == {"decision": "unknown", **labels[0]}
     assert result["records"][0]["semantic_approval"] is None
     assert result["records"][0]["inconclusive"] is True
     assert result["summary"]["inconclusive"] == 1

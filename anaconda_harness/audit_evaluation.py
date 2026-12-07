@@ -158,7 +158,7 @@ def _summary(rows):
             "categories": dict(sorted(Counter(row["category"] for row in rows if row["category"]).items())),
             "inconclusive_reasons": dict(sorted(Counter(reason for row in rows for reason in row["inconclusive_reasons"]).items())),
             "inconclusive": sum(row["inconclusive"] for row in rows), "by_origin": by_origin,
-            "unjudged": sum(row["judgment"] is None for row in rows),
+            "unjudged": sum(row["audit_id"] is not None and row["judgment"] is None for row in rows),
             "elapsed_ms": _totals([row["elapsed_ms"] for row in rows]),
             "usage": {key: _totals([row["usage"].get(key) for row in rows])
                       for key in ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens")}}
