@@ -66,7 +66,7 @@ def measure(folder):
     settings = ChatSettings()
     def prompt_size(line):
         source = GitScope(repo, "contador.py", profile, line).revision()
-        return Prompt(settings.instructions, _build_context(source, 16000), messages).size("codex")
+        return Prompt(settings.instructions, _build_context(source, 16000), messages).size()
     criterion = len(FIXTURES["contador.py"][0].splitlines())
     goals = {"a": {"x"}, "b": {"x"}, "c": {"y", "z"}}
     plan = maximum_coverage(goals, {k: 1 for k in goals}, {g: 1 for g in "xyz"}, 2)

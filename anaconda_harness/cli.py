@@ -139,8 +139,9 @@ def _repository_action(args):
                        "access_program_requested": "daybreak_blue" if args.blue else "default"}
         base = {**stamp, **destination, "harness": "ANACONDA",
                 "eligible_count": len(index.entries), "read_count": len(snap.files), "planning": planning}
+        capability = {"serving_model_metadata": "unavailable" if args.provider == "codex" else "checked_on_response"}
         if args.plan:
-            return {**base, "mode": "offline_plan", "selected": list(selected), "skipped": skipped}
+            return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped}
         flags = privacy_flags(selected)
         # Bind a preview to the exact destination, revision and ordered prompt.
         selection_id = hashlib.sha256(json.dumps(
@@ -149,7 +150,7 @@ def _repository_action(args):
         ).encode("utf-8")).hexdigest()
         if args.privacy:
             return {**stamp, "repository": display_path(stamp["repository"]), "scope": display_path(index.scope),
-                    **destination, "mode": "offline_privacy", "selected": [display_path(p) for p in selected],
+                    **destination, **capability, "mode": "offline_privacy", "selected": [display_path(p) for p in selected],
                     "skipped": skipped,
                     "selection_id": selection_id,
                     "flags": flags, "allowed_to_send": bool(selected) and policy.allow_send and not flags}

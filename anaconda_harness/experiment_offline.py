@@ -37,6 +37,8 @@ def _context_arms(case, gold):
                 raise ValueError("A repetição offline divergiu no mesmo contexto.")
             arm.update(
                 selected=view["selected"],
+                target_complete=view["coverage"]["target_complete"],
+                source_bytes=view["source_bytes"],
                 prompt_bytes=view["prompt_bytes"],
                 prompt_sha256=view["prompt_sha256"],
                 gold_location_visible=bool(shown.intersection(gold["lines"])),
@@ -151,6 +153,21 @@ def capture_study(repo, profile):
     }
 
 
+def target_coverage(folder, budget):
+    """Measure final-set context availability without loading its oracle or invoking a model."""
+    inputs = cases("evaluation")
+    repo = folder / "target-fixtures"
+    commit = case_repository(repo, inputs)
+    counts = {"conventional": 0, "anaconda": 0}
+    for key, value in inputs.items():
+        case = prepare(repo, key, value, folder / "target-profile", budget)
+        for arm in counts:
+            treated = arm == "anaconda"
+            view = context(case, planning=treated, slicing=treated)
+            counts[arm] += int(view["coverage"]["target_complete"] and ENTRY in view["lines"])
+    return {"fixture_commit": commit, "cases": len(inputs), "complete_targets": counts}
+
+
 def offline(folder, budget):
     inputs, oracle = cases("development"), labels("development")
     repo, profile, probe = folder / "cases", folder / "profile", folder / "probe"
@@ -186,6 +203,7 @@ def offline(folder, budget):
         "oracle_sha256": digest(oracle),
         "budget_source_bytes": budget,
         "context_ablations": per_case,
+        "evaluation_context": target_coverage(folder, budget),
         "component_repetitions": probes,
         "capture": capture_study(probe, profile),
         "provider_calls": 0,

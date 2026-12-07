@@ -238,6 +238,9 @@ def _config_path(path: str, parts: list[str], scope: str) -> bool:
     extension = Path(parts[-1]).suffix.casefold()
     if extension not in CONFIG_EXTENSIONS or parts[-1].startswith("."):
         return False
+    labels = set(re.split(r"[^a-z0-9]+", Path(parts[-1]).stem.casefold()))
+    if labels & {"auth", "credential", "credentials", "key", "passwd", "password", "secret", "secrets", "token", "tokens"}:
+        return False
     if parts[:2] == [".github", "workflows"]:
         return len(parts) == 3 and extension in {".yaml", ".yml"} and scope in {path, ".github/workflows"}
     return scope == path and all(not part.startswith(".") for part in parts)

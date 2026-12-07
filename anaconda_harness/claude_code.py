@@ -235,11 +235,11 @@ def auth_preference():
 
 def _auth_metadata(stream):
     raw = stream.read(32769)
+    if len(raw) > 32768:
+        raise ProviderError("output_limit", "O diagnóstico de autenticação do Claude Code excedeu o limite.")
     if not raw.strip():
         return {"auth_method": "none"}
     try:
-        if len(raw) > 32768:
-            raise ValueError
         value = json.loads(raw, object_pairs_hook=unique_object)
         if not isinstance(value, dict) or value.get("authMethod") not in _AUTH_METHODS:
             raise ValueError
@@ -273,20 +273,22 @@ def _check_auth(argv, cwd, deadline, execution, *, enforce=True):
         raise _status_error(1)
     incompatible = preference == "subscription" and (
             execution["auth_method"] != "claude.ai" or execution.get("auth_provider", "firstParty") != "firstParty"
-            or execution.get("observed_plan") in {"free", "team", "enterprise"}
+            or execution.get("observed_plan") not in {"pro", "max", "ultra"}
             or any(name.upper() in _ROUTE_NAMES for name in os.environ))
     execution["auth_route_compatible"] = not incompatible and execution["auth_method"] != "none"
     if incompatible and enforce:
-        raise ProviderError("access_rejected", "A rota observada não corresponde ao uso pessoal da assinatura. "
-                            "Confira claude auth status e as opções da CLI antes de enviar.")
+        raise ProviderError("access_rejected", "O cliente não confirmou uma assinatura pessoal compatível. "
+                            "Consulte anaconda login claude-code para conferir a modalidade e o plano informados.")
 
 
 def authentication_status():
     """Read only whitelisted native CLI metadata. This operation sends no prompt."""
-    argv, _ = verified_binary()
-    result = {}
+    argv, binary_digest = verified_binary()
+    result = {"binary_sha256": binary_digest}
+    deadline = time.monotonic() + 10
     with tempfile.TemporaryDirectory(prefix="anaconda-status-") as cwd:
-        _check_auth(argv, cwd, time.monotonic() + 10, result, enforce=False)
+        result["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
+        _check_auth(argv, cwd, deadline, result, enforce=False)
     return result
 
 

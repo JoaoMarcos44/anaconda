@@ -58,10 +58,13 @@ def _head(root: Path, scope: str, env: dict[str, str], deadline: float) -> str:
 
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
-               skill: str | None = None, slice_line: int | None = None, use_sources: bool = True) -> dict:
+               skill: str | None = None, slice_line: int | None = None, use_sources: bool = True,
+               include_config: bool = False) -> dict:
     """Atomically replace one repository's operator state without saving source text."""
     scope = _validate(scope, budget_tokens, audit_id, slice_line)
     validate_settings(provider, model, blue, skill)
+    if type(include_config) is not bool:
+        raise ValueError("include_config must be a boolean")
     if type(use_sources) is not bool:
         raise ValueError("use_sources must be a boolean")
     location, root, env, deadline = _repository(repo)
@@ -79,7 +82,7 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             model TEXT NOT NULL, budget_tokens INTEGER NOT NULL, audit_id TEXT,
             updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
             provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER,
-            use_sources INTEGER NOT NULL DEFAULT 1
+            use_sources INTEGER NOT NULL DEFAULT 1, include_config INTEGER NOT NULL DEFAULT 0
         )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
         if "blue" not in columns:
@@ -90,22 +93,24 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN skill TEXT")
         if "slice_line" not in columns:
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN slice_line INTEGER")
+        if "include_config" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN include_config INTEGER NOT NULL DEFAULT 0")
         if "use_sources" not in columns:
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN use_sources INTEGER NOT NULL DEFAULT 1")
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
-             blue, provider, skill, slice_line, use_sources)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             blue, provider, skill, slice_line, use_sources, include_config)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
                 provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
-                use_sources=excluded.use_sources""",
+                use_sources=excluded.use_sources, include_config=excluded.include_config""",
             (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
-             int(blue), provider, skill, slice_line, int(use_sources)))
+             int(blue), provider, skill, slice_line, int(use_sources), int(include_config)))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
-            "use_sources": use_sources, **({"slice_line": slice_line} if slice_line is not None else {})}
+            **({"include_config": True} if include_config else {}), "use_sources": use_sources, **({"slice_line": slice_line} if slice_line is not None else {})}
 
 
 def _read(data_dir: Path, root: Path) -> dict:
@@ -146,6 +151,9 @@ def _read(data_dir: Path, root: Path) -> dict:
     provider = row["provider"] if "provider" in row.keys() else "codex"
     skill = row["skill"] if "skill" in row.keys() else None
     slice_line = row["slice_line"] if "slice_line" in row.keys() else None
+    include_config = row["include_config"] if "include_config" in row.keys() else 0
+    if type(include_config) is not int or include_config not in (0, 1):
+        raise ValueError("invalid checkpoint include_config flag")
     use_sources = row["use_sources"] if "use_sources" in row.keys() else 1
     if type(use_sources) is not int or use_sources not in (0, 1):
         raise ValueError("invalid checkpoint use_sources flag")
@@ -170,7 +178,7 @@ def _read(data_dir: Path, root: Path) -> dict:
         validate_settings(provider, model, bool(blue), skill)
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
-            "use_sources": bool(use_sources), **({"slice_line": slice_line} if slice_line is not None else {})}
+            **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources), **({"slice_line": slice_line} if slice_line is not None else {})}
 
 
 def resume(data_dir: Path, repo: Path) -> dict:

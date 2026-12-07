@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from collections import defaultdict
 import warnings
 
@@ -20,6 +21,35 @@ def physical_lines(source: str) -> list[str]:
     """Use Python source newlines and keep physical line numbers identical to the Git blob."""
     normalized = source.replace("\r\n", "\n").replace("\r", "\n")
     return normalized.removesuffix("\n").split("\n") if normalized else []
+
+
+def contract_source(source, name, budget, slicing=True, *, include_module=True):
+    """Keep an entire named definition, including decorators, early exits and mutations."""
+    lines = physical_lines(source)
+    full = dict(enumerate(lines, 1))
+    definitions = [n for n in parse_source(source).body
+                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
+    if len(definitions) != 1:
+        raise ValueError("Informe uma função Python de módulo com definição única.")
+    node, = definitions
+    start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+    body = {i: full[i] for i in range(start, node.end_lineno + 1)}
+    used, bound = set(), {node.name}
+    for item in ast.walk(node):
+        if isinstance(item, ast.Name):
+            (used if isinstance(item.ctx, ast.Load) else bound).add(item.id)
+        elif isinstance(item, ast.arg):
+            bound.add(item.arg)
+    external = sorted(used - bound - set(vars(builtins)))
+    whole_size = len(source.encode("utf-8"))
+    # Include module-level context for free names when it fits. A function is never cut mid-body.
+    if (not slicing or (external and include_module)) and whole_size <= budget:
+        return full, whole_size, external
+    body_size = len("".join(source.splitlines(keepends=True)[start - 1:node.end_lineno]).encode("utf-8"))
+    if slicing and body_size <= budget:
+        return body, body_size, external
+    return {}, 0, external
+
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

@@ -1,13 +1,15 @@
 """Text conversations with bounded history and a single in-memory Git context."""
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 
 from . import claude_code, codex
 from .commands import COMMANDS
@@ -19,8 +21,8 @@ from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
-from .slicing import committed_slice
-from .snapshot import _scope, inventory, read_inventory, repository_revision
+from .slicing import committed_slice, contract_source, parse_source
+from .snapshot import CONFIG_EXTENSIONS, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 
 
 MAX_PAIRS = 8
@@ -98,7 +100,61 @@ class SourceContext:
     lines: tuple[int, ...] = ()
 
 
-def _build_context(revision: Revision, budget: int) -> SourceContext:
+def _question_target(question):
+    """Recognize literal filenames and explicit function notation only in scoped conversations."""
+    paths = {word for token in re.findall(r"[\w./-]+", question)
+             if (word := token.rstrip(".")) and PurePosixPath(word).suffix.casefold() in SOURCE_EXTENSIONS | CONFIG_EXTENSIONS}
+    names = {a or b for a, b in re.findall(r"\b(?:função|funcao|function)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question)}
+    if len(paths) > 1 or len(names) > 1:
+        raise ValueError("Indique um alvo por pergunta ou use /escopo para selecionar um arquivo.")
+    return next(iter(paths), None), next(iter(names), None)
+
+
+def _targeted_context(index, revision, budget, target):
+    filename, function = target
+    paths = inventory_order(index.entries, {})
+    if filename:
+        literal = _scope(filename)
+        matches = [p for p in paths if p == literal or p == f"{index.scope}/{literal}"]
+        if not matches and "/" not in literal:
+            matches = [p for p in paths if PurePosixPath(p).name == literal]
+        if len(matches) != 1:
+            raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
+        paths = matches
+    elif function:
+        paths = [p for p in paths if p.casefold().endswith(".py")]
+    snapshot = read_inventory(index, paths)
+    matches = []
+    for path, source in snapshot.files.items():
+        if function:
+            if not path.casefold().endswith(".py"):
+                continue
+            try:
+                tree = parse_source(source)
+            except (SyntaxError, ValueError, RecursionError, OverflowError):
+                continue
+            if not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function
+                       for node in tree.body):
+                continue
+        matches.append((path, source))
+    if len(matches) != 1:
+        raise ValueError("Alvo ausente ou ambíguo no lote permitido. Selecione o arquivo com /escopo.")
+    path, source = matches[0]
+    if privacy_flags({path: source}):
+        raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    text = "Fonte Git selecionada em JSON (demais módulos omitidos)\n" + _json({path: source})
+    if len(text.encode("utf-8")) <= budget:
+        return SourceContext(revision, (path,), text)
+    if function:
+        rows, _, external = contract_source(source, function, budget, include_module=False)
+        text = "Função do commit com números de linha em JSON\n" + _json(
+            {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
+        if rows and len(text.encode("utf-8")) <= budget:
+            return SourceContext(revision, (path,), text, tuple(rows))
+    raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
+
+
+def _build_context(revision: Revision, budget: int, target=(None, None)) -> SourceContext:
     if revision.line is not None:
         excerpt = committed_slice(revision, revision.line)
         text = "Fatia estática com números de linha do commit em JSON\n" + _json(
@@ -110,6 +166,8 @@ def _build_context(revision: Revision, budget: int) -> SourceContext:
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes, include_config=revision.include_config)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
+    if any(target):
+        return _targeted_context(index, revision, budget, target)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
 
@@ -178,21 +236,25 @@ class Conversation:
     context: SourceContext | None = None
     binding: tuple[ChatSettings, Revision | None] | None = None
     approved: bool = False
+    target: tuple[str | None, str | None] = (None, None)
     builds: int = 0
     hits: int = 0
     last_usage: dict | None = None
 
     def clear(self) -> None:
         self.binding = None
+        self.target = (None, None)
         self.context = None
         self.last_usage = None
         self.history.clear()
         self.approved = False
 
-    def _bind(self, settings: ChatSettings, revision: Revision | None) -> None:
-        if self.binding != (settings, revision):
+    def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
+        target = _question_target(question) if revision and revision.line is None else (None, None)
+        if self.binding != (settings, revision) or (any(target) and target != self.target):
             self.clear()
             self.binding = (settings, revision)
+            self.target = target
         if revision is None:
             return
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
@@ -200,7 +262,9 @@ class Conversation:
         if self.context is None:
             # Reserve half the remaining bytes for the question and conversation.
             available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
-            self.context = _build_context(revision, available)
+            if any(self.target):
+                available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
+            self.context = _build_context(revision, available, self.target)
             self.builds += 1
         else:
             self.hits += 1
@@ -214,7 +278,7 @@ class Conversation:
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
         revision = source.revision() if source else None
-        self._bind(settings, revision)
+        self._bind(settings, revision, question)
         history = self.history.copy()
         while True:
             prompt = Prompt(settings.instructions, self.context, _messages(history, question))

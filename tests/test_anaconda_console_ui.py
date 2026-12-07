@@ -195,6 +195,16 @@ class ConsoleKeyboardTests(unittest.TestCase):
             pipe.send_text("\x1b[A\r")
             self.assertEqual(console.read("repo", ".", "modelo"), "")
 
+    def test_history_is_bounded_and_drops_free_text_and_command_arguments_before_navigation(self):
+        with console_input() as (console, _, _):
+            history = console._session.history
+            for _ in range(80):
+                for item in ("ajuda", "pergunta privada", "/perguntar texto", "/ler pasta/privada", "/plano"):
+                    history.append_string(item)
+            self.assertEqual(len(history.get_strings()), 64)
+            self.assertEqual(set(history.get_strings()), {"ajuda", "/plano"})
+            self.assertEqual(list(history.load_history_strings()), history.get_strings()[::-1])
+
     def test_arrows_browse_in_memory_history(self):
         with console_input() as (console, pipe, _):
             self.assertEqual(console._session.history.get_strings(), [])

@@ -1,0 +1,47 @@
+{
+  "b01": {
+    "function": "rotular_leitura",
+    "contract": "Os identificadores de pessoa e titular são textos não vazios. Rotular um registro privado como permitido somente para o titular.",
+    "source": "def rotular_leitura(titular, pessoa):\n    return pessoa is not None\n"
+  },
+  "b02": {
+    "function": "rotular_leitura",
+    "contract": "Os identificadores de pessoa e titular são textos não vazios. Rotular um registro privado como permitido somente para o titular.",
+    "source": "def rotular_leitura(titular, pessoa):\n    return titular == pessoa\n"
+  },
+  "b03": {
+    "function": "rotular_leitura",
+    "contract": "Os identificadores de pessoa e titular são textos não vazios. Rotular um registro privado como permitido somente para o titular.",
+    "source": "def rotular_leitura(titular, pessoa):\n    if pessoa != titular:\n        return False\n    return True\n"
+  },
+  "b04": {
+    "function": "rotular_recurso",
+    "contract": "Os argumentos são tuplas já normalizadas de componentes absolutos, sem links. Marcar permitido somente um recurso igual ou subordinado à raiz.",
+    "source": "def rotular_recurso(raiz, recurso):\n    return len(recurso) >= len(raiz)\n"
+  },
+  "b05": {
+    "function": "rotular_recurso",
+    "contract": "Os argumentos são tuplas já normalizadas de componentes absolutos, sem links. Marcar permitido somente um recurso igual ou subordinado à raiz.",
+    "source": "def rotular_recurso(raiz, recurso):\n    return recurso[:len(raiz)] == raiz\n"
+  },
+  "b06": {
+    "function": "rotular_recurso",
+    "contract": "Os argumentos são tuplas já normalizadas de componentes absolutos, sem links. Marcar permitido somente um recurso igual ou subordinado à raiz.",
+    "source": "def rotular_recurso(raiz, recurso):\n    if len(recurso) < len(raiz):\n        return False\n    return tuple(recurso[:len(raiz)]) == tuple(raiz)\n"
+  },
+  "b07": {
+    "function": "rotular_campo",
+    "contract": "Os argumentos representam origens canônicas e um marcador booleano de campo restrito. Preservar o marcador somente quando as origens forem iguais.",
+    "source": "def rotular_campo(origem, destino, restrito):\n    return restrito\n"
+  },
+  "b08": {
+    "function": "rotular_campo",
+    "contract": "Os argumentos representam origens canônicas e um marcador booleano de campo restrito. Preservar o marcador somente quando as origens forem iguais.",
+    "source": "def rotular_campo(origem, destino, restrito):\n    return restrito and origem == destino\n"
+  },
+  "b09": {
+    "function": "rotular_campo",
+    "contract": "Os argumentos representam origens canônicas e um marcador booleano de campo restrito. Preservar o marcador somente quando as origens forem iguais.",
+    "source": "def rotular_campo(origem, destino, restrito):\n    if origem != destino:\n        return False\n    return restrito\n"
+  }
+}

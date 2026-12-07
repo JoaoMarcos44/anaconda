@@ -29,8 +29,8 @@ def cases(split):
             key: {"function": key, "contract": row["contract"], "source": row["source"]}
             for key, row in _read_json(CORPUS)["cases"].items()
         }
-    elif split == "evaluation":
-        source = _read_json(EVALUATION)
+    elif split in {"evaluation", "controls"}:
+        source = _read_json(EVALUATION if split == "evaluation" else Path(__file__).with_name("experiment-controls.json"))
     else:
         raise ValueError("Conjunto de casos desconhecido.")
     return {
@@ -46,6 +46,8 @@ def cases(split):
 def labels(split):
     if split == "evaluation":
         return _read_json(ORACLE)
+    if split == "controls":
+        return _read_json(Path(__file__).with_name("experiment-control-oracle.json"))
     if split != "development":
         raise ValueError("Conjunto de casos desconhecido.")
     return {

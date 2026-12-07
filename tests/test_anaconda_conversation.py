@@ -284,3 +284,40 @@ def test_sensitive_path_is_withheld_from_preview_audit_and_chat(git_scope, codex
     codex.assert_not_called()
     out = capsys.readouterr()
     assert marker not in out.out + out.err
+
+
+def test_explicit_target_gets_priority_and_changing_it_renews_consent(git_scope, codex):
+    folder = git_scope.location / "src"
+    for i in range(40):
+        (folder / f"a{i:02}.py").write_text("n = 0\n", encoding="utf-8")
+    target = folder / "objetivo.py"
+    target.write_text("def atualizar(d, novos):\n    copia = d.copy()\n    copia.update(novos)\n    return copia\n", encoding="utf-8")
+    commit(git_scope.location)
+    chat = Conversation()
+    confirm = Mock(return_value=True)
+    result = chat.ask("Avalie atualizar() no arquivo src/objetivo.py.", ChatSettings(), git_scope, confirm=confirm)
+    assert result["selected"] == ["src/objetivo.py"] and "copia.update(novos)" in codex.call_args.args[0]
+    chat.ask("E o retorno?", ChatSettings(), git_scope, confirm=confirm)
+    assert confirm.call_count == 1
+    chat.ask("Confira a00.py", ChatSettings(), git_scope, confirm=confirm)
+    assert confirm.call_count == 2
+    with pytest.raises(ValueError, match="escopo"):
+        chat.ask("Confira fora.py", ChatSettings(), git_scope, confirm=confirm)
+    assert codex.call_count == 3
+
+
+def test_history_uses_utf8_budget_and_omits_sensitive_responses(codex, monkeypatch):
+    monkeypatch.setattr(conversation, "MAX_HISTORY_BYTES", 13)
+    chat, settings = Conversation(), ChatSettings()
+    codex.return_value = ("á" * 4, None)
+    chat.ask("um", settings)
+    chat.ask("dois", settings)
+    assert chat.history == [("dois", "á" * 4)]
+    secret = 'password = "valor-ficticio-local"'
+    codex.return_value = (secret, None)
+    chat.ask("x", settings)
+    codex.return_value = ("ok", None)
+    chat.ask("z", settings)
+    assert secret not in codex.call_args.args[0]
+    with pytest.raises(ValueError, match="bytes"):
+        chat.ask("é" * 200000, settings)

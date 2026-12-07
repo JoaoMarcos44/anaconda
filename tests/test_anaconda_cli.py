@@ -166,9 +166,9 @@ class AnacondaTests(unittest.TestCase):
 
     def test_provider_failure_leaves_an_attempt_without_a_report(self):
         self.git_fixture()
-        with (patch.object(codex, "verified_binary", return_value=([sys.executable, "-c", "raise SystemExit(8)"], "a" * 64)),
-              patch.object(codex, "_login_status", return_value=True)):
-            code, _, message = self.run_cli(self.args)
+        failure = cli.ProviderError("provider_error", "O cliente encerrou com código 8.")
+        with patch.object(cli.claude_code, "review", side_effect=failure):
+            code, _, message = self.run_cli([*self.args, "--provider", "claude-code"])
         self.assertNotEqual(code, 0)
         self.assertIn("8", message)
         attempts = self.attempts()

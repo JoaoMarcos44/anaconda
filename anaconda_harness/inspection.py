@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from .claims import claim_graph
 from .ledger import _store, load
 from .reporting import markdown
 from .provenance import evidence_reference
@@ -106,7 +107,30 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
             "Que evidência independente ou teste autorizado poderia distinguir as explicações?",
             "As limitações e omissões da auditoria afetam esta conclusão?",
         ]
-        findings = [{**finding, "questions": list(questions)} for finding in _finding_states(data_dir, report)]
+        graph = claim_graph(data_dir, audit_id)
+        nodes = {node["id"]: node for node in graph["nodes"]}
+        owners = {edge["from"]: edge["to"] for edge in graph["edges"] if edge["relation"] == "alternative_to"}
+        findings = []
+        for finding in report["findings"]:
+            fid = finding["finding_id"]
+            findings.append({"finding_id": fid, "hypothesis": finding["observation"], "state": nodes[fid]["state"],
+                             "questions": list(questions), "records": [], "human_decisions": []})
+        by_id = {f["finding_id"]: f for f in findings}
+        for edge in graph["edges"]:
+            target = edge["to"]
+            finding = by_id.get(owners.get(target, target))
+            if finding is None:
+                continue
+            source = nodes[edge["from"]]
+            if source["kind"] == "human_decision":
+                finding["human_decisions"].append(source)
+            elif source["id"].startswith("record:"):
+                finding["records"].append({**source, "relation": edge["relation"], "target": target})
+        for finding in findings:
+            independent = [r for r in finding["records"] if r["kind"] == "independent_review"
+                           and r["target"] == finding["finding_id"]]
+            finding["independent_reviews"] = [{"relation": r["relation"], "source": r["source"], "reason": r["text"]}
+                                               for r in independent]
         check_notice = ("A conferência literal registrada não confirma a hipótese e não foi repetida nesta consulta."
                         if recorded else
                         "Não há registro de conferência literal; esta consulta não executa verificação da fonte.")

@@ -380,7 +380,7 @@ def main(argv=None):
             p.add_argument(
                 "--model", action="append", help="limitar a um modelo, repetível. Padrão: todos os elegíveis"
             )
-            p.add_argument("--split", choices=("development", "evaluation"), default="development")
+            p.add_argument("--split", choices=("development", "evaluation", "controls"), default="development")
             p.add_argument("--repetitions", type=int, default=3)
             p.add_argument("--seed", type=int, default=20261207)
             p.add_argument("--source-bytes", type=int, default=320)

@@ -64,6 +64,8 @@ def _show_plan(result: dict) -> None:
         value = _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key])
         print(f"{label}: {value}")
     print(f"Provedor: {_safe(result['provider'])}")
+    if result.get("serving_model_metadata") == "unavailable":
+        print("Auditoria formal indisponível neste transporte Codex. A conversa e a análise local estão disponíveis.")
     if result.get("skill"):
         print(f"Foco: {_safe(result['skill'])}")
     _show_program(result["access_program_requested"] == "daybreak_blue")
@@ -498,6 +500,14 @@ class Session:
             if self.clear_input_history:
                 self.clear_input_history()
             print("Histórico do modelo e cache de contexto descartados.")
+        elif command == "/config":
+            if arg and arg.casefold() not in {"on", "off"}:
+                raise ValueError("Use /config [on|off].")
+            if arg and self.include_config != (arg.casefold() == "on"):
+                self.include_config = arg.casefold() == "on"
+                self.chat.clear()
+                self.clear_navigation()
+            print(f"Configurações explícitas: {'ativas' if self.include_config else 'desativadas'}.")
         elif command == "/contexto":
             if arg:
                 if arg.casefold() not in {"on", "off"}:
@@ -567,7 +577,7 @@ class Session:
         elif command == "/checkpoint":
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
-                                slice_line=self.slice_line, use_sources=self.use_sources)
+                                slice_line=self.slice_line, use_sources=self.use_sources, include_config=self.include_config)
             print(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}")
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
@@ -579,6 +589,7 @@ class Session:
             self.clear_navigation()
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]
+            self.include_config = saved.get("include_config", False)
             self.chat.clear()
             print(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
             if self.slice_line is not None:

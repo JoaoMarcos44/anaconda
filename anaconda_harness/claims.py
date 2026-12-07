@@ -1,5 +1,6 @@
 """Typed local evidence links for the existing audit, finding and decision identities."""
 import json
+import re
 from pathlib import Path
 
 from .integrity import merkle, verify_seal
@@ -12,16 +13,21 @@ from .workflow import _has_table, _status
 
 def _checked(item, findings):
     required = {"id", "finding_id", "kind", "relation", "source", "text"}
-    if not isinstance(item, dict) or not required <= item.keys() <= required | {"alternative"}:
+    if not isinstance(item, dict) or not required <= item.keys() <= required | {"alternative", "tested_commit"}:
         raise ValueError("Campos inválidos no vínculo de evidência.")
     if any(not isinstance(v, str) or not v.strip() or len(v) > 2000 for v in item.values()):
         raise ValueError("Os campos do vínculo precisam de texto não vazio de até 2000 caracteres.")
     if item["finding_id"] not in findings:
         raise ValueError("O achado não pertence a esta auditoria.")
+    if item["kind"] == "post_fix_test":
+        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", item.get("tested_commit", "")):
+            raise ValueError("Uma observação pós-correção exige o commit completo em tested_commit.")
+    elif "tested_commit" in item:
+        raise ValueError("O campo tested_commit exige uma observação pós-correção.")
     if item["kind"] == "alternative":
         if item["relation"] != "alternative_to" or "alternative" in item:
             raise ValueError("Uma explicação alternativa deve apontar ao achado.")
-    elif (item["kind"] not in {"test_observation", "negative_control", "reviewer_note"}
+    elif (item["kind"] not in {"test_observation", "negative_control", "reviewer_note", "independent_review", "post_fix_test"}
           or item["relation"] not in {"supports", "contradicts", "inconclusive"}):
         raise ValueError("Tipo ou relação de evidência desconhecido.")
     if privacy_flags(item):
@@ -90,6 +96,8 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
     for key, item in sorted(records.items()):
         node = "record:" + key
         nodes.append({"id": node, "kind": item["kind"], "source": item["source"], "text": item["text"]})
+        if "tested_commit" in item:
+            nodes[-1]["tested_commit"] = item["tested_commit"]
         target = "record:" + item["alternative"] if "alternative" in item else item["finding_id"]
         edges.append({"from": node, "to": target, "relation": item["relation"]})
     provenance = evidence_reference(report)

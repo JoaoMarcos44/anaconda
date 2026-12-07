@@ -1,7 +1,5 @@
 """Build both arms from the same committed sources, contract, format and byte budget."""
 
-import ast
-import builtins
 from dataclasses import dataclass
 import hashlib
 import json
@@ -10,7 +8,7 @@ from pathlib import Path
 from .experiment_data import ENTRY
 from .policy import ScopePolicy
 from .privacy import privacy_flags
-from .slicing import parse_source, physical_lines
+from .slicing import contract_source, physical_lines
 from .snapshot import Inventory, inventory, read_inventory
 from .triage import inspect_snapshot
 
@@ -53,37 +51,9 @@ def prepare(repo, key, data, profile, budget):
     return Case(key, data["contract"], data["function"], index, files, profile, budget)
 
 
-def _contract_source(source, name, budget, slicing):
-    """Keep an entire named definition, including decorators, early exits and mutations."""
-    lines = physical_lines(source)
-    full = dict(enumerate(lines, 1))
-    definitions = [n for n in parse_source(source).body
-                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
-    if len(definitions) != 1:
-        raise ValueError("O corpus deve identificar uma única função de contrato.")
-    node, = definitions
-    start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
-    body = {i: full[i] for i in range(start, node.end_lineno + 1)}
-    used, bound = set(), {node.name}
-    for item in ast.walk(node):
-        if isinstance(item, ast.Name):
-            (used if isinstance(item.ctx, ast.Load) else bound).add(item.id)
-        elif isinstance(item, ast.arg):
-            bound.add(item.arg)
-    external = sorted(used - bound - set(vars(builtins)))
-    whole_size = len(source.encode("utf-8"))
-    # Include module-level context for free names when it fits. A function is never cut mid-body.
-    if (not slicing or external) and whole_size <= budget:
-        return full, whole_size, external
-    body_size = len("".join(source.splitlines(keepends=True)[start - 1:node.end_lineno]).encode("utf-8"))
-    if slicing and body_size <= budget:
-        return body, body_size, external
-    return {}, 0, external
-
-
 def context(case, *, planning, slicing):
     target = case.files[ENTRY]
-    rows, target_cost, external = _contract_source(target, case.function, case.budget, slicing)
+    rows, target_cost, external = contract_source(target, case.function, case.budget, slicing)
     selected = [ENTRY] if rows else []
     if rows and planning:
         # The static planner charges whole blobs. Credit only lines omitted from the mandatory target.
