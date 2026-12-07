@@ -170,6 +170,26 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
         assert metrics["reported_model"] == "claude-other"
 
 
+def test_explicit_codex_login_in_claude_session_never_queries_claude(monkeypatch, tmp_path, capsys):
+    status = Mock(return_value=True)
+    monkeypatch.setattr(terminal.codex, "logged_in", status)
+    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected Claude CLI")))
+    args = ["--provider", "claude-code", "--ledger-dir", str(tmp_path / "profile")]
+    assert cli.main([*args, "codex", "login", "status"]) == 0
+    assert "Login local do Codex confirmado" in capsys.readouterr().out
+    assert cli.main([*args, "/login"]) == 0 and "claude auth status" in capsys.readouterr().out
+    status.assert_called_once()
+
+
+def test_expired_deadline_never_starts_a_process(monkeypatch, tmp_path):
+    forbidden = Mock(side_effect=AssertionError("unexpected process"))
+    monkeypatch.setattr(cc, "owned_process", forbidden)
+    with pytest.raises(ProviderError) as ex:
+        cc._capture(["unused"], tmp_path, b"", lambda stream: None, 0)
+    assert ex.value.kind == "timeout"
+    forbidden.assert_not_called()
+
+
 def test_prompt_and_tui_require_consent_even_for_pasted_text(native, capsys, monkeypatch, tmp_path):
     trace = native("chat")
     monkeypatch.chdir(tmp_path)

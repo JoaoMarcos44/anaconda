@@ -176,7 +176,7 @@ def _read_events(stream, requested, reply):
             if isinstance(message, dict):
                 _usage(reply, message.get("usage"), "assistant_message")
                 if message.get("model") == requested:
-                    _model(reply, requested, requested)
+                    reply.execution["reported_model"] = requested
             _refusal(event)
             if event.get("error"):
                 raise ProviderError("provider_error", "O Claude Code informou um erro do provedor.")
@@ -209,6 +209,8 @@ def _remaining(deadline):
 
 def _capture(argv, cwd, data, reader, deadline):
     """Bound both pipes without storing provider diagnostics, prompts or transcripts."""
+    if _remaining(deadline) == 0:
+        raise ProviderError("timeout", "O Claude Code excedeu o limite de execução.")
     with owned_process(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL) as process:
         done = Queue()

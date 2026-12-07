@@ -467,12 +467,15 @@ class Session:
             return False
         if command == "/ajuda":
             _help(arg)
-        elif command == "/login" and self.provider == "claude-code":
-            print("Consulte o login no terminal com claude auth status. Para entrar, use claude auth login.")
         elif command == "/login":
-            if not codex.logged_in():
+            if arg and arg not in {"codex", "claude-code"}:
+                raise ValueError("Use /login codex ou /login claude-code.")
+            if (arg or self.provider) == "claude-code":
+                print("Consulte o login no terminal com claude auth status. Para entrar, use claude auth login.")
+            elif codex.logged_in():
+                print("Login local do Codex confirmado pelo ChatGPT.")
+            else:
                 raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. Use codex login no terminal.")
-            print("Login local do Codex confirmado pelo ChatGPT.")
         elif command == "/tentativas":
             result = self.run_cli([f"--attempts={arg}"] if arg else ["--attempts"])
             if result is not None:

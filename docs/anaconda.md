@@ -39,7 +39,7 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/cache` | Mostrar quantas vezes o contexto Git foi preparado e reutilizado e os tokens de cache informados pelo provedor na última resposta da conversa. |
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
-| `/login` ou `codex login status` | Consultar o estado local do login do Codex CLI. |
+| `/login [codex\|claude-code]` | Consultar o login do Codex ou ver como consultar a autenticação do Claude Code no terminal. `codex login status` sempre consulta o Codex. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. |
 | `/provedor [codex\|claude\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os dez focos, aplicar um à revisão ou voltar à revisão geral. |

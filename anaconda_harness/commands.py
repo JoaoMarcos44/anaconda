@@ -27,12 +27,12 @@ COMMANDS = {
     "/modelo": ("NOME", "selecionar o modelo do provedor"),
     "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
     "/daybreak": ("[on|off|status]", "ativar, desativar ou consultar o programa Daybreak Blue"),
-    "/login": ("", "consultar o login do Codex ou as instruções do Claude Code"),
+    "/login": ("[codex|claude-code]", "consultar o login do Codex ou as instruções do Claude Code"),
     "/orcamento": ("[UNIDADES]", "consultar ou definir a reserva por prompt"),
     "/plano": ("", "planejar uma revisão offline"),
     "/politica": ("", "consultar a política do repositório"),
     "/privacidade": ("", "examinar o lote em busca de dados sensíveis"),
-    "/tentativas": ("[ID]", "consultar tentativas de auditoria do perfil e seus desfechos"),
+    "/tentativas": ("[ID]", "consultar tentativas de auditoria e recibos de conversa do perfil"),
     "/auditar": ("", "enviar a seleção para revisão após confirmação"),
     "/checkpoint": ("", "salvar escopo, modelo e orçamento"),
     "/retomar": ("", "restaurar o checkpoint do repositório"),
@@ -79,7 +79,7 @@ def parse_command(line: str) -> tuple[str, str] | None:
     if name == "/codex" and value.casefold().split()[:1] == ["login"]:
         if value.casefold().split() != ["login", "status"]:
             raise ValueError("Use codex login status para consultar a sessão. Execute codex login no seu terminal para entrar.")
-        return "/login", ""
+        return "/login", "codex"
     if name in COMMANDS:
         return name, value
     if parts[0].startswith(("/", "-")):
