@@ -48,10 +48,14 @@ def owned_process(argv, **options):
             except ProcessLookupError:
                 pass
             except PermissionError as exc:
-                # macOS can report EPERM for a group containing only zombies.
-                # Reap our leader and tolerate it only if the group is gone.
-                if exc.errno != errno.EPERM or process.poll() is None:
+                # macOS can report EPERM just before an exiting leader is waitable.
+                if exc.errno != errno.EPERM:
                     raise
+                try:
+                    process.wait(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    raise exc from None
+                # The child has been reaped. Its group must also be gone.
                 try:
                     os.killpg(process.pid, 0)
                 except ProcessLookupError as missing:

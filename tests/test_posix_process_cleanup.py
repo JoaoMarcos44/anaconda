@@ -32,6 +32,8 @@ def test_exited_group_permission_race_keeps_refusal_receipt(tmp_path, monkeypatc
     def popen(argv, *, start_new_session, **options):
         assert start_new_session is True
         child = real_popen(argv, **options)
+        # The signal can fail before a nonblocking wait sees the exiting child.
+        monkeypatch.setattr(child, "poll", lambda: child.returncode)
         children.append(child)
         return child
 
@@ -39,9 +41,8 @@ def test_exited_group_permission_race_keeps_refusal_receipt(tmp_path, monkeypatc
         assert children and pid == children[-1].pid
         signals.append(action)
         if action == KILL:
-            children[-1].wait(timeout=5)
             raise PermissionError(errno.EPERM, "synthetic zombie group")
-        assert action == 0
+        assert action == 0 and children[-1].returncode is not None
         raise ProcessLookupError(errno.ESRCH, "synthetic absent group")
 
     monkeypatch.setattr(processes, "os", SimpleNamespace(name="posix", killpg=killpg))
@@ -83,7 +84,10 @@ def test_unconfirmed_group_exit_never_suppresses_permission_error(status, probe,
         def __exit__(self, *args):
             return False
 
-        def poll(self):
+        def wait(self, timeout):
+            assert 0 < timeout <= 1
+            if status is None:
+                raise subprocess.TimeoutExpired("synthetic", timeout)
             return status
 
     def killpg(pid, action):
@@ -97,7 +101,8 @@ def test_unconfirmed_group_exit_never_suppresses_permission_error(status, probe,
 
     monkeypatch.setattr(processes, "os", SimpleNamespace(name="posix", killpg=killpg))
     monkeypatch.setattr(processes, "signal", SimpleNamespace(SIGKILL=KILL))
-    monkeypatch.setattr(processes, "subprocess", SimpleNamespace(Popen=lambda *args, **kwargs: Process()))
+    monkeypatch.setattr(processes, "subprocess", SimpleNamespace(
+        Popen=lambda *args, **kwargs: Process(), TimeoutExpired=subprocess.TimeoutExpired))
     with pytest.raises(PermissionError) as error:
         with processes.owned_process(["synthetic"]):
             raise ProviderError("provider_refusal", "synthetic refusal")
