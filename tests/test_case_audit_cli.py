@@ -207,3 +207,22 @@ def test_case_recovers_report_if_process_stops_between_save_and_link(project, tm
     restored = investigations.resume(profile, repo, case["id"])
     assert [audit["audit_id"] for audit in restored["audits"]] == [audit_id]
     assert not restored["unlinked_audits"] and restored["budget_status"] == state["budget_status"]
+
+
+def test_case_export_requires_reciprocal_association_before_including_a_provider_receipt(project, tmp_path):
+    from anaconda_harness import investigations
+    from anaconda_harness.ledger import audit_attempt, save
+
+    repo, profile = project
+    case = investigations.create(profile, repo, "src", authorized=True, hypothesis="Conferir total", contract="c")
+    with pytest.raises(RuntimeError, match="fixture"):
+        with audit_attempt(profile, selection_id="separate", commit=case["commit"], provider="fixture",
+                           model="modeloDeOutroCaso", started_at=case["created_at"], execution={}) as foreign_id:
+            raise RuntimeError("fixture")
+    save(profile, {"repository": str(repo), "scope": "src", "commit": case["commit"], "policy": case["policy"],
+                   "model": "local", "findings": [], "investigation_id": case["id"], "attempt_id": foreign_id})
+    destination = tmp_path / "caso.md"
+    assert cli.main(["caso-exportar", str(destination), "--repo", str(repo), "--case-id", case["id"],
+                     "--ledger-dir", str(profile)]) == 0
+    content = destination.read_text(encoding="utf-8")
+    assert "modeloDeOutroCaso" not in content and "sem vínculo comprovado" in content

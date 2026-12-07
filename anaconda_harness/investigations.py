@@ -13,6 +13,7 @@ import unicodedata
 from uuid import uuid4
 
 from . import policy, session_state, snapshot
+from .inspection import check_report_paths
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .privacy import display_path, privacy_flags
 
@@ -355,17 +356,36 @@ def _metrics(record, *, audit):
             "cache_write_input_tokens": written, "total_tokens": total_tokens}
 
 
-def _enrich(data_dir, state, revisions):
-    audited_attempts = set()
-    audits, attempts, measurements = [], [], []
+def _case_reports(data_dir, state, pending_ids):
     for link in state["audits"]:
         report = load(data_dir, link["audit_id"])
         if report.get("evidence_seal", {}).get("root") != link["evidence_seal"]:
             raise ValueError("audit seal changed")
+        check_report_paths(report, state["authorized_directory"])
+        yield link, report, False
+    for audit_id in pending_ids:
+        report = load(data_dir, audit_id)
+        if report.get("investigation_id") != state["id"]:
+            continue
+        try:
+            link = _audit_link(state, report)
+        except ValueError:
+            # A recorded ID alone cannot grant access to a different scope or revision.
+            continue
+        yield link, report, True
+
+
+def _enrich(data_dir, state, revisions, pending_ids):
+    audited_attempts = set()
+    audits, attempts, measurements, pending = [], [], [], []
+    for link, report, unlinked in _case_reports(data_dir, state, pending_ids):
         if isinstance(report.get("attempt_id"), str) and report["attempt_id"]:
             audited_attempts.add((report["attempt_id"], report["audit_id"]))
         metrics = _metrics(report, audit=True)
         measurements.append(metrics)
+        if unlinked:
+            pending.append(report["audit_id"])
+            continue
         coverage = report.get("coverage") or {}
         sources = {key: coverage[key] for key in ("submitted", "git_blobs", "scanned", "scanned_git_blobs")
                    if key in coverage}
@@ -394,7 +414,8 @@ def _enrich(data_dir, state, revisions):
         budget_status[name] = {"limit": limit, "known": known, "unknown_receipts": unknown,
                                "remaining": max(0, limit - known) if limit is not None and not unknown else None}
     return {**state, "completion_reason": state.get("completion_reason", ""), "audits": audits,
-            "attempts": attempts, "revisions": revisions, "budget_status": budget_status}
+            "attempts": attempts, "revisions": revisions, "budget_status": budget_status,
+            "unlinked_audits": pending, "unlinked_audits_truncated": False}
 
 
 def get(data_dir, investigation_id):
@@ -409,10 +430,11 @@ def get(data_dir, investigation_id):
             store._checked_version(conn)
             state = _row(conn, investigation_id)
             revisions = _revisions(conn, investigation_id)
+            pending_ids = _pending_ids(conn, state)
         finally:
             conn.rollback()
     policy._ensure_untracked(store, state["repository"])
-    return _enrich(data_dir, state, revisions)
+    return _enrich(data_dir, state, revisions, pending_ids)
 
 
 def list_for_repo(data_dir, repo, limit=50):
@@ -446,28 +468,14 @@ def list_for_repo(data_dir, repo, limit=50):
             conn.rollback()
 
 
-def _pending(data_dir, state):
-    store = _store(data_dir)
-    with store.connect() as conn:
-        conn.execute("BEGIN")
-        try:
-            store._checked_version(conn)
-            if not _has_table(conn, "anaconda_audits"):
-                return [], False
-            rows = conn.execute("SELECT audit_id FROM anaconda_audits WHERE instr(report_json, ?) > 0 ORDER BY rowid DESC LIMIT 101",
-                                (state["id"],)).fetchall()
-        finally:
-            conn.rollback()
+def _pending_ids(conn, state):
+    if not _has_table(conn, "anaconda_audits"):
+        return []
     linked = {item["audit_id"] for item in state["audits"]}
-    result = []
-    for row in rows[:100]:
-        if row[0] in linked:
-            continue
-        report = load(data_dir, row[0])
-        if (report.get("investigation_id") == state["id"] and report.get("evidence_seal", {}).get("root")
-                and policy._repository(report["repository"]) == state["repository"]):
-            result.append(row[0])
-    return result, len(rows) > 100
+    rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits WHERE instr(report_json, ?) > 0 ORDER BY rowid",
+                        (state["id"],))
+    return [audit_id for audit_id, raw in rows
+            if audit_id not in linked and json.loads(raw).get("investigation_id") == state["id"]]
 
 
 def resume(data_dir, repo, investigation_id):
@@ -481,10 +489,9 @@ def resume(data_dir, repo, investigation_id):
             can_rebase = session_state._head(root, state["scope"], env, deadline) == commit
         except ValueError:
             can_rebase = False
-    pending, truncated = _pending(data_dir, state)
     return {**state, "current_commit": commit, "current_policy": current_policy.as_dict(),
             "stale": bool(reasons), "stale_reasons": reasons,
-            "can_rebase": can_rebase, "unlinked_audits": pending, "unlinked_audits_truncated": truncated}
+            "can_rebase": can_rebase}
 
 
 def export_state(data_dir, repo, investigation_id):
@@ -575,38 +582,37 @@ def update(data_dir, repo, investigation_id, event, *, request_id):
     return _mutate(data_dir, repo, investigation_id, event, request_id, apply)
 
 
+def _audit_link(state, report):
+    root_hash = report.get("evidence_seal", {}).get("root")
+    if not root_hash:
+        raise ValueError("audit must have a verified seal")
+    report_scope = report.get("scope")
+    local_subscope = (isinstance(report_scope, str) and report.get("provider") == "local"
+                      and report.get("method") == "static_ast" and report.get("investigation_id") == state["id"]
+                      and snapshot._scope(report_scope) == report_scope and _within(report_scope, state["scope"]))
+    if policy._repository(report["repository"]) != state["repository"] or (report_scope != state["scope"] and not local_subscope):
+        raise ValueError("audit repository or scope differs")
+    if {"commit": report.get("commit"), "policy": report.get("policy")} not in state["baselines"]:
+        raise ValueError("audit commit or policy differs from investigation history")
+    if report.get("investigation_id") not in (None, state["id"]):
+        raise ValueError("audit belongs to a different investigation")
+    check_report_paths(report, state["authorized_directory"])
+    return {"audit_id": report["audit_id"], "commit": report["commit"], "scope": report_scope,
+            "policy": report["policy"], "evidence_seal": root_hash}
+
+
 def link_audit(data_dir, repo, investigation_id, audit_id, *, request_id):
     """Link a locally sealed report; usage is derived from it on every read."""
     _id(audit_id, "audit ID")
     report = load(data_dir, audit_id)
-    root_hash = report.get("evidence_seal", {}).get("root")
-    if not root_hash:
-        raise ValueError("audit must have a verified seal")
     event = {"type": "link_audit", "audit_id": audit_id}
 
     def apply(state, root, commit, current_policy, reasons, env, deadline):
-        report_scope = report.get("scope")
-        local_subscope = (isinstance(report_scope, str) and report.get("provider") == "local"
-                          and report.get("method") == "static_ast" and report.get("investigation_id") == investigation_id
-                          and snapshot._scope(report_scope) == report_scope and _within(report_scope, state["scope"]))
-        if policy._repository(report["repository"]) != state["repository"] or (report_scope != state["scope"] and not local_subscope):
-            raise ValueError("audit repository or scope differs")
-        if {"commit": report.get("commit"), "policy": report.get("policy")} not in state["baselines"]:
-            raise ValueError("audit commit or policy differs from investigation history")
-        if report.get("investigation_id") not in (None, investigation_id):
-            raise ValueError("audit belongs to a different investigation")
-        coverage = report.get("coverage") or {}
-        context = report.get("context_selection") or {}
-        paths = [*coverage.get("submitted", []), *coverage.get("scanned", []), *context.get("configs", [])]
-        for finding in report["findings"]:
-            paths.extend(citation["path"] for citation in (finding, *finding.get("references", [])))
-        if any(not _within(path, state["authorized_directory"]) for path in paths):
-            raise ValueError("A auditoria contém fontes fora do diretório autorizado do caso.")
+        link = _audit_link(state, report)
         if not any(item["audit_id"] == audit_id for item in state["audits"]):
             if len(state["audits"]) >= MAX_LINKS:
                 raise ValueError("audit link limit exceeded")
-            state["audits"].append({"audit_id": audit_id, "commit": report["commit"], "scope": report["scope"],
-                                    "policy": report["policy"], "evidence_seal": root_hash})
+            state["audits"].append(link)
 
     return _mutate(data_dir, repo, investigation_id, event, request_id, apply)
 

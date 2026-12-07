@@ -32,17 +32,29 @@ def _active(session):
 def _case_markdown(data_dir, repo, state):
     root = repository_root(repo)
     directory = root / state["authorized_directory"]
-    reports = [repository_report(data_dir, root, item["audit_id"], directory=directory) for item in state["audits"]]
-    attempt_ids = dict.fromkeys([*(item["attempt_id"] for item in state["attempts"]),
-                                 *(report["attempt_id"] for report in reports if report.get("attempt_id"))])
+    pending = state["unlinked_audits"]
+    audit_ids = [item["audit_id"] for item in state["audits"]]
+    reports = [repository_report(data_dir, root, audit_id, directory=directory) for audit_id in [*audit_ids, *pending]]
+    registered = {item["attempt_id"] for item in state["attempts"]}
+    claims = {item["attempt_id"]: [] for item in state["attempts"]}
+    for report in reports:
+        if isinstance(attempt_id := report.get("attempt_id"), str) and attempt_id:
+            claims.setdefault(attempt_id, []).append(report["audit_id"])
     receipts = []
-    for attempt_id in attempt_ids:
+    for attempt_id, audit_ids in claims.items():
         rows = recent_attempts(data_dir, attempt_id)
-        if not rows:
+        if not rows and attempt_id in registered:
             raise ValueError("A tentativa associada ao caso não está disponível.")
-        receipts.append(rows[0])
+        if rows and (attempt_id in registered or rows[0].get("audit_id") in audit_ids):
+            receipts.append(rows[0])
+        else:
+            receipts.append({"attempt_id": attempt_id, "audit_ids": audit_ids, "status": "sem vínculo comprovado"})
     overview, history = investigation_sections({**state, "provider_receipts": receipts})
-    sections = [overview, *(audit_markdown(data_dir, report, include_investigation=False) for report in reports)]
+    sections = [overview]
+    for report in reports:
+        if report["audit_id"] in pending:
+            sections.append("## Auditoria recuperada com vínculo pendente\n")
+        sections.append(audit_markdown(data_dir, report, include_investigation=False))
     return "\n---\n\n".join([*sections, history]) + "\n"
 
 
@@ -91,6 +103,9 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
     elif command == "/caso-retomar":
         if state["stale"]:
             raise ValueError("O caso está desatualizado; revise commit e política antes de retomá-lo.")
+        for audit_id in state["unlinked_audits"]:
+            investigations.link_audit(session.data_dir, session.repo, state["id"], audit_id, request_id=audit_id)
+            print(f"Auditoria recuperada e vinculada ao caso: {audit_id}")
         if state["status"] == "active":
             print("O caso já está ativo.")
         else:

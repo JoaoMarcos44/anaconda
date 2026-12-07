@@ -32,8 +32,9 @@ def _directory(repo, directory) -> str:
         raise ValueError("O diretório está fora do repositório da auditoria.") from exc
 
 
-def _report_in_directory(data_dir, repo, report, directory) -> None:
-    if directory is None or (boundary := _directory(repo, directory)) == ".":
+def check_report_paths(report, boundary: str) -> None:
+    """Check the Git paths a saved report can expose inside a directory."""
+    if boundary == ".":
         return
 
     def check(path):
@@ -77,6 +78,12 @@ def _report_in_directory(data_dir, repo, report, directory) -> None:
         check(finding["path"])
         for reference in finding.get("references", []):
             check(reference["path"])
+
+
+def _report_in_directory(data_dir, repo, report, directory) -> None:
+    if directory is None or (boundary := _directory(repo, directory)) == ".":
+        return
+    check_report_paths(report, boundary)
     if report.get("investigation_id"):
         from .investigations import resume
         resume(data_dir, Path(directory), report["investigation_id"])

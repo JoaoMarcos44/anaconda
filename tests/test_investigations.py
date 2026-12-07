@@ -218,6 +218,38 @@ def test_registered_failed_attempt_remains_visible_without_post_failure_write(pr
     assert restored["budget_status"]["total_tokens"]["unknown_receipts"] == 1
 
 
+def test_pending_report_survives_over_100_newer_mentions_and_rechecks_its_seal(project):
+    repo, profile = project
+    iid = start(project)["id"]
+    saved = report(project, investigation_id=iid)
+    mention = report(project, summary=iid)
+    for _ in range(100):
+        save(profile, mention)
+    state = investigations.resume(profile, repo, iid)
+    assert state["unlinked_audits"] == [saved["audit_id"]]
+    assert state["budget_status"]["source_bytes"]["known"] == 17
+    with _store(profile).connect() as conn, _store(profile).transaction(conn):
+        conn.execute("UPDATE anaconda_audits SET report_json=replace(report_json,'fixture','changed') WHERE audit_id=?",
+                     (saved["audit_id"],))
+    with pytest.raises(ValueError, match="integridade"):
+        investigations.resume(profile, repo, iid)
+
+
+@pytest.mark.parametrize("extra", [
+    {"scope": "."}, {"commit": "b" * 40}, {"policy": {}},
+    {"context_selection": {"omissions": [{"path": "other/file.py"}]}},
+    {"coverage": {"source_bytes": 17, "scanned_git_blobs": {"other/file.py": "a" * 40}}},
+])
+def test_pending_report_must_belong_to_case_baseline_and_authorized_directory(project, extra):
+    repo, profile = project
+    case = investigations.create(profile, repo / "src", "src", authorized=True, hypothesis="h", contract="c")
+    saved = report(project, investigation_id=case["id"], **extra)
+    state = investigations.resume(profile, repo / "src", case["id"])
+    assert not state["unlinked_audits"] and state["budget_status"]["source_bytes"]["known"] == 0
+    with pytest.raises(ValueError):
+        investigations.link_audit(profile, repo, case["id"], saved["audit_id"], request_id="outside")
+
+
 def test_completed_attempt_and_its_audit_are_not_counted_twice(project):
     repo, profile = project
     iid = start(project)["id"]
@@ -232,7 +264,10 @@ def test_completed_attempt_and_its_audit_are_not_counted_twice(project):
             "started_at": stamp, "finished_at": stamp, "selection_id": "selection",
             "policy": policy_for(profile, repo).as_dict(), "coverage": {"source_bytes": 10},
             "provider_execution": execution, "provider_usage": {"input_tokens": 7, "output_tokens": 3}}, attempt_id=aid)
+    pending = investigations.resume(profile, repo, iid)
+    assert pending["unlinked_audits"] == [saved["audit_id"]]
     state = investigations.link_audit(profile, repo, iid, saved["audit_id"], request_id=saved["audit_id"])
+    assert pending["budget_status"] == state["budget_status"]
     assert state["attempts"][0]["state"] == "completed"
     assert state["budget_status"]["attempts"]["known"] == 1
     assert state["budget_status"]["prompt_bytes"]["known"] == 24
