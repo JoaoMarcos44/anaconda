@@ -159,7 +159,7 @@ def _repository_action(args):
         with audit_attempt(args.ledger_dir, selection_id=selection_id, commit=index.commit,
                            provider=destination["provider"], model=args.model, started_at=started, execution=execution) as attempt_id:
             if args.provider == "claude-code":
-                reply = claude_code.review(selected, args.model, skill=args.skill)
+                reply = claude_code.review(selected, args.model, skill=args.skill, authorized=args.authorized)
                 usage = reply.usage
                 execution.update(reply.execution, usage=usage)
                 try:
@@ -206,7 +206,7 @@ def main(argv=None, *, ast_cache=None) -> int:
     mode.add_argument("--benchmark-cases", action="store_true", help="mostrar os casos do corpus sem o gabarito")
     parser.add_argument("--repo", type=Path, help="repositório Git da operação ou do console")
     mode.add_argument("--attempts", nargs="?", const="", metavar="ATTEMPT_ID",
-                      help="consultar as últimas 100 tentativas de auditoria do perfil ou um ID")
+                      help="consultar as últimas 100 tentativas de auditoria e recibos de conversa do perfil ou um ID")
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
@@ -324,7 +324,7 @@ def main(argv=None, *, ast_cache=None) -> int:
         if question is not None:
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
             source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice) if args.repo is not None else None
-            result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized)
+            result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized, data_dir=args.ledger_dir)
         elif args.slice is not None:
             result = committed_slice(GitScope(args.repo, args.scope, args.ledger_dir).revision(), args.slice)
         elif args.rules:

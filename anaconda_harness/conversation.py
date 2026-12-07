@@ -4,16 +4,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
 
 from . import claude, claude_code, codex
 from .commands import COMMANDS
+from .ledger import conversation_receipt
 from .locking import audit_lock
 from .planning import inventory_order, plan
 from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
-from .review import DEFAULT_MODELS, MAX_REPLY_BYTES, SKILLS, validate_settings
+from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice
 from .snapshot import _scope, inventory, read_inventory, repository_revision
 
@@ -148,10 +150,18 @@ class Prompt:
                    if provider == "claude" else self.codex_text())
         return len(content.encode("utf-8"))
 
-    def submit(self, settings: ChatSettings) -> tuple[str, dict | None, dict]:
+    def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
         if settings.provider == "claude-code":
-            reply = claude_code.complete(self.codex_text(), settings.model)
-            return reply.text, reply.usage, {"provider_execution": {**reply.execution, "outcome": "completed"}}
+            if not authorized:
+                raise ValueError("Autorize explicitamente o envio da pergunta ao Claude Code.")
+            revision = self.sources.revision if self.sources else None
+            profile = data_dir if data_dir is not None else revision.profile if revision else Path(".anaconda")
+            selection_id = hashlib.sha256(self.sources.text.encode("utf-8")).hexdigest() if self.sources else None
+            with conversation_receipt(profile, provider=AUDIT_PROVIDERS[settings.provider], model=settings.model,
+                                      commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
+                reply = claude_code.complete(self.codex_text(), settings.model, authorized=authorized)
+                execution.update(reply.execution, usage=reply.usage)
+            return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
         if settings.provider == "claude":
             answer, usage = claude.complete(self.claude_messages(), settings.model, system=self.system)
         else:
@@ -193,7 +203,7 @@ class Conversation:
             self.hits += 1
 
     def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
-            *, confirm: Callable[[SourceContext | None], bool] | None = None) -> dict:
+            *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
         """Send one operator question. Only completed turns enter the history."""
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
@@ -212,14 +222,16 @@ class Conversation:
             history.pop(0)
         if privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
             raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
-        if (self.context or settings.provider == "claude-code") and not self.approved:
+        authorized = self.approved
+        if (self.context or settings.provider == "claude-code") and not authorized:
             if confirm is None or not confirm(self.context):
                 raise ValueError("Envio da conversa cancelado.")
+            authorized = True
         with audit_lock(revision.profile) if revision else nullcontext():
             if source and source.revision() != revision:
                 self.clear()
                 raise ValueError("O contexto mudou. Repita a pergunta para conferir a nova seleção.")
-            answer, usage, metadata = prompt.submit(settings)
+            answer, usage, metadata = prompt.submit(settings, authorized=authorized, data_dir=data_dir)
         if not answer.strip() or len(answer.encode("utf-8")) > MAX_REPLY_BYTES:
             raise ValueError("O provedor devolveu uma resposta vazia ou grande demais.")
         self.approved = self.context is not None

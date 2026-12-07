@@ -43,7 +43,7 @@ else:
     assert args[0] == "-p"
     def option(k):
         return args[args.index(k) + 1]
-    assert option("--tools") == "" and option("--disallowedTools") == "*"
+    assert option("--tools") == "" and option("--disallowedTools") == "*" and option("--permission-prompts") == "none"
     assert "--strict-mcp-config" in args and json.loads(option("--mcp-config")) == {"mcpServers": {}}
     assert option("--max-turns") == "1" and option("--input-format") == "text"
     assert option("--output-format") == "stream-json" and "--verbose" in args
@@ -172,18 +172,26 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
 
 def test_prompt_and_tui_require_consent_even_for_pasted_text(native, capsys, monkeypatch, tmp_path):
     trace = native("chat")
+    monkeypatch.chdir(tmp_path)
     args = ["--provider", "claude-code", "--model", MODEL, "--prompt", "Qual é o contrato?", "--format", "json"]
     assert cli.main(args) == 1 and not trace.exists()
     assert cli.main([*args, "--authorized"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["answer"] == "Resposta sintética." and result["provider_execution"]["reported_model"] == MODEL
-    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "stdin", io.StringIO("/provedor claude-code\n/login\npergunta\nnão\npergunta\nsim\n/sair\n"))
     assert cli.main([]) == 0
     output = capsys.readouterr().out
     assert "claude auth status" in output and "Resposta sintética." in output
     assert len(trace.read_text(encoding="utf-8").splitlines()) == 2
-    assert not recent_attempts(tmp_path / ".anaconda")
+    rows = recent_attempts(tmp_path / ".anaconda")
+    assert len(rows) == 2 and all(row["kind"] == "conversation" and row["state"] == "completed" for row in rows)
+    assert rows[1]["attempt_id"] == result["attempt_id"] and rows[1]["provider_execution"] == result["provider_execution"]
+    assert all(row["audit_id"] is None and row["commit"] is None for row in rows)
+    assert "Qual é o contrato?" not in str(rows) and "Resposta sintética." not in str(rows)
+    native("no-auth")
+    assert cli.main([*args, "--authorized"]) == 1
+    refused = recent_attempts(tmp_path / ".anaconda")[0]
+    assert refused["state"] == "refused" and refused["provider_execution"]["outcome"] == "authentication_rejected"
 
 
 def test_offline_policy_and_privacy_never_start_provider(project, monkeypatch, capsys):
@@ -194,11 +202,23 @@ def test_offline_policy_and_privacy_never_start_provider(project, monkeypatch, c
     assert json.loads(capsys.readouterr().out)["method"] == "static_ast"
     set_policy(project[1], project[0], ["src"], [], False)
     assert cli.main(args) == 1 and not recent_attempts(project[1])
+    with pytest.raises(ValueError, match="Autorize"):
+        cc.review({"contador.py": "total = 2"}, MODEL)
     with pytest.raises(ValueError, match="privacidade"):
         cc.review({"config.py": 'password = "local-demo-private-value"'}, MODEL)
     with pytest.raises(ValueError):
         Conversation().ask("texto", ChatSettings(provider="claude-code", model=MODEL))
     forbidden.assert_not_called()
+
+
+def test_scoped_prompt_receipt_records_commit_without_storing_question_or_source(native, project, capsys):
+    native("chat")
+    args = [*options(project), "--prompt", "Explique esta constante.", "--format", "json"]
+    assert cli.main([*args, "--authorized"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    row, = recent_attempts(project[1], answer["attempt_id"])
+    assert row["commit"] == answer["commit"] and len(row["selection_id"]) == 64
+    assert row["audit_id"] is None and "total = 2" not in str(row) and "Explique esta constante." not in str(row)
 
 
 def result_event(**fields):
@@ -208,6 +228,8 @@ def result_event(**fields):
 
 @pytest.mark.parametrize("events,kind", [
     ([result_event(stop_reason="refusal")], "provider_refusal"),
+    ([result_event(deferred_tool_use={"name": "x"})], "provider_refusal"),
+    ([result_event(num_turns=True)], "incomplete_response"),
     ([result_event(permission_denials=[{"tool_name": "x"}])], "provider_refusal"),
     ([result_event(api_error_status=401)], "authentication_rejected"),
     ([result_event(api_error_status=429)], "rate_limit"),
@@ -226,6 +248,16 @@ def test_protocol_stops_on_first_refusal_action_or_invalid_completion(events, ki
     with pytest.raises(ProviderError) as ex:
         cc._read_events(stream, MODEL, cc.Reply())
     assert ex.value.kind == kind
+
+
+def test_refusal_keeps_labeled_partial_usage_without_reading_the_following_event():
+    reply = cc.Reply()
+    event = {"type": "assistant", "message": {"model": MODEL, "stop_reason": "refusal", "usage": {"input_tokens": 8}}}
+    stream = io.BytesIO(json.dumps(event).encode() + b"\n" + b"ignored\n")
+    with pytest.raises(ProviderError) as ex:
+        cc._read_events(stream, MODEL, reply)
+    assert ex.value.kind == "provider_refusal" and stream.readline() == b"ignored\n"
+    assert reply.usage == {"input_tokens": 8} and reply.execution == {"reported_model": MODEL, "usage_source": "assistant_message"}
 
 
 def test_missing_observations_are_unknown_and_diagnostics_are_bounded(monkeypatch):
@@ -267,7 +299,7 @@ def test_native_integrity_and_version_before_execution(tmp_path, monkeypatch):
             cc._version(io.BytesIO(version))
         assert ex.value.kind == "unsupported_protocol"
     with pytest.raises(ValueError, match="ID exato"):
-        cc.complete("pergunta sintética", "sonnet")
+        cc.complete("pergunta sintética", "sonnet", authorized=True)
 
 
 def test_provider_timeout_and_interruption_record_attempt(project, native, monkeypatch):

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .privacy import privacy_flags
+from .privacy import display_path, privacy_flags
 
 
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
@@ -64,7 +64,8 @@ def validate_settings(provider: str, model: str, blue: bool, skill: str | None) 
         raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model):
         raise ValueError("Identificador de modelo inválido.")
-    if provider == "claude-code" and model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}:
+    if provider == "claude-code" and (display_path(model) != model or
+            model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}):
         raise ValueError("Para o Claude Code, escolha o ID exato do modelo autorizado.")
     if type(blue) is not bool:
         raise ValueError("blue deve ser um booleano.")

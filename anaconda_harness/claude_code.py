@@ -110,11 +110,17 @@ def _refusal(event):
         raise ProviderError("provider_refusal", "O Claude Code recusou a solicitação ou uma permissão.")
 
 
-def _result(event, reply, requested):
-    usage = event.get("usage")
+def _usage(reply, usage, source):
     if isinstance(usage, dict):
-        reply.usage = {dst: usage[src] for src, dst in _TOKEN_FIELDS.items()
-                       if type(usage.get(src)) is int and usage[src] >= 0} or None
+        counts = {dst: usage[src] for src, dst in _TOKEN_FIELDS.items()
+                  if type(usage.get(src)) is int and usage[src] >= 0}
+        if counts:
+            reply.usage = counts
+            reply.execution["usage_source"] = source
+
+
+def _result(event, reply, requested):
+    _usage(reply, event.get("usage"), "result")
     for key in ("duration_ms", "duration_api_ms"):
         value = event.get(key)
         if type(value) is int and value >= 0:
@@ -129,8 +135,10 @@ def _result(event, reply, requested):
         if model_usage:
             _model(reply, next(iter(model_usage)), requested)
     _refusal(event)
+    if event.get("deferred_tool_use"):
+        raise ProviderError("provider_refusal", "O Claude Code informou uma ação pendente de permissão.")
     if (event.get("subtype") != "success" or event.get("is_error") is not False
-            or event.get("stop_reason") != "end_turn" or event.get("num_turns") != 1
+            or event.get("stop_reason") != "end_turn" or type(event.get("num_turns")) is not int or event["num_turns"] != 1
             or event.get("terminal_reason") not in (None, "completed")):
         raise ProviderError("incomplete_response", "O Claude Code não concluiu a revisão textual.")
     value = event.get("result")
@@ -164,10 +172,14 @@ def _read_events(stream, requested, reply):
             _result(event, reply, requested)
             completed = True
         elif kind == "assistant":
+            message = event.get("message")
+            if isinstance(message, dict):
+                _usage(reply, message.get("usage"), "assistant_message")
+                if message.get("model") == requested:
+                    _model(reply, requested, requested)
             _refusal(event)
             if event.get("error"):
                 raise ProviderError("provider_error", "O Claude Code informou um erro do provedor.")
-            message = event.get("message")
             if not isinstance(message, dict):
                 raise ProviderError("invalid_response", "Mensagem inválida do Claude Code.")
             _refusal(message)
@@ -244,7 +256,9 @@ def _version(stream):
     return ".".join(part.decode("ascii") for part in match.groups())
 
 
-def complete(prompt: str, model: str) -> Reply:
+def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
+    if authorized is not True:
+        raise ValueError("Autorize explicitamente o envio ao Claude Code.")
     validate_settings("claude-code", model, False, None)
     data = prompt.encode("utf-8")
     if not data or len(data) > MAX_INPUT_BYTES:
@@ -256,6 +270,8 @@ def complete(prompt: str, model: str) -> Reply:
         argv, digest = verified_binary()
         reply.execution["binary_sha256"] = digest
         with tempfile.TemporaryDirectory(prefix="anaconda-claude-") as cwd:
+            if any((parent / ".git").exists() for parent in Path(cwd).resolve().parents):
+                raise ProviderError("unsafe_workspace", "Selecione um diretório temporário fora de um checkout Git.")
             reply.execution["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
             with owned_process([*argv, "auth", "status"], cwd=cwd, stdin=subprocess.PIPE,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as status:
@@ -267,7 +283,7 @@ def complete(prompt: str, model: str) -> Reply:
                     raise ProviderError("authentication_rejected", "O Claude Code não confirmou o login. Use claude auth status.")
             args = [*argv, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose",
                     "--no-session-persistence", "--disable-slash-commands", "--tools", "", "--disallowedTools", "*",
-                    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--max-turns", "1",
+                    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--permission-prompts", "none", "--max-turns", "1",
                     "--settings", _SETTINGS, "--model", model]
             _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply), deadline)
     except (ProviderError, KeyboardInterrupt) as exc:
@@ -280,5 +296,5 @@ def complete(prompt: str, model: str) -> Reply:
     return reply
 
 
-def review(files: dict[str, str], model: str, *, skill: str | None = None) -> Reply:
-    return complete(submission_prompt(files, skill=skill, render=audit_prompt), model)
+def review(files: dict[str, str], model: str, *, skill: str | None = None, authorized: bool = False) -> Reply:
+    return complete(submission_prompt(files, skill=skill, render=audit_prompt), model, authorized=authorized)
