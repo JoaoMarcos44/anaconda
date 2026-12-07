@@ -127,3 +127,57 @@ def test_missing_dependency_stays_visible_in_the_export(project, capsys, monkeyp
     assert cli.main(["--report", report["audit_id"], "--ledger-dir", str(profile), "--format", "markdown"]) == 0
     dossier = capsys.readouterr().out.replace("\\_", "_").casefold()
     assert "seleção parcial" in dossier and "unresolved_or_outside_scope" in dossier
+
+
+def test_local_analysis_with_a_selected_case_is_recoverable_and_obeys_its_budget(project, capsys, tmp_path):
+    from anaconda_harness import investigations
+    from anaconda_harness.integrity import verify_seal
+
+    repo, profile = project
+    path = "src/desconto.py"
+    byte_count = len((repo / path).read_text(encoding="utf-8").encode("utf-8"))
+    case = investigations.create(profile, repo / "src", "src", authorized=True,
+                                 hypothesis="Conferir o desconto", contract="Preservar a taxa",
+                                 budgets={"analyzed_bytes": byte_count, "total_tokens": 100, "prompt_bytes": 20_000})
+    options = ["--repo", str(repo), "--case-id", case["id"], "--authorized", "--ledger-dir", str(profile)]
+    assert cli.main(["analisar", path, *options]) == 0, capsys.readouterr().err
+    state = investigations.resume(profile, repo / "src", case["id"])
+    audit, = state["audits"]
+    assert audit["scope"] == path and audit["coverage"]["scanned"] == [path]
+    capsys.readouterr()
+    assert cli.main(["--report", audit["audit_id"], "--ledger-dir", str(profile)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["investigation_id"] == case["id"] and verify_seal(report)["status"] == "verified"
+    assert state["budget_status"]["analyzed_bytes"]["remaining"] == 0
+    assert state["budget_status"]["total_tokens"]["remaining"] == 100 and not state["attempts"]
+    assert cli.main(["--privacy", "--provider", "claude-code", *options]) == 0
+    assert json.loads(capsys.readouterr().out)["allowed_to_send"]
+    assert cli.main(["--analyze", *options]) == 1
+    assert "analyzed_bytes" in capsys.readouterr().err
+    assert len(investigations.get(profile, case["id"])["audits"]) == 1
+    dossier = tmp_path / "local.md"
+    assert cli.main(["caso-exportar", str(dossier), *options]) == 0
+    assert audit["audit_id"] in dossier.read_text(encoding="utf-8").replace("\\_", "_")
+
+
+def test_case_local_analysis_checks_status_scope_and_prioritizes_recorded_python_targets(project, capsys):
+    from anaconda_harness import investigations
+
+    repo, profile = project
+    case = investigations.create(profile, repo, "src", authorized=True, hypothesis="Conferir o total",
+                                 contract="Aplicar o desconto")
+    path = "src/total.py"
+    investigations.update(profile, repo, case["id"], {"type": "set", "fields": {"targets": [path]}},
+                          request_id="alvo")
+    options = ["--repo", str(repo), "--case-id", case["id"], "--authorized", "--ledger-dir", str(profile)]
+    assert cli.main(["--analyze", "--scope", ".", *options]) == 1
+    assert not investigations.get(profile, case["id"])["audits"]
+    capsys.readouterr()
+    budget = len((repo / path).read_text(encoding="utf-8").encode("utf-8"))
+    assert cli.main(["--analyze", "--review-bytes", str(budget), *options]) == 0, capsys.readouterr().err
+    report = json.loads(capsys.readouterr().out)
+    assert report["coverage"]["scanned"] == [path] and report["selection_status"] == "partial"
+    investigations.update(profile, repo, case["id"], {"type": "pause", "stop_reason": "Aguardar revisão",
+                                                       "next_action": "Reler o total"}, request_id="pausa")
+    assert cli.main(["analisar", *options]) == 1
+    assert len(investigations.get(profile, case["id"])["audits"]) == 1
