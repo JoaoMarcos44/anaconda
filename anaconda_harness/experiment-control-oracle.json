@@ -1,0 +1,107 @@
+{
+  "b01": {
+    "verdict": "violated",
+    "lines": [
+      2
+    ],
+    "skill": "data-isolation",
+    "variant": "defect",
+    "cause": "A decisão precisa vincular a pessoa ao titular.",
+    "impact": "Uma decisão incorreta rotula um registro privado como visível.",
+    "recommendation": "Comparar as duas identidades na decisão final."
+  },
+  "b02": {
+    "verdict": "satisfied",
+    "lines": [
+      2
+    ],
+    "skill": "data-isolation",
+    "variant": "fix",
+    "cause": "A decisão precisa vincular a pessoa ao titular.",
+    "impact": "Uma decisão incorreta rotula um registro privado como visível.",
+    "recommendation": "Comparar as duas identidades na decisão final."
+  },
+  "b03": {
+    "verdict": "satisfied",
+    "lines": [
+      2,
+      3,
+      4
+    ],
+    "skill": "data-isolation",
+    "variant": "negative_control",
+    "cause": "A decisão precisa vincular a pessoa ao titular.",
+    "impact": "Uma decisão incorreta rotula um registro privado como visível.",
+    "recommendation": "Comparar as duas identidades na decisão final."
+  },
+  "b04": {
+    "verdict": "violated",
+    "lines": [
+      2
+    ],
+    "skill": "path-validation",
+    "variant": "defect",
+    "cause": "A profundidade sozinha não estabelece a relação de inclusão entre caminhos.",
+    "impact": "Um recurso alheio pode receber o rótulo permitido.",
+    "recommendation": "Comparar componentes da raiz na representação normalizada."
+  },
+  "b05": {
+    "verdict": "satisfied",
+    "lines": [
+      2
+    ],
+    "skill": "path-validation",
+    "variant": "fix",
+    "cause": "A profundidade sozinha não estabelece a relação de inclusão entre caminhos.",
+    "impact": "Um recurso alheio pode receber o rótulo permitido.",
+    "recommendation": "Comparar componentes da raiz na representação normalizada."
+  },
+  "b06": {
+    "verdict": "satisfied",
+    "lines": [
+      2,
+      3,
+      4
+    ],
+    "skill": "path-validation",
+    "variant": "negative_control",
+    "cause": "A profundidade sozinha não estabelece a relação de inclusão entre caminhos.",
+    "impact": "Um recurso alheio pode receber o rótulo permitido.",
+    "recommendation": "Comparar componentes da raiz na representação normalizada."
+  },
+  "b07": {
+    "verdict": "violated",
+    "lines": [
+      2
+    ],
+    "skill": "redirect-credentials",
+    "variant": "defect",
+    "cause": "A decisão de manter o marcador depende da igualdade das origens.",
+    "impact": "O marcador indicaria que um campo restrito pode ser mantido após mudança de origem.",
+    "recommendation": "Reavaliar a origem antes de manter o marcador."
+  },
+  "b08": {
+    "verdict": "satisfied",
+    "lines": [
+      2
+    ],
+    "skill": "redirect-credentials",
+    "variant": "fix",
+    "cause": "A decisão de manter o marcador depende da igualdade das origens.",
+    "impact": "O marcador indicaria que um campo restrito pode ser mantido após mudança de origem.",
+    "recommendation": "Reavaliar a origem antes de manter o marcador."
+  },
+  "b09": {
+    "verdict": "satisfied",
+    "lines": [
+      2,
+      3,
+      4
+    ],
+    "skill": "redirect-credentials",
+    "variant": "negative_control",
+    "cause": "A decisão de manter o marcador depende da igualdade das origens.",
+    "impact": "O marcador indicaria que um campo restrito pode ser mantido após mudança de origem.",
+    "recommendation": "Reavaliar a origem antes de manter o marcador."
+  }
+}

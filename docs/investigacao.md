@@ -1,4 +1,4 @@
-# Investigação estática no ANACONDA 1.2
+# Investigação estática no ANACONDA
 
 O motor local percorre a AST do Python e despacha cada tipo de nó às regras que o registraram. Cada regra tem ID estável, critério, severidade de triagem, observação e recomendação. É o padrão de organização do Bandit, com catálogo e formato de configuração próprios do ANACONDA. A análise funciona sem credencial de modelo e com a política de envio desativada. [Arquitetura de plugins do Bandit](https://bandit.readthedocs.io/en/latest/plugins/index.html)
 
@@ -105,6 +105,18 @@ anaconda --report AUDIT_ID --format sarif
 `/vinculos AUDIT_ID` seleciona uma auditoria do repositório. `/vincular ARQUIVO_JSON` inclui o lote de vínculos em uma transação. Repetir os mesmos IDs com os mesmos conteúdos é idempotente. Conflitos ou destinos inexistentes abortam todo o lote. Os tipos `test_observation`, `negative_control` e `reviewer_note` usam `supports`, `contradicts` ou `inconclusive`. A origem é uma referência declarada pelo operador. Nenhuma referência é aberta pelo importador. A decisão e a nota continuam sendo registradas por `/decidir`.
 
 Todas as auditorias novas, inclusive as revisões com modelo, gravam uma raiz Merkle do cabeçalho e dos achados na transação do Hermes. A leitura recalcula o selo e verifica a raiz registrada. Para conferir uma cópia guardada fora do perfil, use `anaconda --verify-evidence AUDIT_ID --expected-root SHA256`. O grafo de evidências tem uma segunda raiz que muda com os vínculos ou decisões. Guarde a raiz esperada separadamente para comparar com uma referência independente. Quem pode alterar o banco e a única cópia da raiz pode reescrever ambos. Relatórios antigos continuam legíveis e exibem `legacy_unsealed`. O formato SARIF 2.1.0 está disponível para os resultados AST.
+
+## Revisar uma hipótese com controles
+
+| Foco | Entradas e percurso da revisão | Evidências para concluir |
+| --- | --- | --- |
+| `data-isolation` | Identidade autenticada, dono do registro e operação. Siga esses valores da decisão até o acesso. | Cite a decisão e o acesso. Registre o caso permitido e o controle com outra identidade. |
+| `path-validation` | Raiz permitida, plataforma, representação do caminho, links e operação final. | Cite onde o caminho é resolvido e onde é usado. Identifique garantias do sistema de arquivos e os resultados registrados dos controles. |
+| `redirect-credentials` | Política de redirecionamento, origem canônica e regra para campos restritos. | Cite a decisão por origem. Use marcadores sintéticos nos controles e identifique qualquer transferência efetivamente observada. |
+
+Escolha `/skill NOME`, confira `/plano` e `/privacidade` e selecione uma auditoria com `/vinculos AUDIT_ID`. Cada registro de `/vincular` identifica o achado, a origem do registro, a justificativa e sua relação com a hipótese ou a alternativa. Use `independent_review` para um parecer de outro revisor e `post_fix_test` para uma observação sobre a revisão corrigida. Essa última exige o campo `tested_commit` com o SHA Git completo. O `commit` do lote continua apontando para a auditoria original.
+
+`/critico` mostra as decisões humanas, evidências favoráveis ou contrárias, controles, explicações alternativas e pareceres com origem e justificativa. A lista `independent_reviews` fica vazia até que alguém registre um parecer sobre a hipótese. Os registros são declarações importadas. A origem do parecer e o commit de teste pós-correção são informados pelo revisor. O selo permite comparar o conteúdo com uma raiz guardada separadamente. O estado formal só muda por uma decisão do operador. Use `/checkpoint` e `/retomar` para continuar uma revisão e `/cobertura` para escolher o próximo escopo do commit.
 
 ## Custos e avaliação
 

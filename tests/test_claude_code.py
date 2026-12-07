@@ -38,6 +38,8 @@ assert not list(Path.cwd().iterdir())
 if args == ["--version"]:
     print("2.1.300 (Claude Code)")
 elif args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": scenario != "no-auth", "authMethod": "api_key" if scenario == "api-route" else "claude.ai",
+                      "apiProvider": "firstParty", "subscriptionType": "Pro", "email": "DIAGNOSTICO-PRIVADO"}))
     print("DIAGNOSTICO-PRIVADO", file=sys.stderr)
     sys.exit(1 if scenario == "no-auth" else 0)
 else:
@@ -48,6 +50,7 @@ else:
     assert "--strict-mcp-config" in args and json.loads(option("--mcp-config")) == {"mcpServers": {}}
     assert option("--max-turns") == "1" and option("--input-format") == "text"
     assert option("--output-format") == "stream-json" and "--verbose" in args
+    assert "--include-hook-events" in args
     assert "--no-session-persistence" in args and "--disable-slash-commands" in args
     assert not any(a.startswith("--dangerously") or a in {"--bare", "--fallback-model"} for a in args)
     config = json.loads(option("--settings"))
@@ -166,7 +169,7 @@ def test_preview_consent_submission_and_sealed_receipt(native, project, capsys):
     ("no-auth", "refused", "authentication_rejected"), ("denied", "refused", "access_rejected"),
     ("bad-json", "failed", "invalid_response"), ("bad-citation", "failed", "invalid_response"),
     ("mismatch", "failed", "model_mismatch"), ("switched-session", "failed", "session_mismatch"),
-    ("refusal", "refused", "provider_refusal"),
+    ("refusal", "refused", "provider_refusal"), ("api-route", "refused", "access_rejected"),
 ])
 def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, state, outcome, native, project, capsys):
     trace = native(scenario)
@@ -180,10 +183,12 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
     assert metrics["evaluation_status"] == "inconclusive"
     if scenario == "refusal":
         assert metrics["category"] == "safety_refusal"
-    if scenario == "no-auth":
+    if scenario in {"no-auth", "api-route"}:
         assert not trace.exists() and metrics["reported_model"] is None
     else:
         assert len(trace.read_text(encoding="utf-8").splitlines()) == 1
+    if scenario == "api-route":
+        assert metrics["auth_method"] == "api_key" and metrics["auth_route_compatible"] is False
     if scenario == "denied":
         assert metrics["usage"]["output_tokens"] == 6 and metrics["reported_model"] == MODEL
     if scenario == "mismatch":
@@ -193,17 +198,20 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
 def test_explicit_codex_login_in_claude_session_never_queries_claude(monkeypatch, tmp_path, capsys):
     status = Mock(return_value=True)
     monkeypatch.setattr(terminal.codex, "logged_in", status)
-    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected Claude CLI")))
+    claude_status = Mock(return_value={"auth_method": "claude.ai"})
+    monkeypatch.setattr(cc, "authentication_status", claude_status)
     args = ["--provider", "claude-code", "--ledger-dir", str(tmp_path / "profile")]
     assert cli.main([*args, "codex", "login", "status"]) == 0
     assert "Login local do Codex confirmado" in capsys.readouterr().out
+    claude_status.assert_not_called()
     assert cli.main([*args, "/login"]) == 0 and "claude auth status" in capsys.readouterr().out
     status.assert_called_once()
+    claude_status.assert_called_once()
 
 
 def test_expired_deadline_never_starts_a_process(monkeypatch, tmp_path):
     forbidden = Mock(side_effect=AssertionError("unexpected process"))
-    monkeypatch.setattr(cc, "owned_process", forbidden)
+    monkeypatch.setattr("anaconda_harness.processes.owned_process", forbidden)
     with pytest.raises(ProviderError) as ex:
         cc._capture(["unused"], tmp_path, b"", lambda stream: None, 0)
     assert ex.value.kind == "timeout"
@@ -287,9 +295,9 @@ def result_event(**fields):
 
 @pytest.mark.parametrize("events,kind", [
     ([result_event(stop_reason="refusal")], "provider_refusal"),
-    ([result_event(deferred_tool_use={"name": "x"})], "provider_refusal"),
+    ([result_event(deferred_tool_use={"name": "x"})], "unexpected_tool"),
     ([result_event(num_turns=True)], "incomplete_response"),
-    ([result_event(permission_denials=[{"tool_name": "x"}])], "provider_refusal"),
+    ([result_event(permission_denials=[{"tool_name": "x"}])], "permission_denied"),
     ([result_event(api_error_status=401)], "authentication_rejected"),
     ([result_event(api_error_status=429)], "rate_limit"),
     ([{"type": "system", "subtype": "api_retry", "error_status": 503}], "provider_error"),
@@ -300,9 +308,10 @@ def result_event(**fields):
       result_event(result="texto B")], "integrity_mismatch"),
     ([{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}], "rate_limit"),
     ([{"type": "system", "subtype": "init", "model": "different", "tools": []}], "model_mismatch"),
-    ([{"type": "system", "subtype": "init", "tools": ["Write"]}], "provider_refusal"),
-    ([{"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}], "provider_refusal"),
+    ([{"type": "system", "subtype": "init", "tools": ["Write"]}], "unexpected_tool"),
+    ([{"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}], "unexpected_tool"),
     ([result_event(modelUsage={MODEL: {}, "other": {}})], "model_mismatch"),
+    ([result_event(terminal_reason="interrupted")], "interrupted"),
     ([result_event(terminal_reason="max_turns")], "incomplete_response"),
     ([result_event(), result_event()], "invalid_response"),
     ([], "incomplete_response"),
@@ -379,3 +388,92 @@ def test_provider_timeout_and_interruption_record_attempt(project, native, monke
     assert cli.main([*options(project), "--authorized"]) == 130
     row = recent_attempts(project[1])[0]
     assert row["state"] == "interrupted" and row["provider_execution"]["outcome"] == "interrupted"
+
+
+@pytest.mark.parametrize("kind", ["model_refusal_fallback", "model_refusal_no_fallback"])
+def test_explicit_refusal_ends_stream_before_any_later_success(kind):
+    event = {"type": "system", "subtype": kind, "model": MODEL}
+    later = json.dumps(result_event(modelUsage={MODEL: {}})).encode()
+    stream = io.BytesIO(json.dumps(event).encode() + b"\n" + later)
+    with pytest.raises(ProviderError) as exc:
+        cc._read_events(stream, MODEL, cc.Reply())
+    assert exc.value.kind == "provider_refusal" and stream.read() == later
+
+
+def test_hook_observations_keep_counts_and_drop_names_text_and_paths():
+    events = [{"type": "system", "subtype": "init", "model": MODEL, "permissionMode": "plan",
+               "plugins": ["private-plugin"], "skills": ["private-skill"]},
+              {"type": "system", "subtype": "hook_started", "name": "private-name"},
+              result_event(modelUsage={MODEL: {}}),
+              {"type": "system", "subtype": "hook_response", "stdout": "private-output"}]
+    reply = cc.Reply()
+    cc._read_events(io.BytesIO(b"\n".join(json.dumps(e).encode() for e in events)), MODEL, reply)
+    assert reply.execution["observed_permission_mode"] == "plan"
+    assert reply.execution["observed_plugins_count"] == reply.execution["observed_skills_count"] == 1
+    assert reply.execution["hook_events"] == {"hook_started": 1, "hook_response": 1}
+    assert "private-" not in str(reply.execution)
+
+
+def test_auth_preference_uses_official_metadata_and_only_exposes_allowlisted_values(native, monkeypatch):
+    trace = native("chat")
+    monkeypatch.setenv("ANACONDA_CLAUDE_AUTH_MODE", "subscription")
+    status = cc.authentication_status()
+    assert status["auth_method"] == "claude.ai" and status["observed_plan"] == "pro"
+    assert "DIAGNOSTICO-PRIVADO" not in str(status)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unit-test-sentinel")
+    assert cc.authentication_status()["auth_route_compatible"] is False
+    with pytest.raises(ProviderError) as exc:
+        cc.complete("Texto de teste", MODEL, authorized=True)
+    assert exc.value.kind == "access_rejected" and not trace.exists()
+    assert "sentinel" not in str(exc.value.execution)
+    monkeypatch.setenv("ANACONDA_CLAUDE_AUTH_MODE", "client")
+    assert cc.authentication_status()["auth_route_compatible"] is True
+
+
+@pytest.mark.parametrize("raw", [b"not json", b'{"authMethod":"claude.ai","authMethod":"none"}',
+                                 b'{"authMethod":[]}', b'{"authMethod":"claude.ai","loggedIn":1}'])
+def test_invalid_auth_status_never_becomes_an_authenticated_session(raw):
+    with pytest.raises(ProviderError) as error:
+        cc._auth_metadata(io.BytesIO(raw))
+    assert error.value.kind == "invalid_response"
+
+
+def test_personal_mode_requires_a_recognized_plan_when_client_omits_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("ANACONDA_CLAUDE_AUTH_MODE", "subscription")
+    monkeypatch.setattr(cc, "_capture", lambda *a, **kw: {"auth_method": "claude.ai"})
+    with pytest.raises(ProviderError) as exc:
+        cc._check_auth([], tmp_path, 1, {})
+    assert exc.value.kind == "access_rejected"
+
+
+def test_auth_status_limit_counts_whitespace():
+    with pytest.raises(ProviderError) as exc:
+        cc._auth_metadata(io.BytesIO(b" " * 32769))
+    assert exc.value.kind == "output_limit"
+
+
+@pytest.mark.parametrize("missing", ["loggedIn", "apiProvider", "subscriptionType"])
+def test_incomplete_subscription_metadata_stops_before_submission(monkeypatch, tmp_path, missing):
+    value = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "Pro"}
+    del value[missing]
+    monkeypatch.setenv("ANACONDA_CLAUDE_AUTH_MODE", "subscription")
+    monkeypatch.setattr(cc, "_capture", lambda *a, **kw: cc._auth_metadata(io.BytesIO(json.dumps(value).encode())))
+    execution = {}
+    with pytest.raises(ProviderError) as error:
+        cc._check_auth([], tmp_path, 1, execution)
+    assert error.value.kind == "access_rejected" and execution["auth_route_compatible"] is False
+
+
+@pytest.mark.parametrize("event,outcome", [
+    ({"type": "system", "subtype": "model_refusal_fallback", "error_status": 429}, "provider_refusal"),
+    ({"type": "system", "subtype": "model_refusal_no_fallback",
+      "session_id": "b1234567-1234-4234-8234-123456789abc"}, "session_mismatch"),
+    ({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"},
+      "session_id": "b1234567-1234-4234-8234-123456789abc"}, "session_mismatch"),
+    ({"type": "system", "subtype": "model_refusal_fallback", "parent_tool_use_id": "nested"}, "unexpected_output"),
+])
+def test_terminal_outcomes_belong_to_the_observed_session(event, outcome):
+    reply = cc.Reply(execution={"provider_session_id": "a1234567-1234-4234-8234-123456789abc"})
+    with pytest.raises(ProviderError) as error:
+        cc._read_events(io.BytesIO(json.dumps(event).encode()), MODEL, reply)
+    assert error.value.kind == outcome

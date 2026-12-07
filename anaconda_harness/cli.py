@@ -104,10 +104,14 @@ def _repository_action(args):
             raise ValueError("Informe --scope para selecionar arquivos do commit.")
         if not policy.includes(scope):
             raise ValueError("O escopo solicitado está fora da política deste repositório.")
-        index = inventory(args.repo, scope, missing_ok=original is not None, permits=policy.includes)
+        include_config = original.get("include_config", False) if original is not None else args.include_config
+        index = inventory(args.repo, scope, missing_ok=original is not None, permits=policy.includes,
+                          include_config=include_config)
         if index.repo != root:
             raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
         stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
+        if include_config:
+            stamp["include_config"] = True
         if args.analyze:
             return analyze(index, policy, args.ledger_dir, budget=args.review_bytes if args.review_bytes is not None else 32000,
                            rule_ids=args.rule, results_path=args.test_results, cache=args.ast_cache)
@@ -135,8 +139,9 @@ def _repository_action(args):
                        "access_program_requested": "daybreak_blue" if args.blue else "default"}
         base = {**stamp, **destination, "harness": "ANACONDA",
                 "eligible_count": len(index.entries), "read_count": len(snap.files), "planning": planning}
+        capability = {"serving_model_metadata": "unavailable" if args.provider == "codex" else "checked_on_response"}
         if args.plan:
-            return {**base, "mode": "offline_plan", "selected": list(selected), "skipped": skipped}
+            return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped}
         flags = privacy_flags(selected)
         # Bind a preview to the exact destination, revision and ordered prompt.
         selection_id = hashlib.sha256(json.dumps(
@@ -145,7 +150,7 @@ def _repository_action(args):
         ).encode("utf-8")).hexdigest()
         if args.privacy:
             return {**stamp, "repository": display_path(stamp["repository"]), "scope": display_path(index.scope),
-                    **destination, "mode": "offline_privacy", "selected": [display_path(p) for p in selected],
+                    **destination, **capability, "mode": "offline_privacy", "selected": [display_path(p) for p in selected],
                     "skipped": skipped,
                     "selection_id": selection_id,
                     "flags": flags, "allowed_to_send": bool(selected) and policy.allow_send and not flags}
@@ -188,7 +193,7 @@ def _repository_action(args):
             }, attempt_id=attempt_id)
 
 
-def main(argv=None, *, ast_cache=None) -> int:
+def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     if not argv:
@@ -198,8 +203,8 @@ def main(argv=None, *, ast_cache=None) -> int:
     parser = _Parser(
         prog="anaconda", allow_abbrev=False,
         description="Abra o console com anaconda ou execute um comando diretamente, como anaconda /ajuda.",
-        epilog="Exemplos: anaconda /daybreak status  |  anaconda /ler src/main.py --repo .  |  "
-               "anaconda --prompt \"Como funciona o cache?\"",
+        epilog="Primeiros comandos: anaconda analisar .  |  anaconda ajuda analisar  |  "
+               "anaconda --console \"Como funciona o cache?\"",
     )
     parser.add_argument("--version", action="version", version="%(prog)s " + (package_version() or "(checkout local)"))
     mode = parser.add_mutually_exclusive_group()
@@ -235,6 +240,7 @@ def main(argv=None, *, ast_cache=None) -> int:
     action.add_argument("--compare", metavar="AUDIT_ID", help="conferir citações salvas contra HEAD")
     action.add_argument("--prompt", metavar="TEXTO", help="enviar uma pergunta e imprimir a resposta")
     parser.add_argument("words", nargs="*", metavar="TEXTO", help="comando da sessão ou pergunta ao modelo")
+    parser.add_argument("--include-config", action="store_true", help="incluir uma configuração explícita de HEAD ou .github/workflows")
     parser.add_argument("--scope", help="arquivo ou diretório relativo ao repositório em HEAD")
     parser.add_argument("--allow-path", action="append", help="caminho relativo permitido na política, repetível")
     parser.add_argument("--deny-path", action="append", help="caminho relativo excluído da política, repetível")
@@ -279,8 +285,13 @@ def main(argv=None, *, ast_cache=None) -> int:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
         command = parse_command(positional) if positional is not None else None
         question = args.prompt if args.prompt is not None else (None if command else positional)
+        # An explicit question has identical consent and output semantics in both shell spellings.
+        if command is not None and command[0] == "/perguntar":
+            if not command[1].strip():
+                raise ValueError("Use /perguntar TEXTO.")
+            question, command = command[1], None
         if args.console or command is not None:
-            if (other_mode or repo_action or question is not None
+            if (other_mode or repo_action
                     or args.slice is not None or args.expect_selection is not None
                     or args.allow_path or args.deny_path or args.send_mode or args.to or args.note):
                 raise ValueError("Escolha apenas um comando ou abra a sessão com --console.")
@@ -290,10 +301,17 @@ def main(argv=None, *, ast_cache=None) -> int:
                 raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
             model = args.model if args.model is not None else DEFAULT_MODELS[args.provider]
             validate_settings(args.provider, model, args.blue, args.skill)
+            if question is not None:
+                if args.authorized and (args.repo is not None or args.scope is not None) and (
+                        args.repo is None or not args.scope):
+                    raise ValueError("Para autorizar a pergunta inicial com fontes, informe --repo e --scope.")
+                command = ("/perguntar", question)
+            if command is not None and command[0] == "/auditar" and args.authorized and (args.repo is None or not args.scope):
+                raise ValueError("Para dispensar a confirmação de envio, informe --repo e --scope.")
             from .terminal import session
             return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
                            skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
-                           command=command, keep_open=args.console)
+                           command=command, keep_open=args.console, authorized=args.authorized, include_config=args.include_config)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
@@ -327,7 +345,7 @@ def main(argv=None, *, ast_cache=None) -> int:
         validate_settings(args.provider, args.model, args.blue, args.skill)
         if question is not None:
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
-            source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice) if args.repo is not None else None
+            source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice, args.include_config) if args.repo is not None else None
             result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized, data_dir=args.ledger_dir)
         elif args.slice is not None:
             result = committed_slice(GitScope(args.repo, args.scope, args.ledger_dir).revision(), args.slice)
@@ -369,6 +387,8 @@ def main(argv=None, *, ast_cache=None) -> int:
             print_answer(result["answer"])
         elif args.format == "markdown":
             print(markdown(result, decisions=audit_decisions(args.ledger_dir, result)))
+        elif on_json is not None:
+            on_json(result)
         else:
             print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0

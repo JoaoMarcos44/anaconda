@@ -7,18 +7,16 @@ import math
 import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import time
 
 from .executables import select, verified
 from .provenance import Reply, begin, finish, session
 from .privacy import display_path
-from .processes import _remaining, capture as _capture, owned_process
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, render_prompt, submission_prompt, unique_object, validate_settings
+from .processes import capture as _capture
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, render_prompt, submission_prompt, unique_object, validate_settings
 
 
-MAX_INPUT_BYTES = 10_000_000
 MAX_STREAM_BYTES = 2 * 1024 * 1024
 MIN_VERSION = (2, 1, 285)
 _SETTINGS = json.dumps({
@@ -71,14 +69,20 @@ def _refusal(event):
     kind = event.get("error")
     if isinstance(kind, dict):
         kind = kind.get("type")
+    if (event.get("stop_reason") == "refusal" or kind == "refusal"
+            or event.get("subtype") in ("model_refusal_no_fallback", "model_refusal_fallback")
+            or event.get("type") in ("model_refusal_no_fallback", "model_refusal_fallback")):
+        raise ProviderError("provider_refusal", "O Claude Code informou uma recusa de conteúdo.")
     if code == 401 or kind in ("authentication_failed", "authentication_error", "cloud_credential_error"):
         raise ProviderError("authentication_rejected", "O Claude Code recusou a autenticação. Confira claude auth status.")
     if code == 403 or kind in ("oauth_org_not_allowed", "model_not_found", "account_on_hold", "permission_error"):
         raise ProviderError("access_rejected", "A conta ou a política do Claude Code recusou o acesso.")
     if code == 429 or kind in ("rate_limit", "rate_limit_error"):
         raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
-    if event.get("stop_reason") == "refusal" or kind == "refusal" or event.get("permission_denials"):
-        raise ProviderError("provider_refusal", "O Claude Code recusou a solicitação ou uma permissão.")
+    if event.get("terminal_reason") in ("interrupted", "cancelled", "canceled"):
+        raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
+    if event.get("permission_denials") or event.get("subtype") == "permission_denied":
+        raise ProviderError("permission_denied", "O Claude Code informou uma permissão negada.")
 
 
 def _usage(reply, usage, source):
@@ -111,7 +115,7 @@ def _result(event, reply, requested):
         if model_usage:
             _model(reply, next(iter(model_usage)), requested)
     if event.get("deferred_tool_use"):
-        raise ProviderError("provider_refusal", "O Claude Code informou uma ação pendente de permissão.")
+        raise ProviderError("unexpected_tool", "O Claude Code informou uma solicitação de ferramenta pendente.")
     if (event.get("subtype") != "success" or event.get("is_error") is not False
             or event.get("stop_reason") != "end_turn" or type(event.get("num_turns")) is not int or event["num_turns"] != 1
             or event.get("terminal_reason") not in (None, "completed")):
@@ -134,19 +138,28 @@ def _read_events(stream, requested, reply):
             event = json.loads(line, object_pairs_hook=unique_object)
         except (ValueError, RecursionError):
             raise ProviderError("invalid_response", "Evento JSON inválido do Claude Code.") from None
-        if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+        if not isinstance(event, dict):
+            raise ProviderError("invalid_response", "Fluxo de eventos inválido do Claude Code.")
+        kind = event.get("type")
+        if event.get("parent_tool_use_id") is not None:
+            raise ProviderError("unexpected_output", "O Claude Code informou uma resposta de outra execução.")
+        session(reply.execution, event.get("session_id"))
+        if kind == "rate_limit_event":
             info = event.get("rate_limit_info")
             if not isinstance(info, dict):
                 raise ProviderError("invalid_response", "Evento de limite de uso inválido do Claude Code.")
             if info.get("status") == "rejected":
                 raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
             continue
-        if not isinstance(event, dict) or completed:
-            raise ProviderError("invalid_response", "Fluxo de eventos inválido do Claude Code.")
-        kind = event.get("type")
-        if event.get("parent_tool_use_id") is not None:
-            raise ProviderError("unexpected_output", "O Claude Code informou uma resposta de outra execução.")
-        session(reply.execution, event.get("session_id"))
+        if kind in ("system", "model_refusal_no_fallback", "model_refusal_fallback"):
+            _refusal(event)
+        if kind == "system" and event.get("subtype") in ("hook_started", "hook_progress", "hook_response"):
+            counters = reply.execution.setdefault("hook_events", {})
+            event_type = event["subtype"]
+            counters[event_type] = counters.get(event_type, 0) + 1
+            continue
+        if completed:
+            raise ProviderError("invalid_response", "Evento adicional após o resultado do Claude Code.")
         if kind == "result":
             _result(event, reply, requested)
             if last_text is not None and last_text != reply.text:
@@ -168,11 +181,15 @@ def _read_events(stream, requested, reply):
             _refusal(message)
             _model(reply, message.get("model"), requested)
             blocks = message.get("content")
-            if not isinstance(blocks, list) or any(
-                not isinstance(block, dict) or block.get("type") not in {"text", "thinking", "redacted_thinking"}
-                for block in blocks
-            ):
-                raise ProviderError("provider_refusal", "O Claude Code solicitou uma ação fora da revisão textual.")
+            if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
+                raise ProviderError("invalid_response", "Blocos inválidos na mensagem do Claude Code.")
+            for block in blocks:
+                if block.get("type") == "refusal":
+                    raise ProviderError("provider_refusal", "O Claude Code informou uma recusa de conteúdo.")
+                if block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
+                    raise ProviderError("unexpected_tool", "O Claude Code solicitou uma ferramenta na revisão textual.")
+                if block.get("type") not in ("text", "thinking", "redacted_thinking"):
+                    raise ProviderError("invalid_response", "Tipo de bloco desconhecido do Claude Code.")
             texts = [block.get("text") for block in blocks if block["type"] == "text"]
             if any(not isinstance(value, str) for value in texts):
                 raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
@@ -180,12 +197,16 @@ def _read_events(stream, requested, reply):
             last_model = message.get("model")
         elif kind == "system" and event.get("subtype") == "init":
             _model(reply, event.get("model"), requested, observed=False)
+            mode = event.get("permissionMode")
+            if mode in ("default", "plan", "acceptEdits", "dontAsk", "auto", "bypassPermissions"):
+                reply.execution["observed_permission_mode"] = mode
+            for key in ("plugins", "skills", "mcp_servers"):
+                if isinstance(event.get(key), list):
+                    reply.execution["observed_" + key + "_count"] = len(event[key])
             if event.get("tools"):
-                raise ProviderError("provider_refusal", "O Claude Code iniciou com ferramentas ativas.")
-        elif kind == "system" and event.get("subtype") in {"api_retry", "permission_denied"}:
+                raise ProviderError("unexpected_tool", "O Claude Code iniciou com ferramentas ativas.")
+        elif kind == "system" and event.get("subtype") == "api_retry":
             _refusal(event)
-            if event["subtype"] == "permission_denied":
-                raise ProviderError("provider_refusal", "O Claude Code recusou uma permissão.")
             raise ProviderError("provider_error", "O Claude Code informou uma nova tentativa de transporte.")
         elif kind != "system":
             raise ProviderError("invalid_response", "Evento fora da revisão textual do Claude Code.")
@@ -201,17 +222,90 @@ def _version(stream):
     return ".".join(part.decode("ascii") for part in match.groups())
 
 
+_AUTH_METHODS = {"none", "claude.ai", "oauth_token", "api_key", "api_key_helper", "third_party"}
+_ROUTE_NAMES = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+                "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_3P_AUTH"}
+
+
+def auth_preference():
+    value = os.environ.get("ANACONDA_CLAUDE_AUTH_MODE", "subscription")
+    if value not in {"subscription", "client"}:
+        raise ValueError("Use subscription ou client em ANACONDA_CLAUDE_AUTH_MODE.")
+    return value
+
+
+def _auth_metadata(stream):
+    raw = stream.read(32769)
+    if len(raw) > 32768:
+        raise ProviderError("output_limit", "O diagnóstico de autenticação do Claude Code excedeu o limite.")
+    if not raw.strip():
+        return {"auth_method": "none"}
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_object)
+        if not isinstance(value, dict) or value.get("authMethod") not in _AUTH_METHODS:
+            raise ValueError
+        if "loggedIn" in value and type(value["loggedIn"]) is not bool:
+            raise ValueError
+    except (TypeError, ValueError, RecursionError):
+        raise ProviderError("invalid_response", "Metadados de autenticação inválidos do Claude Code.") from None
+    method = value["authMethod"] if value.get("loggedIn", True) else "none"
+    result = {"auth_method": method}
+    if "loggedIn" in value:
+        result["logged_in"] = value["loggedIn"]
+    route = value.get("apiProvider")
+    if route is not None:
+        result["auth_provider"] = route if route in ("firstParty", "bedrock", "vertex", "foundry") else "unknown"
+    plan = value.get("subscriptionType")
+    if isinstance(plan, str) and plan.casefold() in {"free", "pro", "max", "ultra", "team", "enterprise"}:
+        result["observed_plan"] = plan.casefold()
+    return result
+
+
+def _status_error(code):
+    if code == 1:
+        return ProviderError("authentication_rejected", "O Claude Code não confirmou o login. Use claude auth status.")
+    return ProviderError("provider_error", "O cliente não conseguiu consultar a autenticação local.")
+
+
+def _check_auth(argv, cwd, deadline, execution, *, enforce=True):
+    preference = auth_preference()
+    execution["auth_preference"] = preference
+    execution.update(_capture([*argv, "auth", "status"], cwd, b"", _auth_metadata,
+                              min(deadline, time.monotonic() + 10), exit_error=_status_error))
+    if execution["auth_method"] == "none" and enforce:
+        raise _status_error(1)
+    incompatible = preference == "subscription" and (
+            execution.get("logged_in") is not True or execution["auth_method"] != "claude.ai"
+            or execution.get("auth_provider") != "firstParty"
+            or execution.get("observed_plan") not in {"pro", "max", "ultra"}
+            or any(name.upper() in _ROUTE_NAMES for name in os.environ))
+    execution["auth_route_compatible"] = not incompatible and execution["auth_method"] != "none"
+    if incompatible and enforce:
+        raise ProviderError("access_rejected", "O cliente não confirmou uma assinatura pessoal compatível. "
+                            "Consulte anaconda login claude-code para conferir a modalidade e o plano informados.")
+
+
+def authentication_status():
+    """Read only whitelisted native CLI metadata. This operation sends no prompt."""
+    argv, binary_digest = verified_binary()
+    result = {"binary_sha256": binary_digest}
+    deadline = time.monotonic() + 10
+    with tempfile.TemporaryDirectory(prefix="anaconda-status-") as cwd:
+        result["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
+        _check_auth(argv, cwd, deadline, result, enforce=False)
+    return result
+
+
 def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
     if authorized is not True:
         raise ValueError("Autorize explicitamente o envio ao Claude Code.")
     validate_settings("claude-code", model, False, None)
-    data = prompt.encode("utf-8")
-    if not data or len(data) > MAX_INPUT_BYTES:
-        raise ValueError("O prompt do Claude Code está vazio ou excede o limite de stdin.")
+    data = input_bytes(prompt)
     started = time.monotonic()
     deadline = started + TIMEOUT_SECONDS
     reply = Reply(execution=begin("claude-code-cli", model, {"protocol": "claude-print-text-v1", "model": model,
-                                 "settings": json.loads(_SETTINGS), "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
+                                 "settings": json.loads(_SETTINGS), "auth_preference": auth_preference(), "observe_hook_events": True, "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
     try:
         argv, digest = verified_binary()
@@ -220,15 +314,8 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
             if any((parent / ".git").exists() for parent in Path(cwd).resolve().parents):
                 raise ProviderError("unsafe_workspace", "Selecione um diretório temporário fora de um checkout Git.")
             reply.execution["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
-            with owned_process([*argv, "auth", "status"], cwd=cwd, stdin=subprocess.PIPE,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as status:
-                try:
-                    status.communicate(input=b"", timeout=min(10, _remaining(deadline)))
-                except subprocess.TimeoutExpired:
-                    raise ProviderError("timeout", "A consulta de autenticação do Claude Code excedeu o limite.") from None
-                if status.returncode:
-                    raise ProviderError("authentication_rejected", "O Claude Code não confirmou o login. Use claude auth status.")
-            args = [*argv, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose",
+            _check_auth(argv, cwd, deadline, reply.execution)
+            args = [*argv, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose", "--include-hook-events",
                     "--no-session-persistence", "--disable-slash-commands", "--tools", "", "--disallowedTools", "*",
                     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--permission-prompts", "none", "--max-turns", "1",
                     "--settings", _SETTINGS, "--model", model]

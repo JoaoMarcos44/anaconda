@@ -6,6 +6,7 @@ COMMANDS = {
     "/ajuda": ("[COMANDO]", "mostrar os comandos disponíveis ou o uso de um comando"),
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
+    "/config": ("[on|off]", "incluir configurações Git indicadas explicitamente"),
     "/cache": ("", "ver o uso do cache de contexto e os tokens de cache da última resposta"),
     "/limpar": ("", "descartar a conversa e seu contexto em memória"),
     "/repo": ("CAMINHO", "escolher o repositório Git"),
@@ -14,7 +15,7 @@ COMMANDS = {
     "/ler": ("CAMINHO", "ler as linhas de um arquivo do commit HEAD"),
     "/mais": ("", "ler a próxima página do arquivo"),
     "/regras": ("", "listar as regras AST locais"),
-    "/analisar": ("[BYTES]", "registrar uma análise Python local com orçamento de cobertura"),
+    "/analisar": ("[CAMINHO ou BYTES]", "analisar o código Python de um caminho ou aplicar um orçamento ao escopo atual"),
     "/fatiar": ("LINHA|off", "ver e usar na conversa a fatia de uma linha do arquivo em /escopo"),
     "/ochiai": ("ARQUIVO_JSON", "ordenar linhas por associação com testes reprovados"),
     "/minimizar": ("ARQUIVO_JSON", "reduzir um caso funcional a partir de resultados registrados"),
@@ -27,7 +28,7 @@ COMMANDS = {
     "/modelo": ("NOME", "selecionar o modelo do provedor"),
     "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
     "/daybreak": ("[on|off|status]", "ativar, desativar ou consultar o programa Daybreak Blue"),
-    "/login": ("[codex|claude-code]", "consultar o login do Codex ou as instruções do Claude Code"),
+    "/login": ("[codex|claude-code]", "consultar o modo de autenticação informado pelo cliente oficial"),
     "/orcamento": ("[UNIDADES]", "consultar ou definir a reserva por prompt"),
     "/plano": ("", "planejar uma revisão offline"),
     "/politica": ("", "consultar a política do repositório"),
@@ -50,6 +51,26 @@ COMMANDS = {
     "/doctor": ("", "verificar a instalação local"),
     "/sair": ("", "encerrar a sessão"),
 }
+
+
+# The command specifications above also drive completion, validation and the model's help.
+COMMAND_GROUPS = {
+    "Começar e conversar": ("/ajuda", "/doctor", "/perguntar", "/contexto", "/cache", "/limpar", "/sair"),
+    "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/ler", "/mais",
+                                    "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
+    "Planejar e enviar": ("/plano", "/privacidade", "/politica", "/cobertura", "/auditar", "/provedor",
+                           "/modelo", "/login", "/daybreak", "/skill", "/orcamento"),
+    "Evidências e sessão": ("/tentativas", "/historico", "/findings", "/estado", "/decidir", "/evidencias",
+                            "/critico", "/vinculos", "/vincular", "/integridade", "/comparar", "/relatorio",
+                            "/tokens", "/exportar", "/checkpoint", "/retomar"),
+}
+
+
+START_ACTIONS = (
+    ("/analisar", "examinar o escopo local"),
+    ("/perguntar TEXTO", "conversar com o modelo selecionado"),
+    ("/ajuda", "consultar os comandos"),
+)
 
 
 _ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",

@@ -1,6 +1,5 @@
 """Build both arms from the same committed sources, contract, format and byte budget."""
 
-import ast
 from dataclasses import dataclass
 import hashlib
 import json
@@ -9,7 +8,7 @@ from pathlib import Path
 from .experiment_data import ENTRY
 from .policy import ScopePolicy
 from .privacy import privacy_flags
-from .slicing import parse_source, physical_lines, slice_text
+from .slicing import contract_source, physical_lines
 from .snapshot import Inventory, inventory, read_inventory
 from .triage import inspect_snapshot
 
@@ -27,7 +26,7 @@ INSTRUCTIONS = (
     "Não execute código nem use ferramentas. Responda em JSON conforme o esquema. "
     "Use violated para um contraexemplo ao contrato, satisfied quando a implementação atende ao contrato "
     "e inconclusive quando faltar evidência. Explique o motivo. Cite caminho, número de linha original "
-    "e o texto completo da linha. Cada linha da fonte aparece como [número,texto].\n"
+    "e o texto completo da linha. Cada linha aparece como [número,texto]. Consulte context para omissões e nomes externos.\n"
 )
 
 
@@ -53,41 +52,28 @@ def prepare(repo, key, data, profile, budget):
 
 
 def context(case, *, planning, slicing):
-    if planning:
-        static = inspect_snapshot(case.index, ScopePolicy(), case.profile, budget=case.budget)
+    target = case.files[ENTRY]
+    rows, target_cost, external = contract_source(target, case.function, case.budget, slicing)
+    selected = [ENTRY] if rows else []
+    if rows and planning:
+        # The static planner charges whole blobs. Credit only lines omitted from the mandatory target.
+        credit = len(target.encode("utf-8")) - target_cost
+        static = inspect_snapshot(case.index, ScopePolicy(), case.profile, budget=case.budget + credit,
+                                  required=(case.key + "/" + ENTRY,))
         selected = [p.removeprefix(case.key + "/") for p in static["planning"]["selected"]]
-    else:
-        selected, available = [], case.budget
+    elif rows:
+        remaining = case.budget - target_cost
         for path, source in sorted(case.files.items()):
-            size = max(1, len(source.encode()))
-            if size <= available:
+            if path != ENTRY and len(source.encode("utf-8")) <= remaining:
                 selected.append(path)
-                available -= size
-    sources = {}
-    for path in sorted(selected):
-        source = case.files[path]
-        if slicing and path == ENTRY:
-            function = next(
-                node
-                for node in parse_source(source).body
-                if isinstance(node, ast.FunctionDef) and node.name == case.function
-            )
-            criterion = max(node.lineno for node in ast.walk(function) if isinstance(node, ast.Return))
-            rows = slice_text(source, criterion)["lines"]
-            sources[path] = {row["line"]: row["text"] for row in rows}
-        else:
-            sources[path] = dict(enumerate(physical_lines(source), 1))
-    payload = {
-        "function": case.function,
-        "contract": case.contract,
-        "sources": {p: list(rows.items()) for p, rows in sources.items()},
-    }
+                remaining -= len(source.encode("utf-8"))
+    sources = {p: rows if p == ENTRY else dict(enumerate(physical_lines(case.files[p]), 1)) for p in sorted(selected)}
+    coverage = {"target_complete": bool(rows), "target_omitted_lines": len(physical_lines(target)) - len(rows),
+                "omitted_files": sorted(case.files.keys() - sources.keys()), "external_names": external}
+    payload = {"function": case.function, "contract": case.contract,
+               "sources": {p: list(lines.items()) for p, lines in sources.items()}, "context": coverage}
     prompt = INSTRUCTIONS + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     raw = prompt.encode("utf-8")
-    return {
-        "prompt": prompt,
-        "lines": sources,
-        "prompt_sha256": hashlib.sha256(raw).hexdigest(),
-        "prompt_bytes": len(raw),
-        "selected": sorted(sources),
-    }
+    return {"prompt": prompt, "lines": sources, "prompt_sha256": hashlib.sha256(raw).hexdigest(),
+            "prompt_bytes": len(raw), "selected": sorted(sources), "coverage": coverage,
+            "source_bytes": target_cost + sum(len(case.files[p].encode("utf-8")) for p in sources if p != ENTRY)}

@@ -2,6 +2,15 @@
 
 O ANACONDA 1.3 permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode fazer perguntas, ler arquivos e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
 
+Com o pacote instalado, estes comandos partem de um projeto Git com um commit.
+
+```shell
+anaconda analisar .
+anaconda ajuda analisar
+```
+
+O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da auditoria. `anaconda` abre o console interativo. A barra inicial é opcional para os mesmos comandos no console e no shell.
+
 ## Começar no PowerShell
 
 Use Python 3.12 a 3.14 e Git. Na raiz deste repositório, instale o projeto em um ambiente virtual e abra a sessão. A instalação inclui `prompt-toolkit` para o console interativo e o Hermes Review Ledger para persistência local.
@@ -16,7 +25,7 @@ No Linux ou macOS, use `python3 -m venv .venv`, `.venv/bin/python -m pip install
 
 Os comandos da sessão também funcionam diretamente no shell. Use `anaconda /ajuda ler` para ver a sintaxe de leitura e `anaconda /ler src/main.py --repo .` para ler as linhas do commit. `anaconda /daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console /daybreak on`. Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
 
-Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. O histórico de comandos fica somente em memória.
+Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos sem argumentos. Perguntas e caminhos digitados ficam fora dessa lista.
 
 ## Fazer uma pergunta
 
@@ -32,7 +41,7 @@ E como vejo quais arquivos foram selecionados?
 Para perguntar sobre seu código, use `/repo CAMINHO` e `/escopo CAMINHO`. A primeira pergunta mostra o commit, os arquivos selecionados e o destino para sua confirmação. Use `/contexto off` para voltar à conversa sem arquivos e `/limpar` para descartar o histórico e o cache local. Uma pergunta avulsa também funciona fora de um repositório.
 
 ```shell
-anaconda --prompt "Como uso o comando /ler?"
+anaconda perguntar "Como uso o comando /ler?" --format json
 ```
 
 ## Investigar bugs com regras locais
@@ -63,11 +72,11 @@ No console, substitua o caminho pelo repositório que você quer revisar. O esco
 /privacidade
 ```
 
-O Codex é o provedor padrão. Configure o checksum do cliente nativo oficial e faça login no próprio cliente. No console, selecione `/provedor codex` ou `/provedor claude-code` e `/modelo ID`. Uma avaliação sem confirmação do modelo efetivo fica inconclusiva. [Identidade, recibos e instalação dos clientes](docs/identidade.md) · [Claude Code](docs/claude-code.md)
+O Codex é o provedor padrão da conversa. A auditoria formal e o benchmark verificam primeiro se o transporte pode informar o modelo efetivo. O formato atual de `codex exec --json` encerra essa verificação antes de consumir uma chamada. O Claude Code admite auditoria formal quando a identidade observada e as citações conferem. Configure o checksum do cliente nativo oficial e faça login no próprio cliente. No console, selecione `/provedor codex` ou `/provedor claude-code` e `/modelo ID`. Uma avaliação sem confirmação do modelo efetivo fica inconclusiva. [Identidade, recibos e instalação dos clientes](docs/identidade.md) · [Claude Code](docs/claude-code.md)
 
 O adaptador Codex usa o login pessoal da CLI oficial. `anaconda codex login status` consulta a autenticação local. `/daybreak` registra o programa solicitado. A habilitação da conta depende de confirmação do provedor. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
 
-`/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/findings` para copiar o ID de um achado, `/estado FINDING_ID` para consultar as decisões possíveis e `/decidir FINDING_ID UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
+Com um transporte de auditoria compatível, `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/findings` para copiar o ID de um achado, `/estado FINDING_ID` para consultar as decisões possíveis e `/decidir FINDING_ID UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
 
 Consulte `/tentativas` ou `anaconda --attempts` para identificar a seleção, o destino e o desfecho das últimas 100 tentativas de auditoria do perfil. Uma tentativa que ficou em `started` tem desfecho desconhecido. Cada relatório novo inclui uma raiz Merkle que você pode guardar em outro local para conferência.
 
@@ -89,6 +98,7 @@ A versão 1.3 inclui um experimento reproduzível com seis casos de desenvolvime
 ```shell
 anaconda-experiment catalog
 anaconda-experiment plan --split evaluation --repetitions 3
+anaconda-experiment plan --split controls --claude-model ID_EXATO --model ID_EXATO --repetitions 1
 anaconda-experiment offline
 ```
 

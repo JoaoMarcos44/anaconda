@@ -5,14 +5,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import time
 
+from .bounded_io import read_limited
 from .executables import select as select_executable, verified
 from .processes import capture
 from .provenance import Reply, begin, finish, session
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt, unique_object, validate_settings
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
 
@@ -42,12 +42,24 @@ def executable() -> list[str]:
 
 
 def _login_status(argv, timeout=10):
-    try:
-        result = subprocess.run([*argv, *_CHATGPT_CONFIG, "login", "status"], stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        raise ProviderError("timeout", "O Codex CLI excedeu o tempo para consultar o login local.") from None
-    return result.returncode == 0 and b"logged in using chatgpt" in (result.stdout + result.stderr).lower()
+    def status(stream):
+        raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ProviderError("output_limit", "O diagnóstico de login do Codex excedeu o limite.")
+        return any(line.strip().lower() == b"logged in using chatgpt" for line in raw.splitlines())
+
+    def exit_error(code):
+        kind = "authentication_rejected" if code == 1 else "provider_error"
+        return ProviderError(kind, "O cliente Codex não confirmou o login pessoal.")
+
+    with tempfile.TemporaryDirectory(prefix="anaconda-status-") as cwd:
+        try:
+            return capture([*argv, *_CHATGPT_CONFIG, "login", "status"], cwd, b"", status,
+                           time.monotonic() + timeout, label="Codex", include_stderr=True, exit_error=exit_error)
+        except ProviderError as exc:
+            if exc.kind == "authentication_rejected":
+                return False
+            raise
 
 
 def logged_in() -> bool:
@@ -118,12 +130,13 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
 
 def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> Reply:
     validate_settings("codex", model, blue, None)
+    data = input_bytes(prompt)
     settings = {"protocol": "codex-exec-json-v1", "model": model, "access_program_requested": "daybreak_blue" if blue else "default",
                 "sandbox": "read-only", "approval": "never", "tools": [], "timeout": TIMEOUT_SECONDS}
     if schema is not None:
         settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()
     reply = Reply(execution=begin("codex-exec", model, settings))
-    reply.execution["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
     started = time.monotonic()
     try:
         _check_route()
@@ -146,14 +159,16 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
                 args.extend(["--output-schema", str(schema)])
             if blue:
                 args.extend(["--cyber-access-program", "daybreak_blue"])
-            done = capture([*args, "-"], workspace, prompt.encode("utf-8"), lambda stream: _read_events(stream, reply),
+            done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply),
                            started + TIMEOUT_SECONDS, label="Codex")
             if not done:
                 raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
-            if not result.is_file() or result.stat().st_size > MAX_REPLY_BYTES:
-                raise ProviderError("incomplete_response", "Resposta final do Codex ausente ou grande demais.")
             try:
-                reply.text = result.read_bytes().decode("utf-8")
+                raw = read_limited(result, MAX_REPLY_BYTES, follow_symlinks=False)
+            except (FileNotFoundError, ValueError):
+                raise ProviderError("incomplete_response", "Resposta final do Codex ausente, inválida ou grande demais.") from None
+            try:
+                reply.text = raw.decode("utf-8")
             except UnicodeDecodeError:
                 raise ProviderError("invalid_response", "A resposta final do Codex contém UTF-8 inválido.") from None
             if not reply.text.strip():
@@ -178,5 +193,14 @@ def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
     return reply.text, reply.usage
 
 
+def require_identity_transport():
+    """The documented exec JSONL stream has no serving-model field."""
+    error = ProviderError("model_unverified", "Auditoria Codex inconclusiva antes do envio: codex exec --json "
+                          "não informa o modelo efetivo. Use /analisar para análise local ou /perguntar para conversa.")
+    error.execution = {"client": "codex-exec", "phase": "preflight", "provider_calls": 0}
+    raise error
+
+
 def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None) -> Reply:
-    return native(submission_prompt(files, skill=skill), model, blue, schema=SCHEMA)
+    submission_prompt(files, skill=skill)
+    require_identity_transport()

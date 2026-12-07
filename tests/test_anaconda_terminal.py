@@ -49,10 +49,9 @@ class TerminalTests(unittest.TestCase):
             code, output, error = self.run_session("/ajuda\n/sair\n")
         self.assertEqual(code, 0)
         self.assertEqual(error, "")
-        self.assertIn("            ANACONDA", output)
-        self.assertIn("/^\\/^\\", output)
-        self.assertIn("---<", output)
-        self.assertIn("\\~~~~", output)
+        self.assertIn("ANACONDA", output)
+        self.assertIn("/analisar", output)
+        self.assertIn("/perguntar TEXTO", output)
         self.assertIn(str(self.root), output)
         for command in ("/ajuda", "/repo", "/escopo", "/modelo", "/plano",
                         "/auditar", "/relatorio", "/sair"):
@@ -73,7 +72,8 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(Path.cwd(), self.root)
         self.assertFalse((self.root / ".anaconda").exists())
 
-    def test_refusal_and_confirmation_apply_to_each_audit_and_report_is_offline(self):
+    @patch("anaconda_harness.codex.require_identity_transport")
+    def test_refusal_and_confirmation_apply_to_each_audit_and_report_is_offline(self, _synthetic_capability):
         answer = {"summary": "Revisão de teste.", "findings": [], "limitations": []}
         commands = (f"/repo {self.repo}\n"
                     "/escopo pasta com espacos\\a.py\n/modelo fixture-model\n"
@@ -109,7 +109,8 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("Revisão de teste", report)
         self.assertIn(audit_id.group(), report)
 
-    def test_sim_also_confirms_an_audit(self):
+    @patch("anaconda_harness.codex.require_identity_transport")
+    def test_sim_also_confirms_an_audit(self, _synthetic_capability):
         answer = {"summary": "Revisão de teste.", "findings": [], "limitations": []}
         with patch.object(cli, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": cli.DEFAULT_MODEL})) as provider:
             code, output, error = self.run_session(f"/repo {self.repo}\n/auditar\nsim\n/sair\n")

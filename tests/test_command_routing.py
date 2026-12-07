@@ -111,3 +111,55 @@ def test_poc_runs_against_installed_entry_points():
                             env={**os.environ, "PYTHONUTF8": "1"}, timeout=30)
     assert result.returncode == 0, result.stderr
     assert "Chamadas aos provedores: 0" in result.stdout
+
+
+def test_analisar_relative_path_enforces_selected_scope(repo, tmp_path, capsys):
+    opts = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "ledger")]
+    assert cli.main(["analisar", "src/um arquivo.py", *opts]) == 0
+    assert "audit_" in capsys.readouterr().out
+    assert cli.main(["analisar", "fora.py", *opts]) == 1
+    assert "escopo" in capsys.readouterr().err
+
+
+def test_one_shot_question_consent_and_json_do_not_grant_the_next_turn(repo, tmp_path, monkeypatch, capsys):
+    from unittest.mock import Mock
+    from anaconda_harness import claude_code
+    from anaconda_harness.provenance import Reply
+    model = "fixture"
+    submit = Mock(side_effect=lambda *a, **kw: Reply("Resposta sintética", None, {"reported_model": model}))
+    monkeypatch.setattr(claude_code, "complete", submit)
+    opts = ["--repo", str(repo), "--scope", "src", "--provider", "claude-code", "--model", model,
+            "--ledger-dir", str(tmp_path / "ledger"), "--authorized"]
+    assert cli.main(["perguntar", "O que o arquivo faz?", *opts, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == ["src/um arquivo.py"]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Segunda pergunta?\nnão\n/sair\n"))
+    assert cli.main(["--console", *opts, "Pergunta inicial?"]) == 0
+    assert submit.call_count == 2 and "cancelado" in capsys.readouterr().out
+    assert cli.main(["auditar", "--authorized", "--repo", str(repo)]) == 1
+    assert "--scope" in capsys.readouterr().err
+
+
+def test_tui_codex_audit_preflight_never_confirms_or_spawns(monkeypatch, repo, tmp_path, capsys):
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("confirmation should not be offered"))
+    monkeypatch.setattr(codex, "verified_binary", lambda: pytest.fail("provider process started"))
+    assert cli.main(["auditar", "--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile")]) == 1
+    assert "antes do envio" in capsys.readouterr().err
+
+
+def test_terminal_services_use_the_original_result_object(monkeypatch):
+    from anaconda_harness import terminal
+    result = {"files": [{"path": "a.py"}]}
+    def operation(argv, *, ast_cache, on_json):
+        on_json(result)
+        return 0
+    monkeypatch.setattr(cli, "main", operation)
+    assert terminal._run(["--index"]) is result
+
+
+@pytest.mark.parametrize("source_flags", [["--scope", "src"], ["--repo", "."]])
+def test_initial_console_question_cannot_preauthorize_implicit_sources(repo, tmp_path, monkeypatch, capsys, source_flags):
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(codex, "complete", lambda *a, **kw: pytest.fail("source consent bypassed"))
+    assert cli.main(["--console", "perguntar", "Pergunta inicial?", "--authorized", *source_flags,
+                     "--ledger-dir", str(tmp_path / "ledger")]) == 1
+    assert "--repo e --scope" in capsys.readouterr().err and not (tmp_path / "ledger").exists()

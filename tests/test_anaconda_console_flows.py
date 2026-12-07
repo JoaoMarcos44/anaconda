@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext
 import io
 import json
 import os
@@ -63,7 +64,8 @@ class ConsoleFlowsTests(unittest.TestCase):
         def no_provider(*_args, **_kwargs):
             raise AssertionError("unexpected model call")
 
-        with patch("builtins.input", side_effect=read_input), \
+        capability = patch("anaconda_harness.codex.require_identity_transport") if reviewer else nullcontext()
+        with capability, patch("builtins.input", side_effect=read_input), \
              patch.object(cli, "review", side_effect=reviewer or no_provider), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli.main(list(args))

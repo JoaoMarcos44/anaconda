@@ -95,7 +95,7 @@ def test_no_gold_or_split_leakage_and_shared_budget(tmp_path):
             and "expected_findings" not in view["prompt"]
             and "e02" not in view["prompt"]
         )
-        assert sum(len(case.files[p].encode()) for p in view["selected"]) <= 190
+        assert view["source_bytes"] <= 190
         assert view["prompt_sha256"] == hashlib.sha256(view["prompt"].encode()).hexdigest()
         assert all(
             text == physical_lines(case.files[p])[n - 1]
@@ -232,9 +232,13 @@ def test_offline_ablations_and_scope_limits(tmp_path, monkeypatch):
     assert (
         result["provider_calls"] == 0 and result["provider_usage"] is None and result["model_quality"] is None
     )
+    coverage = result["evaluation_context"]
+    assert coverage["cases"] == 10 and coverage["complete_targets"] == {"conventional": 10, "anaconda": 10}
     for arms in result["context_ablations"].values():
         assert len(arms["full"]["samples"]) == 3
-        assert arms["full"]["prompt_bytes"] <= arms["without_slice"]["prompt_bytes"]
+        for arm in arms.values():
+            assert arm["target_complete"] and arm["source_bytes"] <= 320
+            assert arm["prompt_bytes"] >= arm["source_bytes"]
     for sample in result["component_repetitions"]:
         assert sample["cache"]["warm_cache"]["ast_cache_hits"] == 1 and sample["cache"]["same_findings"]
         assert sample["ledger"]["same_evidence"] and sample["ledger"]["integrity"] == "verified"
@@ -322,3 +326,46 @@ def test_verify_persisted_journal_without_provider_access(catalog, tmp_path, mon
         assert experiment.main(["verify", str(journal)]) == 1
     journal.write_text("\n".join(json.dumps(row) for row in records[:-1]), encoding="utf-8")
     assert experiment.main(["verify", str(journal)]) == 1 and "incompleto" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("budget", [320, 4096])
+def test_complete_contracts_keep_early_returns_mutations_and_source_coordinates(tmp_path, budget):
+    inputs = cases("evaluation")
+    repo = tmp_path / "repo"
+    case_repository(repo, inputs)
+    for key, expected in {"e03": ("if total > 100:", "return total - 10"),
+                          "e06": ("copia.update(novos)",),
+                          "e10": ("if texto.startswith(prefixo):", "return texto[len(prefixo):]")}.items():
+        case = prepare(repo, key, inputs[key], tmp_path / "ledger", budget)
+        for arm in experiment.CONTEXTS.values():
+            view = context(case, **arm)
+            assert view["coverage"]["target_complete"]
+            assert view["source_bytes"] <= budget
+            rows = view["lines"][ENTRY]
+            for statement in expected:
+                line = next(i for i, text in enumerate(physical_lines(case.files[ENTRY]), 1) if text.strip() == statement)
+                assert rows[line].strip() == statement
+
+
+def test_insufficient_context_never_calls_transport_or_scores(catalog, tmp_path):
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "evaluation", 1, 2, 1)
+    transport = Mock(side_effect=AssertionError("missing contract sent"))
+    result = experiment.run(design, tmp_path, tmp_path / "tiny.jsonl", 1, transport=transport)
+    transport.assert_not_called()
+    assert all(group["metrics"] is None for group in result["groups"]["gpt-6.2-sol"].values())
+    rows = [json.loads(line) for line in (tmp_path / "tiny.jsonl").read_text().splitlines()
+            if json.loads(line)["type"] == "trial_finished"]
+    assert len(rows) == result["attempted"] == design["planned_trials"] and result["transport_calls"] == 0
+    assert all(row["evaluation_status"] == "inconclusive" and row["reason"] == "context_incomplete"
+               and row["transport_invoked"] is False and row["provider_elapsed_ms"] is None for row in rows)
+    assert experiment.verify_journal(tmp_path / "tiny.jsonl")["status"] == "verified"
+    with pytest.raises(ValueError, match="bytes"):
+        experiment.verify_journal(tmp_path / "tiny.jsonl", max_bytes=20)
+
+
+def test_real_codex_preflight_before_fixture_or_journal(catalog, tmp_path):
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "evaluation", 1, 2, 320)
+    with pytest.raises(ProviderError) as failure:
+        experiment.run(design, tmp_path, tmp_path / "unused.jsonl", 1)
+    assert failure.value.kind == "model_unverified" and failure.value.execution["provider_calls"] == 0
+    assert not (tmp_path / "unused.jsonl").exists()

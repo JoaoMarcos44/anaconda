@@ -55,7 +55,7 @@ def analyze(index, policy, profile, *, budget, rule_ids=None, results_path=None,
     return save(profile, report)
 
 
-def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_path=None, cache=None):
+def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_path=None, cache=None, required=()):
     """Prepare the same static report before the Ledger adds persistent identities and a seal."""
     started = datetime.now(timezone.utc).isoformat()
     rules = [BY_ID[r] for r in dict.fromkeys(rule_ids)] if rule_ids else RULES
@@ -70,7 +70,8 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
                                                ensure_ascii=False).encode()).hexdigest()
         for item in spectrum["ranking"]:
             priority[item["path"]] = max(priority.get(item["path"], 0), item["score"] or 0)
-    order = sorted(python, key=lambda p: (-priority.get(p, 0), index.entries[p].size, p))
+    targets = set(required)
+    order = sorted(python, key=lambda p: (p not in targets, -priority.get(p, 0), index.entries[p].size, p))
     snap = read_inventory(index, order)
     skips = dict(snap.skipped)
     cache = cache if cache is not None else AstCache()
@@ -115,7 +116,7 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
             goals[source].add(goal)
             goals[target].add(goal)
             weights[goal] = 2
-    plan = maximum_coverage(goals, costs, weights, budget)
+    plan = maximum_coverage(goals, costs, weights, budget, required=required)
     chosen = set(plan["selected"])
     order = [p for component in structure["dependency_order"] for p in component if p in chosen]
     findings, omitted = [], 0

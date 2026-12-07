@@ -234,3 +234,11 @@ def test_resume_checks_native_profile_fence(git_state):
     with pytest.raises(LedgerError) as exc:
         resume(profile, repo)
     assert exc.value.code == "schema_too_new"
+
+
+def test_config_capture_opt_in_round_trips_and_defaults_off(git_state):
+    repo, profile, _, _ = git_state
+    checkpoint(profile, repo, "src", "fixture-model", 100, include_config=True)
+    assert resume(profile, repo)["include_config"] is True
+    checkpoint(profile, repo, "src", "fixture-model", 100)
+    assert resume(profile, repo).get("include_config", False) is False

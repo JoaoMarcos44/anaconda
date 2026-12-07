@@ -5,27 +5,31 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import subprocess
+import tempfile
+import time
 
 from . import claude_code, codex
 from .experiment_data import SCHEMA, digest
-from .local_tools import _read_json
-from .review import ProviderError, validate_settings
+from .local_tools import MAX_BENCHMARK_BYTES, _read_json
+from .processes import capture
+from .review import ProviderError, unique_object, validate_settings
+
+
+def _local_codex_metadata(args, limit, timeout):
+    def read(stream):
+        value = stream.read(limit + 1)
+        if len(value) > limit:
+            raise ProviderError("output_limit", "Os metadados do cliente excederam o limite.")
+        return value
+    with tempfile.TemporaryDirectory(prefix="anaconda-catalog-") as folder:
+        return capture([*codex.executable(), *args], folder, b"", read, time.monotonic() + timeout, label="Codex")
 
 
 def codex_version():
     try:
-        run = subprocess.run(
-            [*codex.executable(), "--version"],
-            capture_output=True,
-            check=True,
-            timeout=10,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return _local_codex_metadata(["--version"], 256, 10).decode("utf-8").strip()[:120]
+    except (OSError, ValueError):
         return None
-    return run.stdout.strip()[:120]
 
 
 def api_inventory():
@@ -71,16 +75,10 @@ def catalog(codex_path=None, api_path=None, claude_models=()):
         origin = "imported"
     else:
         try:
-            proc = subprocess.run(
-                [*codex.executable(), "debug", "models", "--bundled"],
-                capture_output=True,
-                check=True,
-                timeout=15,
-                stdin=subprocess.DEVNULL,
-            )
-            native = json.loads(proc.stdout)
+            raw = _local_codex_metadata(["debug", "models", "--bundled"], MAX_BENCHMARK_BYTES, 15)
+            native = json.loads(raw, object_pairs_hook=unique_object)
             origin = "cli_bundled"
-        except (ValueError, OSError, subprocess.SubprocessError):
+        except (ValueError, OSError, RecursionError):
             native, origin = {"models": []}, "unavailable"
     if not isinstance(native, dict) or not isinstance(native.get("models"), list):
         raise ValueError("Catálogo Codex inválido.")
@@ -151,7 +149,7 @@ def catalog(codex_path=None, api_path=None, claude_models=()):
 
 def submit(model, transport, prompt):
     if transport == "codex":
-        return codex.native(prompt, model, False, schema=SCHEMA)
+        codex.require_identity_transport()
     if transport == "claude-code":
         contract = json.dumps(_read_json(SCHEMA), ensure_ascii=False, separators=(",", ":"))
         return claude_code.complete("Return only JSON matching this schema.\n" + contract + "\n" + prompt, model, authorized=True)

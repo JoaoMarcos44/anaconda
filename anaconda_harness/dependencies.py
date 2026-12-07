@@ -94,15 +94,20 @@ def topology(graph):
             "cycles": [g for g in order if len(g) > 1 or g[0] in graph[g[0]]]}
 
 
-def maximum_coverage(goals, costs, weights, budget):
+def maximum_coverage(goals, costs, weights, budget, *, required=()):
     """Budgeted weighted coverage. Exact mask DP for small universes, bounded greedy otherwise."""
     if type(budget) is not int or budget < 0:
         raise ValueError("Informe um orçamento de revisão não negativo.")
     names = sorted({name for items in goals.values() for name in items})
-    paths = sorted(goals)
+    mandatory = tuple(sorted(set(required)))
+    if any(path not in goals for path in mandatory) or sum(costs[p] for p in mandatory) > budget:
+        raise ValueError("O alvo obrigatório não cabe no orçamento de fontes.")
+    reserved = sum(costs[p] for p in mandatory)
+    initial = set().union(*(goals[p] for p in mandatory))
+    paths = sorted(set(goals) - set(mandatory))
     if len(names) <= 12:
         positions = {name: 1 << i for i, name in enumerate(names)}
-        states = {0: (0, ())}
+        states = {sum(positions[name] for name in initial): (reserved, mandatory)}
         for path in paths:
             mask = sum(positions[name] for name in goals[path])
             for old, (spent, selection) in list(states.items()):
@@ -117,7 +122,7 @@ def maximum_coverage(goals, costs, weights, budget):
         _, (_, chosen) = min(states.items(), key=rank)
         method = "exact_dp"
     else:
-        remaining, covered, chosen = budget, set(), []
+        remaining, covered, chosen = budget - reserved, initial.copy(), list(mandatory)
         while True:
             affordable = [p for p in paths if p not in chosen and costs[p] <= remaining and goals[p] - covered]
             if not affordable:
@@ -131,9 +136,10 @@ def maximum_coverage(goals, costs, weights, budget):
             covered.update(goals[path])
         # A single expensive file can outperform a density-greedy solution.
         for path in paths:
-            value = sum(weights[g] for g in goals[path])
-            if costs[path] <= budget and value > sum(weights[g] for g in covered):
-                chosen, covered = [path], set(goals[path])
+            alternative = initial | goals[path]
+            value = sum(weights[g] for g in alternative)
+            if costs[path] <= budget - reserved and value > sum(weights[g] for g in covered):
+                chosen, covered = [*mandatory, path], alternative
         method = "greedy_with_best_singleton"
     covered = set().union(*(goals[p] for p in chosen))
     return {"selected": list(chosen), "method": method, "budget_bytes": budget,

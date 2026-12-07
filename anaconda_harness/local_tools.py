@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from importlib import metadata
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import stat
 import sys
 from typing import Any
 
 from . import claude_code, codex
+from .bounded_io import read_limited, regular_input as regular_input
 from .review import unique_object
 from .snapshot import _git_executable
 
@@ -107,32 +106,8 @@ def score(data: Any) -> dict[str, Any]:
     return {"mode": "offline_import", "identity_status": "not_observed", "metadata": metadata, "groups": results}
 
 
-@contextmanager
-def regular_input(path: str | Path, *, byte_limit: int | None = None):
-    def check(info: os.stat_result) -> None:
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("benchmark input must be a regular file")
-        if byte_limit is not None and info.st_size > byte_limit:
-            raise ValueError(f"benchmark input exceeds {byte_limit} bytes")
-
-    check(os.stat(path))
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(path, flags)
-    try:
-        check(os.fstat(descriptor))
-        with os.fdopen(descriptor, "rb") as stream:
-            descriptor = None
-            yield stream
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
-
-
 def _read_json(path: str | Path) -> Any:
-    with regular_input(path, byte_limit=MAX_BENCHMARK_BYTES) as stream:
-        content = stream.read(MAX_BENCHMARK_BYTES + 1)
-    if len(content) > MAX_BENCHMARK_BYTES:
-        raise ValueError(f"benchmark input exceeds {MAX_BENCHMARK_BYTES} bytes")
+    content = read_limited(path, MAX_BENCHMARK_BYTES)
     return json.loads(content.decode("utf-8-sig"), object_pairs_hook=unique_object)
 
 

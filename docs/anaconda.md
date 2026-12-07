@@ -29,7 +29,7 @@ mostra o destino e pede confirmação antes de enviar código ao modelo.
 
 Em um terminal TTY, o console mostra o contexto e uma barra com dicas. Use Tab para
 completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índice. As setas
-percorrem o histórico da sessão. Esse histórico fica apenas em memória. Quando a
+percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
 entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
 
 | Comando | Ação |
@@ -37,12 +37,14 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | `/ajuda` e `/sair` | Mostrar ajuda ou encerrar a sessão. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
+| `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. |
+| `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
 | `/cache` | Mostrar quantas vezes o contexto Git foi preparado e reutilizado e os tokens de cache informados pelo provedor na última resposta da conversa. |
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
-| `/login [codex\|claude-code]` | Consultar o login do Codex ou ver como consultar a autenticação do Claude Code no terminal. `codex login status` sempre consulta o Codex. |
+| `/login [codex\|claude-code]` | Consultar o login do Codex ou a modalidade, plano e versão informados pelo Claude Code. `codex login status` sempre consulta o Codex. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
-| `/skill [NOME\|off]` | Listar os dez focos, aplicar um à revisão ou voltar à revisão geral. |
+| `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
 | `/daybreak` ou `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
 | `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
@@ -101,16 +103,26 @@ A formação do lote prioriza objetos Git novos ou alterados em todo o índice. 
 
 Ao abrir `anaconda`, você pode conversar usando somente o que digitar. Para incluir código, selecione o repositório e o escopo ou use `/contexto on` no diretório atual. A confirmação vale para as perguntas seguintes com aquela seleção e configuração. Alterar o commit, escopo, política, modelo, provedor, foco, programa ou orçamento inicia uma nova conversa. Após `/retomar`, a próxima pergunta volta a mostrar as fontes para confirmação. Só as respostas de uma auditoria passam pela validação de citações e entram no Ledger.
 
-Para obter uma resposta em um script, use uma pergunta entre aspas ou a opção `--prompt`. O texto vai para a saída padrão. Com `--format json`, a saída inclui `answer`, `selected`, `commit`, `prompt_bytes` e `provider_usage`.
+Para obter uma resposta em um script, use `anaconda perguntar "texto" --format json`, uma pergunta entre aspas ou a opção `--prompt`. A opção `--authorized` de um comando inicial autoriza somente aquela ação. O texto vai para a saída padrão. Com `--format json`, a saída inclui `answer`, `selected`, `commit`, `prompt_bytes` e `provider_usage`.
 
 ```shell
 anaconda "Como funciona /plano?"
 anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?" --format json
 ```
 
-O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. Até oito pares de pergunta e resposta participam do contexto. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
+O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. Um nome de função requer uma definição de módulo no lote autorizado. Para arquivos com espaços, use aspas ou selecione o caminho com `/escopo`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
 
 `/cache` mostra as reutilizações locais da seleção Git e os contadores retornados na última resposta. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a resposta omitiu o contador.
+
+## Configurações versionadas
+
+```shell
+anaconda ler pyproject.toml --repo . --include-config
+anaconda --repo . --scope .github/workflows --include-config --authorized --privacy
+anaconda --repo . --scope anaconda_harness/schema.json --include-config --authorized --index
+```
+
+`--include-config` e `/config on` habilitam arquivos JSON, TOML ou YAML escolhidos por caminho. O escopo literal `.github/workflows` inclui seus arquivos YAML diretos. Um escopo amplo como `.` conserva o inventário padrão de código. Filtros de nomes sensíveis, política, objetos Git, links, tamanho, codificação e privacidade continuam ativos. A leitura local passa pelo filtro de conteúdo. Regras AST trabalham com Python. A análise de uma configuração depende de leitura textual ou da revisão autorizada do lote.
 
 ## Política e privacidade
 
@@ -129,12 +141,12 @@ A prévia de privacidade e a auditoria verificam o texto e os caminhos seleciona
 ## Executar uma auditoria
 
 ```powershell
-codex --version
-codex login status
-python harness.py --repo C:\lab\meu-projeto --scope src --model gpt-6.2-astra --authorized
+anaconda login claude-code
+anaconda --repo C:\lab\meu-projeto --scope src --provider claude-code --model ID_EXATO --authorized --privacy
+anaconda auditar --repo C:\lab\meu-projeto --scope src --provider claude-code --model ID_EXATO
 ```
 
-A auditoria autorizada envia o prompt ao provedor usando `codex exec`. O Hermes só aceita um relatório quando o cliente informa a identidade do modelo. A versão consultada de `codex exec --json` não fornece esse campo e a tentativa fica inconclusiva. O modelo é escolhido pelo operador. Para solicitar o programa oficial em uma conta habilitada, acrescente `--blue` e informe o modelo autorizado. O adaptador traduz essa opção para `--cyber-access-program daybreak_blue`. A disponibilidade depende da conta e do servidor. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
+O Hermes só aceita um relatório quando o cliente informa a identidade do modelo. Para `codex exec --json`, o harness identifica a ausência desse campo antes de enviar a auditoria. A conversa com Codex continua disponível e mostra o estado de identidade da resposta. O modelo é escolhido pelo operador. Para solicitar o programa oficial em uma conta habilitada, acrescente `--blue` e informe o modelo autorizado. O adaptador traduz essa opção para `--cyber-access-program daybreak_blue`. A disponibilidade depende da conta e do servidor. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
 
 Se o serviço recusar a autenticação, confira a conta com `codex login status`. Esse comando mostra o login salvo localmente. Uma auditoria também depende de o serviço aceitar a credencial para o modelo escolhido. Use `codex login` para renovar o acesso quando necessário.
 

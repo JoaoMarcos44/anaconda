@@ -57,7 +57,7 @@ def _safe_line(line: str) -> str:
 
 
 def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
-                start: int = 1, limit: int = 60) -> dict:
+                start: int = 1, limit: int = 60, include_config: bool = False) -> dict:
     """Return one safe page of an eligible HEAD file, or withhold it entirely."""
     if type(start) is not int or start < 1 or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Paginação inválida.")
@@ -77,7 +77,7 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
         raise _unavailable()
 
     commit, oid = _literal_blob(root, normalized_path)
-    index = snapshot.inventory(repo, normalized_path,
+    index = snapshot.inventory(repo, normalized_path, include_config=include_config,
                                permits=lambda candidate: candidate == normalized_path and policy.includes(candidate))
     if index.repo != root or index.commit != commit:
         raise ValueError("HEAD mudou; tente novamente.")
