@@ -10,6 +10,7 @@ from .claims import claim_graph
 from .ledger import _store, load
 from .reporting import markdown
 from .provenance import evidence_reference
+from .snapshot import _scope
 from .workflow import _has_table, _missing, audit_decisions
 
 
@@ -23,15 +24,104 @@ def _repository_key(repository) -> str:
         raise ValueError("repository must be a local path") from exc
 
 
-def repository_report(data_dir: Path, repo, audit_id: str) -> dict:
+def _directory(repo, directory) -> str:
+    root, location = Path(repo).resolve(), Path(directory).resolve()
+    try:
+        return location.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise ValueError("O diretório está fora do repositório da auditoria.") from exc
+
+
+def _report_in_directory(data_dir, repo, report, directory) -> None:
+    if directory is None or (boundary := _directory(repo, directory)) == ".":
+        return
+
+    def check(path):
+        path = _scope(path)
+        if path != boundary and not path.startswith(boundary + "/"):
+            raise ValueError("A auditoria ultrapassa o diretório autorizado.")
+
+    def paths(value):
+        if not isinstance(value, list):
+            raise ValueError("Caminhos da auditoria inválidos.")
+        for path in value:
+            check(path)
+
+    check(report.get("scope"))
+    coverage = report.get("coverage") or {}
+    context = report.get("context_selection") or {}
+    if not isinstance(coverage, dict) or not isinstance(context, dict):
+        raise ValueError("Contexto da auditoria inválido.")
+    for key in ("submitted", "scanned"):
+        if key in coverage:
+            paths(coverage[key])
+    for key in ("digests", "git_blobs", "scanned_git_blobs"):
+        if key in coverage:
+            if not isinstance(coverage[key], dict):
+                raise ValueError("Caminhos da auditoria inválidos.")
+            paths(list(coverage[key]))
+    for key in ("targets", "configs", "selected"):
+        if key in context:
+            paths(context[key])
+    for key in ("origins", "dependencies", "omissions"):
+        if key in context:
+            if not isinstance(context[key], list):
+                raise ValueError("Contexto da auditoria inválido.")
+            for item in context[key]:
+                if not isinstance(item, dict):
+                    raise ValueError("Contexto da auditoria inválido.")
+                for field in ("path", "source", "target"):
+                    if field in item:
+                        check(item[field])
+    for finding in report["findings"]:
+        check(finding["path"])
+        for reference in finding.get("references", []):
+            check(reference["path"])
+    if report.get("investigation_id"):
+        from .investigations import resume
+        resume(data_dir, Path(directory), report["investigation_id"])
+
+
+def _related_reports_in_directory(data_dir, repo, finding_ids, directory) -> None:
+    if not finding_ids or directory is None or _directory(repo, directory) == ".":
+        return
+    store = _store(data_dir)
+    if _missing(store):
+        raise ValueError("Achado não encontrado no diretório autorizado.")
+    ids = set()
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_audit_findings"):
+                raise ValueError("Achado não encontrado no diretório autorizado.")
+            for offset in range(0, len(finding_ids), 32):
+                batch = finding_ids[offset:offset + 32]
+                placeholders = ",".join("?" for _ in batch)
+                ids.update(row[0] for row in conn.execute(
+                    f"SELECT DISTINCT audit_id FROM anaconda_audit_findings WHERE finding_id IN ({placeholders})", batch))
+        finally:
+            conn.rollback()
+    if not ids:
+        raise ValueError("Achado não encontrado no diretório autorizado.")
+    for audit_id in ids:
+        linked = load(data_dir, audit_id)
+        if _repository_key(linked["repository"]) != _repository_key(repo):
+            raise ValueError("O repositório não corresponde à auditoria registrada.")
+        _report_in_directory(data_dir, repo, linked, directory)
+
+
+def repository_report(data_dir: Path, repo, audit_id: str, *, directory=None) -> dict:
     repository = _repository_key(repo)
     report = load(data_dir, audit_id)
     if _repository_key(report["repository"]) != repository:
         raise ValueError("O repositório não corresponde à auditoria registrada.")
+    _report_in_directory(data_dir, repo, report, directory)
+    _related_reports_in_directory(data_dir, repo, [finding["finding_id"] for finding in report["findings"]], directory)
     return report
 
 
-def history(data_dir: Path, repo, limit: int = 20) -> list[dict]:
+def history(data_dir: Path, repo, limit: int = 20, *, directory=None) -> list[dict]:
     """Return compact metadata for the most recently saved repository audits."""
     repository = _repository_key(repo)
     if type(limit) is not int or limit < 1:
@@ -51,6 +141,11 @@ def history(data_dir: Path, repo, limit: int = 20) -> list[dict]:
                 report = json.loads(row["report_json"])
                 if _repository_key(report["repository"]) != repository:
                     continue
+                if directory is not None and _directory(repo, directory) != ".":
+                    try:
+                        repository_report(data_dir, repo, row["audit_id"], directory=directory)
+                    except ValueError:
+                        continue
                 count = conn.execute("SELECT COUNT(*) FROM anaconda_audit_findings WHERE audit_id = ?",
                                      (row["audit_id"],)).fetchone()[0]
                 entry = {key: report.get(key) for key in (
@@ -70,11 +165,16 @@ def _finding_states(data_dir: Path, report: dict) -> list[dict]:
             for finding in report["findings"]]
 
 
-def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
+def require_finding_directory(data_dir: Path, repo, finding_id: str, *, directory=None) -> None:
+    """Restrict shared finding histories to reports inside the selected directory."""
+    _related_reports_in_directory(data_dir, repo, [finding_id], directory)
+
+
+def inspect_report(data_dir: Path, repo, audit_id: str, kind: str, *, directory=None) -> dict:
     """Return a JSON-safe local view without inferring behavioral correctness."""
     if not isinstance(kind, str) or kind not in {"findings", "evidencias", "tokens", "critico"}:
         raise ValueError("Tipo de inspeção inválido.")
-    report = repository_report(data_dir, repo, audit_id)
+    report = repository_report(data_dir, repo, audit_id, directory=directory)
     result = {"audit_id": report["audit_id"], "repository": report["repository"], "kind": kind}
     if kind == "findings":
         result["findings"] = _finding_states(data_dir, report)
@@ -190,9 +290,9 @@ def write_markdown(content: str, out_path) -> str:
     return str(target.resolve())
 
 
-def export_report(data_dir: Path, repo, audit_id: str, out_path) -> dict:
+def export_report(data_dir: Path, repo, audit_id: str, out_path, *, directory=None) -> dict:
     """Write a complete local Markdown file without replacing an existing path."""
-    report = repository_report(data_dir, repo, audit_id)
+    report = repository_report(data_dir, repo, audit_id, directory=directory)
     path = write_markdown(audit_markdown(data_dir, report), out_path)
     return {"audit_id": report["audit_id"], "repository": report["repository"],
             "path": path}

@@ -31,7 +31,8 @@ def _active(session):
 
 def _case_markdown(data_dir, repo, state):
     root = repository_root(repo)
-    reports = [repository_report(data_dir, root, item["audit_id"]) for item in state["audits"]]
+    directory = root / state["authorized_directory"]
+    reports = [repository_report(data_dir, root, item["audit_id"], directory=directory) for item in state["audits"]]
     attempt_ids = dict.fromkeys([*(item["attempt_id"] for item in state["attempts"]),
                                  *(report["attempt_id"] for report in reports if report.get("attempt_id"))])
     receipts = []

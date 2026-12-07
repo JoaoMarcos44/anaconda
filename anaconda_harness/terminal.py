@@ -19,7 +19,7 @@ from .commands import COMMAND_GROUPS, COMMANDS, START_ACTIONS, command_name, par
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import activity, print_answer, safe_text as _safe
-from .inspection import audit_markdown, export_report, history, inspect_report, repository_report
+from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
 from .privacy import display_path
 from .reader import read_source
@@ -443,13 +443,15 @@ class Session:
                 note = _argument(parts[2])
                 if not note:
                     raise ValueError("Informe uma justificativa para a decisão.")
+                require_finding_directory(self.data_dir, root, parts[0], directory=self.repo)
                 decision = transition(self.data_dir, parts[0], parts[1].upper(), note, repository=root)
             else:
+                require_finding_directory(self.data_dir, root, arg, directory=self.repo)
                 decision = status(self.data_dir, arg, repository=root)
             _fields(decision)
             print("Próximos estados: " + ", ".join(next_states(decision["state"])))
         elif command == "/historico":
-            rows = history(self.data_dir, root)
+            rows = history(self.data_dir, root, directory=self.repo)
             if not rows:
                 print("Nenhuma auditoria encontrada para este repositório.")
             for row in rows:
@@ -465,12 +467,12 @@ class Session:
             if not dest:
                 raise ValueError("Informe um caminho para o relatório.")
             try:
-                result = export_report(self.data_dir, root, audit_id, Path(dest).expanduser())
+                result = export_report(self.data_dir, root, audit_id, Path(dest).expanduser(), directory=self.repo)
             except FileExistsError:
                 raise ValueError("O arquivo já existe. Use /exportar AUDIT_ID OUTRO_ARQUIVO.md.") from None
             print(f"Relatório exportado: {_path_label(result['path'])}")
         else:
-            _fields(inspect_report(self.data_dir, root, arg, command[1:]))
+            _fields(inspect_report(self.data_dir, root, arg, command[1:], directory=self.repo))
             self.audit_id = arg
 
     def execute(self, line: str):
@@ -597,8 +599,10 @@ class Session:
             audit_id = self.audit_id if command == "/vincular" else arg
             if not audit_id:
                 raise ValueError("Selecione primeiro a auditoria com /vinculos AUDIT_ID.")
+            root = repository_root(self.repo)
+            repository_report(self.data_dir, root, audit_id, directory=self.repo)
             graph = claim_graph(self.data_dir, audit_id, Path(arg) if command == "/vincular" else None,
-                                repository=repository_root(self.repo))
+                                repository=root)
             self.audit_id = audit_id
             _fields(graph["report_integrity"] if command == "/integridade" else graph)
         elif command == "/arquitetura":
@@ -649,7 +653,7 @@ class Session:
         elif command == "/benchmark":
             _fields(benchmark(Path(arg)) if arg else benchmark_cases())
         elif command == "/relatorio":
-            report = repository_report(self.data_dir, repository_root(self.repo), arg)
+            report = repository_report(self.data_dir, repository_root(self.repo), arg, directory=self.repo)
             _show_report(report, self.data_dir)
             self.audit_id = arg
         else:
