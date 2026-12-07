@@ -108,7 +108,9 @@ def _question_target(question):
     paths = set()
     for match in _REFERENCE_WORD.finditer(question):
         name = next(part for part in match.groups() if part).rstrip(".")
-        if PurePosixPath(name).suffix.casefold() in _SOURCE_SUFFIXES:
+        suffix = PurePosixPath(name).suffix.casefold()
+        named_file = match.start() > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, match.start() - 20):match.start()], re.I)
+        if suffix in _SOURCE_SUFFIXES or (named_file and (suffix or name.startswith("."))):
             paths.add(name)
     functions = {a or b for a, b in re.findall(r"\b(?:função|funcao|function)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question)}
     if max(len(paths), len(functions)) > MAX_FILES:

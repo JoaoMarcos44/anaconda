@@ -331,3 +331,9 @@ def test_multiple_named_files_and_quoted_paths_fit_in_the_same_question(git_scop
                                 confirm=lambda _: True)
     assert set(result["selected"]) == {"src/outro item.py", "src/contador.py"}
     assert "return 2" in codex.call_args.args[0] and "return_value = 41" in codex.call_args.args[0]
+
+
+def test_named_ineligible_file_cannot_silently_send_helpers(git_scope, codex):
+    with pytest.raises(ValueError, match="Arquivo citado ausente"):
+        Conversation().ask("Explique o arquivo README.md", ChatSettings(), git_scope, confirm=lambda _: True)
+    codex.assert_not_called()

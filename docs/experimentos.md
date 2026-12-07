@@ -55,7 +55,7 @@ O comando abaixo ilustra uma execução real de desenvolvimento com limite de du
 anaconda-experiment run --authorized --split development --claude-model ID_EXATO --model ID_EXATO --repetitions 1 --max-calls 2 --output ensaio.jsonl
 ```
 
-Substitua `ID_EXATO` pelo identificador completo de um modelo autorizado. Avaliações formais com o transporte Codex atual param antes da primeira chamada. A verificação local lê diários até 64 MiB por padrão. Para um diário maior conhecido, configure `anaconda-experiment verify ensaio.jsonl --max-bytes N`. O limite de leitura é independente da memória usada pelos objetos JSON decodificados.
+Substitua `ID_EXATO` pelo identificador completo de um modelo autorizado. Avaliações formais com o transporte Codex atual param antes da primeira chamada. A verificação local lê diários até 64 MiB por padrão. Para um diário maior conhecido, configure `anaconda-experiment verify ensaio.jsonl --max-bytes N`. O limite de leitura é independente da memória usada pelos objetos JSON decodificados. `attempted` conta avaliações registradas. `transport_calls` conta entradas no adaptador, inclusive se o cliente recusar autenticação. Um contexto insuficiente usa zero dessas entradas e conserva o orçamento de `--max-calls` para os casos seguintes. A cobrança efetiva depende dos contadores do provedor.
 
 ## Pontuação e recursos
 

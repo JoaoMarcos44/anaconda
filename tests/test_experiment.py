@@ -353,9 +353,12 @@ def test_insufficient_context_never_calls_transport_or_scores(catalog, tmp_path)
     result = experiment.run(design, tmp_path, tmp_path / "tiny.jsonl", 1, transport=transport)
     transport.assert_not_called()
     assert all(group["metrics"] is None for group in result["groups"]["gpt-6.2-sol"].values())
-    row, = [json.loads(line) for line in (tmp_path / "tiny.jsonl").read_text().splitlines()
+    rows = [json.loads(line) for line in (tmp_path / "tiny.jsonl").read_text().splitlines()
             if json.loads(line)["type"] == "trial_finished"]
-    assert row["evaluation_status"] == "inconclusive" and row["reason"] == "context_incomplete"
+    assert len(rows) == result["attempted"] == design["planned_trials"] and result["transport_calls"] == 0
+    assert all(row["evaluation_status"] == "inconclusive" and row["reason"] == "context_incomplete"
+               and row["transport_invoked"] is False and row["provider_elapsed_ms"] is None for row in rows)
+    assert experiment.verify_journal(tmp_path / "tiny.jsonl")["status"] == "verified"
     with pytest.raises(ValueError, match="bytes"):
         experiment.verify_journal(tmp_path / "tiny.jsonl", max_bytes=20)
 

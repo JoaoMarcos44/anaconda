@@ -215,6 +215,12 @@ def verify_journal(path, expected_root=None, *, max_bytes=MAX_JOURNAL_BYTES):
                 or summary["planned"] != design["planned_trials"] or summary["unattempted"] != summary["planned"] - len(rows)
                 or any(row[key] != manifest[key] for row in rows for key in ("mode", "run_id", "fixture_commit"))):
             raise ValueError("Os registros pertencem a outro ensaio ou protocolo.")
+        if design.get("context_version") == CONTEXT_VERSION:
+            if any(type(row.get("transport_invoked")) is not bool for row in rows):
+                raise ValueError("O diário omitiu quais avaliações invocaram o transporte.")
+            calls = sum(row["transport_invoked"] for row in rows)
+            if calls != summary.get("transport_calls") or calls > manifest["max_calls"]:
+                raise ValueError("A contagem de chamadas diverge do diário ou excede o limite.")
         groups = results(design, rows)
     except (KeyError, TypeError, AttributeError):
         raise ValueError("O diário não contém os metadados exigidos pelo protocolo.") from None
@@ -239,6 +245,7 @@ def run(design, folder, journal, limit, *, transport=submit):
     mode = "live" if transport is submit else "synthetic_transport"
     run_id = str(uuid4())
     record_digests = []
+    transport_calls = 0
     with journal.open("x", encoding="utf-8", newline="\n") as stream:
 
         def record(kind, data):
@@ -265,7 +272,7 @@ def run(design, folder, journal, limit, *, transport=submit):
             key, model, arm = trial["case"], trial["model"], trial["arm"]
             if model in disabled:
                 continue
-            if len(rows) >= limit:
+            if transport_calls >= limit:
                 state = "call_limit"
                 break
             if key not in case_views:
@@ -296,11 +303,14 @@ def run(design, folder, journal, limit, *, transport=submit):
                 "reported_model": None,
             }
             record("trial_started", row)
+            row["transport_invoked"] = False
             start = time.perf_counter()
             try:
                 try:
                     if not view["coverage"]["target_complete"]:
                         raise ProviderError("context_incomplete", "O contrato completo não cabe no orçamento de fontes.")
+                    row["transport_invoked"] = True
+                    transport_calls += 1
                     reply = transport(model, row["transport"], view["prompt"])
                     if not isinstance(reply, Reply):
                         if mode == "live":
@@ -316,7 +326,8 @@ def run(design, folder, journal, limit, *, transport=submit):
                                response_sha256=reply.execution["response_sha256"])
                     require_identity(model, reply.execution)
                 finally:
-                    row["provider_elapsed_ms"] = round((time.perf_counter() - start) * 1000, 3)
+                    row["provider_elapsed_ms"] = (round((time.perf_counter() - start) * 1000, 3)
+                                                  if row["transport_invoked"] else None)
                 try:
                     row["score"] = adjudicate(text, view["lines"], oracle[key])
                     row.update(status="scored", evaluation_status="verified")
@@ -361,6 +372,7 @@ def run(design, folder, journal, limit, *, transport=submit):
             "state": state, "run_id": run_id,
             "planned": design["planned_trials"],
             "attempted": len(rows),
+            "transport_calls": transport_calls,
             "unattempted": design["planned_trials"] - len(rows),
             **results(design, rows),
         }
