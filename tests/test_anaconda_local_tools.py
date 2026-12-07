@@ -24,6 +24,7 @@ class LocalToolsTests(unittest.TestCase):
     def test_doctor_reports_local_versions_and_executables_without_starting_them(self):
         paths = {"git": "example/git", "codex": "example/unused-shim", "claude": "example/claude"}
         with patch.object(local_tools.shutil, "which", side_effect=paths.get), \
+             patch.object(local_tools, "_git_executable", return_value="example/git"), \
              patch.object(local_tools.codex, "executable", return_value=["example/codex-native"]), \
              patch.object(local_tools.metadata, "version", return_value="0.1.0"), \
              patch("subprocess.run", side_effect=AssertionError("must not run a command")), \

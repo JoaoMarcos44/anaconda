@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 import io
 import json
@@ -16,11 +16,11 @@ from . import cli, codex
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import COMMANDS
+from .commands import COMMANDS, command_name, parse_command, unknown_command
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import print_answer, safe_text as _safe
-from .inspection import export_report, history, inspect_report
+from .inspection import export_report, history, inspect_report, repository_report
 from .local_tools import benchmark, benchmark_cases, doctor
 from .reader import read_source
 from .reporting import markdown
@@ -48,18 +48,21 @@ def _argument(value: str) -> str | None:
         return None
     if value[0] in "\"'":
         if len(value) < 2 or value[-1] != value[0]:
-            print("Feche as aspas do argumento e tente novamente.")
-            return None
+            raise ValueError("Feche as aspas do argumento e tente novamente.")
         return value[1:-1].strip() or None
     return value
 
 
 def _run(args: list[str], *, ast_cache=None) -> dict | None:
     """Use the CLI's validation and services, formatting its JSON for people."""
-    output = io.StringIO()
-    with redirect_stdout(output):
+    output, error = io.StringIO(), io.StringIO()
+    with redirect_stdout(output), redirect_stderr(error):
         code = cli.main(args) if ast_cache is None else cli.main(args, ast_cache=ast_cache)
-    return json.loads(output.getvalue()) if code == 0 else None
+    if code == 130:
+        raise KeyboardInterrupt
+    if code:
+        raise ValueError(error.getvalue().strip().removeprefix("ANACONDA: ") or "O comando falhou.")
+    return json.loads(output.getvalue())
 
 
 def _show_plan(result: dict) -> None:
@@ -136,12 +139,19 @@ def _show_policy(result: dict) -> None:
             print(f"  - {_safe(pattern)}")
 
 
-def _help() -> None:
+def _help(topic: str | None = None) -> None:
+    if topic:
+        name = command_name(topic)
+        if name not in COMMANDS:
+            raise unknown_command(name)
+        param, description = COMMANDS[name]
+        print(f"{name} {param}".rstrip() + f" — {description}")
+        return
     print("\nComandos da sessão")
     for command, (param, description) in COMMANDS.items():
         usage = f"{command} {param}".rstrip()
         print(f"  {usage:<24} {description}")
-    print("\nDigite ler CAMINHO ou /ler CAMINHO. Caminhos são relativos à raiz Git.")
+    print("\nUse /ajuda COMANDO para consultar a sintaxe. Caminhos são relativos à raiz Git.")
 
 
 def _fields(value, indent="") -> None:
@@ -300,11 +310,9 @@ class Session:
                 print(f"Foco: {self.skill}")
             _show_privacy(preview)
             if not preview["allowed_to_send"]:
-                print("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
-                return
+                raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
             if input("Autoriza este envio? Digite ENVIAR ou sim: ").strip().casefold() not in {"enviar", "sim"}:
-                print("Auditoria cancelada.")
-                return
+                raise ValueError("Auditoria cancelada.")
             result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
             if result is not None:
                 self.audit_id = result.get("audit_id")
@@ -335,8 +343,7 @@ class Session:
         elif command == "/daybreak":
             mode = (arg or "on").casefold()
             if mode not in {"on", "off", "status"}:
-                print("Use /daybreak [on|off|status].")
-                return
+                raise ValueError("Use /daybreak [on|off|status].")
             if mode != "status":
                 validate_settings(self.provider, self.model, mode == "on", self.skill)
                 self.blue = mode == "on"
@@ -415,52 +422,43 @@ class Session:
             try:
                 result = export_report(self.data_dir, root, audit_id, Path(dest).expanduser())
             except FileExistsError:
-                print("O arquivo já existe. Use /exportar AUDIT_ID OUTRO_ARQUIVO.md.")
-                return
+                raise ValueError("O arquivo já existe. Use /exportar AUDIT_ID OUTRO_ARQUIVO.md.") from None
             print(f"Relatório exportado: {_safe(result['path'])}")
         else:
             _fields(inspect_report(self.data_dir, root, arg, command[1:]))
             self.audit_id = arg
 
-    def execute(self, line):
-        parts = line.strip().split(maxsplit=1)
-        if not parts:
-            return
-        explicit = parts[0].startswith("/")
-        command = parts[0].casefold() if explicit else "/" + parts[0].casefold()
-        if command == "/codex" and line.casefold().split() == ["codex", "login", "status"]:
-            command, parts = "/login", ["/login"]
-        if command not in COMMANDS:
-            if explicit:
-                print("Comando desconhecido. Digite /ajuda.")
-            else:
+    def execute(self, line: str):
+        parsed = parse_command(line)
+        if parsed is None:
+            if line.strip():
                 self.ask(line.strip())
             return
+        return self.execute_command(*parsed)
+
+    def execute_command(self, command: str, value: str):
         param, _ = COMMANDS[command]
-        value = parts[1] if len(parts) == 2 else ""
         if value and not param:
-            print(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
-            return
+            raise ValueError(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
         if command == "/perguntar" and value:
             self.ask(value)
             return
         arg = _argument(value)
         if not arg and param and (value or not param.startswith("[")):
-            print(f"Use {command} {param}.")
-            return
+            raise ValueError(f"Use {command} {param}.")
         if param.startswith("[AUDIT_ID") and not arg:
             arg = self.audit_id
             if not arg:
-                print(f"Use {command} AUDIT_ID. Consulte os IDs em /historico.")
-                return
+                raise ValueError(f"Use {command} AUDIT_ID. Consulte os IDs em /historico.")
         if command == "/sair":
             print("Até logo!")
             return False
         if command == "/ajuda":
-            _help()
+            _help(arg)
         elif command == "/login":
-            print("Login local do Codex confirmado." if codex.logged_in() else
-                  "O Codex CLI não confirmou um login local. Consulte codex login status.")
+            if not codex.logged_in():
+                raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. Use codex login no terminal.")
+            print("Login local do Codex confirmado pelo ChatGPT.")
         elif command == "/cache":
             self.show_cache()
         elif command == "/limpar":
@@ -479,16 +477,7 @@ class Session:
                     self.use_sources = enabled
             print(f"Fontes Git na conversa: {'ativas' if self.use_sources else 'desativadas'}.")
         elif command == "/repo":
-            candidate = Path(arg).expanduser().resolve()
-            if not candidate.is_dir():
-                print("O diretório do repositório não existe.")
-                return
-            if self.repo != candidate or not self.use_sources:
-                self.chat.clear()
-            if self.repo != candidate:
-                self.repo, self.scope, self.audit_id = candidate, ".", None
-                self.clear_navigation()
-            self.use_sources = True
+            self.select_repository(Path(arg))
             print(f"Repositório selecionado: {_safe(self.repo)}")
         elif command == "/escopo":
             scope = _scope(arg.replace("\\", "/"))
@@ -547,7 +536,7 @@ class Session:
         elif command == "/checkpoint":
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
-                                slice_line=self.slice_line)
+                                slice_line=self.slice_line, use_sources=self.use_sources)
             print(f"Checkpoint salvo · {_safe(stored['scope'])} · {_safe(stored['commit'][:12])}")
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
@@ -556,7 +545,7 @@ class Session:
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
             self.clear_navigation()
             self.slice_line = saved.get("slice_line")
-            self.use_sources = True
+            self.use_sources = saved["use_sources"]
             self.chat.clear()
             print(f"Sessão retomada · {_safe(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
             if self.slice_line is not None:
@@ -570,21 +559,57 @@ class Session:
         elif command == "/benchmark":
             _fields(benchmark(Path(arg)) if arg else benchmark_cases())
         elif command == "/relatorio":
-            result = self.run_cli([f"--report={arg}"])
-            if result is not None:
-                _show_report(result, self.data_dir)
+            report = repository_report(self.data_dir, repository_root(self.repo), arg)
+            _show_report(report, self.data_dir)
+            self.audit_id = arg
         else:
             self.inspect_saved(command, arg)
 
+    def select_repository(self, path: Path, scope: str | None = None) -> None:
+        candidate = path.expanduser().resolve()
+        if not candidate.is_dir():
+            raise ValueError("O diretório do repositório não existe.")
+        try:
+            root = repository_root(candidate)
+        except ValueError as exc:
+            raise ValueError("Não foi possível abrir o repositório Git indicado.") from exc
+        subdir = candidate.relative_to(root).as_posix()
+        target = scope if scope is not None else (self.scope if candidate == self.repo else subdir)
+        if scope is None and target == ".":
+            target = subdir
+        if not (root / target).is_relative_to(candidate):
+            raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
+        if (self.repo, self.scope) != (candidate, target):
+            self.repo, self.scope, self.audit_id = candidate, target, None
+            self.clear_navigation()
+            self.chat.clear()
+        elif not self.use_sources:
+            self.chat.clear()
+        self.use_sources = True
+
 
 def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
-            blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None) -> int:
+            blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
+            repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False) -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
     state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
-                    blue=blue, skill=skill, budget=budget, scope=scope or ".", use_sources=scope is not None)
+                    blue=blue, skill=skill, budget=budget)
+    if scope is not None:
+        scope = _scope(scope.replace("\\", "/"))
+    if repo is not None:
+        state.select_repository(repo, scope)
+    elif scope is not None:
+        state.scope, state.use_sources = scope, True
     # Windows text pipelines can have a legacy encoding without box-drawing characters.
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():
         sys.stdout.reconfigure(errors="backslashreplace")
+    if command is not None:
+        try:
+            finished = state.execute_command(*command) is False
+        except EOFError:
+            raise ValueError("Entrada encerrada antes da confirmação. Envio cancelado.") from None
+        if finished or not keep_open:
+            return 0
     console = interactive_console({name: desc for name, (_, desc) in COMMANDS.items()})
     if console:
         state.clear_input_history = console.clear_history
@@ -595,7 +620,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         print(f"Repositório: {_safe(state.repo)}\nEscopo: {_safe(state.scope)}\nModelo: {_safe(state.model)}")
     try:
         while True:
-            line = (console.read(state.repo, state.scope, state.model, paths=state.paths)
+            line = (console.read(state.repo, state.scope, state.model, paths=state.paths,
+                                 provider=state.provider, sources=state.use_sources, blue=state.blue)
                     if console else input("\nanaconda> "))
             try:
                 if state.execute(line) is False:

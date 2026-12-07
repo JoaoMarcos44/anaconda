@@ -14,6 +14,7 @@ import sys
 from typing import Any
 
 from . import codex
+from .snapshot import _git_executable
 
 
 MAX_BENCHMARK_BYTES = 4 * 1024 * 1024
@@ -31,9 +32,9 @@ def doctor() -> dict[str, Any]:
     """Report local versions and executable availability without starting tools."""
     executables = {}
     for name in ("git", "codex", "claude"):
-        if name == "codex":
+        if name in {"git", "codex"}:
             try:
-                path = codex.executable()[0]
+                path = _git_executable() if name == "git" else codex.executable()[0]
             except ValueError:
                 path = None
         else:

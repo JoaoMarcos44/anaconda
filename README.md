@@ -14,6 +14,8 @@ python -m venv .venv
 
 No Linux ou macOS, use `python3 -m venv .venv`, `.venv/bin/python -m pip install .` e `.venv/bin/anaconda`. Para conferir a instalação em qualquer plataforma, execute `anaconda --version` e `anaconda --doctor` com o ambiente virtual ativo. O plano offline precisa apenas da instalação local e de um repositório Git com um commit.
 
+Os comandos da sessão também funcionam diretamente no shell. Use `anaconda /ajuda ler` para ver a sintaxe de leitura e `anaconda /ler src/main.py --repo .` para ler as linhas do commit. `anaconda /daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console /daybreak on`. Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
+
 Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. O histórico de comandos fica somente em memória.
 
 ## Fazer uma pergunta
@@ -63,6 +65,8 @@ No console, substitua o caminho pelo repositório que você quer revisar. O esco
 
 O Codex é o provedor padrão e usa o login da CLI oficial. `/daybreak` solicita Daybreak Blue em contas habilitadas. Para usar a API da Anthropic, configure `ANTHROPIC_API_KEY` no ambiente e selecione `/provedor claude`. Você pode ajustar o modelo com `/modelo NOME`.
 
+O adaptador Codex usa o OAuth do ChatGPT. `anaconda codex login status` verifica a sessão local. A autorização do serviço para o modelo escolhido é verificada ao fazer uma pergunta. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
+
 `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/findings` para copiar o ID de um achado, `/estado FINDING_ID` para consultar as decisões possíveis e `/decidir FINDING_ID UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
 
 ## Documentação
@@ -75,6 +79,8 @@ O Codex é o provedor padrão e usa o login da CLI oficial. `/daybreak` solicita
 O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A instalação busca a revisão declarada em `pyproject.toml`. O Ledger tem repositório e ciclo de desenvolvimento próprios. [Hermes Review Ledger](https://github.com/JoaoMarcos44/hermes-review-ledger)
 
 ## Testes do projeto
+
+Com o pacote instalado no ambiente virtual ativo, rode `python examples/poc_console.py` na raiz do checkout. A PoC cria um commit temporário, lê a mesma função pela CLI e pela TUI e verifica a recuperação após um comando desconhecido. Ela encerra com erro se houver qualquer tentativa de chamar um provedor. [PoC do console](examples/poc_console.py)
 
 A versão 1.3 inclui um experimento reproduzível com seis casos de desenvolvimento e dez casos de avaliação. Para consultar todos os modelos inventariados, ver o tamanho da comparação e medir os componentes localmente, use os comandos abaixo.
 

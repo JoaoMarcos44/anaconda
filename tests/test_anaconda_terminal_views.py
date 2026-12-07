@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import call, patch
 
 from anaconda_harness import cli, terminal
+from anaconda_harness.experiment_data import fixture_repository
 
 
 class TerminalLocalViewsTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class TerminalLocalViewsTests(unittest.TestCase):
     def test_commands_use_selected_repository_and_scope_and_show_local_results(self):
         with tempfile.TemporaryDirectory(prefix="terminal-views-", dir=Path.cwd()) as folder:
             repository = Path(folder) / "repo com espacos"
-            repository.mkdir()
+            fixture_repository(repository, {"src/modulo/a.py": "a = 1\n"}, "fixture")
             index = {
                 "commit": "abc123", "scope": "src/modulo", "eligible_count": 2,
                 "files": [{"path": "src/modulo/a.py", "bytes": 37, "oid": "abcdef"}],

@@ -1,7 +1,9 @@
 """Local commands shared by the console, completion and conversational help."""
+from difflib import get_close_matches
+
 
 COMMANDS = {
-    "/ajuda": ("", "mostrar os comandos disponíveis"),
+    "/ajuda": ("[COMANDO]", "mostrar os comandos disponíveis ou o uso de um comando"),
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
     "/cache": ("", "ver o uso do cache de contexto e os tokens de cache da última resposta"),
@@ -47,3 +49,38 @@ COMMANDS = {
     "/doctor": ("", "verificar a instalação local"),
     "/sair": ("", "encerrar a sessão"),
 }
+
+
+_ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",
+            "/exit": "/sair", "--doctor": "/doctor"}
+
+
+def command_name(word: str) -> str:
+    name = word.casefold()
+    if not name.startswith(("/", "-")):
+        name = "/" + name
+    return _ALIASES.get(name, name)
+
+
+def unknown_command(name: str) -> ValueError:
+    matches = get_close_matches(name[:64], COMMANDS, n=1, cutoff=0.65)
+    hint = f" Você quis dizer {matches[0]}?" if matches else ""
+    return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
+
+
+def parse_command(line: str) -> tuple[str, str] | None:
+    """Reserve command syntax locally. Free text can still be sent with /perguntar."""
+    parts = line.strip().split(maxsplit=1)
+    if not parts:
+        return None
+    name = command_name(parts[0])
+    value = parts[1] if len(parts) == 2 else ""
+    if name == "/codex" and value.casefold().split()[:1] == ["login"]:
+        if value.casefold().split() != ["login", "status"]:
+            raise ValueError("Use codex login status para consultar a sessão. Execute codex login no seu terminal para entrar.")
+        return "/login", ""
+    if name in COMMANDS:
+        return name, value
+    if parts[0].startswith(("/", "-")):
+        raise unknown_command(name)
+    return None

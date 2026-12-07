@@ -21,7 +21,7 @@ def _repository_key(repository) -> str:
         raise ValueError("repository must be a local path") from exc
 
 
-def _report(data_dir: Path, repo, audit_id: str) -> dict:
+def repository_report(data_dir: Path, repo, audit_id: str) -> dict:
     repository = _repository_key(repo)
     report = load(data_dir, audit_id)
     if _repository_key(report["repository"]) != repository:
@@ -72,7 +72,7 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
     """Return a JSON-safe local view without inferring behavioral correctness."""
     if not isinstance(kind, str) or kind not in {"findings", "evidencias", "tokens", "critico"}:
         raise ValueError("Tipo de inspeção inválido.")
-    report = _report(data_dir, repo, audit_id)
+    report = repository_report(data_dir, repo, audit_id)
     result = {"audit_id": report["audit_id"], "repository": report["repository"], "kind": kind}
     if kind == "findings":
         result["findings"] = _finding_states(data_dir, report)
@@ -120,7 +120,7 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
 
 def export_report(data_dir: Path, repo, audit_id: str, out_path) -> dict:
     """Write a complete local Markdown file without replacing an existing path."""
-    report = _report(data_dir, repo, audit_id)
+    report = repository_report(data_dir, repo, audit_id)
     content = markdown(report, decisions=audit_decisions(data_dir, report)).encode("utf-8")
     target = Path(out_path).absolute()
     fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)

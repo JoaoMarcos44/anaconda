@@ -44,11 +44,11 @@ def git_state(tmp_path: Path, monkeypatch):
 def test_checkpoint_roundtrip_is_local_and_uses_utc(git_state):
     repo, profile, head, commands = git_state
     stored = checkpoint(profile, repo / ".", "./src//", "fixture-model", 32000,
-                        audit_id="audit_example", blue=True)
+                        audit_id="audit_example", blue=True, use_sources=False)
     assert stored == {
         "commit": head["commit"], "scope": "src", "model": "fixture-model",
         "budget_tokens": 32000, "audit_id": "audit_example", "updated_at": stored["updated_at"],
-        "blue": True, "provider": "codex", "skill": None,
+        "blue": True, "provider": "codex", "skill": None, "use_sources": False,
     }
     stamp = datetime.fromisoformat(stored["updated_at"])
     assert stamp.utcoffset() == timedelta(0)
@@ -138,12 +138,14 @@ def test_legacy_checkpoint_resumes_and_migrates_on_next_save(git_state):
     repo, profile, _, _ = git_state
     saved = checkpoint(profile, repo, "src", "fixture-model", 100)
     with _store(profile).connect() as conn:
-        for column in ("blue", "provider", "skill", "slice_line"):
+        for column in ("blue", "provider", "skill", "slice_line", "use_sources"):
             conn.execute(f"ALTER TABLE anaconda_session_state DROP COLUMN {column}")
-    assert resume(profile, repo) == {**saved, "blue": False, "current_commit": "a" * 40,
+    assert resume(profile, repo) == {**saved, "blue": False, "use_sources": True, "current_commit": "a" * 40,
                                      "stale": False}
-    checkpoint(profile, repo, "src", "another-model", 100, provider="claude", skill="evidence-review")
+    checkpoint(profile, repo, "src", "another-model", 100, provider="claude", skill="evidence-review",
+               use_sources=False)
     restored = resume(profile, repo)
+    assert restored["use_sources"] is False
     assert (restored["provider"], restored["skill"], restored["blue"]) == ("claude", "evidence-review", False)
 
 
@@ -153,6 +155,23 @@ def test_checkpoint_rejects_non_boolean_blue_without_creating_storage(git_state,
     with pytest.raises(ValueError, match="blue"):
         checkpoint(profile, repo, "src", "fixture-model", 100, blue=blue)
     assert not profile.exists()
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "off"])
+def test_checkpoint_rejects_non_boolean_source_preference(git_state, value):
+    repo, profile, _, _ = git_state
+    with pytest.raises(ValueError, match="use_sources"):
+        checkpoint(profile, repo, "src", "fixture-model", 100, use_sources=value)
+    assert not profile.exists()
+
+
+def test_resume_rejects_invalid_stored_source_preference(git_state):
+    repo, profile, _, _ = git_state
+    checkpoint(profile, repo, "src", "fixture-model", 100)
+    with _store(profile).connect() as conn:
+        conn.execute("UPDATE anaconda_session_state SET use_sources = 2")
+    with pytest.raises(ValueError, match="use_sources"):
+        resume(profile, repo)
 
 
 def test_different_repository_has_an_independent_checkpoint(git_state, tmp_path, monkeypatch):

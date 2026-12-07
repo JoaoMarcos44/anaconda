@@ -2,3 +2,4 @@ include harness.py
 recursive-include benchmarks *.py *.json
 recursive-include docs *.md *.html
 recursive-include tests *.py
+include examples/poc_console.py

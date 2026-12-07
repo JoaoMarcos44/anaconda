@@ -21,6 +21,7 @@ from .static_rules import BY_ID, catalog
 from .triage import analyze
 from .validation import minimize, ochiai
 from .codex import review
+from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .display import print_answer, safe_text
 from .ledger import load, save
@@ -36,6 +37,11 @@ from .workflow import audit_decisions, prior_coverage, prior_git_blobs, status, 
 
 
 DEFAULT_MODEL = DEFAULT_MODELS["codex"]
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(safe_text(message))
 
 
 def _text(value, max_chars):
@@ -171,18 +177,20 @@ def main(argv=None, *, ast_cache=None) -> int:
         from .terminal import session
         return session()
 
-    parser = argparse.ArgumentParser(
-        prog="anaconda",
-        description="ANACONDA · auditoria estática. Execute anaconda sem argumentos para abrir o terminal interativo.",
+    parser = _Parser(
+        prog="anaconda", allow_abbrev=False,
+        description="Abra o console com anaconda ou execute um comando diretamente, como anaconda /ajuda.",
+        epilog="Exemplos: anaconda /daybreak status  |  anaconda /ler src/main.py --repo .  |  "
+               "anaconda --prompt \"Como funciona o cache?\"",
     )
     parser.add_argument("--version", action="version", version="%(prog)s " + (package_version() or "(checkout local)"))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--console", action="store_true", help="abrir o console usando --ledger-dir")
+    mode.add_argument("--console", action="store_true", help="abrir uma sessão e aplicar um comando inicial opcional")
     mode.add_argument("--doctor", action="store_true", help="conferir a instalação local")
     mode.add_argument("--skills", action="store_true", help="listar os focos de revisão disponíveis")
     mode.add_argument("--benchmark", type=Path, metavar="RESULTADOS_JSON", help="pontuar resultados offline")
     mode.add_argument("--benchmark-cases", action="store_true", help="mostrar os casos do corpus sem o gabarito")
-    mode.add_argument("--repo", type=Path, help="repositório Git autorizado")
+    parser.add_argument("--repo", type=Path, help="repositório Git da operação ou do console")
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
@@ -206,7 +214,7 @@ def main(argv=None, *, ast_cache=None) -> int:
     action.add_argument("--plan", action="store_true", help="planejar em modo offline")
     action.add_argument("--compare", metavar="AUDIT_ID", help="conferir citações salvas contra HEAD")
     action.add_argument("--prompt", metavar="TEXTO", help="enviar uma pergunta e imprimir a resposta")
-    parser.add_argument("question", nargs="?", metavar="PERGUNTA", help="pergunta entre aspas para uma única resposta")
+    parser.add_argument("words", nargs="*", metavar="TEXTO", help="comando da sessão ou pergunta ao modelo")
     parser.add_argument("--scope", help="arquivo ou diretório relativo ao repositório em HEAD")
     parser.add_argument("--allow-path", action="append", help="caminho relativo permitido na política, repetível")
     parser.add_argument("--deny-path", action="append", help="caminho relativo excluído da política, repetível")
@@ -226,7 +234,7 @@ def main(argv=None, *, ast_cache=None) -> int:
     parser.add_argument("--to", metavar="STATE", help="estado solicitado pelo operador")
     parser.add_argument("--note", help="justificativa da transição")
     parser.add_argument("--format", choices=("json", "markdown", "text", "sarif"), help="formato de saída")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     try:
         args.ast_cache = ast_cache
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
@@ -242,11 +250,32 @@ def main(argv=None, *, ast_cache=None) -> int:
         if args.slice is not None and (repo_action or args.repo is None or not args.authorized or not args.scope):
             raise ValueError("--slice exige --repo, --scope e --authorized e aceita uma pergunta opcional.")
         other_mode = any((args.rules, args.minimize, args.ochiai, args.claims is not None,
-                          args.verify_evidence is not None, args.console, args.doctor, args.skills, args.benchmark is not None, args.benchmark_cases,
+                          args.verify_evidence is not None, args.doctor, args.skills, args.benchmark is not None, args.benchmark_cases,
                           args.report is not None, args.status is not None, args.transition is not None))
-        question = args.prompt if args.prompt is not None else args.question
+        if other_mode and args.repo is not None:
+            raise ValueError("Escolha uma única operação. Este comando não aceita --repo.")
+        positional = " ".join(args.words) if args.words else None
+        if args.prompt is not None and positional is not None:
+            raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
+        command = parse_command(positional) if positional is not None else None
+        question = args.prompt if args.prompt is not None else (None if command else positional)
+        if args.console or command is not None:
+            if (other_mode or repo_action or question is not None
+                    or args.slice is not None or args.expect_selection is not None
+                    or args.allow_path or args.deny_path or args.send_mode or args.to or args.note):
+                raise ValueError("Escolha apenas um comando ou abra a sessão com --console.")
+            if args.format not in (None, "text"):
+                raise ValueError("Os comandos do console usam texto. Use as opções da CLI para exportar em outro formato.")
+            if not 0 <= args.budget_tokens < 2**63:
+                raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
+            model = args.model if args.model is not None else DEFAULT_MODELS[args.provider]
+            validate_settings(args.provider, model, args.blue, args.skill)
+            from .terminal import session
+            return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
+                           skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
+                           command=command, keep_open=args.console)
         if question is not None:
-            if other_mode or repo_action or (args.prompt is not None and args.question is not None):
+            if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
             if args.repo is not None and (not args.authorized or not args.scope):
                 raise ValueError("Para incluir fontes na pergunta, informe --repo, --scope e --authorized.")
@@ -274,13 +303,6 @@ def main(argv=None, *, ast_cache=None) -> int:
         if args.model is None:
             args.model = DEFAULT_MODELS[args.provider]
         validate_settings(args.provider, args.model, args.blue, args.skill)
-        if args.console:
-            from .terminal import session
-            if not 0 <= args.budget_tokens < 2**63:
-                raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
-            return session(data_dir=args.ledger_dir, provider=args.provider, model=args.model,
-                           blue=args.blue, skill=args.skill, budget=args.budget_tokens,
-                           scope=_scope(args.scope) if args.scope is not None else None)
         if question is not None:
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
             source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice) if args.repo is not None else None
@@ -324,7 +346,7 @@ def main(argv=None, *, ast_cache=None) -> int:
         else:
             print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
-    except (LedgerError, ValueError, OSError, RecursionError) as exc:
+    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         print(f"ANACONDA: {safe_text(exc)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

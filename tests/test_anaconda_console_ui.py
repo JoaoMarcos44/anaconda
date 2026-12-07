@@ -114,11 +114,23 @@ class CompletionTests(unittest.TestCase):
 
     def test_path_with_terminal_controls_is_not_suggested(self):
         completer = console_ui._ConsoleCompleter(COMMANDS)
-        completer.paths = ("src/seguro.py", "src/\x1b[2J", "src/\u202eoculto.py", "src/\ud800.py")
+        completer.paths = ("src/seguro.py", "src/\x1b[2J", "src/\u202eoculto.py", "src/\ud800.py",
+                           "src/a\u2028b.py", "src/a\u2029b.py")
         self.assertEqual(completion_texts(completer, "/escopo src/"), ["src/seguro.py"])
 
 
 class ConsoleDisplayTests(unittest.TestCase):
+    def test_toolbar_shows_source_consent_destination_and_command_usage(self):
+        with console_input(columns=90) as (console, pipe, _):
+            pipe.send_text("/ajuda\r")
+            console.read("repo", ".", "modelo", provider="codex", sources=False, blue=True)
+            console._session.default_buffer.reset(document=Document(""))
+            status = console._toolbar()[0][1]
+            self.assertIn("Fontes Git off", status)
+            self.assertIn("Daybreak Blue", status)
+            console._session.default_buffer.reset(document=Document("/ler "))
+            self.assertIn("/ler CAMINHO", console._toolbar()[0][1])
+
     def test_welcome_displays_context_and_escapes_terminal_controls(self):
         with console_input() as (console, _, output):
             console.welcome("C:/projeto\x1b[2J\u202e\ud800", "src", "modelo-local")

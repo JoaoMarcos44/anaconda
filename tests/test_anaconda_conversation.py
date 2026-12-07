@@ -39,13 +39,16 @@ def codex(monkeypatch):
 
 
 def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only-value")
     log = tmp_path / "submitted.jsonl"
     child = tmp_path / "provider.py"
     child.write_text(
-        "import json, pathlib, sys\n"
+        "import json, os, pathlib, sys\n"
         "args = sys.argv[1:]\n"
         "assert '--output-schema' not in args and args[-1] == '-'\n"
         "assert 'include_environment_context=false' in args\n"
+        "assert 'forced_login_method=\"chatgpt\"' in args and 'model_provider=\"openai\"' in args\n"
+        "assert 'OPENAI_API_KEY' not in os.environ\n"
         "assert '--ephemeral' in args and args[args.index('--sandbox') + 1] == 'read-only'\n"
         "assert args[args.index('--cyber-access-program') + 1] == 'daybreak_blue'\n"
         "assert not list(pathlib.Path.cwd().iterdir())\n"
@@ -184,12 +187,12 @@ def test_failed_or_unsafe_turn_does_not_poison_history_or_reach_provider(codex):
 
 @pytest.mark.parametrize(("exitcode", "message"), [(0, "confirmado"), (1, "não confirmou")])
 def test_login_spelling_and_command_stay_local(exitcode, message, codex, monkeypatch, capsys):
-    script = f"import sys; print('upstream-private-detail'); sys.exit({exitcode})"
+    script = f"import sys; print('Logged in using ChatGPT'); print('upstream-private-detail'); sys.exit({exitcode})"
     monkeypatch.setattr(conversation.codex, "executable", lambda: [sys.executable, "-c", script])
-    state = terminal.Session()
-    state.execute("codex login status")
-    state.execute("/login")
-    printed = capsys.readouterr().out
+    assert cli.main(["codex", "login", "status"]) == exitcode
+    assert cli.main(["/login"]) == exitcode
+    output = capsys.readouterr()
+    printed = output.out + output.err
     assert printed.count(message) == 2 and "upstream-private-detail" not in printed
     codex.assert_not_called()
 

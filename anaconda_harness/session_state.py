@@ -58,10 +58,12 @@ def _head(root: Path, scope: str, env: dict[str, str], deadline: float) -> str:
 
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
-               skill: str | None = None, slice_line: int | None = None) -> dict:
+               skill: str | None = None, slice_line: int | None = None, use_sources: bool = True) -> dict:
     """Atomically replace one repository's operator state without saving source text."""
     scope = _validate(scope, budget_tokens, audit_id, slice_line)
     validate_settings(provider, model, blue, skill)
+    if type(use_sources) is not bool:
+        raise ValueError("use_sources must be a boolean")
     location, root, env, deadline = _repository(repo)
     _check_scope(data_dir, location, root, scope)
     commit = _head(root, scope, env, deadline)
@@ -76,7 +78,8 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             repository TEXT PRIMARY KEY, commit_id TEXT NOT NULL, scope TEXT NOT NULL,
             model TEXT NOT NULL, budget_tokens INTEGER NOT NULL, audit_id TEXT,
             updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
-            provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER
+            provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER,
+            use_sources INTEGER NOT NULL DEFAULT 1
         )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
         if "blue" not in columns:
@@ -87,18 +90,22 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN skill TEXT")
         if "slice_line" not in columns:
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN slice_line INTEGER")
+        if "use_sources" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN use_sources INTEGER NOT NULL DEFAULT 1")
         conn.execute("""INSERT INTO anaconda_session_state
-            (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at, blue, provider, skill, slice_line)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
+             blue, provider, skill, slice_line, use_sources)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
-                provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line""",
+                provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
+                use_sources=excluded.use_sources""",
             (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
-             int(blue), provider, skill, slice_line))
+             int(blue), provider, skill, slice_line, int(use_sources)))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
-            **({"slice_line": slice_line} if slice_line is not None else {})}
+            "use_sources": use_sources, **({"slice_line": slice_line} if slice_line is not None else {})}
 
 
 def _read(data_dir: Path, root: Path) -> dict:
@@ -139,6 +146,9 @@ def _read(data_dir: Path, root: Path) -> dict:
     provider = row["provider"] if "provider" in row.keys() else "codex"
     skill = row["skill"] if "skill" in row.keys() else None
     slice_line = row["slice_line"] if "slice_line" in row.keys() else None
+    use_sources = row["use_sources"] if "use_sources" in row.keys() else 1
+    if type(use_sources) is not int or use_sources not in (0, 1):
+        raise ValueError("invalid checkpoint use_sources flag")
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise ValueError("invalid checkpoint commit")
     if _validate(scope, budget_tokens, audit_id, slice_line) != scope:
@@ -154,7 +164,7 @@ def _read(data_dir: Path, root: Path) -> dict:
     validate_settings(provider, model, bool(blue), skill)
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
-            **({"slice_line": slice_line} if slice_line is not None else {})}
+            "use_sources": bool(use_sources), **({"slice_line": slice_line} if slice_line is not None else {})}
 
 
 def resume(data_dir: Path, repo: Path) -> dict:

@@ -4,35 +4,41 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import tempfile
 
+from .executables import select as select_executable
 from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, render_prompt
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
 
 MAX_EVENTS_BYTES = 8 * 1024 * 1024
+_CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"')
+
+
+def _chatgpt_environment() -> dict[str, str]:
+    overrides = {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL",
+                 "OPENAI_API_BASE", "CHATGPT_BASE_URL", "CODEX_CHATGPT_BASE_URL"}
+    return {k: v for k, v in os.environ.items() if k.upper() not in overrides}
 
 
 def executable() -> list[str]:
     # On Windows use the native executable; a batch shim would reintroduce cmd.exe.
     name = "codex.exe" if os.name == "nt" else "codex"
-    for directory in os.get_exec_path():
-        if os.path.isabs(directory) and (path := shutil.which(str(Path(directory) / name))):
-            return [path]
+    if path := select_executable(name, native_windows=os.name == "nt"):
+        return [path]
     raise ValueError(f"{name} ausente do PATH. Instale o Codex CLI oficial.")
 
 
 def logged_in() -> bool:
-    """Query local login status using the exit code; keep credential details out of the terminal."""
+    """Check the local ChatGPT login without exposing credential details."""
     try:
-        result = subprocess.run([*executable(), "login", "status"], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+        result = subprocess.run([*executable(), *_CHATGPT_CONFIG, "login", "status"], stdin=subprocess.DEVNULL,
+                                capture_output=True, env=_chatgpt_environment(), timeout=10, check=False)
     except subprocess.TimeoutExpired:
         raise ValueError("O Codex CLI excedeu o tempo para consultar o login local.") from None
-    return result.returncode == 0
+    return result.returncode == 0 and b"logged in using chatgpt" in (result.stdout + result.stderr).lower()
 
 
 def _failure(prefix: str, details: str) -> ProviderError:
@@ -105,7 +111,7 @@ def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None)
         workspace = scratch / "empty"
         workspace.mkdir()
         result = scratch / "response.txt"
-        args = [*executable(), "--ask-for-approval", "never", "exec", "--ignore-user-config",
+        args = [*executable(), "--ask-for-approval", "never", "exec", "--ignore-user-config", *_CHATGPT_CONFIG,
                 "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
                 "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins",
                 "--disable", "multi_agent_v2", "-c", "agents.enabled=false",
@@ -119,7 +125,7 @@ def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None)
             tempfile.TemporaryFile(dir=scratch) as events,
             tempfile.TemporaryFile(dir=scratch) as errors,
             subprocess.Popen([*args, "-"], cwd=workspace, stdin=subprocess.PIPE, stdout=events,
-                             stderr=errors, start_new_session=os.name != "nt") as process,
+                             stderr=errors, env=_chatgpt_environment(), start_new_session=os.name != "nt") as process,
         ):
             try:
                 process.communicate(input=prompt.encode("utf-8"), timeout=TIMEOUT_SECONDS)
