@@ -279,16 +279,19 @@ def test_edge_limit_keeps_discovered_context_and_reports_omission(repo, tmp_path
     assert meta["prompt_reserve_bytes"] == len(render(selected).encode("utf-8"))
 
 
-def test_ast_work_count_never_exceeds_its_limit(repo, tmp_path, monkeypatch):
-    write(repo, "src/total.py", "def total(amount):\n    return amount + 1\n")
+def test_ast_work_limit_keeps_imports_already_examined(repo, tmp_path, monkeypatch):
+    write(repo, "src/total.py", "from .fee import FEE\ndef total(amount):\n    return amount + FEE\n")
+    write(repo, "src/fee.py", "FEE = 1\n")
     commit(repo)
     index = snapshot.inventory(repo, "src")
     from anaconda_harness import hypothesis
     monkeypatch.setattr(hypothesis, "MAX_AST_NODES", 3)
-    _, meta = hypothesis.selection_context(repo, index, ["src/total.py"], [],
-                                           tmp_path / "profile", 10_000, render)
-    assert meta["analysis"]["ast_nodes"] <= meta["limits"]["ast_nodes"] == 3
+    selected, meta = hypothesis.selection_context(repo, index, ["src/total.py"], [],
+                                                  tmp_path / "profile", 10_000, render)
+    assert meta["analysis"]["ast_nodes"] == meta["limits"]["ast_nodes"] == 3
     assert any(item["reason"] == "ast_limit" for item in meta["omissions"])
+    assert set(selected) == {"src/total.py", "src/fee.py"}
+    assert [(edge["source"], edge["target"]) for edge in meta["dependencies"]] == [("src/total.py", "src/fee.py")]
 
 
 def test_explicit_targets_must_exist_and_use_the_authorized_policy(repo, tmp_path):

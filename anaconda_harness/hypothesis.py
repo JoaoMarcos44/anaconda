@@ -250,7 +250,7 @@ def selection_context(repo: Path, index: snapshot.Inventory, targets: list[str],
             if nodes_used >= MAX_AST_NODES:
                 ast_limited += 1
                 omit({"kind": "analysis", "path": path, "reason": "ast_limit"})
-                return
+                break
             nodes_used += 1
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 walked.append(node)
