@@ -89,7 +89,8 @@ def failure_category(kind):
 def evidence_reference(report):
     """The finding-to-audit relationship already stored by Hermes identifies each occurrence."""
     run = report.get("provider_execution")
-    if not isinstance(run, dict):
+    if not isinstance(run, dict) or not run.get("invocation_id"):
+        # Historical claim graphs keep the same leaves and externally recorded root.
         return None
     return {"audit_id": report["audit_id"], "attempt_id": report.get("attempt_id"), "commit": report["commit"],
             "provider": report["provider"], "requested_model": report["model"], "reported_model": run.get("reported_model"),
