@@ -4,8 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from typing import Any
-
+from .integrity import unique_object as unique_object
 from .privacy import display_path, privacy_flags
 
 
@@ -16,15 +15,6 @@ MAX_INPUT_BYTES = 10_000_000
 DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude-code": "claude-sonnet-4-6"}
 DESTINATIONS = {"claude": "Claude (API retirada)", "codex": "Codex CLI", "claude-code": "Claude Code (CLI local)"}
 AUDIT_PROVIDERS = {"codex": "codex-exec", "claude-code": "claude-code-cli"}
-
-
-def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
 
 
 class ProviderError(ValueError):

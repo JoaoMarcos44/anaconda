@@ -154,3 +154,12 @@ def test_terminal_services_use_the_original_result_object(monkeypatch):
         return 0
     monkeypatch.setattr(cli, "main", operation)
     assert terminal._run(["--index"]) is result
+
+
+@pytest.mark.parametrize("source_flags", [["--scope", "src"], ["--repo", "."]])
+def test_initial_console_question_cannot_preauthorize_implicit_sources(repo, tmp_path, monkeypatch, capsys, source_flags):
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(codex, "complete", lambda *a, **kw: pytest.fail("source consent bypassed"))
+    assert cli.main(["--console", "perguntar", "Pergunta inicial?", "--authorized", *source_flags,
+                     "--ledger-dir", str(tmp_path / "ledger")]) == 1
+    assert "--repo e --scope" in capsys.readouterr().err and not (tmp_path / "ledger").exists()

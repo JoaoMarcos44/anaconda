@@ -302,8 +302,9 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             model = args.model if args.model is not None else DEFAULT_MODELS[args.provider]
             validate_settings(args.provider, model, args.blue, args.skill)
             if question is not None:
-                if args.authorized and args.repo is not None and not args.scope:
-                    raise ValueError("Para autorizar a pergunta inicial com fontes, informe --scope.")
+                if args.authorized and (args.repo is not None or args.scope is not None) and (
+                        args.repo is None or not args.scope):
+                    raise ValueError("Para autorizar a pergunta inicial com fontes, informe --repo e --scope.")
                 command = ("/perguntar", question)
             if command is not None and command[0] == "/auditar" and args.authorized and (args.repo is None or not args.scope):
                 raise ValueError("Para dispensar a confirmação de envio, informe --repo e --scope.")

@@ -94,3 +94,18 @@ def test_operator_audit_and_critic_on_synthetic_control_families(key, tmp_path, 
     assert claim_graph(profile, row["audit_id"])["report_integrity"]["status"] == "verified"
     assert cli.main(["critico", row["audit_id"], "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
     assert "revisor-sintetico" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("filename,source", [
+    ("settings.yml", "- password: fixture-private-value\n"),
+    ("settings.yml", "env: {PASSWORD: fixture-private-value}\n"),
+    ("settings.json", '{"pass\\u0077ord":"fixture-private-value"}'),
+    ("settings.toml", '"pass\\u0077ord" = "fixture-private-value"'),
+    ("settings.json", '{"broken":'),
+    ("settings.json", '{"config":"one","config":"two"}'),
+])
+def test_configuration_privacy_withholds_literals_and_malformed_structured_files(filename, source):
+    from anaconda_harness.privacy import privacy_flags
+    flags = privacy_flags({filename: source})
+    assert flags and "fixture-private-value" not in str(flags)
+    assert not privacy_flags({"settings.yml": "env: {API_KEY: ${{ secrets.KEY }}}\n"})

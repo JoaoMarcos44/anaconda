@@ -1,7 +1,11 @@
 """Find possible secrets in already captured source without returning content."""
 from __future__ import annotations
 
+import json
 import re
+import tomllib
+
+from .integrity import unique_object
 
 
 _PRIVATE_KEY = re.compile(
@@ -34,8 +38,8 @@ _SHELL_ASSIGNMENT = re.compile(
     r"\s*=\s*(?P<value>[^\s;'\"#]+)"
 )
 _YAML_ASSIGNMENT = re.compile(
-    r"^\s*(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})\s*:\s*"
-    r"(?P<value>[^\s,'\"#{}\[\]]+)\s*(?:#.*)?$"
+    r"(?:^\s*(?:-\s+)?|[,{]\s*)(?P<quote>['\"]?)(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})"
+    r"(?P=quote)\s*:\s*(?P<value>\$\{\{[^}\r\n]+\}\}|[^,'\"#{}\[\]\r\n]+)"
 )
 _PLACEHOLDER_PART = re.compile(
     r"^(?:(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-(?:proj-)?|"
@@ -46,7 +50,7 @@ _PLACEHOLDER_PART = re.compile(
 _REPEATED_TOKEN = re.compile(r"(?:^|[-_])([A-Za-z0-9])\1{7,}$", re.IGNORECASE)
 _MASK = re.compile(r"[xX*#_]{3,}\Z")
 _REFERENCE = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|"
-                        r"\{\{[^{}]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]+>)\Z")
+                        r"\$?\{\{[^{}]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]+>)\Z")
 _SENSITIVE_SUFFIXES = (
     "password", "passwd", "token", "apikey", "secret", "secretkey", "privatekey",
     "clientsecret", "accesskey", "authkey", "credential", "credentials",
@@ -94,10 +98,32 @@ def _has_assignment(line: str, path: str) -> bool:
             if not value.startswith(("$", "`")) and not _placeholder(value):
                 return True
     if path.lower().endswith((".yaml", ".yml")):
-        match = _YAML_ASSIGNMENT.match(line)
-        if match and _sensitive(match.group("name")) and not _placeholder(match.group("value")):
-            return True
+        for match in _YAML_ASSIGNMENT.finditer(line):
+            if _sensitive(match.group("name")) and not _placeholder(match.group("value")):
+                return True
     return False
+
+
+def _config_flag(path, source):
+    """Check decoded JSON/TOML field names and scalars without retaining their values."""
+    if not path.casefold().endswith((".json", ".toml")):
+        return None
+    try:
+        root = json.loads(source, object_pairs_hook=unique_object) if path.casefold().endswith(".json") else tomllib.loads(source)
+    except (ValueError, RecursionError, OverflowError):
+        return "invalid_configuration"
+    pending = [root]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            for name, value in item.items():
+                if isinstance(value, (dict, list)):
+                    pending.append(value)
+                elif isinstance(value, str) and _sensitive(name) and not _placeholder(value):
+                    return "sensitive_assignment"
+    return None
 
 
 def display_path(path: str) -> str:
@@ -120,6 +146,7 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
         if shown != path:
             flags.append({"path": shown, "line": None, "rule": "sensitive_path"})
             continue
+        previous = len(flags)
         for number, line in enumerate(files[path].splitlines(), 1):
             if _PRIVATE_KEY.search(line):
                 flags.append({"path": path, "line": number, "rule": "private_key_header"})
@@ -127,4 +154,6 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
                 flags.append({"path": path, "line": number, "rule": "recognized_token"})
             if _has_assignment(line, path):
                 flags.append({"path": path, "line": number, "rule": "sensitive_assignment"})
+        if len(flags) == previous and (rule := _config_flag(path, files[path])):
+            flags.append({"path": shown, "line": None, "rule": rule})
     return flags

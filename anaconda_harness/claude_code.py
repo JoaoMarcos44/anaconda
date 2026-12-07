@@ -69,16 +69,16 @@ def _refusal(event):
     kind = event.get("error")
     if isinstance(kind, dict):
         kind = kind.get("type")
+    if (event.get("stop_reason") == "refusal" or kind == "refusal"
+            or event.get("subtype") in ("model_refusal_no_fallback", "model_refusal_fallback")
+            or event.get("type") in ("model_refusal_no_fallback", "model_refusal_fallback")):
+        raise ProviderError("provider_refusal", "O Claude Code informou uma recusa de conteúdo.")
     if code == 401 or kind in ("authentication_failed", "authentication_error", "cloud_credential_error"):
         raise ProviderError("authentication_rejected", "O Claude Code recusou a autenticação. Confira claude auth status.")
     if code == 403 or kind in ("oauth_org_not_allowed", "model_not_found", "account_on_hold", "permission_error"):
         raise ProviderError("access_rejected", "A conta ou a política do Claude Code recusou o acesso.")
     if code == 429 or kind in ("rate_limit", "rate_limit_error"):
         raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
-    if (event.get("stop_reason") == "refusal" or kind == "refusal"
-            or event.get("subtype") in ("model_refusal_no_fallback", "model_refusal_fallback")
-            or event.get("type") in ("model_refusal_no_fallback", "model_refusal_fallback")):
-        raise ProviderError("provider_refusal", "O Claude Code informou uma recusa de conteúdo.")
     if event.get("terminal_reason") in ("interrupted", "cancelled", "canceled"):
         raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
     if event.get("permission_denials") or event.get("subtype") == "permission_denied":
@@ -138,21 +138,21 @@ def _read_events(stream, requested, reply):
             event = json.loads(line, object_pairs_hook=unique_object)
         except (ValueError, RecursionError):
             raise ProviderError("invalid_response", "Evento JSON inválido do Claude Code.") from None
-        if isinstance(event, dict) and event.get("type") == "rate_limit_event":
-            info = event.get("rate_limit_info")
-            if not isinstance(info, dict):
-                raise ProviderError("invalid_response", "Evento de limite de uso inválido do Claude Code.")
-            if info.get("status") == "rejected":
-                raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
-            continue
-        if isinstance(event, dict) and event.get("type") in ("system", "model_refusal_no_fallback", "model_refusal_fallback"):
-            _refusal(event)
         if not isinstance(event, dict):
             raise ProviderError("invalid_response", "Fluxo de eventos inválido do Claude Code.")
         kind = event.get("type")
         if event.get("parent_tool_use_id") is not None:
             raise ProviderError("unexpected_output", "O Claude Code informou uma resposta de outra execução.")
         session(reply.execution, event.get("session_id"))
+        if kind == "rate_limit_event":
+            info = event.get("rate_limit_info")
+            if not isinstance(info, dict):
+                raise ProviderError("invalid_response", "Evento de limite de uso inválido do Claude Code.")
+            if info.get("status") == "rejected":
+                raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
+            continue
+        if kind in ("system", "model_refusal_no_fallback", "model_refusal_fallback"):
+            _refusal(event)
         if kind == "system" and event.get("subtype") in ("hook_started", "hook_progress", "hook_response"):
             counters = reply.execution.setdefault("hook_events", {})
             event_type = event["subtype"]
@@ -184,6 +184,8 @@ def _read_events(stream, requested, reply):
             if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
                 raise ProviderError("invalid_response", "Blocos inválidos na mensagem do Claude Code.")
             for block in blocks:
+                if block.get("type") == "refusal":
+                    raise ProviderError("provider_refusal", "O Claude Code informou uma recusa de conteúdo.")
                 if block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                     raise ProviderError("unexpected_tool", "O Claude Code solicitou uma ferramenta na revisão textual.")
                 if block.get("type") not in ("text", "thinking", "redacted_thinking"):
@@ -249,6 +251,8 @@ def _auth_metadata(stream):
         raise ProviderError("invalid_response", "Metadados de autenticação inválidos do Claude Code.") from None
     method = value["authMethod"] if value.get("loggedIn", True) else "none"
     result = {"auth_method": method}
+    if "loggedIn" in value:
+        result["logged_in"] = value["loggedIn"]
     route = value.get("apiProvider")
     if route is not None:
         result["auth_provider"] = route if route in ("firstParty", "bedrock", "vertex", "foundry") else "unknown"
@@ -272,7 +276,8 @@ def _check_auth(argv, cwd, deadline, execution, *, enforce=True):
     if execution["auth_method"] == "none" and enforce:
         raise _status_error(1)
     incompatible = preference == "subscription" and (
-            execution["auth_method"] != "claude.ai" or execution.get("auth_provider", "firstParty") != "firstParty"
+            execution.get("logged_in") is not True or execution["auth_method"] != "claude.ai"
+            or execution.get("auth_provider") != "firstParty"
             or execution.get("observed_plan") not in {"pro", "max", "ultra"}
             or any(name.upper() in _ROUTE_NAMES for name in os.environ))
     execution["auth_route_compatible"] = not incompatible and execution["auth_method"] != "none"

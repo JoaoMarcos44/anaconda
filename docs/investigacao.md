@@ -116,7 +116,7 @@ Todas as auditorias novas, inclusive as revisões com modelo, gravam uma raiz Me
 
 Escolha `/skill NOME`, confira `/plano` e `/privacidade` e selecione uma auditoria com `/vinculos AUDIT_ID`. Cada registro de `/vincular` identifica o achado, a origem do registro, a justificativa e sua relação com a hipótese ou a alternativa. Use `independent_review` para um parecer de outro revisor e `post_fix_test` para uma observação sobre a revisão corrigida. Essa última exige o campo `tested_commit` com o SHA Git completo. O `commit` do lote continua apontando para a auditoria original.
 
-`/critico` mostra as decisões humanas, evidências favoráveis ou contrárias, controles, explicações alternativas e pareceres com origem e justificativa. A lista `independent_reviews` fica vazia até que alguém registre um parecer sobre a hipótese. Os registros são declarações importadas. O estado formal só muda por uma decisão do operador. Use `/checkpoint` e `/retomar` para continuar uma revisão e `/cobertura` para escolher o próximo escopo do commit.
+`/critico` mostra as decisões humanas, evidências favoráveis ou contrárias, controles, explicações alternativas e pareceres com origem e justificativa. A lista `independent_reviews` fica vazia até que alguém registre um parecer sobre a hipótese. Os registros são declarações importadas. A origem do parecer e o commit de teste pós-correção são informados pelo revisor. O selo permite comparar o conteúdo com uma raiz guardada separadamente. O estado formal só muda por uma decisão do operador. Use `/checkpoint` e `/retomar` para continuar uma revisão e `/cobertura` para escolher o próximo escopo do commit.
 
 ## Custos e avaliação
 

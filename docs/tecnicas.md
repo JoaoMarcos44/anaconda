@@ -109,7 +109,7 @@ Esta matriz se refere ao que pode ser usado na distribuição 1.2. O inventário
 | Hypothesis Falsification / Falsification | PARTIAL | É possível contradizer a hipótese ou uma alternativa específica e preservar a referência usada. A rejeição exige decisão do operador. |
 | Negative Controls | IMPLEMENTED | O corpus tem casos negativos e o grafo admite controles com origem e relação explícitas. |
 | Argumentation Framework | PARTIAL | Arestas tipadas representam apoio e contradição. Não há cálculo de extensões de aceitabilidade. |
-| Independent Review | PARTIAL | A origem de uma nota de revisor é registrada. A identidade e independência do autor não são autenticadas. |
+| Independent Review | PARTIAL | O parecer importado guarda origem, conclusão e justificativa e aparece no crítico. A independência do autor depende de verificação humana. |
 | Blind Review | DEFERRED | Exigiria isolamento da visão dos revisores e protocolo de abertura dos julgamentos. |
 | Consensus Analysis | DEFERRED | Faltam avaliações independentes pareadas e um critério de concordância. |
 | Disagreement Analysis | PARTIAL | Contradições ficam consultáveis no grafo. Não há estatística de divergência entre revisores. |

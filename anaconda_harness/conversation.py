@@ -67,7 +67,6 @@ class GitScope:
     scope: str
     profile: Path
     line: int | None = None
-
     include_config: bool = False
 
     def revision(self) -> Revision:

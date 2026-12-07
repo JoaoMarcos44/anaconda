@@ -450,3 +450,30 @@ def test_auth_status_limit_counts_whitespace():
     with pytest.raises(ProviderError) as exc:
         cc._auth_metadata(io.BytesIO(b" " * 32769))
     assert exc.value.kind == "output_limit"
+
+
+@pytest.mark.parametrize("missing", ["loggedIn", "apiProvider", "subscriptionType"])
+def test_incomplete_subscription_metadata_stops_before_submission(monkeypatch, tmp_path, missing):
+    value = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "Pro"}
+    del value[missing]
+    monkeypatch.setenv("ANACONDA_CLAUDE_AUTH_MODE", "subscription")
+    monkeypatch.setattr(cc, "_capture", lambda *a, **kw: cc._auth_metadata(io.BytesIO(json.dumps(value).encode())))
+    execution = {}
+    with pytest.raises(ProviderError) as error:
+        cc._check_auth([], tmp_path, 1, execution)
+    assert error.value.kind == "access_rejected" and execution["auth_route_compatible"] is False
+
+
+@pytest.mark.parametrize("event,outcome", [
+    ({"type": "system", "subtype": "model_refusal_fallback", "error_status": 429}, "provider_refusal"),
+    ({"type": "system", "subtype": "model_refusal_no_fallback",
+      "session_id": "b1234567-1234-4234-8234-123456789abc"}, "session_mismatch"),
+    ({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"},
+      "session_id": "b1234567-1234-4234-8234-123456789abc"}, "session_mismatch"),
+    ({"type": "system", "subtype": "model_refusal_fallback", "parent_tool_use_id": "nested"}, "unexpected_output"),
+])
+def test_terminal_outcomes_belong_to_the_observed_session(event, outcome):
+    reply = cc.Reply(execution={"provider_session_id": "a1234567-1234-4234-8234-123456789abc"})
+    with pytest.raises(ProviderError) as error:
+        cc._read_events(io.BytesIO(json.dumps(event).encode()), MODEL, reply)
+    assert error.value.kind == outcome
