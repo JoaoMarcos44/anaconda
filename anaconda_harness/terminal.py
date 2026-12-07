@@ -206,9 +206,12 @@ class Session:
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
 
-    def confirm_sources(self, context: SourceContext) -> bool:
-        revision = context.revision
+    def confirm_sources(self, context: SourceContext | None) -> bool:
         print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
+        if context is None:
+            return input("Autoriza enviar esta pergunta e o histórico da conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
+                "enviar", "sim"}
+        revision = context.revision
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
         for path in context.paths:
@@ -220,7 +223,7 @@ class Session:
 
     def ask(self, question: str):
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line) if self.use_sources else None
-        result = self.chat.ask(question, self.chat_settings(), source, confirm=self.confirm_sources)
+        result = self.chat.ask(question, self.chat_settings(), source, confirm=self.confirm_sources, data_dir=self.data_dir)
         print_answer(result["answer"])
 
     def show_cache(self):
@@ -332,7 +335,7 @@ class Session:
             if arg:
                 provider = arg.casefold()
                 if provider not in DEFAULT_MODELS:
-                    raise ValueError("Escolha o provedor codex ou claude.")
+                    raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
             print(f"Destino: {DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")
@@ -465,9 +468,14 @@ class Session:
         if command == "/ajuda":
             _help(arg)
         elif command == "/login":
-            if not codex.logged_in():
+            if arg and arg not in {"codex", "claude-code"}:
+                raise ValueError("Use /login codex ou /login claude-code.")
+            if (arg or self.provider) == "claude-code":
+                print("Consulte o login no terminal com claude auth status. Para entrar, use claude auth login.")
+            elif codex.logged_in():
+                print("Login local do Codex confirmado pelo ChatGPT.")
+            else:
                 raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. Use codex login no terminal.")
-            print("Login local do Codex confirmado pelo ChatGPT.")
         elif command == "/tentativas":
             result = self.run_cli([f"--attempts={arg}"] if arg else ["--attempts"])
             if result is not None:

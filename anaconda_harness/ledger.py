@@ -7,6 +7,7 @@ import hashlib
 import json
 import ntpath
 import os
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -138,6 +139,13 @@ def _create_tables(conn) -> None:
         CHECK ((state = 'started') = (finished_at IS NULL)),
         CHECK ((state = 'completed') = (audit_id IS NOT NULL))
     )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_provider_receipts (
+        receipt_id TEXT PRIMARY KEY,
+        audit_attempt_id TEXT UNIQUE REFERENCES anaconda_attempts(attempt_id),
+        started_at TEXT NOT NULL,
+        data_json TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS anaconda_receipts_by_start ON anaconda_provider_receipts(started_at)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_findings (
         finding_id TEXT PRIMARY KEY,
         identity_json TEXT NOT NULL
@@ -167,8 +175,67 @@ def _create_tables(conn) -> None:
     )""")
 
 
+def _failure_state(exc):
+    if isinstance(exc, KeyboardInterrupt):
+        return "interrupted"
+    if isinstance(exc, ProviderError) and exc.kind in {
+        "authentication_rejected", "access_rejected", "provider_refusal", "model_mismatch",
+    }:
+        return "refused"
+    return "failed"
+
+
+def _failure_metrics(execution, exc, started, state):
+    # Only typed adapter measurements may enter the journal. Do not persist raw diagnostics.
+    if isinstance(exc, (ProviderError, KeyboardInterrupt)):
+        execution.update(getattr(exc, "execution", {}))
+        if (usage := getattr(exc, "usage", None)) is not None:
+            execution["usage"] = usage
+    execution.setdefault("elapsed_ms", round((time.monotonic() - started) * 1000))
+    execution.setdefault("reported_model", None)
+    execution.setdefault("usage", None)
+    execution["outcome"] = exc.kind if isinstance(exc, ProviderError) else state
+
+
+def _save_audit_metrics(conn, attempt_id, started_at, execution):
+    conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, ?, ?, ?)",
+                 (attempt_id, attempt_id, started_at, _json({"provider_execution": execution})))
+
+
 @contextmanager
-def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: str, model: str, started_at: str):
+def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
+    """Journal only runtime metadata. A conversation never creates findings or a source audit."""
+    store = _store(data_dir)
+    receipt_id = "chat_" + uuid4().hex
+    started_at = datetime.now(timezone.utc).isoformat()
+    record = {"attempt_id": receipt_id, "kind": "conversation", "model": display_path(model), "provider": provider,
+              "commit": commit, "selection_id": selection_id, "audit_id": None,
+              "started_at": started_at, "finished_at": None, "state": "started"}
+    with store.connect() as conn, store.transaction(conn):
+        store._checked_version(conn)
+        _create_tables(conn)
+        conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, NULL, ?, ?)", (receipt_id, started_at, _json(record)))
+    execution = {}
+    started = time.monotonic()
+    try:
+        yield receipt_id, execution
+        record["state"] = "completed"
+        execution["outcome"] = "completed"
+    except (Exception, KeyboardInterrupt) as exc:
+        record["state"] = _failure_state(exc)
+        _failure_metrics(execution, exc, started, record["state"])
+        raise
+    finally:
+        if record["state"] != "started":
+            record.update(provider_execution=execution, finished_at=datetime.now(timezone.utc).isoformat())
+            with store.connect() as conn, store.transaction(conn):
+                store._checked_version(conn)
+                conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?", (_json(record), receipt_id))
+
+
+@contextmanager
+def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: str, model: str,
+                 started_at: str, execution: dict | None = None):
     """Commit intent before provider access; abrupt termination leaves an open attempt."""
     store = _store(data_dir)
     attempt_id = "attempt_" + uuid4().hex
@@ -179,17 +246,17 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
             (attempt_id, selection_id, commit_oid, provider, model, started_at, state)
             VALUES (?, ?, ?, ?, ?, ?, 'started')""",
             (attempt_id, selection_id, commit, provider, display_path(model), started_at))
+    started = time.monotonic()
     try:
         yield attempt_id
     except (Exception, KeyboardInterrupt) as exc:
-        state = "failed"
-        if isinstance(exc, KeyboardInterrupt):
-            state = "interrupted"
-        elif isinstance(exc, ProviderError) and exc.kind in {"authentication_rejected", "access_rejected", "provider_refusal"}:
-            state = "refused"
+        state = _failure_state(exc)
         try:
             with store.connect() as conn, store.transaction(conn):
                 store._checked_version(conn)
+                if execution is not None:
+                    _failure_metrics(execution, exc, started, state)
+                    _save_audit_metrics(conn, attempt_id, started_at, execution)
                 conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
                     WHERE attempt_id=? AND state='started'""",
                     (state, datetime.now(timezone.utc).isoformat(), attempt_id))
@@ -215,7 +282,23 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                 rows = conn.execute(query + " WHERE attempt_id=?", (attempt_id,))
             else:
                 rows = conn.execute(query + " ORDER BY rowid DESC LIMIT 100")
-            return [dict(row) for row in rows]
+            attempts = [dict(row) for row in rows]
+            if _has_table(conn, "anaconda_provider_receipts"):
+                sql = "SELECT receipt_id, audit_attempt_id, data_json FROM anaconda_provider_receipts"
+                if attempt_id:
+                    receipts = conn.execute(sql + " WHERE receipt_id=?", (attempt_id,))
+                else:
+                    receipts = conn.execute(sql + " ORDER BY started_at DESC, rowid DESC LIMIT 100")
+                audits = {row["attempt_id"]: row for row in attempts}
+                for receipt in receipts:
+                    row = json.loads(receipt["data_json"])
+                    if receipt["audit_attempt_id"] is None:
+                        attempts.append(row)
+                    elif receipt["receipt_id"] in audits:
+                        audits[receipt["receipt_id"]].update(row)
+                attempts.sort(key=lambda row: row["started_at"], reverse=True)
+                del attempts[100:]
+            return attempts
         finally:
             conn.rollback()
 
@@ -287,6 +370,8 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
                 (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"]))
             if updated.rowcount != 1:
                 raise ValueError("A tentativa não corresponde à auditoria em andamento.")
+            if "provider_execution" in metadata:
+                _save_audit_metrics(conn, attempt_id, metadata["started_at"], metadata["provider_execution"])
     return report
 
 

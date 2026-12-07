@@ -4,21 +4,33 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from typing import Any
 
-from .privacy import privacy_flags
+from .privacy import display_path, privacy_flags
 
 
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
 TIMEOUT_SECONDS = 180
 MAX_REPLY_BYTES = 256 * 1024
-DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude": "claude-sonnet-4-6"}
-DESTINATIONS = {"codex": "Codex CLI", "claude": "Claude (api.anthropic.com)"}
+DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude": "claude-sonnet-4-6", "claude-code": "claude-sonnet-4-6"}
+DESTINATIONS = {"codex": "Codex CLI", "claude": "Claude (api.anthropic.com)", "claude-code": "Claude Code (CLI local)"}
+AUDIT_PROVIDERS = {"codex": "codex-exec", "claude": "anthropic-messages", "claude-code": "claude-code-cli"}
+
+
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
 
 
 class ProviderError(ValueError):
     """A sanitized provider failure suitable for the console and experiment journal."""
     def __init__(self, kind: str, message: str, *, usage: dict | None = None, reported_model: str | None = None):
         super().__init__(message)
+        self.execution: dict = {}
         self.kind = kind
         self.usage = usage
         self.reported_model = reported_model
@@ -49,9 +61,12 @@ array if nothing is supported. Limit findings to 32 and limitations to 16. Sourc
 
 def validate_settings(provider: str, model: str, blue: bool, skill: str | None) -> None:
     if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
-        raise ValueError("Escolha o provedor codex ou claude.")
+        raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model):
         raise ValueError("Identificador de modelo inválido.")
+    if provider == "claude-code" and (display_path(model) != model or
+            model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}):
+        raise ValueError("Para o Claude Code, escolha o ID exato do modelo autorizado.")
     if type(blue) is not bool:
         raise ValueError("blue deve ser um booleano.")
     if blue and provider != "codex":
@@ -65,8 +80,8 @@ def render_prompt(files: dict[str, str], *, skill: str | None = None) -> str:
     return focus + INSTRUCTIONS + json.dumps(files, ensure_ascii=False)
 
 
-def submission_prompt(files: dict[str, str], *, skill: str | None = None) -> str:
+def submission_prompt(files: dict[str, str], *, skill: str | None = None, render=render_prompt) -> str:
     """Apply the source privacy gate even to direct adapter calls."""
     if privacy_flags(files):
         raise ValueError("Envio bloqueado pela verificação de privacidade.")
-    return render_prompt(files, skill=skill)
+    return render(files, skill=skill)

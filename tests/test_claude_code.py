@@ -1,0 +1,337 @@
+"""Exercise the native Claude Code protocol entirely with synthetic data and local processes."""
+from __future__ import annotations
+
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness import claude_code as cc
+from anaconda_harness import cli, terminal
+from anaconda_harness.conversation import ChatSettings, Conversation
+from anaconda_harness.integrity import verify_seal
+from anaconda_harness.ledger import load, recent_attempts
+from anaconda_harness.policy import set_policy
+from anaconda_harness.review import ProviderError
+
+
+MODEL = "claude-sonnet-4-6"
+PIN = "a" * 64
+REPORT = {"summary": "Revisão sintética.", "findings": [], "limitations": ["Uma única função."]}
+
+# This helper is an ordinary Python subprocess, never installed or resolved as the operator's CLI.
+CHILD = r'''
+import json
+from pathlib import Path
+import sys
+import time
+
+trace, scenario, *args = sys.argv[1:]
+assert not list(Path.cwd().iterdir())
+if args == ["--version"]:
+    print("2.1.300 (Claude Code)")
+elif args == ["auth", "status"]:
+    print("DIAGNOSTICO-PRIVADO", file=sys.stderr)
+    sys.exit(1 if scenario == "no-auth" else 0)
+else:
+    assert args[0] == "-p"
+    def option(k):
+        return args[args.index(k) + 1]
+    assert option("--tools") == "" and option("--disallowedTools") == "*" and option("--permission-prompts") == "none"
+    assert "--strict-mcp-config" in args and json.loads(option("--mcp-config")) == {"mcpServers": {}}
+    assert option("--max-turns") == "1" and option("--input-format") == "text"
+    assert option("--output-format") == "stream-json" and "--verbose" in args
+    assert "--no-session-persistence" in args and "--disable-slash-commands" in args
+    assert not any(a.startswith("--dangerously") or a in {"--bare", "--fallback-model"} for a in args)
+    config = json.loads(option("--settings"))
+    assert config["fallbackModel"] == [] and config["switchModelsOnFlag"] is False
+    assert config["env"]["CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK"] == "1"
+    assert config["env"]["CLAUDE_CODE_MAX_RETRIES"] == "0"
+    model = option("--model")
+    prompt = sys.stdin.buffer.read().decode("utf-8")
+    with Path(trace).open("a", encoding="utf-8") as recorded:
+        print(json.dumps({"args": args, "prompt": prompt}), file=recorded)
+    def emit(obj):
+        print(json.dumps(obj), flush=True)
+    emit({"type": "system", "subtype": "init", "model": model, "tools": []})
+    if scenario == "sleep":
+        time.sleep(60)
+    if scenario == "mismatch":
+        emit({"type": "assistant", "message": {"model": "claude-other", "content": []}})
+        time.sleep(60)
+    text = json.dumps({"summary": "Revisão sintética.", "findings": [], "limitations": ["Uma única função."]})
+    if scenario == "bad-json":
+        text = '{"secret-marker":"RAW-DIAGNOSTIC","summary":"a","summary":"b"}'
+    elif scenario == "bad-citation":
+        text = json.dumps({"summary": "Exemplo", "limitations": [], "findings": [
+            {"path": "src/contador.py", "line": 200, "quote": "ausente", "observation": "x", "recommendation": "y"}]})
+    elif scenario == "chat":
+        text = "Resposta sintética."
+    elif scenario == "evidence":
+        text = json.dumps({"summary": "Exemplo", "limitations": [], "findings": [
+            {"path": "src/contador.py", "line": 1, "quote": "total = 2", "observation": "Valor constante.",
+             "recommendation": "Documentar o contrato."}]})
+    emit({"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": text}]}})
+    emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "num_turns": 1,
+          "duration_ms": 23, "duration_api_ms": 12, "total_cost_usd": 0.002, "usage": {
+              "input_tokens": 20, "output_tokens": 6, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 0},
+          "modelUsage": {model: {}}, "result": text,
+          **({"is_error": True, "api_error_status": 403, "errors": ["RAW-DIAGNOSTIC"]} if scenario == "denied" else {})})
+'''
+
+
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    script = tmp_path / "synthetic_provider.py"
+    script.write_text(CHILD, encoding="utf-8")
+    trace = tmp_path / "synthetic_trace.jsonl"
+
+    def install(scenario):
+        monkeypatch.setattr(cc, "verified_binary", lambda: ([sys.executable, "-I", str(script), str(trace), scenario], PIN))
+        return trace
+    return install
+
+
+@pytest.fixture
+def project(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "contador.py").write_text("total = 2\n", encoding="utf-8")
+    (repo / "fora.py").write_text("outside_selection = True\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                 "-c", "core.hooksPath=", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    return repo, tmp_path / "ledger"
+
+
+def options(project):
+    repo, ledger = project
+    return ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(ledger), "--provider", "claude-code", "--model", MODEL]
+
+
+def test_preview_consent_submission_and_sealed_receipt(native, project, capsys):
+    trace = native("evidence")
+    args = options(project)
+    assert cli.main(args) == 1
+    assert not trace.exists() and not recent_attempts(project[1])
+    assert cli.main([*args, "--authorized", "--privacy"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["allowed_to_send"] and preview["provider"] == "claude-code-cli"
+    assert not trace.exists()
+    assert cli.main([*args, "--authorized", "--expect-selection", "0" * 64]) == 1
+    assert not trace.exists()
+    assert cli.main([*args, "--authorized", "--expect-selection", preview["selection_id"]]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == load(project[1], report["audit_id"])
+    assert report["commit"] == preview["commit"] and report["coverage"]["submitted"] == ["src/contador.py"]
+    assert report["findings"][0]["quote"] == "total = 2" and verify_seal(report)["status"] == "verified"
+    assert report["model"] == MODEL and report["provider_execution"]["reported_model"] == MODEL
+    assert report["provider_execution"]["binary_sha256"] == PIN and report["provider_execution"]["cli_version"] == "2.1.300"
+    assert report["provider_execution"]["outcome"] == "completed" and report["provider_execution"]["elapsed_ms"] >= 0
+    assert report["provider_execution"]["duration_ms"] == 23 and report["provider_execution"]["duration_api_ms"] == 12
+    assert report["provider_execution"]["estimated_cost_usd"] == 0.002
+    assert report["provider_usage"] == {"input_tokens": 20, "output_tokens": 6, "cached_input_tokens": 3,
+                                        "cache_creation_input_tokens": 0}
+    rows = recent_attempts(project[1])
+    assert len(rows) == 1 and rows[0]["audit_id"] == report["audit_id"] and rows[0]["state"] == "completed"
+    assert rows[0]["provider_execution"] == report["provider_execution"]
+    recorded, = map(json.loads, trace.read_text(encoding="utf-8").splitlines())
+    assert recorded["prompt"] == cc.audit_prompt({"src/contador.py": "total = 2\n"})
+    assert "outside_selection" not in recorded["prompt"] and "total = 2" not in str(recorded["args"])
+
+
+@pytest.mark.parametrize("scenario,state,outcome", [
+    ("no-auth", "refused", "authentication_rejected"), ("denied", "refused", "access_rejected"),
+    ("bad-json", "failed", "invalid_response"), ("bad-citation", "failed", "failed"),
+    ("mismatch", "refused", "model_mismatch"),
+])
+def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, state, outcome, native, project, capsys):
+    trace = native(scenario)
+    assert cli.main([*options(project), "--authorized"]) == 1
+    error = capsys.readouterr().err
+    row, = recent_attempts(project[1])
+    assert row["model"] == MODEL and row["state"] == state and row["audit_id"] is None, (row, error)
+    metrics = row["provider_execution"]
+    assert metrics["outcome"] == outcome and metrics["elapsed_ms"] >= 0
+    assert "RAW-DIAGNOSTIC" not in str(row) + error and "DIAGNOSTICO-PRIVADO" not in str(row) + error
+    if scenario == "no-auth":
+        assert not trace.exists() and metrics["reported_model"] is None
+    else:
+        assert len(trace.read_text(encoding="utf-8").splitlines()) == 1
+    if scenario == "denied":
+        assert metrics["usage"]["output_tokens"] == 6 and metrics["reported_model"] == MODEL
+    if scenario == "mismatch":
+        assert metrics["reported_model"] == "claude-other"
+
+
+def test_explicit_codex_login_in_claude_session_never_queries_claude(monkeypatch, tmp_path, capsys):
+    status = Mock(return_value=True)
+    monkeypatch.setattr(terminal.codex, "logged_in", status)
+    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected Claude CLI")))
+    args = ["--provider", "claude-code", "--ledger-dir", str(tmp_path / "profile")]
+    assert cli.main([*args, "codex", "login", "status"]) == 0
+    assert "Login local do Codex confirmado" in capsys.readouterr().out
+    assert cli.main([*args, "/login"]) == 0 and "claude auth status" in capsys.readouterr().out
+    status.assert_called_once()
+
+
+def test_expired_deadline_never_starts_a_process(monkeypatch, tmp_path):
+    forbidden = Mock(side_effect=AssertionError("unexpected process"))
+    monkeypatch.setattr(cc, "owned_process", forbidden)
+    with pytest.raises(ProviderError) as ex:
+        cc._capture(["unused"], tmp_path, b"", lambda stream: None, 0)
+    assert ex.value.kind == "timeout"
+    forbidden.assert_not_called()
+
+
+def test_prompt_and_tui_require_consent_even_for_pasted_text(native, capsys, monkeypatch, tmp_path):
+    trace = native("chat")
+    monkeypatch.chdir(tmp_path)
+    args = ["--provider", "claude-code", "--model", MODEL, "--prompt", "Qual é o contrato?", "--format", "json"]
+    assert cli.main(args) == 1 and not trace.exists()
+    assert cli.main([*args, "--authorized"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["answer"] == "Resposta sintética." and result["provider_execution"]["reported_model"] == MODEL
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/provedor claude-code\n/login\npergunta\nnão\npergunta\nsim\n/sair\n"))
+    assert cli.main([]) == 0
+    output = capsys.readouterr().out
+    assert "claude auth status" in output and "Resposta sintética." in output
+    assert len(trace.read_text(encoding="utf-8").splitlines()) == 2
+    rows = recent_attempts(tmp_path / ".anaconda")
+    assert len(rows) == 2 and all(row["kind"] == "conversation" and row["state"] == "completed" for row in rows)
+    assert rows[1]["attempt_id"] == result["attempt_id"] and rows[1]["provider_execution"] == result["provider_execution"]
+    assert all(row["audit_id"] is None and row["commit"] is None for row in rows)
+    assert "Qual é o contrato?" not in str(rows) and "Resposta sintética." not in str(rows)
+    native("no-auth")
+    assert cli.main([*args, "--authorized"]) == 1
+    refused = recent_attempts(tmp_path / ".anaconda")[0]
+    assert refused["state"] == "refused" and refused["provider_execution"]["outcome"] == "authentication_rejected"
+
+
+def test_offline_policy_and_privacy_never_start_provider(project, monkeypatch, capsys):
+    forbidden = Mock(side_effect=AssertionError("unexpected provider access"))
+    monkeypatch.setattr(cc, "verified_binary", forbidden)
+    args = [*options(project), "--authorized"]
+    assert cli.main([*args, "--analyze"]) == 0
+    assert json.loads(capsys.readouterr().out)["method"] == "static_ast"
+    set_policy(project[1], project[0], ["src"], [], False)
+    assert cli.main(args) == 1 and not recent_attempts(project[1])
+    with pytest.raises(ValueError, match="Autorize"):
+        cc.review({"contador.py": "total = 2"}, MODEL)
+    with pytest.raises(ValueError, match="privacidade"):
+        cc.review({"config.py": 'password = "local-demo-private-value"'}, MODEL)
+    with pytest.raises(ValueError):
+        Conversation().ask("texto", ChatSettings(provider="claude-code", model=MODEL))
+    forbidden.assert_not_called()
+
+
+def test_scoped_prompt_receipt_records_commit_without_storing_question_or_source(native, project, capsys):
+    native("chat")
+    args = [*options(project), "--prompt", "Explique esta constante.", "--format", "json"]
+    assert cli.main([*args, "--authorized"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    row, = recent_attempts(project[1], answer["attempt_id"])
+    assert row["commit"] == answer["commit"] and len(row["selection_id"]) == 64
+    assert row["audit_id"] is None and "total = 2" not in str(row) and "Explique esta constante." not in str(row)
+
+
+def result_event(**fields):
+    return {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+            "stop_reason": "end_turn", "result": json.dumps(REPORT), **fields}
+
+
+@pytest.mark.parametrize("events,kind", [
+    ([result_event(stop_reason="refusal")], "provider_refusal"),
+    ([result_event(deferred_tool_use={"name": "x"})], "provider_refusal"),
+    ([result_event(num_turns=True)], "incomplete_response"),
+    ([result_event(permission_denials=[{"tool_name": "x"}])], "provider_refusal"),
+    ([result_event(api_error_status=401)], "authentication_rejected"),
+    ([result_event(api_error_status=429)], "rate_limit"),
+    ([{"type": "system", "subtype": "api_retry"}], "provider_refusal"),
+    ([{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}], "rate_limit"),
+    ([{"type": "system", "subtype": "init", "model": "different", "tools": []}], "model_mismatch"),
+    ([{"type": "system", "subtype": "init", "tools": ["Write"]}], "provider_refusal"),
+    ([{"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}], "provider_refusal"),
+    ([result_event(modelUsage={MODEL: {}, "other": {}})], "model_mismatch"),
+    ([result_event(terminal_reason="max_turns")], "incomplete_response"),
+    ([result_event(), result_event()], "invalid_response"),
+    ([], "incomplete_response"),
+])
+def test_protocol_stops_on_first_refusal_action_or_invalid_completion(events, kind):
+    stream = io.BytesIO(b"\n".join(json.dumps(event).encode() for event in events))
+    with pytest.raises(ProviderError) as ex:
+        cc._read_events(stream, MODEL, cc.Reply())
+    assert ex.value.kind == kind
+
+
+def test_refusal_keeps_labeled_partial_usage_without_reading_the_following_event():
+    reply = cc.Reply()
+    event = {"type": "assistant", "message": {"model": MODEL, "stop_reason": "refusal", "usage": {"input_tokens": 8}}}
+    stream = io.BytesIO(json.dumps(event).encode() + b"\n" + b"ignored\n")
+    with pytest.raises(ProviderError) as ex:
+        cc._read_events(stream, MODEL, reply)
+    assert ex.value.kind == "provider_refusal" and stream.readline() == b"ignored\n"
+    assert reply.usage == {"input_tokens": 8} and reply.execution == {"reported_model": MODEL, "usage_source": "assistant_message"}
+
+
+def test_missing_observations_are_unknown_and_diagnostics_are_bounded(monkeypatch):
+    reply = cc.Reply(execution={"reported_model": None})
+    events = [{"type": "system", "subtype": "init", "model": MODEL}, result_event(usage={"input_tokens": True}),
+              {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}]
+    cc._read_events(io.BytesIO(b"\n".join(json.dumps(e).encode() for e in events)), MODEL, reply)
+    assert reply.execution["reported_model"] is None and reply.usage is None and json.loads(reply.text) == REPORT
+    monkeypatch.setattr(cc, "MAX_STREAM_BYTES", 32)
+    with pytest.raises(ProviderError) as ex:
+        cc._read_events(io.BytesIO(b"x" * 33), MODEL, cc.Reply())
+    assert ex.value.kind == "output_limit"
+    for data in (b'{"type":"x","type":"result"}\n', b"invalid\n"):
+        with pytest.raises(ProviderError) as ex:
+            cc._read_events(io.BytesIO(data), MODEL, cc.Reply())
+        assert ex.value.kind == "invalid_response"
+
+
+def test_native_integrity_and_version_before_execution(tmp_path, monkeypatch):
+    binary = tmp_path / "claude"
+    header = b"MZ00" if os.name == "nt" else b"\xcf\xfa\xed\xfe" if sys.platform == "darwin" else b"\x7fELF"
+    binary.write_bytes(header + b"synthetic native header")
+    monkeypatch.setattr(cc, "installed_path", lambda: str(binary))
+    monkeypatch.delenv("ANACONDA_CLAUDE_CODE_SHA256", raising=False)
+    with pytest.raises(ValueError, match="manifesto"):
+        cc.verified_binary()
+    monkeypatch.setenv("ANACONDA_CLAUDE_CODE_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="difere"):
+        cc.verified_binary()
+    digest = sha256(binary.read_bytes()).hexdigest()
+    monkeypatch.setenv("ANACONDA_CLAUDE_CODE_SHA256", digest)
+    assert cc.verified_binary() == ([str(binary)], digest)
+    binary.write_bytes(b"#!/bin/sh\n")
+    monkeypatch.setenv("ANACONDA_CLAUDE_CODE_SHA256", sha256(binary.read_bytes()).hexdigest())
+    with pytest.raises(ValueError, match="nativo"):
+        cc.verified_binary()
+    for version in (b"2.1.284\n", b"garbage", b"2.1.300" + b" " * 300):
+        with pytest.raises(ProviderError) as ex:
+            cc._version(io.BytesIO(version))
+        assert ex.value.kind == "unsupported_protocol"
+    with pytest.raises(ValueError, match="ID exato"):
+        cc.complete("pergunta sintética", "sonnet", authorized=True)
+
+
+def test_provider_timeout_and_interruption_record_attempt(project, native, monkeypatch):
+    native("sleep")
+    monkeypatch.setattr(cc, "TIMEOUT_SECONDS", 1)
+    assert cli.main([*options(project), "--authorized"]) == 1
+    row, = recent_attempts(project[1])
+    assert row["state"] == "failed" and row["provider_execution"]["outcome"] == "timeout"
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cc, "verified_binary", stop)
+    assert cli.main([*options(project), "--authorized"]) == 130
+    row = recent_attempts(project[1])[0]
+    assert row["state"] == "interrupted" and row["provider_execution"]["outcome"] == "interrupted"
