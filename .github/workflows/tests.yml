@@ -9,17 +9,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: cbb5239a3b1e485003c23919f36567bfbfa7a17f
+          ref: c023b565e1ac9faf47d14bc0fd246ca9687a9581
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
       - run: python -m pip install ".[test]"
-      - name: Repetir apenas os dois desfechos sintéticos
+      - name: Repetir recusas e cancelamentos sintéticos dos dois provedores
         shell: pwsh
         run: |
           Set-Location $env:RUNNER_TEMP
           foreach ($i in 1..18) {
-            python -m pytest -q -x --showlocals --import-mode=importlib "$env:GITHUB_WORKSPACE/tests/test_claude_code.py" -k "retain_only_safe_receipts and (mismatch or denied)"
+            python -m pytest -q -x --showlocals --import-mode=importlib "$env:GITHUB_WORKSPACE/tests/test_claude_code.py" "$env:GITHUB_WORKSPACE/tests/test_windows_codex_tree.py" -k "cancel_stops_entire_tree or (retain_only_safe_receipts and (mismatch or denied))"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
