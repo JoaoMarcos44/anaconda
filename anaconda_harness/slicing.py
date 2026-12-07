@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import re
 from collections import defaultdict
 import warnings
 
@@ -45,11 +46,12 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     # Include module-level context for free names when it fits. A function is never cut mid-body.
     if (not slicing or (external and include_module)) and whole_size <= budget:
         return full, whole_size, external
-    body_size = len("".join(source.splitlines(keepends=True)[start - 1:node.end_lineno]).encode("utf-8"))
+    # Only CR, LF and CRLF advance Python source line numbers. Other Unicode separators are literal text.
+    original_lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n|$)", source)
+    body_size = sum(len(line.encode("utf-8")) for line in original_lines[start - 1:node.end_lineno])
     if slicing and body_size <= budget:
         return body, body_size, external
     return {}, 0, external
-
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

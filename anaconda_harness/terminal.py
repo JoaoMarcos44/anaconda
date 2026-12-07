@@ -122,7 +122,9 @@ def _show_privacy(result: dict) -> None:
         if flag["line"] is not None:
             location += ":" + _safe(flag["line"])
         print(f"  - {location} - {_safe(flag['rule'])}")
-    print(f"Permitido enviar: {'sim' if result['allowed_to_send'] else 'não'}")
+    print(f"Permitido enviar: {'sim' if result['allowed_to_send'] else 'não'} (política e privacidade)")
+    if result.get("serving_model_metadata") == "unavailable":
+        print("O transporte Codex não informa o modelo efetivo exigido por uma auditoria formal.")
 
 
 def _show_policy(result: dict) -> None:

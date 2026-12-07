@@ -29,6 +29,7 @@ from .provenance import Reply, begin, failure_category, finish, identity, requir
 from .review import AUDIT_PROVIDERS, ProviderError, unique_object
 
 
+CONTEXT_VERSION = "whole-function-v1"
 ARMS = ("conventional", "anaconda")
 MAX_JOURNAL_BYTES = 64 * 1024 * 1024
 
@@ -44,7 +45,7 @@ def plan(inventory, requested, split, repetitions, seed, budget, *, context_abla
     arms = list(CONTEXTS) if context_ablations else list(ARMS)
     design = {
         "protocol": PROTOCOL,
-        "context_version": "whole-function-v1",
+        "context_version": CONTEXT_VERSION,
         "baseline": BASELINE,
         "version": package_version(),
         "split": split,
@@ -224,6 +225,8 @@ def verify_journal(path, expected_root=None, *, max_bytes=MAX_JOURNAL_BYTES):
 
 
 def run(design, folder, journal, limit, *, transport=submit):
+    if design.get("context_version") != CONTEXT_VERSION:
+        raise ValueError("Para executar o protocolo atual, gere um novo plano de contexto.")
     if limit <= 0 or not design["models"]:
         raise ValueError("O ensaio exige ao menos um modelo elegível e um limite de chamadas positivo.")
     if transport is submit and "codex" in design["models"].values():

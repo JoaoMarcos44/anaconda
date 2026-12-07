@@ -11,7 +11,7 @@ O console conecta conversa em texto, planejamento offline, mapa de importações
 | **Scope & Policy Engine** | O perfil guarda caminhos permitidos e negados por repositório e uma regra de envio. A CLI aplica essas regras e verifica a privacidade do lote antes de cada chamada. |
 | **Research Orchestrator** | A CLI combina captura Git, planejamento por diretórios, seleção de contexto e rechecagem de citações. Registra arquivos selecionados e omissões. O console também apresenta um mapa estático parcial de importações Python. |
 | **Conversa** | O catálogo em `commands.py` alimenta o despachante, a ajuda, a conclusão com Tab e as instruções do modelo. O console e `--prompt` usam `Conversation.ask` para selecionar fontes, aplicar o orçamento, enviar o turno e guardar a resposta concluída. |
-| **Model Gateway** | `codex.py` usa a CLI oficial do Codex. `claude.py` faz um POST HTTPS para a API de mensagens da Anthropic. Os adaptadores entregam texto à conversa. Nas auditorias, compartilham o esquema do relatório e a validação de evidências. |
+| **Model Gateway** | `codex.py` usa o binário oficial com `codex exec`. `claude_code.py` usa o binário oficial com `claude -p` e eventos JSONL. Os clientes cuidam do login. A conversa pode exibir texto com identidade inconclusiva. Uma auditoria formal exige identidade observada e citações válidas. |
 | **Hermes Review Ledger** | `ledger.py` persiste auditorias e achados localmente. `workflow.py` mantém cobertura anterior e histórico das transições manuais. |
 | **Revisão humana e divulgação** | A pessoa responsável avalia os achados, registra decisões e autoriza comunicações. A CLI registra estados e notas, mas não verifica a identidade do operador nem envia divulgações. |
 
@@ -20,7 +20,7 @@ O plano e a comparação são locais. Uma auditoria online requer autorização 
 ## Reutilização de contexto e dependências
 
 - A conversa mantém uma seleção Git em memória. A identidade inclui diretório escolhido, raiz, commit, escopo normalizado, perfil e regras de envio. O provedor, modelo, programa, foco e orçamento também vinculam o histórico e a autorização. A cada turno com fontes, o harness confere novamente o commit e a política dentro do bloqueio do perfil antes do envio.
-- O prompt usa instruções estáveis, seguidas das fontes e das mensagens em ordem cronológica. No Codex, cada execução é efêmera e omite o bloco de ambiente que incluiria o diretório temporário. A CLI gera a chave de roteamento de cada execução. O reaproveitamento entre turnos depende do serviço. No Claude, instruções e fontes têm pontos de cache explícitos e o último bloco elegível recebe o ponto automático. Os adaptadores preservam os contadores que cada serviço devolve.
+- O prompt usa instruções estáveis, seguidas das fontes e das mensagens em ordem cronológica. No Codex, cada execução é efêmera e omite o bloco de ambiente que incluiria o diretório temporário. A CLI gera a chave de roteamento de cada execução. O reaproveitamento entre turnos depende do serviço. O Claude Code recebe texto em stdin e controla o cache no cliente e no serviço. Os adaptadores preservam os contadores que cada serviço devolve.
 - No GitHub Actions, o cache do pip é identificado por sistema operacional, versão do Python e conteúdo de `pyproject.toml`. Cada execução constrói o wheel do checkout, instala o pacote e executa a regressão fora da árvore de fontes. O cache de CI guarda dependências do pip. A seleção Git e o histórico das perguntas existem somente no processo do console.
 
 ## Fluxo atual de revisão estática
@@ -32,7 +32,7 @@ O plano e a comparação são locais. Uma auditoria online requer autorização 
 5. **Comparação diferencial textual:** comparar citações registradas com uma nova captura do mesmo repositório e escopo. O resultado distingue `same_line`, `moved_line`, `evidence_changed`, `ambiguous` e `out_of_coverage`. A comparação não executa o código, não mede comportamento e não altera o estado do achado.
 6. **Registro:** guardar auditoria, cobertura e observações no Ledger. O operador pode consultar o histórico e registrar transições com justificativa.
 
-O inventário de metadados antecede a seleção de até 32 arquivos. O histórico de objetos Git ajuda a priorizar fontes ainda não submetidas. A inspeção de privacidade examina o texto selecionado e bloqueia o envio diante de indicadores reconhecidos. Formatos desconhecidos continuam dependendo da revisão do operador.
+O inventário de metadados antecede a seleção de até 32 arquivos. O modo de configurações exige um arquivo literal ou o escopo `.github/workflows`. A revisão de contrato usa o corpo completo da função. O alvo, as linhas omitidas e os nomes externos acompanham o contexto experimental. O histórico de objetos Git ajuda a priorizar fontes ainda não submetidas. A inspeção de privacidade examina o texto selecionado e bloqueia o envio diante de indicadores reconhecidos. Formatos desconhecidos continuam dependendo da revisão do operador.
 
 ## Ciclo de evidências implementado
 
@@ -71,7 +71,9 @@ O operador seleciona um foco com `/skill NOME` ou `--skill NOME`. Cada foco acre
 | `security-invariants` | Explicitar propriedades de segurança esperadas e suas evidências. |
 | `code-review` | Examinar estaticamente o código selecionado e citar fontes. |
 | `permission-audit` | Revisar decisões de autorização e escopo no código disponível. |
-| `data-isolation` | Examinar separação de dados e fronteiras entre contextos. |
+| `data-isolation` | Vincular identidade, decisão e recurso. Conferir o titular e um controle com outra identidade. |
+| `path-validation` | Conferir representação do caminho, limite permitido, links e operação final na plataforma indicada. |
+| `redirect-credentials` | Conferir a política de origem e os controles de encaminhamento com marcadores sintéticos. |
 | `evidence-review` | Verificar vínculo, procedência e limites das evidências. |
 | `false-positive-check` | Procurar explicações alternativas e informações que contrariem a hipótese. |
 | `regression-review` | Comparar revisões e referências entre commits autorizados. |
@@ -103,7 +105,7 @@ Os marcos agrupam as funcionalidades disponíveis na distribuição 1.3. A avali
 
 O avaliador offline compara IDs de achados com referências rotuladas, calcula contagens, precisão e recall e exige os mesmos casos em todos os grupos. `anaconda --benchmark-cases` exporta os contratos e as fontes do corpus versionado. `anaconda --benchmark RESULTADOS_JSON` aceita respostas julgadas para esse corpus ou o formato independente com rótulos. O exemplo histórico em `benchmarks/synthetic.json` contém resultados inventados.
 
-O protocolo da 1.3 implementa pares de revisão convencional e revisão com ANACONDA para o mesmo modelo OpenAI, com versões, ordem, fontes e resultados registrados. A ampliação do protocolo ao Claude permanece uma proposta. [Desenho e resultados experimentais](experimentos.md)
+O protocolo pareia as duas condições por caso, modelo e repetição. O Claude Code pode fornecer identidade por resposta. O transporte Codex atual falha na verificação de capacidade antes de uma avaliação formal. [Desenho e resultados experimentais](experimentos.md)
 
 O conjunto deve usar dados sintéticos ou repositórios explicitamente autorizados e incluir casos positivos e negativos com referência conhecida. Antes da avaliação, é preciso congelar o corpus e os critérios. Registrar possível contaminação por dados de treinamento, cobertura, recusas e avaliações incompletas. Avaliadores independentes e cegos para o grupo devem resolver discordâncias. Casos inconclusivos ficam fora do conjunto pontuado e são relatados à parte.
 

@@ -321,3 +321,13 @@ def test_history_uses_utf8_budget_and_omits_sensitive_responses(codex, monkeypat
     assert secret not in codex.call_args.args[0]
     with pytest.raises(ValueError, match="bytes"):
         chat.ask("é" * 200000, settings)
+
+
+def test_multiple_named_files_and_quoted_paths_fit_in_the_same_question(git_scope, codex):
+    folder = git_scope.location / "src"
+    (folder / "outro item.py").write_text("def medir():\n    return 2\n", encoding="utf-8")
+    commit(git_scope.location)
+    result = Conversation().ask('Compare "src/outro item.py" e src/contador.py.', ChatSettings(), git_scope,
+                                confirm=lambda _: True)
+    assert set(result["selected"]) == {"src/outro item.py", "src/contador.py"}
+    assert "return 2" in codex.call_args.args[0] and "return_value = 41" in codex.call_args.args[0]

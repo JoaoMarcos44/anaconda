@@ -22,7 +22,7 @@ from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source, parse_source
-from .snapshot import CONFIG_EXTENSIONS, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
+from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 
 
 MAX_PAIRS = 8
@@ -100,53 +100,63 @@ class SourceContext:
     lines: tuple[int, ...] = ()
 
 
+_REFERENCE_WORD = re.compile(r'''`([^`\n]+)`|"([^"\n]+)"|([\w./-]+)''')
+_SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
+
+
 def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
-    paths = {word for token in re.findall(r"[\w./-]+", question)
-             if (word := token.rstrip(".")) and PurePosixPath(word).suffix.casefold() in SOURCE_EXTENSIONS | CONFIG_EXTENSIONS}
-    names = {a or b for a, b in re.findall(r"\b(?:função|funcao|function)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question)}
-    if len(paths) > 1 or len(names) > 1:
-        raise ValueError("Indique um alvo por pergunta ou use /escopo para selecionar um arquivo.")
-    return next(iter(paths), None), next(iter(names), None)
+    paths = set()
+    for match in _REFERENCE_WORD.finditer(question):
+        name = next(part for part in match.groups() if part).rstrip(".")
+        if PurePosixPath(name).suffix.casefold() in _SOURCE_SUFFIXES:
+            paths.add(name)
+    functions = {a or b for a, b in re.findall(r"\b(?:função|funcao|function)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question)}
+    if max(len(paths), len(functions)) > MAX_FILES:
+        raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
+    return tuple(sorted(paths)), tuple(sorted(functions))
 
 
 def _targeted_context(index, revision, budget, target):
-    filename, function = target
-    paths = inventory_order(index.entries, {})
-    if filename:
+    filenames, functions = target
+    available = index.entries
+    requested = set()
+    for filename in filenames:
         literal = _scope(filename)
-        matches = [p for p in paths if p == literal or p == f"{index.scope}/{literal}"]
+        matches = {p for p in (literal, f"{index.scope}/{literal}") if p in available}
         if not matches and "/" not in literal:
-            matches = [p for p in paths if PurePosixPath(p).name == literal]
+            matches = {p for p in available if PurePosixPath(p).name == literal}
         if len(matches) != 1:
             raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
-        paths = matches
-    elif function:
-        paths = [p for p in paths if p.casefold().endswith(".py")]
+        requested.update(matches)
+    paths = sorted(requested) if requested else [p for p in inventory_order(available, {}) if p.casefold().endswith(".py")]
     snapshot = read_inventory(index, paths)
-    matches = []
+    if not requested.issubset(snapshot.files):
+        raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
+    resolved = {name: set() for name in functions}
     for path, source in snapshot.files.items():
-        if function:
-            if not path.casefold().endswith(".py"):
-                continue
-            try:
-                tree = parse_source(source)
-            except (SyntaxError, ValueError, RecursionError, OverflowError):
-                continue
-            if not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function
-                       for node in tree.body):
-                continue
-        matches.append((path, source))
-    if len(matches) != 1:
-        raise ValueError("Alvo ausente ou ambíguo no lote permitido. Selecione o arquivo com /escopo.")
-    path, source = matches[0]
-    if privacy_flags({path: source}):
+        if not functions or not path.casefold().endswith(".py"):
+            continue
+        try:
+            tree = parse_source(source)
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            continue
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
+                resolved[node.name].add(path)
+    for paths in resolved.values():
+        if not paths or (not filenames and len(paths) != 1):
+            raise ValueError("Função ausente ou ambígua no lote permitido. Selecione o arquivo com /escopo.")
+        requested.update(paths)
+    files = {p: snapshot.files[p] for p in sorted(requested)}
+    if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
-    text = "Fonte Git selecionada em JSON (demais módulos omitidos)\n" + _json({path: source})
+    text = "Fontes Git selecionadas em JSON (demais módulos omitidos)\n" + _json(files)
     if len(text.encode("utf-8")) <= budget:
-        return SourceContext(revision, (path,), text)
-    if function:
-        rows, _, external = contract_source(source, function, budget, include_module=False)
+        return SourceContext(revision, tuple(files), text)
+    if len(files) == len(functions) == 1:
+        (path, source), = files.items()
+        rows, _, external = contract_source(source, functions[0], budget, include_module=False)
         text = "Função do commit com números de linha em JSON\n" + _json(
             {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
         if rows and len(text.encode("utf-8")) <= budget:
@@ -154,7 +164,7 @@ def _targeted_context(index, revision, budget, target):
     raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
 
 
-def _build_context(revision: Revision, budget: int, target=(None, None)) -> SourceContext:
+def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceContext:
     if revision.line is not None:
         excerpt = committed_slice(revision, revision.line)
         text = "Fatia estática com números de linha do commit em JSON\n" + _json(
@@ -236,21 +246,21 @@ class Conversation:
     context: SourceContext | None = None
     binding: tuple[ChatSettings, Revision | None] | None = None
     approved: bool = False
-    target: tuple[str | None, str | None] = (None, None)
+    target: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
     builds: int = 0
     hits: int = 0
     last_usage: dict | None = None
 
     def clear(self) -> None:
         self.binding = None
-        self.target = (None, None)
+        self.target = ((), ())
         self.context = None
         self.last_usage = None
         self.history.clear()
         self.approved = False
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
-        target = _question_target(question) if revision and revision.line is None else (None, None)
+        target = _question_target(question) if revision and revision.line is None else ((), ())
         if self.binding != (settings, revision) or (any(target) and target != self.target):
             self.clear()
             self.binding = (settings, revision)

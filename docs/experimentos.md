@@ -23,14 +23,20 @@ O teste real preliminar usou o ANACONDA 1.2.0, a CLI Codex `0.172.0-alpha.2` e o
 
 Os seis contratos do corpus 1.2 compõem o desenvolvimento. O conjunto de avaliação contém dez funções diferentes, cinco que violam o contrato e cinco controles. Os dois conjuntos contêm fontes Python sintéticas. Em cada caso o experimento cria fontes auxiliares iguais para os dois grupos e um commit Git determinístico. Nenhuma função da fixture é importada ou executada. Os modelos recebem o nome da função, o contrato e linhas numeradas. O gabarito fica fora do commit e do prompt. O corpus é público e pode já ser conhecido por um modelo. [Entradas de avaliação](../anaconda_harness/experiment-evaluation.json) · [Gabarito para conferência](../anaconda_harness/experiment-oracle.json)
 
-| Condição | Seleção de arquivos | Linhas da função |
-| --- | --- | --- |
-| `conventional` | Arquivos inteiros em ordem alfabética até o orçamento | Todas |
-| `anaconda` | Planejamento de cobertura do motor 1.2 | Fatia regressiva do último `return` da função nomeada |
-| `without_slice`, opcional | Mesmo planejamento de cobertura | Todas |
-| `without_planning`, opcional | Mesma seleção alfabética | Mesma fatia regressiva |
+O desenho `whole-function-v1` reserva o arquivo da função antes das fontes auxiliares. O diário inclui a versão do contexto no digest do desenho.
 
-As condições de um par compartilham a fonte, o contrato, o modelo solicitado, o transporte, o esquema de saída e o orçamento de bytes de fonte. A linha de base convencional usa a mesma CLI oficial e o mesmo ID solicitado do grupo comparado. O resultado mede uma revisão de contrato sob essas condições. Dentro de um arquivo fatiado a numeração original é preservada. O critério do último retorno é fixo antes de consultar os rótulos e pode omitir um retorno antecipado. O custo mínimo por arquivo é um byte. Com orçamento de 320 bytes, a instrução e a serialização JSON aumentam o tamanho do prompt transmitido.
+| Condição | Seleção após reservar o alvo | Contexto do alvo |
+| --- | --- | --- |
+| `conventional` | Arquivos auxiliares por caminho | Arquivo inteiro |
+| `anaconda` | Cobertura ponderada sob o orçamento restante | Definição inteira com decoradores, ramificações e mutações |
+| `without_slice` | Mesmo planejamento de cobertura | Arquivo inteiro |
+| `without_planning` | Arquivos auxiliares por caminho | Mesma definição inteira |
+
+Quando a função referencia nomes externos e o arquivo completo cabe, a condição com recorte usa o arquivo. O prompt informa arquivos omitidos, número de linhas omitidas no alvo e nomes externos à definição. A resolução estática de nomes é aproximada. Cada linha conserva seu número no commit. Um alvo que excede o orçamento de sua condição produz `context_incomplete` sem submissão nem pontuação. O orçamento mede bytes de fonte. Instruções, JSON e metadados acrescentam bytes ao prompt.
+
+O comando `anaconda-experiment offline --source-bytes 320` mede a presença da função inteira nos dez casos de avaliação em `evaluation_context.complete_targets`, independentemente dos rótulos. As regressões também conferem os retornos de `e03` e `e10` e a atualização de estado de `e06` pelas coordenadas do commit.
+
+`--split controls` seleciona nove contratos defensivos sobre decisões de isolamento, pertencimento de caminhos e preservação de um marcador por origem. Cada família tem um defeito lógico, sua correção e um controle negativo com estrutura distinta. As entradas são funções puras, inspecionadas como texto. O gabarito separado guarda a decisão esperada, linhas de evidência e critérios humanos de causa, impacto possível e correção. A integração da CLI com o Ledger usa respostas sintéticas nesse conjunto. Para medir desempenho de um modelo é preciso uma execução identificada. [Casos](../anaconda_harness/experiment-controls.json) · [Critérios de julgamento](../anaconda_harness/experiment-control-oracle.json)
 
 A ordem dos pares é embaralhada com semente registrada. A posição das condições gira entre casos, modelos e repetições. Cada avaliação abre uma execução independente da CLI selecionada e recebe um ID próprio. O provedor pode reaproveitar cache entre chamadas. As dez funções e três repetições produzem 60 chamadas por modelo com duas condições, 120 para Astra e Sol e 660 para os onze modelos selecionáveis. `--context-ablations` acrescenta duas condições e dobra esses números. Três repetições da mesma função compartilham o mesmo caso experimental.
 
@@ -46,8 +52,10 @@ Use `--codex-catalog arquivo.json` para reproduzir um catálogo distribuído pel
 O comando abaixo ilustra uma execução real de desenvolvimento com limite de duas chamadas. O arquivo de saída precisa ser novo. O diário JSONL guarda um registro antes e outro depois de cada chamada, com confirmação de gravação em disco. Uma interrupção pode deixar uma tentativa aberta. Recusa de autenticação, autorização ou limite de uso interrompe toda a execução. Uma incompatibilidade explícita de protocolo desativa o modelo no ensaio. O operador controla o reinício e o orçamento.
 
 ```shell
-anaconda-experiment run --authorized --split development --model gpt-6.2-sol --repetitions 1 --max-calls 2 --output ensaio.jsonl
+anaconda-experiment run --authorized --split development --claude-model ID_EXATO --model ID_EXATO --repetitions 1 --max-calls 2 --output ensaio.jsonl
 ```
+
+Substitua `ID_EXATO` pelo identificador completo de um modelo autorizado. Avaliações formais com o transporte Codex atual param antes da primeira chamada. A verificação local lê diários até 64 MiB por padrão. Para um diário maior conhecido, configure `anaconda-experiment verify ensaio.jsonl --max-bytes N`. O limite de leitura é independente da memória usada pelos objetos JSON decodificados.
 
 ## Pontuação e recursos
 
@@ -57,7 +65,7 @@ A taxa de citações literais confere caminho, linha e texto integral visíveis 
 
 Tokens vêm dos contadores devolvidos pelo provedor. Entradas em cache fazem parte dos tokens de entrada. Campos ausentes permanecem `null`. O diário conserva somas observadas, quantas chamadas informaram o campo e o total quando completo. Tempo de preparação e latência da resposta são medidos separadamente. As amostras locais incluem tempo, pico de alocações Python e pico residente cumulativo do processo do harness. A RAM do serviço remoto e do subprocesso Codex fica fora dessa medição.
 
-## Resultados offline desta versão
+## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)
 

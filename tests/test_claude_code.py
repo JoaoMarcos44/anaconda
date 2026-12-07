@@ -436,3 +436,17 @@ def test_invalid_auth_status_never_becomes_an_authenticated_session(raw):
     with pytest.raises(ProviderError) as error:
         cc._auth_metadata(io.BytesIO(raw))
     assert error.value.kind == "invalid_response"
+
+
+def test_personal_mode_requires_a_recognized_plan_when_client_omits_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("ANACONDA_CLAUDE_AUTH_MODE", "subscription")
+    monkeypatch.setattr(cc, "_capture", lambda *a, **kw: {"auth_method": "claude.ai"})
+    with pytest.raises(ProviderError) as exc:
+        cc._check_auth([], tmp_path, 1, {})
+    assert exc.value.kind == "access_rejected"
+
+
+def test_auth_status_limit_counts_whitespace():
+    with pytest.raises(ProviderError) as exc:
+        cc._auth_metadata(io.BytesIO(b" " * 32769))
+    assert exc.value.kind == "output_limit"
