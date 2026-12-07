@@ -1,0 +1,1232 @@
+{
+  "recorded_on": "2026-12-07",
+  "baseline": "2c0007a696e96576d6a0531c7712a424770b2e2f",
+  "preflight_harness": "1.3.0",
+  "codex_cli": "codex-cli 0.172.0-alpha.2",
+  "public_catalog": {
+    "source": "https://developers.openai.com/api/docs/models/all/",
+    "retrieved_on": "2026-12-07",
+    "source_sha256": "e8cfe57899b6320e57249a02be7dd78b1b720ffd805bd6a4b35ded9798e361d8"
+  },
+  "api_inventory": "not_fetched",
+  "api_key_configured": false,
+  "login_status": "logged_in_using_chatgpt",
+  "live_smoke": {
+    "version": "1.2.0",
+    "commit": "2c0007a696e96576d6a0531c7712a424770b2e2f",
+    "cli": "codex-cli 0.172.0-alpha.2",
+    "model_requested": "gpt-6.2-sol",
+    "program": "standard",
+    "fixture_commit": "52966716a1cf9139661208f4ff1078a58934d2a7",
+    "fixture": "def ajustar(n):\n    return 3 * n + 1\n",
+    "input": 7,
+    "expected": "22",
+    "started_at": "2026-12-07T10:50:58.119158+00:00",
+    "elapsed_seconds": 1.186,
+    "exit_code": 1,
+    "provider_usage": null,
+    "status": "authentication_rejected",
+    "diagnostic": "ANACONDA: O Codex registrou uma falha durante a revisão. O provedor recusou a autenticação. Confira a conta em codex login status e renove o login se necessário."
+  },
+  "final_model_evaluation": {
+    "planned": 660,
+    "attempted": 0,
+    "scored": 0,
+    "stopped_after": "authentication_rejected_in_smoke",
+    "quality_metrics": null,
+    "provider_tokens": null,
+    "design_sha256": "903f370e574558f47e146e512431fea0343925cf8ce0a64665eb48fa8f2c0fc3",
+    "repetitions": 3,
+    "seed": 20261207,
+    "source_budget_bytes": 320,
+    "inputs_sha256": "ff9ac51e10496e3a048396540c88aa30cd11b1f894b2347f34be465c63a4eae8",
+    "oracle_sha256": "3ef9394ab92556a2c33dee20dd3b35f4f57e03a4816d49e7a3e8ee7c125a7de9",
+    "instructions_sha256": "8defe00b884e80a8556158e59b304eca3041158d5631d34384a382b38b2d0a3c",
+    "schema_sha256": "b4cb516e874637a5920f110da59656ecdcd913dbe501caf0554b6c01628e7c26",
+    "arms": [
+      "conventional",
+      "anaconda"
+    ]
+  },
+  "inventory": [
+    {
+      "model": "babbage-002",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "chat-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "chatgpt-4o-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "chatgpt-image-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "codex-auto-review",
+      "transport": "codex",
+      "catalogs": [
+        "codex"
+      ],
+      "status": "reserved",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "codex-mini-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "computer-use-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "davinci-002",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-3.5-turbo",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4-turbo",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4-turbo-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4.1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4.1-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4.1-nano",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4.5-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-audio-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-mini-audio-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-mini-realtime-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-mini-search-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-mini-transcribe",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-mini-tts",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-realtime-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-search-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-transcribe",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-4o-transcribe-diarize",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5-chat-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5-codex",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5-nano",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5-pro",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.1-chat-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.1-codex",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.1-codex-max",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.1-codex-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.2",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.2-chat-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.2-codex",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.2-pro",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.3-chat-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.3-codex",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.4",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.4-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.4-nano",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.4-pro",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.5",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "2eda252f915f96e44ee1a157c1acfaef2b339315b350e4558cf3e9ec389fbbc3",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.5-pro",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.6-cyber",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "reserved_or_custom",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.6-luna",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "c56124f846de2f7d34bd79909ce32ab4fc0258e5fb812e876781bfb759f9c4ed",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.6-sol",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "28dc7d622b8bdc2916e5d954ff829b77c29f2cee171b0da810a37119a89bfc61",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-5.6-terra",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "34c1979cf117a0913ff3d6eff841e977c10f0e37075c8ce988712f0f4d3788ea",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6-astra",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "5552aed89c3b97aee73b4133c2ea659207f697be0281cb4b8b1ffac7054ec2c4",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6-cyber",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "reserved_or_custom",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6-luna",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "0fe21a61f9095b74b7b2e7342c4074cfcafbc9a0b1f3d86e8dc666c29b2f25ad",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6-sol",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "b56cc46c09860f8880a52577f24413eb2d94d92c0cace67c15efe132ec1b994a",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "7118ac1301f35f0edca71847b60e5cb52be5d7f5f882a1021313ba5433d5c63a",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "7c787461ab90992f1499b3e8da72ed9ba2cc2a79b9ad50423fdaeb9bc07c0883",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "4aa2ced12317d9724d8d88ee9901bae7f78c71fafc66b341785ac201005b8d3c",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "eligible",
+      "documented_status": "listed",
+      "native_offline_preflight": {
+        "status": "passed",
+        "selection_id": "a2d05409303ab34760e6c6b5498203697e539f60b270ae76f572d4665f7ca169",
+        "selected": [
+          "calculo.py"
+        ]
+      },
+      "live_status": "authentication_rejected"
+    },
+    {
+      "model": "gpt-audio",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-audio-1.5",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-audio-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-daybreak-blue-latest",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "reserved",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-daybreak-red-latest",
+      "transport": "codex",
+      "catalogs": [
+        "codex",
+        "openai_docs"
+      ],
+      "status": "reserved",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-1-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-1.5",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-2",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-2.5-flare",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-2.5-sunburst",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-2.6-flare",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-image-2.6-sunburst",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-live-1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-live-1.1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-live-transcribe",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-oss-120b",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "open_weight_separate_runtime",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-oss-20b",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "open_weight_separate_runtime",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime-1.5",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime-2",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime-2.1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime-2.1-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime-translate",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-realtime-whisper",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "gpt-transcribe",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o1-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o1-preview",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o1-pro",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o3",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o3-deep-research",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o3-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o3-pro",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "account_unverified",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o4-mini",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "o4-mini-deep-research",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "omni-moderation-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "text-embedding-3-large",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "text-embedding-3-small",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "text-embedding-ada-002",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "listed",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "text-moderation-latest",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "text-moderation-stable",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "shut_down",
+      "documented_status": "shut_down",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "tts-1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "tts-1-hd",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    },
+    {
+      "model": "whisper-1",
+      "transport": "openai_responses",
+      "catalogs": [
+        "openai_docs"
+      ],
+      "status": "different_task_or_modality",
+      "documented_status": "deprecated",
+      "live_status": "not_attempted"
+    }
+  ]
+}

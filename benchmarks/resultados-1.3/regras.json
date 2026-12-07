@@ -1,0 +1,116 @@
+{
+  "fixture": "static-v1",
+  "commit": "f6569b0c32cec90511781915af09ab808d0a6939",
+  "fixture_sha256": "00fe878a7af4d4a8ab219bee9c23aefc4b415f47bc178386e227c12d721d2d6a",
+  "python": "3.12.14",
+  "platform": "Linux",
+  "harness_version": "1.3.0",
+  "config": {
+    "engine": "anaconda-ast/1",
+    "rules": [
+      "ANA101",
+      "ANA102",
+      "ANA103",
+      "ANA104"
+    ],
+    "cache_capacity": 32
+  },
+  "runs": {
+    "cold": {
+      "budget": 32000,
+      "elapsed_ms": 46.222,
+      "peak_python_bytes": 350775,
+      "spent_bytes": 1978,
+      "goals_weight": 22,
+      "ast_parses": 8,
+      "ast_cache_hits": 0,
+      "provider_calls": 0,
+      "tp": 4,
+      "fp": 1,
+      "fn": 1,
+      "precision": 0.8,
+      "recall": 0.8,
+      "f1": 0.8,
+      "literal_quotes": 5,
+      "findings": 5,
+      "evidence_integrity": "verified"
+    },
+    "warm": {
+      "budget": 32000,
+      "elapsed_ms": 21.988,
+      "peak_python_bytes": 94973,
+      "spent_bytes": 1978,
+      "goals_weight": 22,
+      "ast_parses": 0,
+      "ast_cache_hits": 8,
+      "provider_calls": 0,
+      "tp": 4,
+      "fp": 1,
+      "fn": 1,
+      "precision": 0.8,
+      "recall": 0.8,
+      "f1": 0.8,
+      "literal_quotes": 5,
+      "findings": 5,
+      "evidence_integrity": "verified"
+    },
+    "limited": {
+      "budget": 120,
+      "elapsed_ms": 29.772,
+      "peak_python_bytes": 85670,
+      "spent_bytes": 119,
+      "goals_weight": 17,
+      "ast_parses": 0,
+      "ast_cache_hits": 8,
+      "provider_calls": 0,
+      "tp": 3,
+      "fp": 0,
+      "fn": 2,
+      "precision": 1.0,
+      "recall": 0.6,
+      "f1": 0.75,
+      "literal_quotes": 3,
+      "findings": 3,
+      "evidence_integrity": "verified"
+    }
+  },
+  "codex_prompt_bytes": {
+    "whole_file": 5344,
+    "slice": 3887
+  },
+  "coverage_ablation": {
+    "budget": 2,
+    "alphabetical": 1,
+    "planned": 3
+  },
+  "ochiai_top": {
+    "path": "contador.py",
+    "line": 83,
+    "ef": 1,
+    "nf": 0,
+    "ep": 0,
+    "score": 1.0
+  },
+  "delta": {
+    "failure_id": "soma-incorreta",
+    "original": [
+      "limite",
+      "arredondar",
+      "formato",
+      "ordem"
+    ],
+    "reduced": [
+      "limite",
+      "arredondar"
+    ],
+    "oracle": "recorded_outcomes",
+    "oracle_queries": 8,
+    "observations": 16,
+    "one_minimal": true,
+    "minimality": "one_minimal",
+    "unresolved_neighbors": 0
+  },
+  "peak_process_rss_bytes": 22151168,
+  "provider_tokens": null,
+  "provider_calls": 0
+}

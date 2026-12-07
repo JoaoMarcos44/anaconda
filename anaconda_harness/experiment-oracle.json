@@ -1,0 +1,65 @@
+{
+  "e01": {
+    "verdict": "violated",
+    "lines": [
+      3
+    ]
+  },
+  "e02": {
+    "verdict": "satisfied",
+    "lines": [
+      2,
+      3
+    ]
+  },
+  "e03": {
+    "verdict": "violated",
+    "lines": [
+      2
+    ]
+  },
+  "e04": {
+    "verdict": "satisfied",
+    "lines": [
+      2
+    ]
+  },
+  "e05": {
+    "verdict": "violated",
+    "lines": [
+      2
+    ]
+  },
+  "e06": {
+    "verdict": "satisfied",
+    "lines": [
+      2,
+      3
+    ]
+  },
+  "e07": {
+    "verdict": "violated",
+    "lines": [
+      3
+    ]
+  },
+  "e08": {
+    "verdict": "satisfied",
+    "lines": [
+      3
+    ]
+  },
+  "e09": {
+    "verdict": "violated",
+    "lines": [
+      2
+    ]
+  },
+  "e10": {
+    "verdict": "satisfied",
+    "lines": [
+      2,
+      3
+    ]
+  }
+}

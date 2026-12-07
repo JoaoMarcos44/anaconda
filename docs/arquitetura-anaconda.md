@@ -95,14 +95,15 @@ O motor AST da versão 1.2 compartilha a captura, política e identidades de ach
 | **1.0** | Ciclo completo pelo console, da prévia do lote à decisão e exportação, com retomada de sessão e testes dos pacotes instaláveis. |
 | **1.1** | Perguntas no console e na CLI, histórico com orçamento, reutilização de contexto Git, contadores de cache dos provedores e testes do wheel em seis ambientes. |
 | **1.2** | Analisador AST local, cobertura ponderada, grafos de dependência e de evidências, fatias, espectros de teste, oráculo registrado e exportação SARIF. |
+| **1.3** | Experimentos pareados por modelo, inventário OpenAI, corpora de desenvolvimento e avaliação, ablações e medição dos limites de captura. |
 
-Os marcos agrupam as funcionalidades disponíveis na distribuição 1.2. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
+Os marcos agrupam as funcionalidades disponíveis na distribuição 1.3. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
 
 ## Benchmark
 
 O avaliador offline compara IDs de achados com referências rotuladas, calcula contagens, precisão e recall e exige os mesmos casos em todos os grupos. `anaconda --benchmark-cases` exporta os contratos e as fontes do corpus versionado. `anaconda --benchmark RESULTADOS_JSON` aceita respostas julgadas para esse corpus ou o formato independente com rótulos. O exemplo histórico em `benchmarks/synthetic.json` contém resultados inventados.
 
-Uma comparação futura pode avaliar quatro grupos sobre os mesmos casos e escopos: **Codex sem harness**, **Codex com harness**, **Claude sem harness** e **Claude com harness**. Deve registrar versões e configurações, usar critérios equivalentes e considerar tempo, chamadas, tokens e custo, inclusive o custo do harness. Diferenças entre provedores e prompts precisam constar no relatório.
+O protocolo da 1.3 implementa pares de revisão convencional e revisão com ANACONDA para o mesmo modelo OpenAI, com versões, ordem, fontes e resultados registrados. A ampliação do protocolo ao Claude permanece uma proposta. [Desenho e resultados experimentais](experimentos.md)
 
 O conjunto deve usar dados sintéticos ou repositórios explicitamente autorizados e incluir casos positivos e negativos com referência conhecida. Antes da avaliação, é preciso congelar o corpus e os critérios. Registrar possível contaminação por dados de treinamento, cobertura, recusas e avaliações incompletas. Avaliadores independentes e cegos para o grupo devem resolver discordâncias. Casos inconclusivos ficam fora do conjunto pontuado e são relatados à parte.
 

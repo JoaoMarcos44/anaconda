@@ -50,6 +50,13 @@ class AstCache:
 
 
 def analyze(index, policy, profile, *, budget, rule_ids=None, results_path=None, cache=None):
+    report = inspect_snapshot(index, policy, profile, budget=budget, rule_ids=rule_ids,
+                              results_path=results_path, cache=cache)
+    return save(profile, report)
+
+
+def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_path=None, cache=None):
+    """Prepare the same static report before the Ledger adds persistent identities and a seal."""
     started = datetime.now(timezone.utc).isoformat()
     rules = [BY_ID[r] for r in dict.fromkeys(rule_ids)] if rule_ids else RULES
     by_node = dispatch(rules)
@@ -118,7 +125,7 @@ def analyze(index, policy, profile, *, budget, rule_ids=None, results_path=None,
         omitted += extra
     if len(goals) > len(chosen):
         skips["review_budget"] = len(goals) - len(chosen)
-    return save(profile, {
+    return {
         "repository": str(index.repo), "commit": index.commit, "scope": index.scope, "harness": "ANACONDA",
         "harness_version": package_version(), "model": ENGINE, "provider": "local", "method": "static_ast",
         "rule_ids": [r.id for r in rules], "policy": policy.as_dict(), "started_at": started,
@@ -135,4 +142,4 @@ def analyze(index, policy, profile, *, budget, rule_ids=None, results_path=None,
         "limitations": ["A cobertura corresponde a objetivos estáticos do lote. O grafo considera imports locais.",
                         "Os resultados dos testes são declarações importadas. Ochiai mede associação com falhas."],
         "findings": findings,
-    })
+    }
