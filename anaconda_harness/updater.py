@@ -1,6 +1,8 @@
 ﻿"""Update the installed ANACONDA package from its fixed official repository."""
 from __future__ import annotations
 
+import gc
+import importlib
 from importlib import metadata
 import json
 import os
@@ -206,12 +208,20 @@ def _checkout_project(git: str, checkout: Path, env: dict[str, str], commit: str
         raise UpdateError("A revisão oficial não contém os metadados esperados do projeto.") from None
 
 
+def _release_windows_launcher() -> None:
+    if os.name == "nt":
+        # Metadata discovery can retain the running launcher's ZIP file open.
+        importlib.invalidate_caches()
+        gc.collect()
+
+
 def _install(source: str, scratch: Path, env: dict[str, str], *, editable: bool) -> None:
     command = [sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
                "--no-input", "--no-cache-dir", "install", "--upgrade"]
     if editable:
         command.append("--editable")
     command.append(source)
+    _release_windows_launcher()
     _run(command, cwd=scratch, env=env, description="instalar a atualização no Python atual", timeout=600)
 
 
@@ -287,6 +297,7 @@ def update_package() -> int:
         _install(f"git+{OFFICIAL_REPOSITORY}@{commit}", scratch, env, editable=False)
         if not _same_commit(_direct_url(_distribution()), commit):
             # pip may keep an installed release with the same version at an older commit.
+            _release_windows_launcher()
             _run([sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
                   "--no-input", "--no-cache-dir", "install", "--force-reinstall", "--no-deps",
                   f"git+{OFFICIAL_REPOSITORY}@{commit}"], cwd=scratch, env=env,
