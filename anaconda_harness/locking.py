@@ -3,24 +3,44 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
+import tempfile
+
+
+def _open_lock(path: Path) -> int:
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if os.name == "nt":
+            # The Windows CRT can follow a dangling symlink with O_CREAT|O_EXCL.
+            # On Windows rename refuses an existing name, including a reparse point.
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".anaconda-lock-", delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                temporary.rename(path)
+            except FileExistsError:
+                pass
+            finally:
+                temporary.unlink(missing_ok=True)
+        else:
+            try:
+                return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+        info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("O bloqueio do Ledger exige um arquivo regular privado.")
+    return os.open(path, flags)
 
 
 @contextmanager
 def audit_lock(data_dir: Path):
     """One live provider invocation per ledger directory; the OS releases on exit."""
-    if data_dir.is_symlink():
-        raise ValueError("O diretório do Ledger não pode ser um link simbólico.")
+    if data_dir.is_symlink() or data_dir.is_junction():
+        raise ValueError("O diretório do Ledger não pode ser um link simbólico ou uma junção.")
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = data_dir / ".anaconda.lock"
-    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    try:
-        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("O bloqueio do Ledger exige um arquivo regular privado.")
-        fd = os.open(path, flags)
-    with os.fdopen(fd, "r+b") as handle:
+    with os.fdopen(_open_lock(path), "r+b") as handle:
         opened = os.fstat(handle.fileno())
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(opened, path.lstat()):
             raise ValueError("O arquivo de bloqueio do Ledger mudou.")

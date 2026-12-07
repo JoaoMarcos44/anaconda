@@ -81,17 +81,28 @@ def test_report_stays_in_selected_repository(repo, tmp_path, capsys):
     assert audit_id in capsys.readouterr().out
 
 
-def test_symbolic_lock_cannot_create_a_file_outside_the_profile(tmp_path):
+@pytest.mark.parametrize("link_appeared_during_creation", [False, True])
+def test_symbolic_lock_cannot_create_a_file_outside_the_profile(tmp_path, monkeypatch, link_appeared_during_creation):
     profile = tmp_path / "perfil"
     profile.mkdir()
     absent = tmp_path / "ausente"
     try:
-        (profile / ".anaconda.lock").symlink_to(absent)
+        lock = profile / ".anaconda.lock"
+        lock.symlink_to(absent)
     except OSError:
         pytest.skip("symlinks unavailable")
+    if link_appeared_during_creation:
+        lstat = Path.lstat
+        def first_lookup_missing(path):
+            if path == lock:
+                monkeypatch.setattr(Path, "lstat", lstat)
+                raise FileNotFoundError(path)
+            return lstat(path)
+        monkeypatch.setattr(Path, "lstat", first_lookup_missing)
     with pytest.raises(ValueError), audit_lock(profile):
         pytest.fail("unexpected lock")
     assert not absent.exists()
+    assert list(profile.iterdir()) == [lock]
 
 
 def test_poc_runs_against_installed_entry_points():
