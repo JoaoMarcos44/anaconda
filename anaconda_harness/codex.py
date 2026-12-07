@@ -25,6 +25,16 @@ def executable() -> list[str]:
     raise ValueError(f"{name} ausente do PATH. Instale o Codex CLI oficial.")
 
 
+def logged_in() -> bool:
+    """Query local login status using the exit code; keep credential details out of the terminal."""
+    try:
+        result = subprocess.run([*executable(), "login", "status"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+    except subprocess.TimeoutExpired:
+        raise ValueError("O Codex CLI excedeu o tempo para consultar o login local.") from None
+    return result.returncode == 0
+
+
 def _failure_hint(details: str) -> str:
     """Classify provider errors without printing upstream bodies or credentials."""
     details = details.casefold()
@@ -90,19 +100,20 @@ def _stop(process):
     process.wait()
 
 
-def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None) -> tuple[dict, dict | None]:
-    prompt = render_prompt(files, skill=skill).encode("utf-8")
+def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> tuple[str, dict | None]:
     with tempfile.TemporaryDirectory(prefix="anaconda-codex-") as temp:
         scratch = Path(temp)
         workspace = scratch / "empty"
         workspace.mkdir()
-        result = scratch / "report.json"
+        result = scratch / "response.txt"
         args = [*executable(), "--ask-for-approval", "never", "exec", "--ignore-user-config",
                 "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
                 "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins",
                 "--disable", "multi_agent_v2", "-c", "agents.enabled=false",
-                "-c", 'web_search="disabled"', "--json", "--model", model,
-                "--output-schema", str(SCHEMA), "-o", str(result)]
+                "-c", 'web_search="disabled"', "-c", "include_environment_context=false",
+                "--json", "--model", model, "-o", str(result)]
+        if schema is not None:
+            args.extend(["--output-schema", str(schema)])
         if blue:
             args.extend(["--cyber-access-program", "daybreak_blue"])
         with (
@@ -112,7 +123,7 @@ def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None =
                              stderr=errors, start_new_session=os.name != "nt") as process,
         ):
             try:
-                process.communicate(input=prompt, timeout=TIMEOUT_SECONDS)
+                process.communicate(input=prompt.encode("utf-8"), timeout=TIMEOUT_SECONDS)
             except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
                 _stop(process)
                 if isinstance(exc, KeyboardInterrupt):
@@ -125,4 +136,9 @@ def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None =
             usage = check_events(events, returncode=process.returncode, diagnostics=diagnostics)
         if not result.is_file() or result.stat().st_size > MAX_REPLY_BYTES:
             raise ValueError("Resposta final do Codex ausente ou grande demais.")
-        return json.loads(result.read_bytes()), usage
+        return result.read_bytes().decode("utf-8"), usage
+
+
+def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None) -> tuple[dict, dict | None]:
+    text, usage = complete(render_prompt(files, skill=skill), model, blue, schema=SCHEMA)
+    return json.loads(text), usage

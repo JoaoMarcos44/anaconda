@@ -2,7 +2,7 @@
 
 ANACONDA apoia a revisão defensiva estática de código autorizado. Ele captura fontes Git, organiza o contexto para o provedor escolhido e registra observações para revisão humana.
 
-A versão 1.0 conecta o planejamento offline, o mapa de importações Python, os focos de revisão e os adaptadores Codex e Claude a um console. A persistência local permite retomar a sessão, comparar citações em outro commit e exportar as decisões tomadas. O pacote inclui um corpus versionado para avaliações controladas.
+A versão 1.1 conecta conversa em texto, planejamento offline, mapa de importações Python, focos de revisão e adaptadores Codex e Claude ao console. A persistência local permite retomar configurações de revisão, comparar citações em outro commit e exportar as decisões tomadas. O pacote inclui um corpus versionado para avaliações controladas.
 
 ## Componentes e responsabilidades
 
@@ -10,11 +10,18 @@ A versão 1.0 conecta o planejamento offline, o mapa de importações Python, os
 | --- | --- |
 | **Scope & Policy Engine** | O perfil guarda caminhos permitidos e negados por repositório e uma regra de envio. A CLI aplica essas regras e verifica a privacidade do lote antes de cada chamada. |
 | **Research Orchestrator** | A CLI combina captura Git, planejamento por diretórios, seleção de contexto e rechecagem de citações. Registra arquivos selecionados e omissões. O console também apresenta um mapa estático parcial de importações Python. |
-| **Model Gateway** | `codex.py` usa a CLI oficial do Codex. `claude.py` faz um POST HTTPS para a API de mensagens da Anthropic. Os dois compartilham o renderizador de prompt, o esquema de saída e a validação das evidências. |
+| **Conversa** | O catálogo em `commands.py` alimenta o despachante, a ajuda, a conclusão com Tab e as instruções do modelo. O console e `--prompt` usam `Conversation.ask` para selecionar fontes, aplicar o orçamento, enviar o turno e guardar a resposta concluída. |
+| **Model Gateway** | `codex.py` usa a CLI oficial do Codex. `claude.py` faz um POST HTTPS para a API de mensagens da Anthropic. Os adaptadores entregam texto à conversa. Nas auditorias, compartilham o esquema do relatório e a validação de evidências. |
 | **Hermes Review Ledger** | `ledger.py` persiste auditorias e achados localmente. `workflow.py` mantém cobertura anterior e histórico das transições manuais. |
 | **Revisão humana e divulgação** | A pessoa responsável avalia os achados, registra decisões e autoriza comunicações. A CLI registra estados e notas, mas não verifica a identidade do operador nem envia divulgações. |
 
 O plano e a comparação são locais. Uma auditoria online requer autorização para enviar o contexto selecionado ao provedor. A prévia do console identifica o destino, o modelo, o foco, o commit e o prompt ordenado por SHA-256. A conferência final ocorre sob o bloqueio do perfil. Os adaptadores fazem revisão de texto estático.
+
+## Reutilização de contexto e dependências
+
+- A conversa mantém uma seleção Git em memória. A identidade inclui diretório escolhido, raiz, commit, escopo normalizado, perfil e regras de envio. O provedor, modelo, programa, foco e orçamento também vinculam o histórico e a autorização. A cada turno com fontes, o harness confere novamente o commit e a política dentro do bloqueio do perfil antes do envio.
+- O prompt usa instruções estáveis, seguidas das fontes e das mensagens em ordem cronológica. No Codex, cada execução é efêmera e omite o bloco de ambiente que incluiria o diretório temporário. A CLI gera a chave de roteamento de cada execução. O reaproveitamento entre turnos depende do serviço. No Claude, instruções e fontes têm pontos de cache explícitos e o último bloco elegível recebe o ponto automático. Os adaptadores preservam os contadores que cada serviço devolve.
+- No GitHub Actions, o cache do pip é identificado por sistema operacional, versão do Python e conteúdo de `pyproject.toml`. Cada execução constrói o wheel do checkout, instala o pacote e executa a regressão fora da árvore de fontes. O cache de CI guarda dependências do pip. A seleção Git e o histórico das perguntas existem somente no processo do console.
 
 ## Fluxo atual de revisão estática
 
@@ -97,8 +104,9 @@ O operador seleciona um foco com `/skill NOME` ou `--skill NOME`. Cada foco acre
 | **0.6** | Adaptadores para a CLI do Codex e a API de mensagens do Claude, com destino explícito e validação comum. |
 | **0.7** | Pontuação offline, corpus sintético versionado, exportação das entradas e conferência da identidade da referência. |
 | **1.0** | Ciclo completo pelo console, da prévia do lote à decisão e exportação, com retomada de sessão e testes dos pacotes instaláveis. |
+| **1.1** | Perguntas no console e na CLI, histórico com orçamento, reutilização de contexto Git, contadores de cache dos provedores e testes do wheel em seis ambientes. |
 
-Os marcos agrupam as funcionalidades disponíveis na distribuição 1.0. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
+Os marcos agrupam as funcionalidades disponíveis na distribuição 1.1. A avaliação de desempenho em repositórios reais depende do corpus, dos modelos, das contas e dos critérios do estudo.
 
 ## Benchmark
 

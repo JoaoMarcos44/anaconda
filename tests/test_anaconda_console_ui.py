@@ -176,6 +176,14 @@ class ConsoleDisplayTests(unittest.TestCase):
 
 
 class ConsoleKeyboardTests(unittest.TestCase):
+    def test_clear_drops_questions_from_input_history(self):
+        with console_input() as (console, pipe, _):
+            pipe.send_text("pergunta anterior\r")
+            self.assertEqual(console.read("repo", ".", "modelo"), "pergunta anterior")
+            console.clear_history()
+            pipe.send_text("\x1b[A\r")
+            self.assertEqual(console.read("repo", ".", "modelo"), "")
+
     def test_arrows_browse_in_memory_history(self):
         with console_input() as (console, pipe, _):
             self.assertIsInstance(console._session.history, InMemoryHistory)

@@ -43,6 +43,7 @@ def test_prompt_schema_endpoint_and_usage(connection):
     assert headers["anthropic-version"] == "2023-06-01"
     payload = json.loads(body)
     assert payload["model"] == "modelo"
+    assert payload["cache_control"] == {"type": "ephemeral"}
     assert payload["messages"] == [{"role": "user", "content": render_prompt(files, skill="code-review")}]
     assert payload["output_config"]["format"]["schema"] == json.loads(claude.SCHEMA.read_bytes())
     assert "tools" not in payload and b"fixture-key" not in body

@@ -385,6 +385,20 @@ def repository_root(repo: Path) -> Path:
     return root
 
 
+def _head(root: Path, env: dict[str, str], deadline: float) -> str:
+    commit_bytes = _run(root, ["rev-parse", "--verify", "HEAD^{commit}"], env, deadline).strip()
+    if not _OBJECT_ID.fullmatch(commit_bytes):
+        raise ValueError("invalid HEAD commit")
+    return commit_bytes.decode("ascii")
+
+
+def repository_revision(repo: Path) -> tuple[Path, str]:
+    """Resolve the current Git root and commit without opening any blobs."""
+    env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
+    _, root = _repository(repo, env, deadline)
+    return root, _head(root, env, deadline)
+
+
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,
                env: dict[str, str], deadline: float) -> Inventory:
     normalized = _scope(scope)
@@ -393,10 +407,7 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
     location, root = _repository(repo, env, deadline)
     if not (root / normalized).is_relative_to(location):
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
-    commit_bytes = _run(root, ["rev-parse", "--verify", "HEAD^{commit}"], env, deadline).strip()
-    if not _OBJECT_ID.fullmatch(commit_bytes):
-        raise ValueError("invalid HEAD commit")
-    commit = commit_bytes.decode("ascii")
+    commit = _head(root, env, deadline)
     candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits)
     entries = _metadata(root, candidates, skipped, env, deadline)
     return Inventory(root, commit, normalized, entries, dict(skipped))
