@@ -5,6 +5,11 @@ import json
 import re
 
 
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _hash(data):
     return hashlib.sha256(data).digest()
 
@@ -29,7 +34,7 @@ def verify_seal(report, expected=None):
     if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
         raise ValueError("Raiz Merkle esperada inválida.")
     if recorded is None and expected is None:
-        if report.get("method") == "static_ast":
+        if report.get("method") == "static_ast" or "invocation_id" in (report.get("provider_execution") or {}):
             raise ValueError("Selo de integridade ausente.")
         return {"status": "legacy_unsealed"}
     actual = seal(report)

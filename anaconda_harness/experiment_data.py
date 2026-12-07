@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-import os
 from pathlib import Path
 import subprocess
 
+from .integrity import digest
 from .local_tools import CORPUS, _read_json
-from .snapshot import _git_executable
+from .snapshot import _environment, _git_executable
 
 
 BASELINE = "2c0007a696e96576d6a0531c7712a424770b2e2f"
-PROTOCOL = "anaconda-contracts-v1"
+PROTOCOL = "anaconda-contracts-v2-native"
 EVALUATION = Path(__file__).with_name("experiment-evaluation.json")
 ORACLE = Path(__file__).with_name("experiment-oracle.json")
 SCHEMA = Path(__file__).with_name("experiment-schema.json")
@@ -23,11 +21,6 @@ BACKGROUND = {
     "formatos.py": "def titulo(texto):\n    partes = texto.strip().split()\n    return ' '.join(partes)\n",
 }
 POSTLUDE = "\n\ndef nome_longo(texto):\n    palavras = texto.strip().split()\n    return ' '.join(palavras).upper()\n"
-
-
-def digest(value):
-    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def cases(split):
@@ -64,11 +57,8 @@ def labels(split):
 def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
     """Commit only in-process fixture text, independent of global Git config and hooks."""
     repo.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_") and k.upper() != "EMAIL"}
+    env = _environment()
     env.update(
-        GIT_CONFIG_NOSYSTEM="1",
-        GIT_CONFIG_GLOBAL=os.devnull,
-        GIT_TERMINAL_PROMPT="0",
         GIT_AUTHOR_DATE="2025-01-01T00:00:00Z",
         GIT_COMMITTER_DATE="2025-01-01T00:00:00Z",
     )

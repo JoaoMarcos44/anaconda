@@ -8,6 +8,7 @@ import tempfile
 
 from .ledger import _store, load
 from .reporting import markdown
+from .provenance import evidence_reference
 from .workflow import _has_table, _missing, audit_decisions
 
 
@@ -77,6 +78,9 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str) -> dict:
     if kind == "findings":
         result["findings"] = _finding_states(data_dir, report)
     elif kind == "evidencias":
+        provenance = evidence_reference(report)
+        if provenance is not None:
+            result["provenance"] = provenance
         result["evidencias"] = [{key: finding[key] for key in ("finding_id", "path", "line", "quote")}
                                 for finding in report["findings"]]
     elif kind == "tokens":

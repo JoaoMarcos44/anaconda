@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from importlib import metadata
 import hashlib
 import json
@@ -34,7 +35,7 @@ def doctor() -> dict[str, Any]:
     for name in ("git", "codex", "claude"):
         if name in {"git", "codex"}:
             try:
-                path = _git_executable() if name == "git" else codex.executable()[0]
+                path = _git_executable() if name == "git" else codex.installed_path()
             except ValueError:
                 path = None
         else:
@@ -44,10 +45,10 @@ def doctor() -> dict[str, Any]:
         "python": {"version": platform.python_version(), "executable": sys.executable},
         "package": {"version": package_version()},
         "executables": executables,
-        "providers": {"codex": {"cli_available": executables["codex"]["available"]},
+        "providers": {"codex": {"cli_available": executables["codex"]["available"],
+                                "checksum_configured": bool(os.environ.get("ANACONDA_CODEX_SHA256"))},
                       "claude-code": {"cli_available": executables["claude"]["available"],
-                                      "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256"))},
-                      "claude": {"api_key_configured": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())}},
+                                      "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256"))}},
     }
 
 
@@ -103,15 +104,16 @@ def score(data: Any) -> dict[str, Any]:
             "precision": tp / (tp + fp) if tp + fp else None,
             "recall": tp / (tp + fn) if tp + fn else None,
         }
-    return {"metadata": metadata, "groups": results}
+    return {"mode": "offline_import", "identity_status": "not_observed", "metadata": metadata, "groups": results}
 
 
-def _read_json(path: str | Path) -> Any:
+@contextmanager
+def regular_input(path: str | Path, *, byte_limit: int | None = None):
     def check(info: os.stat_result) -> None:
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("benchmark input must be a regular file")
-        if info.st_size > MAX_BENCHMARK_BYTES:
-            raise ValueError(f"benchmark input exceeds {MAX_BENCHMARK_BYTES} bytes")
+        if byte_limit is not None and info.st_size > byte_limit:
+            raise ValueError(f"benchmark input exceeds {byte_limit} bytes")
 
     check(os.stat(path))
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -120,10 +122,15 @@ def _read_json(path: str | Path) -> Any:
         check(os.fstat(descriptor))
         with os.fdopen(descriptor, "rb") as stream:
             descriptor = None
-            content = stream.read(MAX_BENCHMARK_BYTES + 1)
+            yield stream
     finally:
         if descriptor is not None:
             os.close(descriptor)
+
+
+def _read_json(path: str | Path) -> Any:
+    with regular_input(path, byte_limit=MAX_BENCHMARK_BYTES) as stream:
+        content = stream.read(MAX_BENCHMARK_BYTES + 1)
     if len(content) > MAX_BENCHMARK_BYTES:
         raise ValueError(f"benchmark input exceeds {MAX_BENCHMARK_BYTES} bytes")
     return json.loads(content.decode("utf-8-sig"), object_pairs_hook=unique_object)

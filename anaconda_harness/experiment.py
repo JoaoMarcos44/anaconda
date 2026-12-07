@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import statistics
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 from .experiment_context import CONTEXTS, INSTRUCTIONS, context, prepare
 from .experiment_data import BASELINE, PROTOCOL, SCHEMA, case_repository, cases, digest, labels
@@ -21,8 +21,10 @@ from .experiment_models import api_inventory, catalog, codex_version, submit
 from .experiment_offline import offline
 from .experiment_resources import measured, peak_rss
 from .experiment_score import adjudicate, summarize
-from .local_tools import _read_json, package_version
-from .review import ProviderError
+from .integrity import merkle
+from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version, regular_input
+from .provenance import Reply, begin, failure_category, finish, identity, require_identity
+from .review import AUDIT_PROVIDERS, ProviderError, unique_object
 
 
 ARMS = ("conventional", "anaconda")
@@ -31,7 +33,7 @@ ARMS = ("conventional", "anaconda")
 def plan(inventory, requested, split, repetitions, seed, budget, *, context_ablations=False):
     if not 1 <= repetitions <= 100 or budget < 0:
         raise ValueError("Use 1 a 100 repetições e um orçamento de fonte não negativo.")
-    available = {v["model"]: v["transport"] for v in inventory["entries"] if v["status"] == "eligible"}
+    available = {v["model"]: v["transport"] for v in inventory["entries"] if v["status"] == "eligible" and v["transport"] in {"codex", "claude-code"}}
     names = sorted(set(requested) if requested else available)
     if set(names) - available.keys():
         raise ValueError("Um modelo solicitado está ausente ou reservado no inventário.")
@@ -96,7 +98,44 @@ def _contrast(arms, finished, reference, count):
     }
 
 
+def trial_seal(row):
+    return merkle([{"kind": "native-trial-v1"}, {k: v for k, v in row.items() if k not in {"type", "trial_integrity"}}])
+
+
 def results(design, rows):
+    if design.get("design_sha256") != digest({key: value for key, value in design.items() if key != "design_sha256"}):
+        raise ValueError("O digest do protocolo experimental não corresponde ao seu conteúdo.")
+    seen, trial_ids, invocations, sessions = set(), set(), set(), set()
+    origin = None
+    for row in rows:
+        if row.get("trial_integrity") != trial_seal(row):
+            raise ValueError("O selo da avaliação diverge dos dados registrados.")
+        slot = (row["model"], row["case"], row["arm"], row["repetition"])
+        current = (row["run_id"], row["fixture_commit"], row["mode"])
+        if origin is None:
+            origin = current
+        receipt = row.get("provider_execution") or {}
+        client = AUDIT_PROVIDERS.get(row["transport"])
+        invocation = receipt.get("invocation_id")
+        session = (client, receipt.get("provider_session_id"))
+        if (row["design_sha256"] != design["design_sha256"] or row["split"] != design["split"]
+                or design["models"].get(row["model"]) != row["transport"] or row["case"] not in design["cases"]
+                or row["arm"] not in design["arms"] or not 1 <= row["repetition"] <= design["repetitions"]
+                or row["mode"] not in {"live", "synthetic_transport"} or current != origin or slot in seen or not row["trial_id"] or row["trial_id"] in trial_ids
+                or (invocation and invocation in invocations) or (session[1] and session in sessions)):
+            raise ValueError("Não combine ensaios, provedores ou repetições distintos na mesma comparação.")
+        if row["status"] == "scored" and (
+                not invocation or receipt.get("client") != client or receipt.get("requested_model") != row["model"]
+                or identity(row["model"], row.get("reported_model")) != "matched"
+                or receipt.get("reported_model") != row["reported_model"] or not row.get("response_sha256")
+                or receipt.get("response_sha256") != row["response_sha256"]):
+            raise ValueError("Uma avaliação pontuada exige identidade e procedência verificadas.")
+        seen.add(slot)
+        trial_ids.add(row["trial_id"])
+        if invocation:
+            invocations.add(invocation)
+        if session[1]:
+            sessions.add(session)
     groups, paired = {}, {}
     count = len(design["cases"]) * design["repetitions"]
     for model in design["models"]:
@@ -117,6 +156,63 @@ def results(design, rows):
     return {"groups": groups, "paired": paired}
 
 
+def _journal_root(record_digests, summary):
+    fields = {k: v for k, v in summary.items() if k not in {"type", "run_integrity"}}
+    return merkle([{"kind": "native-run-v1"}, *record_digests, digest(fields)])
+
+
+def verify_journal(path, expected_root=None):
+    """Check the recorded experiment offline, including incomplete or mixed journal detection."""
+    manifest = pending = summary = None
+    rows, hashes = [], []
+    with regular_input(path) as stream:
+        for line in iter(lambda: stream.readline(MAX_BENCHMARK_BYTES + 1), b""):
+            if len(line) > MAX_BENCHMARK_BYTES:
+                raise ValueError("Registro de ensaio grande demais.")
+            record = json.loads(line, object_pairs_hook=unique_object)
+            kind = record.get("type") if isinstance(record, dict) else None
+            if summary is not None or (manifest is None and kind != "manifest"):
+                raise ValueError("Diário experimental incompleto ou fora de ordem.")
+            if kind == "manifest" and manifest is None:
+                manifest = record
+            elif kind == "context" and pending is None:
+                pass
+            elif kind == "trial_started" and pending is None and record.get("trial_id"):
+                pending = record
+            elif kind == "trial_finished" and pending is not None:
+                keys = ("run_id", "mode", "fixture_commit", "trial_id", "design_sha256", "configuration_sha256",
+                        "prompt_sha256", "transport", "model", "case", "arm", "split", "repetition")
+                if any(record.get(k) != pending.get(k) for k in keys):
+                    raise ValueError("A conclusão da avaliação não corresponde à tentativa iniciada.")
+                rows.append(record)
+                pending = None
+            elif kind == "summary" and pending is None:
+                summary = record
+                continue
+            else:
+                raise ValueError("Evento inválido ou fora de ordem no diário experimental.")
+            hashes.append(digest(record))
+    if summary is None or manifest is None or not isinstance(manifest.get("design"), dict):
+        raise ValueError("O diário experimental está incompleto.")
+    design = manifest["design"]
+    seal = _journal_root(hashes, summary)
+    if seal != summary.get("run_integrity") or (expected_root is not None and expected_root != seal["root"]):
+        raise ValueError("O selo do ensaio diverge dos registros ou da raiz externa.")
+    try:
+        if (design["protocol"] != PROTOCOL or summary["run_id"] != manifest["run_id"]
+                or summary["mode"] != manifest["mode"] or summary["attempted"] != len(rows)
+                or summary["planned"] != design["planned_trials"] or summary["unattempted"] != summary["planned"] - len(rows)
+                or any(row[key] != manifest[key] for row in rows for key in ("mode", "run_id", "fixture_commit"))):
+            raise ValueError("Os registros pertencem a outro ensaio ou protocolo.")
+        groups = results(design, rows)
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("O diário não contém os metadados exigidos pelo protocolo.") from None
+    if any(summary.get(key) != value for key, value in groups.items()):
+        raise ValueError("O resumo diverge das avaliações verificadas.")
+    return {"status": "verified", "run_id": manifest["run_id"], "mode": manifest["mode"],
+            "attempted": len(rows), "run_integrity": seal}
+
+
 def run(design, folder, journal, limit, *, transport=submit):
     if limit <= 0 or not design["models"]:
         raise ValueError("O ensaio exige ao menos um modelo elegível e um limite de chamadas positivo.")
@@ -125,23 +221,29 @@ def run(design, folder, journal, limit, *, transport=submit):
     fixture = case_repository(repo, inputs)
     prepared, case_views, rows, disabled = {}, {}, [], set()
     state = "completed"
+    mode = "live" if transport is submit else "synthetic_transport"
+    run_id = str(uuid4())
+    record_digests = []
     with journal.open("x", encoding="utf-8", newline="\n") as stream:
 
         def record(kind, data):
-            stream.write(json.dumps({"type": kind, **data}, ensure_ascii=True, allow_nan=False) + "\n")
+            item = {"type": kind, **data}
+            if kind != "summary":
+                record_digests.append(digest(item))
+            stream.write(json.dumps(item, ensure_ascii=True, allow_nan=False) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
 
         record(
             "manifest",
             {
-                "mode": "live",
+                "mode": mode, "run_id": run_id,
                 "design": design,
                 "fixture_commit": fixture,
                 "max_calls": limit,
                 "python": platform.python_version(),
                 "os": platform.system(),
-                "codex_cli": codex_version() if "codex" in design["models"].values() else None,
+                "codex_cli": codex_version() if mode == "live" and "codex" in design["models"].values() else None,
             },
         )
         for trial in schedule(design):
@@ -169,7 +271,9 @@ def run(design, folder, journal, limit, *, transport=submit):
                 )
             view = prepared[key, arm]
             row = {
-                **trial,
+                **trial, "mode": mode, "run_id": run_id, "trial_id": str(uuid4()), "split": design["split"],
+                "design_sha256": design["design_sha256"], "fixture_commit": fixture,
+                "configuration_sha256": digest([design["design_sha256"], trial, view["prompt_sha256"]]),
                 "transport": design["models"][model],
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "prompt_sha256": view["prompt_sha256"],
@@ -180,28 +284,55 @@ def run(design, folder, journal, limit, *, transport=submit):
             start = time.perf_counter()
             try:
                 try:
-                    text, row["usage"], row["reported_model"] = transport(
-                        model, row["transport"], view["prompt"]
-                    )
+                    reply = transport(model, row["transport"], view["prompt"])
+                    if not isinstance(reply, Reply):
+                        if mode == "live":
+                            raise ProviderError("invalid_response", "O transporte nativo não forneceu um recibo.")
+                        # Synthetic inputs may use the historical tuple contract.
+                        text, usage, observed = reply
+                        metadata = begin(AUDIT_PROVIDERS[row["transport"]], model, {"design": design["design_sha256"], "arm": arm})
+                        metadata["reported_model"] = observed
+                        reply = Reply(text, usage, metadata)
+                    finish(reply, model)
+                    text, row["usage"] = reply.text, reply.usage
+                    row.update(reported_model=reply.execution.get("reported_model"), provider_execution=reply.execution,
+                               response_sha256=reply.execution["response_sha256"])
+                    require_identity(model, reply.execution)
                 finally:
                     row["provider_elapsed_ms"] = round((time.perf_counter() - start) * 1000, 3)
-                row["response_sha256"] = hashlib.sha256(text.encode()).hexdigest()
                 try:
                     row["score"] = adjudicate(text, view["lines"], oracle[key])
-                    row["status"] = "scored"
+                    row.update(status="scored", evaluation_status="verified")
                 except (ValueError, TypeError, RecursionError):
-                    row["status"] = "invalid_response"
+                    row.update(status="invalid_response", category="incomplete_response", evaluation_status="inconclusive")
             except ProviderError as exc:
-                row.update(status=exc.kind, usage=exc.usage, reported_model=exc.reported_model)
-                if exc.kind == "unsupported_protocol":
+                row["category"] = failure_category(exc.kind)
+                row["evaluation_status"] = "inconclusive"
+                row["reason"] = exc.kind
+                row["status"] = "inconclusive" if row["category"] == "identity" else exc.kind
+                if exc.execution:
+                    row["provider_execution"] = exc.execution
+                if exc.usage is not None:
+                    row["usage"] = exc.usage
+                if exc.reported_model is not None:
+                    row["reported_model"] = exc.reported_model
+                if exc.kind in {"model_mismatch", "session_mismatch"}:
+                    state = "stopped_" + exc.kind
+                elif exc.kind == "model_unverified":
+                    disabled.add(model)
+                elif exc.kind == "unsupported_protocol":
                     disabled.add(model)
                 elif exc.kind != "incomplete_response":
                     state = "stopped_" + exc.kind
             except (ValueError, OSError, RuntimeError):
-                row["status"], state = "transport_error", "stopped_transport_error"
+                row.update(status="transport_error", category="infrastructure", evaluation_status="inconclusive")
+                state = "stopped_transport_error"
+            if "provider_execution" in row:
+                row["provider_execution"]["evaluation_status"] = row["evaluation_status"]
             row.update(
                 elapsed_ms=round((time.perf_counter() - start) * 1000, 3), process_peak_rss_bytes=peak_rss()
             )
+            row["trial_integrity"] = trial_seal(row)
             rows.append(row)
             record("trial_finished", row)
             if state.startswith("stopped_"):
@@ -209,13 +340,14 @@ def run(design, folder, journal, limit, *, transport=submit):
         if state == "completed" and any(r["status"] != "scored" for r in rows):
             state = "finished_with_unscored"
         end = {
-            "mode": "live",
-            "state": state,
+            "mode": mode,
+            "state": state, "run_id": run_id,
             "planned": design["planned_trials"],
             "attempted": len(rows),
             "unattempted": design["planned_trials"] - len(rows),
             **results(design, rows),
         }
+        end["run_integrity"] = _journal_root(record_digests, end)
         record("summary", end)
     return end
 
@@ -228,6 +360,7 @@ def main(argv=None):
     for name in ("catalog", "plan", "run"):
         p = sub.add_parser(name)
         p.add_argument("--codex-catalog", type=Path, help="catálogo local de codex debug models")
+        p.add_argument("--claude-model", action="append", default=[], help="ID exato para o cliente Claude Code local, repetível")
         p.add_argument("--api-catalog", type=Path, help="lista local de GET /v1/models")
         if name != "catalog":
             p.add_argument(
@@ -243,14 +376,20 @@ def main(argv=None):
                 help="incluir condições sem fatia e sem planejamento",
             )
         if name == "run":
+            p.add_argument("--authorized", action="store_true", help="autorizar o envio dos casos sintéticos às CLIs selecionadas")
             p.add_argument("--max-calls", type=int, required=True)
             p.add_argument("--output", type=Path, required=True, help="novo diário JSONL desta execução")
-    sub.add_parser("api-catalog", help="consultar GET /v1/models com OPENAI_API_KEY")
+    verify = sub.add_parser("verify", help="conferir offline um diário JSONL concluído")
+    verify.add_argument("journal", type=Path)
+    verify.add_argument("--expected-root", help="raiz Merkle guardada separadamente")
+    sub.add_parser("api-catalog", help="aviso de migração do antigo inventário HTTP")
     p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
     p.add_argument("--source-bytes", type=int, default=320)
     args = parser.parse_args(argv)
     try:
-        if args.operation == "api-catalog":
+        if args.operation == "verify":
+            value = verify_journal(args.journal, args.expected_root)
+        elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "offline":
             if args.source_bytes < 0:
@@ -258,11 +397,13 @@ def main(argv=None):
             with tempfile.TemporaryDirectory(prefix="anaconda-offline-") as tmp:
                 value = offline(Path(tmp), args.source_bytes)
         else:
-            value = catalog(args.codex_catalog, args.api_catalog)
+            if args.operation == "run" and (not args.authorized or not (args.model or args.claude_model)):
+                raise ValueError("Um ensaio real exige --authorized e uma seleção explícita de modelo.")
+            value = catalog(args.codex_catalog, args.api_catalog, args.claude_model)
             if args.operation != "catalog":
                 value = plan(
                     value,
-                    args.model,
+                    (args.model or []) + args.claude_model,
                     args.split,
                     args.repetitions,
                     args.seed,

@@ -161,7 +161,13 @@ def _read(data_dir: Path, root: Path) -> dict:
         raise ValueError("invalid checkpoint timestamp") from None
     if type(blue) is not int or blue not in (0, 1):
         raise ValueError("invalid checkpoint blue flag")
-    validate_settings(provider, model, bool(blue), skill)
+    if provider == "claude":
+        # Preserve the stored destination for inspection without re-routing an old approval.
+        if blue:
+            raise ValueError("invalid checkpoint blue flag")
+        validate_settings("codex", model, False, skill)
+    else:
+        validate_settings(provider, model, bool(blue), skill)
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
             "use_sources": bool(use_sources), **({"slice_line": slice_line} if slice_line is not None else {})}

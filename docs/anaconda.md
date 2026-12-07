@@ -41,7 +41,7 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
 | `/login [codex\|claude-code]` | Consultar o login do Codex ou ver como consultar a autenticação do Claude Code no terminal. `codex login status` sempre consulta o Codex. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. |
-| `/provedor [codex\|claude\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
+| `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os dez focos, aplicar um à revisão ou voltar à revisão geral. |
 | `/daybreak` ou `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
 | `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
@@ -84,7 +84,7 @@ não uma garantia de que todos os problemas foram encontrados.
 exercitar o benchmark sem modelo, abra a sessão na raiz do checkout e use
 `/benchmark benchmarks/synthetic.json`.
 
-Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. Para revisar com Codex, a CLI oficial precisa estar no PATH com o login feito pelo operador. No Windows o adaptador usa `codex.exe`. O provedor `claude` usa a API de mensagens da Anthropic. O provedor opcional `claude-code` usa a CLI nativa instalada pelo operador. [Claude Code e sua autenticação](claude-code.md)
+Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. Para revisar com Codex, a CLI oficial precisa estar no PATH com o login feito pelo operador. No Windows o adaptador usa `codex.exe`. O provedor opcional `claude-code` usa a CLI nativa instalada pelo operador. [Claude Code e sua autenticação](claude-code.md)
 
 ```powershell
 python harness.py --help
@@ -110,7 +110,7 @@ anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?
 
 O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. Até oito pares de pergunta e resposta participam do contexto. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
 
-`/cache` mostra as reutilizações locais da seleção Git e os contadores retornados na última resposta. O Codex decide o reaproveitamento do prefixo. No Claude, a requisição usa o cache efêmero da API. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a resposta omitiu o contador.
+`/cache` mostra as reutilizações locais da seleção Git e os contadores retornados na última resposta. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a resposta omitiu o contador.
 
 ## Política e privacidade
 
@@ -134,7 +134,7 @@ codex login status
 python harness.py --repo C:\lab\meu-projeto --scope src --model gpt-6.2-astra --authorized
 ```
 
-A auditoria envia o prompt ao provedor usando `codex exec`, consome uma chamada e imprime o relatório JSON com `audit_id`. O modelo é escolhido pelo operador. Para solicitar o programa oficial em uma conta habilitada, acrescente `--blue` e informe o modelo autorizado. O adaptador traduz essa opção para `--cyber-access-program daybreak_blue`. A disponibilidade depende da conta e do servidor. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
+A auditoria autorizada envia o prompt ao provedor usando `codex exec`. O Hermes só aceita um relatório quando o cliente informa a identidade do modelo. A versão consultada de `codex exec --json` não fornece esse campo e a tentativa fica inconclusiva. O modelo é escolhido pelo operador. Para solicitar o programa oficial em uma conta habilitada, acrescente `--blue` e informe o modelo autorizado. O adaptador traduz essa opção para `--cyber-access-program daybreak_blue`. A disponibilidade depende da conta e do servidor. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
 
 Se o serviço recusar a autenticação, confira a conta com `codex login status`. Esse comando mostra o login salvo localmente. Uma auditoria também depende de o serviço aceitar a credencial para o modelo escolhido. Use `codex login` para renovar o acesso quando necessário.
 
@@ -144,12 +144,12 @@ O processo do provedor recebe o texto por stdin, começa em uma pasta temporári
 
 Para usar o executável local, selecione `/provedor claude-code`. O guia descreve a conferência do binário, o consentimento e os dados de execução registrados no Hermes. [Guia do Claude Code](claude-code.md)
 
-`/provedor claude` usa a API oficial de mensagens da Anthropic em `https://api.anthropic.com/v1/messages`. A credencial vem de `ANTHROPIC_API_KEY`. O modelo inicial é `claude-sonnet-4-6`. Para usar outro, escolha um modelo disponível na sua conta com suporte a saída estruturada. O cliente envia uma única requisição de texto com o esquema JSON, usa timeout de rede de 180 segundos e aceita somente uma resposta textual concluída. O relatório guarda os contadores retornados pela API. [API de mensagens](https://platform.claude.com/docs/en/api/messages/create)
+`/provedor claude-code` seleciona a CLI oficial. O operador confirma o lote antes do envio, e o Hermes valida a identidade do modelo e as citações. Relatórios já gravados pelo transporte HTTP anterior continuam disponíveis por ID. [Critérios de identidade](identidade.md)
 
 Os dois provedores usam o mesmo planejador, as mesmas regras de privacidade e a mesma conferência de citações. Use `anaconda --skills` ou `/skill` para consultar as instruções de cada foco. Em scripts, uma prévia pode vincular a autorização ao destino, ao commit e ao conteúdo exato do prompt.
 
 ```powershell
-$opcoes = @('--repo', 'C:\lab\meu-projeto', '--scope', 'src', '--provider', 'claude', '--skill', 'code-review', '--authorized')
+$opcoes = @('--repo', 'C:\lab\meu-projeto', '--scope', 'src', '--provider', 'claude-code', '--skill', 'code-review', '--authorized')
 $previa = anaconda @opcoes --privacy | ConvertFrom-Json
 $previa | Select-Object provider, model, skill, commit, selected, allowed_to_send
 ```

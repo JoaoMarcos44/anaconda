@@ -14,8 +14,9 @@ from uuid import uuid4
 from review_ledger.models import LedgerError
 from review_ledger.storage import Store
 
-from .integrity import seal, verify_seal
+from .integrity import merkle, seal, verify_seal
 from .privacy import display_path
+from .provenance import failure_category, identity, require_identity
 from .review import ProviderError
 
 
@@ -179,7 +180,7 @@ def _failure_state(exc):
     if isinstance(exc, KeyboardInterrupt):
         return "interrupted"
     if isinstance(exc, ProviderError) and exc.kind in {
-        "authentication_rejected", "access_rejected", "provider_refusal", "model_mismatch",
+        "authentication_rejected", "access_rejected", "provider_refusal",
     }:
         return "refused"
     return "failed"
@@ -195,11 +196,25 @@ def _failure_metrics(execution, exc, started, state):
     execution.setdefault("reported_model", None)
     execution.setdefault("usage", None)
     execution["outcome"] = exc.kind if isinstance(exc, ProviderError) else state
+    execution["category"] = failure_category(execution["outcome"])
+    execution["evaluation_status"] = "inconclusive"
+    execution["identity_status"] = ("mismatch" if execution["outcome"] == "model_mismatch"
+                                    else identity(execution.get("requested_model"), execution["reported_model"]))
+
+
+def _receipt_seal(receipt_id, data, binding):
+    subject = {key: binding.get(key) for key in ("provider", "model", "commit", "selection_id")}
+    contents = {key: value for key, value in data.items() if key != "receipt_seal"}
+    return merkle([{"kind": "provider-receipt-v1", "id": receipt_id, **subject}, contents])
 
 
 def _save_audit_metrics(conn, attempt_id, started_at, execution):
+    binding = conn.execute('SELECT provider, model, commit_oid AS "commit", selection_id FROM anaconda_attempts '
+                           'WHERE attempt_id=?', (attempt_id,)).fetchone()
+    data = {"provider_execution": execution}
+    data["receipt_seal"] = _receipt_seal(attempt_id, data, dict(binding))
     conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, ?, ?, ?)",
-                 (attempt_id, attempt_id, started_at, _json({"provider_execution": execution})))
+                 (attempt_id, attempt_id, started_at, _json(data)))
 
 
 @contextmanager
@@ -215,7 +230,7 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
         store._checked_version(conn)
         _create_tables(conn)
         conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, NULL, ?, ?)", (receipt_id, started_at, _json(record)))
-    execution = {}
+    execution = {"requested_model": model}
     started = time.monotonic()
     try:
         yield receipt_id, execution
@@ -228,6 +243,7 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
     finally:
         if record["state"] != "started":
             record.update(provider_execution=execution, finished_at=datetime.now(timezone.utc).isoformat())
+            record["receipt_seal"] = _receipt_seal(receipt_id, record, record)
             with store.connect() as conn, store.transaction(conn):
                 store._checked_version(conn)
                 conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?", (_json(record), receipt_id))
@@ -292,10 +308,17 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                 audits = {row["attempt_id"]: row for row in attempts}
                 for receipt in receipts:
                     row = json.loads(receipt["data_json"])
+                    key = receipt["receipt_id"]
+                    binding = audits.get(key) if receipt["audit_attempt_id"] is not None else row
+                    if binding is None:
+                        continue
+                    if "receipt_seal" in row or "evaluation_status" in (row.get("provider_execution") or {}):
+                        if row.get("receipt_seal") != _receipt_seal(key, row, binding):
+                            raise ValueError("Falha de integridade no recibo da execução do provedor.")
                     if receipt["audit_attempt_id"] is None:
                         attempts.append(row)
-                    elif receipt["receipt_id"] in audits:
-                        audits[receipt["receipt_id"]].update(row)
+                    else:
+                        binding.update(row)
                 attempts.sort(key=lambda row: row["started_at"], reverse=True)
                 del attempts[100:]
             return attempts
@@ -306,6 +329,11 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
 def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict:
     """Record one audit while sharing stable evidence identities across runs."""
     metadata, findings = _prepare(report)
+    execution = metadata.get("provider_execution")
+    if isinstance(execution, dict) and execution.get("invocation_id"):
+        require_identity(metadata["model"], execution)
+        if execution.get("client") != metadata.get("provider") or execution.get("requested_model") != metadata["model"]:
+            raise ProviderError("integrity_mismatch", "O recibo não corresponde ao destino da auditoria.")
     metadata.pop("evidence_seal", None)
     if attempt_id is not None:
         metadata["attempt_id"] = attempt_id

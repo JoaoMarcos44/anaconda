@@ -54,7 +54,10 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None) -> str:
     execution = report.get("provider_execution")
     if isinstance(execution, dict):
         for field, label in (("reported_model", "Modelo informado pelo provedor"), ("cli_version", "Versão da CLI"),
-                             ("elapsed_ms", "Duração local em ms"), ("outcome", "Resultado da execução")):
+                             ("elapsed_ms", "Duração local em ms"), ("outcome", "Resultado da execução"),
+                             ("identity_status", "Identidade do modelo"), ("evaluation_status", "Avaliação"),
+                             ("provider_session_id", "Sessão da CLI"), ("invocation_id", "Execução local"),
+                             ("configuration_sha256", "SHA-256 da configuração"), ("response_sha256", "SHA-256 da resposta")):
             lines.append(f"- {label}: {_literal(execution.get(field))}")
     if report.get("skill"):
         lines.append(f"- Foco de revisão: {_literal(report['skill'])}")

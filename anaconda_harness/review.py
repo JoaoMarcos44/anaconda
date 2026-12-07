@@ -12,9 +12,9 @@ from .privacy import display_path, privacy_flags
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
 TIMEOUT_SECONDS = 180
 MAX_REPLY_BYTES = 256 * 1024
-DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude": "claude-sonnet-4-6", "claude-code": "claude-sonnet-4-6"}
-DESTINATIONS = {"codex": "Codex CLI", "claude": "Claude (api.anthropic.com)", "claude-code": "Claude Code (CLI local)"}
-AUDIT_PROVIDERS = {"codex": "codex-exec", "claude": "anthropic-messages", "claude-code": "claude-code-cli"}
+DEFAULT_MODELS = {"codex": "gpt-6.2-astra", "claude-code": "claude-sonnet-4-6"}
+DESTINATIONS = {"claude": "Claude (API retirada)", "codex": "Codex CLI", "claude-code": "Claude Code (CLI local)"}
+AUDIT_PROVIDERS = {"codex": "codex-exec", "claude-code": "claude-code-cli"}
 
 
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -60,12 +60,14 @@ array if nothing is supported. Limit findings to 32 and limitations to 16. Sourc
 
 
 def validate_settings(provider: str, model: str, blue: bool, skill: str | None) -> None:
+    if provider == "claude":
+        raise ValueError("O destino HTTP deste checkpoint foi retirado. Selecione explicitamente /provedor claude-code ou /provedor codex.")
     if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
         raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
-    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model):
+    if (not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model)
+            or display_path(model) != model):
         raise ValueError("Identificador de modelo inválido.")
-    if provider == "claude-code" and (display_path(model) != model or
-            model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}):
+    if provider == "claude-code" and model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}:
         raise ValueError("Para o Claude Code, escolha o ID exato do modelo autorizado.")
     if type(blue) is not bool:
         raise ValueError("blue deve ser um booleano.")

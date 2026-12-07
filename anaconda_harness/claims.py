@@ -6,6 +6,7 @@ from .integrity import merkle, verify_seal
 from .ledger import _json, _store, load
 from .local_tools import _read_json
 from .privacy import privacy_flags
+from .provenance import evidence_reference
 from .workflow import _has_table, _status
 
 
@@ -91,6 +92,14 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
         nodes.append({"id": node, "kind": item["kind"], "source": item["source"], "text": item["text"]})
         target = "record:" + item["alternative"] if "alternative" in item else item["finding_id"]
         edges.append({"from": node, "to": target, "relation": item["relation"]})
+    provenance = evidence_reference(report)
+    if provenance is not None:
+        for node in nodes:
+            node["audit_id"] = audit_id
+        nodes.append({"id": "execution:" + audit_id, "kind": "review_execution", **provenance})
+        for node in nodes:
+            if node["kind"] == "source_quote":
+                edges.append({"from": node["id"], "to": "execution:" + audit_id, "relation": "observed_in"})
     graph_seal = merkle([{"kind": "claims-v1", "audit_id": audit_id, "commit": report["commit"]}, *nodes, *edges])
     if expected_root is not None and expected_root != graph_seal["root"]:
         raise ValueError("O grafo de evidências difere da raiz externa.")

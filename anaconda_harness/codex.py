@@ -1,15 +1,18 @@
 """Submit a bounded static-review prompt to the official Codex CLI."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
-from .executables import select as select_executable
-from .processes import owned_process
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt
+from .executables import select as select_executable, verified
+from .processes import capture
+from .provenance import Reply, begin, finish, session
+from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, submission_prompt, unique_object, validate_settings
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
 
@@ -17,28 +20,39 @@ MAX_EVENTS_BYTES = 8 * 1024 * 1024
 _CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"')
 
 
-def _chatgpt_environment() -> dict[str, str]:
-    overrides = {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL",
-                 "OPENAI_API_BASE", "CHATGPT_BASE_URL", "CODEX_CHATGPT_BASE_URL"}
-    return {k: v for k, v in os.environ.items() if k.upper() not in overrides}
+def _check_route():
+    # Inspect names only. The OS passes the environment directly to the official CLI.
+    reserved = {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL",
+                "OPENAI_API_BASE", "CHATGPT_BASE_URL", "CODEX_CHATGPT_BASE_URL"}
+    if any(name.upper() in reserved for name in os.environ):
+        raise ProviderError("access_rejected", "O modo Codex pessoal exige um ambiente sem substituições de chave ou endpoint.")
+
+
+def installed_path():
+    name = "codex.exe" if os.name == "nt" else "codex"
+    return select_executable(name, native_windows=os.name == "nt")
+
+
+def verified_binary():
+    return verified(installed_path(), "ANACONDA_CODEX_SHA256", "codex")
 
 
 def executable() -> list[str]:
-    # On Windows use the native executable; a batch shim would reintroduce cmd.exe.
-    name = "codex.exe" if os.name == "nt" else "codex"
-    if path := select_executable(name, native_windows=os.name == "nt"):
-        return [path]
-    raise ValueError(f"{name} ausente do PATH. Instale o Codex CLI oficial.")
+    return verified_binary()[0]
+
+
+def _login_status(argv, timeout=10):
+    try:
+        result = subprocess.run([*argv, *_CHATGPT_CONFIG, "login", "status"], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        raise ProviderError("timeout", "O Codex CLI excedeu o tempo para consultar o login local.") from None
+    return result.returncode == 0 and b"logged in using chatgpt" in (result.stdout + result.stderr).lower()
 
 
 def logged_in() -> bool:
-    """Check the local ChatGPT login without exposing credential details."""
-    try:
-        result = subprocess.run([*executable(), *_CHATGPT_CONFIG, "login", "status"], stdin=subprocess.DEVNULL,
-                                capture_output=True, env=_chatgpt_environment(), timeout=10, check=False)
-    except subprocess.TimeoutExpired:
-        raise ValueError("O Codex CLI excedeu o tempo para consultar o login local.") from None
-    return result.returncode == 0 and b"logged in using chatgpt" in (result.stdout + result.stderr).lower()
+    _check_route()
+    return _login_status(executable())
 
 
 def _failure(prefix: str, details: str) -> ProviderError:
@@ -50,82 +64,119 @@ def _failure(prefix: str, details: str) -> ProviderError:
         return ProviderError("access_rejected", prefix + " Confira se a conta tem acesso ao modelo e ao programa solicitados.")
     if any(s in details for s in ("429 too many requests", "http 429", "status 429", "rate_limit_exceeded")):
         return ProviderError("rate_limited", prefix + " O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria.")
+    if any(s in details for s in ("safety refusal", "safety_refusal", "content_policy_violation", "safety_violation", "request refused")):
+        return ProviderError("provider_refusal", prefix + " O provedor recusou a solicitação.")
     return ProviderError("provider_error", prefix + " Confira codex --version, codex login status e o acesso ao modelo solicitado.")
 
 
-def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict | None:
-    if events.tell() > MAX_EVENTS_BYTES:
-        raise ValueError("Fluxo JSONL do Codex excedeu o limite.")
-    events.seek(0)
+def _read_events(stream, reply):
     completed = False
-    usage = None
-    for line in events:
+    total = 0
+    while line := stream.readline(MAX_EVENTS_BYTES - total + 1):
+        total += len(line)
+        if total > MAX_EVENTS_BYTES:
+            raise ProviderError("output_limit", "Fluxo JSONL do Codex excedeu o limite.")
         try:
-            event = json.loads(line)
-        except ValueError:
-            if returncode:
-                raise _failure(f"Codex terminou com código {returncode}.", diagnostics) from None
-            raise ValueError("Evento JSONL inválido.") from None
-        if not isinstance(event, dict):
-            raise ValueError("Evento JSONL inválido.")
+            event = json.loads(line, object_pairs_hook=unique_object)
+        except (ValueError, RecursionError):
+            raise ProviderError("invalid_response", "Evento JSONL inválido do Codex.") from None
+        if not isinstance(event, dict) or completed:
+            raise ProviderError("invalid_response", "Sequência de eventos inválida do Codex.")
         kind = event.get("type")
-        if kind in {"turn.failed", "error"}:
+        if kind == "thread.started":
+            session(reply.execution, event.get("thread_id"))
+        elif kind in {"turn.failed", "error"}:
             failure = event.get("error", event)
-            message = failure.get("message", "") if isinstance(failure, dict) else failure
-            raise _failure("O Codex registrou uma falha durante a revisão.", f"{message} {diagnostics}")
-        if kind in {"item.started", "item.updated", "item.completed"}:
+            message = failure.get("message", "") if isinstance(failure, dict) else ""
+            raise _failure("O Codex registrou uma falha durante a revisão.", str(message))
+        elif kind in {"item.started", "item.updated", "item.completed"}:
             item = event.get("item")
             if not isinstance(item, dict) or item.get("type") not in {"agent_message", "reasoning"}:
-                raise ValueError("O Codex registrou uma ação fora da revisão textual.")
-        if kind == "turn.completed":
+                raise ProviderError("unexpected_output", "O Codex registrou uma ação fora da revisão textual.")
+        elif kind == "turn.completed":
             completed = True
             counters = event.get("usage")
             if isinstance(counters, dict):
-                usage = {key: counters[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens")
-                         if type(counters.get(key)) is int and counters[key] >= 0} or None
+                reply.usage = {key: counters[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens",
+                                                              "cache_write_input_tokens", "reasoning_output_tokens")
+                               if type(counters.get(key)) is int and counters[key] >= 0} or None
+        elif kind != "turn.started":
+            raise ProviderError("invalid_response", "Evento fora do protocolo documentado de codex exec.")
+    return completed
+
+
+def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict | None:
+    """Validate stored synthetic/legacy JSONL without starting a client."""
+    events.seek(0)
+    reply = Reply()
+    if not _read_events(events, reply) and not returncode:
+        raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
     if returncode:
         raise _failure(f"Codex terminou com código {returncode}.", diagnostics)
-    if not completed:
-        raise ValueError("O Codex não confirmou o fim da revisão no fluxo JSONL.")
-    return usage
+    return reply.usage
 
 
-def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> tuple[str, dict | None]:
-    with tempfile.TemporaryDirectory(prefix="anaconda-codex-") as temp:
-        scratch = Path(temp)
-        workspace = scratch / "empty"
-        workspace.mkdir()
-        result = scratch / "response.txt"
-        args = [*executable(), "--ask-for-approval", "never", "exec", "--ignore-user-config", *_CHATGPT_CONFIG,
-                "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
-                "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins",
-                "--disable", "multi_agent_v2", "-c", "agents.enabled=false",
-                "-c", 'web_search="disabled"', "-c", "include_environment_context=false",
-                "--json", "--model", model, "-o", str(result)]
-        if schema is not None:
-            args.extend(["--output-schema", str(schema)])
-        if blue:
-            args.extend(["--cyber-access-program", "daybreak_blue"])
-        with (
-            tempfile.TemporaryFile(dir=scratch) as events,
-            tempfile.TemporaryFile(dir=scratch) as errors,
-            owned_process([*args, "-"], cwd=workspace, stdin=subprocess.PIPE, stdout=events,
-                     stderr=errors, env=_chatgpt_environment()) as process,
-        ):
+def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> Reply:
+    validate_settings("codex", model, blue, None)
+    settings = {"protocol": "codex-exec-json-v1", "model": model, "access_program_requested": "daybreak_blue" if blue else "default",
+                "sandbox": "read-only", "approval": "never", "tools": [], "timeout": TIMEOUT_SECONDS}
+    if schema is not None:
+        settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()
+    reply = Reply(execution=begin("codex-exec", model, settings))
+    reply.execution["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    started = time.monotonic()
+    try:
+        _check_route()
+        argv, reply.execution["binary_sha256"] = verified_binary()
+        if not _login_status(argv, min(10, TIMEOUT_SECONDS)):
+            raise ProviderError("authentication_rejected", "O Codex não confirmou o login pessoal. Consulte codex login status.")
+        with tempfile.TemporaryDirectory(prefix="anaconda-codex-") as temp:
+            scratch = Path(temp)
+            if any((parent / ".git").exists() for parent in scratch.resolve().parents):
+                raise ProviderError("unsafe_workspace", "Selecione um diretório temporário fora de um checkout Git.")
+            workspace = scratch / "empty"
+            workspace.mkdir()
+            result = scratch / "response.txt"
+            args = [*argv, "--ask-for-approval", "never", "exec", *_CHATGPT_CONFIG,
+                    "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
+                    "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent_v2",
+                    "-c", "agents.enabled=false", "-c", 'web_search="disabled"', "-c", "include_environment_context=false",
+                    "--json", "--model", model, "-o", str(result)]
+            if schema is not None:
+                args.extend(["--output-schema", str(schema)])
+            if blue:
+                args.extend(["--cyber-access-program", "daybreak_blue"])
+            done = capture([*args, "-"], workspace, prompt.encode("utf-8"), lambda stream: _read_events(stream, reply),
+                           started + TIMEOUT_SECONDS, label="Codex")
+            if not done:
+                raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
+            if not result.is_file() or result.stat().st_size > MAX_REPLY_BYTES:
+                raise ProviderError("incomplete_response", "Resposta final do Codex ausente ou grande demais.")
             try:
-                process.communicate(input=prompt.encode("utf-8"), timeout=TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired as exc:
-                raise ValueError(f"O Codex excedeu {TIMEOUT_SECONDS} segundos.") from exc
-            diagnostics = ""
-            if process.returncode:
-                errors.seek(max(0, errors.tell() - 8192))
-                diagnostics = errors.read(8192).decode("utf-8", errors="replace")
-            usage = check_events(events, returncode=process.returncode, diagnostics=diagnostics)
-        if not result.is_file() or result.stat().st_size > MAX_REPLY_BYTES:
-            raise ValueError("Resposta final do Codex ausente ou grande demais.")
-        return result.read_bytes().decode("utf-8"), usage
+                reply.text = result.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                raise ProviderError("invalid_response", "A resposta final do Codex contém UTF-8 inválido.") from None
+            if not reply.text.strip():
+                raise ProviderError("incomplete_response", "Resposta final do Codex vazia.")
+        # The documented exec stream has no serving model ID.
+        return finish(reply, model)
+    except OSError:
+        error = ProviderError("transport_error", "Falha local ao acessar o cliente Codex ou a sua saída.")
+        error.execution, error.usage = reply.execution, reply.usage
+        raise error from None
+    except (ProviderError, KeyboardInterrupt) as exc:
+        exc.execution, exc.usage, exc.reported_model = reply.execution, reply.usage, None
+        raise
+    finally:
+        reply.execution["elapsed_ms"] = round((time.monotonic() - started) * 1000)
 
 
-def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None) -> tuple[dict, dict | None]:
-    text, usage = complete(submission_prompt(files, skill=skill), model, blue, schema=SCHEMA)
-    return json.loads(text), usage
+def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None, execution=None) -> tuple[str, dict | None]:
+    reply = native(prompt, model, blue, schema=schema)
+    if execution is not None:
+        execution.update(reply.execution)
+    return reply.text, reply.usage
+
+
+def review(files: dict[str, str], model: str, blue: bool, *, skill: str | None = None) -> Reply:
+    return native(submission_prompt(files, skill=skill), model, blue, schema=SCHEMA)

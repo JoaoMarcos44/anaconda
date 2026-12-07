@@ -54,7 +54,7 @@ def catalog(tmp_path):
 def test_complete_inventory_and_matched_schedule(catalog):
     entries = {r["model"]: r for r in catalog["entries"]}
     assert entries["gpt-6.2-sol"]["catalogs"] == ["codex", "openai_api", "openai_docs"]
-    assert entries["gpt-8-mini"]["transport"] == "openai_responses"
+    assert entries["gpt-8-mini"]["status"] == "inventory_only"
     assert entries["gpt-image-9"]["status"] == "different_task_or_modality"
     assert entries["gpt-daybreak-blue-latest"]["status"] == "reserved"
     assert entries["babbage-002"]["status"] == "shut_down"
@@ -72,7 +72,7 @@ def test_complete_inventory_and_matched_schedule(catalog):
         assert [a[k] for k in ("case", "model", "repetition")] == [
             b[k] for k in ("case", "model", "repetition")
         ]
-    assert experiment.plan(catalog, None, "evaluation", 3, 17, 320)["planned_trials"] == 180
+    assert experiment.plan(catalog, None, "evaluation", 3, 17, 320)["planned_trials"] == 120
     with pytest.raises(ValueError):
         experiment.plan(catalog, ["gpt-daybreak-blue-latest"], "evaluation", 3, 0, 10)
 
@@ -139,15 +139,16 @@ def test_adjudication_checks_the_label_and_the_actually_presented_line():
 
 
 @pytest.mark.parametrize(
-    "kind,code", [("authentication_rejected", 401), ("access_rejected", 403), ("rate_limited", 429)]
+    "kind,code", [("authentication_rejected", 401), ("access_rejected", 403), ("rate_limited", 429), ("provider_refusal", 400)]
 )
 def test_one_failed_call_stops_every_model_and_preserves_journal(catalog, tmp_path, kind, code):
     design = experiment.plan(catalog, None, "development", 1, 8, 320)
 
     def refusal(*args):
         raw = io.BytesIO()
+        detail = "safety_refusal" if kind == "provider_refusal" else f"HTTP {code}"
         raw.write(
-            json.dumps({"type": "turn.failed", "error": {"message": f"HTTP {code} private_detail"}}).encode()
+            json.dumps({"type": "turn.failed", "error": {"message": f"{detail} private_detail"}}).encode()
         )
         codex.check_events(raw, returncode=1)
 
@@ -162,6 +163,9 @@ def test_one_failed_call_stops_every_model_and_preserves_journal(catalog, tmp_pa
     rows = [json.loads(line) for line in content.splitlines()]
     assert [r["type"] for r in rows] == ["manifest", "context", "trial_started", "trial_finished", "summary"]
     assert rows[-2]["usage"] is None and "score" not in rows[-2] and rows[-2]["status"] == kind
+    assert rows[-2]["evaluation_status"] == "inconclusive"
+    assert rows[-2]["category"] == {"authentication_rejected": "authentication", "access_rejected": "authorization",
+                                   "rate_limited": "usage_limit", "provider_refusal": "safety_refusal"}[kind]
     another = tmp_path / "another"
     another.mkdir()
     with pytest.raises(FileExistsError):
@@ -171,7 +175,7 @@ def test_one_failed_call_stops_every_model_and_preserves_journal(catalog, tmp_pa
 
 def test_real_marks_are_never_inferred_from_a_cap_or_invalid_reply(catalog, tmp_path):
     design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
-    transport = Mock(return_value=("invalid", {"input_tokens": 7}, None))
+    transport = Mock(return_value=("invalid", {"input_tokens": 7}, "gpt-6.2-sol"))
     result = experiment.run(design, tmp_path, tmp_path / "cap.jsonl", 1, transport=transport)
     assert result["state"] == "call_limit" and result["attempted"] == 1
     group = next(v for v in result["groups"]["gpt-6.2-sol"].values() if v["attempted"])
@@ -186,7 +190,7 @@ def test_live_ablation_plan_and_each_single_factor_contrast(catalog, tmp_path):
     design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320, context_ablations=True)
     assert design["planned_trials"] == 24 and len(list(experiment.schedule(design))) == 24
     sample = json.dumps({"verdict": "inconclusive", "explanation": "Medição de protocolo.", "citations": []})
-    call = Mock(return_value=(sample, None, None))
+    call = Mock(return_value=(sample, None, "gpt-6.2-sol"))
     result = experiment.run(design, tmp_path, tmp_path / "ablations.jsonl", 24, transport=call)
     contrasts = result["paired"]["gpt-6.2-sol"]["ablations"]
     for reference, value in contrasts.items():
@@ -204,34 +208,16 @@ def test_interruption_leaves_an_uncompleted_start(catalog, tmp_path):
     assert record == ["manifest", "context", "trial_started"]
 
 
-@pytest.mark.parametrize(
-    "status, kind",
-    [
-        (401, "authentication_rejected"),
-        (403, "access_rejected"),
-        (404, "unavailable_or_unauthorized"),
-        (429, "rate_limited"),
-    ],
-)
-def test_api_http_failures_are_typed_and_sanitized(monkeypatch, status, kind):
-    from unittest.mock import MagicMock
-
-    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-example-only")
-    connection = MagicMock()
-    response = connection.return_value.getresponse.return_value.__enter__.return_value
-    response.status = status
-    monkeypatch.setattr(experiment_models, "HTTPSConnection", connection)
-    with pytest.raises(ProviderError) as problem:
+def test_native_catalog_never_requests_api_credentials():
+    from unittest.mock import patch
+    with patch("socket.socket", side_effect=AssertionError("network")), pytest.raises(ProviderError, match="retirado"):
         experiment_models.api_inventory()
-    assert problem.value.kind == kind and "synthetic-example-only" not in str(problem.value)
-    connection.assert_called_once_with("api.openai.com", timeout=experiment_models.TIMEOUT_SECONDS)
-    response.read.assert_not_called()
 
 
 def test_completed_pairs_have_per_model_deltas_and_unknown_counters(catalog, tmp_path):
     design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 7, 320)
     answer = json.dumps({"verdict": "satisfied", "explanation": "Controle sintético.", "citations": []})
-    transport = Mock(return_value=(answer, {"input_tokens": 10, "output_tokens": 7}, "pinned-v1"))
+    transport = Mock(return_value=(answer, {"input_tokens": 10, "output_tokens": 7}, "gpt-6.2-sol"))
     result = experiment.run(design, tmp_path, tmp_path / "complete.jsonl", 12, transport=transport)
     assert result["state"] == "completed" and result["attempted"] == transport.call_count == 12
     pair = result["paired"]["gpt-6.2-sol"]
@@ -264,53 +250,75 @@ def test_offline_ablations_and_scope_limits(tmp_path, monkeypatch):
     assert not cap["outside_in_inventory"] and not cap["denied_in_inventory"]
 
 
-def test_responses_transport_preserves_observed_usage_and_is_text_only(monkeypatch):
-    outgoing = Mock(
-        return_value={
-            "status": "completed",
-            "model": "gpt-test-1",
-            "usage": {"input_tokens": 9, "output_tokens": 4, "input_tokens_details": {"cached_tokens": 3}},
-            "output": [
-                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
-            ],
-        }
-    )
-    monkeypatch.setattr(experiment_models, "_api", outgoing)
-    assert experiment_models.submit("gpt-test", "openai_responses", "sintético") == (
-        "ok",
-        {"input_tokens": 9, "output_tokens": 4, "cached_input_tokens": 3},
-        "gpt-test-1",
-    )
-    method, path, body = outgoing.call_args.args
-    assert (method, path) == ("POST", "/v1/responses") and body["store"] is False and body["tools"] == []
-    outgoing.return_value = {"status": "completed", "output": [{"type": "function_call"}]}
-    with pytest.raises(ProviderError, match="ação"):
+def test_only_native_clients_can_submit_and_legacy_inventory_remains_read_only(catalog, tmp_path):
+    with pytest.raises(ProviderError, match="nativo"):
         experiment_models.submit("gpt-test", "openai_responses", "sintético")
+    with pytest.raises(ValueError):
+        experiment.plan(catalog, ["gpt-8-mini"], "development", 1, 2, 320)
 
 
-def test_missing_api_key_and_offline_cli_never_request_inference(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    connection = Mock(side_effect=AssertionError("network"))
-    monkeypatch.setattr(experiment_models, "HTTPSConnection", connection)
-    assert experiment.main(["api-catalog"]) == 1 and "OPENAI_API_KEY" in capsys.readouterr().err
+def test_offline_cli_and_live_authorization(tmp_path, monkeypatch, capsys):
+    import socket
+    monkeypatch.setattr(socket, "socket", Mock(side_effect=AssertionError("network")))
+    assert experiment.main(["api-catalog"]) == 1 and "retirado" in capsys.readouterr().err
     local = json_file(tmp_path / "cli.json", {"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]})
     assert experiment.main(["plan", "--codex-catalog", str(local), "--split", "evaluation"]) == 0
     assert json.loads(capsys.readouterr().out)["planned_trials"] == 60
-    connection.assert_not_called()
+    assert experiment.main(["run", "--codex-catalog", str(local), "--model", "gpt-6.2-sol",
+                            "--max-calls", "1", "--output", str(tmp_path / "journal")]) == 1
+    assert "--authorized" in capsys.readouterr().err and not (tmp_path / "journal").exists()
 
 
-def test_failed_api_response_keeps_reported_tokens_and_halts_global_run(catalog, tmp_path, monkeypatch):
-    reply = {
-        "status": "failed",
-        "model": "gpt-8-mini-001",
-        "error": {"code": "permission_denied"},
-        "usage": {"input_tokens": 11, "output_tokens": 0},
-    }
-    monkeypatch.setattr(experiment_models, "_api", Mock(return_value=reply))
-    design = experiment.plan(catalog, ["gpt-8-mini"], "development", 1, 2, 320)
-    journal = tmp_path / "reported.jsonl"
-    result = experiment.run(design, tmp_path, journal, 12)
-    assert result["state"] == "stopped_access_rejected" and result["attempted"] == 1
-    done = [json.loads(r) for r in journal.read_text(encoding="utf-8").splitlines()][-2]
-    assert done["usage"] == {"input_tokens": 11, "output_tokens": 0}
-    assert done["reported_model"] == "gpt-8-mini-001" and "score" not in done
+@pytest.mark.parametrize("observed,reason", [(None, "model_unverified"), ("different", "model_mismatch")])
+def test_unknown_or_switched_model_never_scores_even_a_perfect_answer(catalog, tmp_path, observed, reason):
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
+    answer = json.dumps({"verdict": "satisfied", "explanation": "fixture", "citations": []})
+    transport = Mock(return_value=(answer, {"input_tokens": 11}, observed))
+    journal = tmp_path / "identity.jsonl"
+    result = experiment.run(design, tmp_path, journal, 12, transport=transport)
+    row = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()][-2]
+    assert row["status"] == row["evaluation_status"] == "inconclusive" and row["reason"] == reason
+    assert row["reported_model"] == observed and row["usage"] == {"input_tokens": 11} and "score" not in row
+    assert row["fixture_commit"] and row["configuration_sha256"] and row["response_sha256"]
+    assert result["paired"]["gpt-6.2-sol"]["complete_pairs"] == 0 and transport.call_count == 1
+
+
+def test_benchmark_never_combines_runs_slots_or_provider_identities(catalog, tmp_path):
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
+    response = json.dumps({"verdict": "inconclusive", "explanation": "fixture", "citations": []})
+    journal = tmp_path / "journal"
+    experiment.run(design, tmp_path, journal, 2, transport=Mock(return_value=(response, None, "gpt-6.2-sol")))
+    records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert records[0]["mode"] == records[-1]["mode"] == "synthetic_transport"
+    a, b = [row for row in records if row["type"] == "trial_finished"]
+    assert experiment.results(design, [a, b])["paired"]["gpt-6.2-sol"]["complete_pairs"] == 1
+    with pytest.raises(ValueError, match="selo"):
+        experiment.results(design, [a, {**b, "response_sha256": "0" * 64}])
+    for other in (a, {**b, "run_id": "another"}, {**b, "reported_model": None}, {**b, "split": "evaluation"},
+                  {**b, "transport": "claude-code"}, {**b, "design_sha256": "other"}, {**b, "fixture_commit": "different"},
+                  {**b, "mode": "live"}, {**b, "trial_id": a["trial_id"]}, {**b, "provider_execution": a["provider_execution"]},
+                  {**b, "response_sha256": "0" * 64}):
+        with pytest.raises(ValueError):
+            experiment.results(design, [a, {**other, "trial_integrity": experiment.trial_seal(other)}])
+
+
+def test_verify_persisted_journal_without_provider_access(catalog, tmp_path, monkeypatch, capsys):
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
+    answer = json.dumps({"verdict": "inconclusive", "explanation": "Caso sintético.", "citations": []})
+    journal = tmp_path / "journal.jsonl"
+    result = experiment.run(design, tmp_path, journal, 2, transport=Mock(return_value=(answer, None, "gpt-6.2-sol")))
+    root = result["run_integrity"]["root"]
+    monkeypatch.setattr(experiment, "catalog", Mock(side_effect=AssertionError("unexpected lookup")))
+    monkeypatch.setattr(experiment, "run", Mock(side_effect=AssertionError("unexpected provider")))
+    assert experiment.main(["verify", str(journal), "--expected-root", root]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert (checked["mode"], checked["attempted"], checked["run_integrity"]) == ("synthetic_transport", 2, result["run_integrity"])
+    assert experiment.main(["verify", str(journal), "--expected-root", "0" * 64]) == 1
+    records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    for index, field in ((0, "fixture_commit"), (1, "selected"), (-2, "response_sha256"), (-1, "state")):
+        changed = list(records)
+        changed[index] = {**changed[index], field: "alterado"}
+        journal.write_text("\n".join(json.dumps(row) for row in changed), encoding="utf-8")
+        assert experiment.main(["verify", str(journal)]) == 1
+    journal.write_text("\n".join(json.dumps(row) for row in records[:-1]), encoding="utf-8")
+    assert experiment.main(["verify", str(journal)]) == 1 and "incompleto" in capsys.readouterr().err

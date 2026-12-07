@@ -224,6 +224,8 @@ class Session:
     def ask(self, question: str):
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line) if self.use_sources else None
         result = self.chat.ask(question, self.chat_settings(), source, confirm=self.confirm_sources, data_dir=self.data_dir)
+        if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
+            print("Identidade do modelo inconclusiva nesta resposta de conversa.")
         print_answer(result["answer"])
 
     def show_cache(self):
@@ -567,6 +569,8 @@ class Session:
             self.scope, self.model, self.budget = saved["scope"], saved["model"], saved["budget_tokens"]
             self.audit_id = saved["audit_id"]
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
+            if self.provider == "claude":
+                print("O checkpoint guarda a antiga API. Escolha /provedor claude-code ou /provedor codex antes de enviar.")
             self.clear_navigation()
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]

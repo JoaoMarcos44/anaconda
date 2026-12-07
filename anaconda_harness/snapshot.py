@@ -85,7 +85,11 @@ def _scope(value: str) -> str:
 
 
 def _environment() -> dict[str, str]:
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    # Git reads local objects. Only the platform environment it needs is forwarded.
+    names = ("PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+             "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles",
+             "ProgramFiles(x86)", "ProgramW6432", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
+    env = {name: value for name in names if (value := os.environ.get(name)) is not None}
     env.update({
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CONFIG_GLOBAL": os.devnull,
