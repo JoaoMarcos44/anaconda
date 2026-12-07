@@ -36,7 +36,7 @@ jobs:
                       self.parts.append(data)
           
           urls = {p: "https://code.claude.com/docs/en/" + p + ".md" for p in
-                  ("authentication", "headless", "cli-reference", "legal-and-compliance", "model-config", "settings", "data-usage")}
+                  ("model-config", "settings-reference", "env-vars", "restricted-mode", "agent-sdk/structured-outputs", "agent-sdk/cost-tracking", "setup", "permission-modes")}
           urls.update({"consumer": "https://www.anthropic.com/legal/consumer-terms",
                        "commercial": "https://www.anthropic.com/legal/commercial-terms",
                        "sdk": "https://platform.claude.com/docs/en/agent-sdk/overview"})
@@ -56,11 +56,11 @@ jobs:
                       parsed.feed(data)
                       data = "".join(parsed.parts)
                   lines = [re.sub(r"\s+", " ", l).strip() for l in data.splitlines() if l.strip()]
-                  if name in ("headless", "authentication", "legal-and-compliance"):
+                  if name in ("model-config", "restricted-mode", "agent-sdk/structured-outputs"):
                       chosen = lines
                   else:
-                      chosen = [l for l in lines if wanted.search(l)]
-                  body = "\n".join(chosen)[:45000]
+                      chosen = [l for l in lines if re.search(r"fallback|auto.?switch|model.*pin|API_RETRIES|MAX_RETRIES|supported.{0,15}model|output.tool|structured.output|API.*usage|modelUsage|cost|verify.*binary|signatur|checksum", l, re.I)]
+                  body = "\n".join(chosen)[:140000]
                   return {"section": name, "url": final_url, "sha256": hashlib.sha256(raw).hexdigest(), "body": body}
               except Exception as err:
                   return {"section": name, "url": url, "error": str(err)}
