@@ -431,6 +431,16 @@ def test_auth_preference_uses_official_metadata_and_only_exposes_allowlisted_val
     assert cc.authentication_status()["auth_route_compatible"] is True
 
 
+def test_subscription_rejects_explicit_vertex_override_before_submission(native, project, monkeypatch, capsys):
+    trace = native("chat")
+    monkeypatch.setenv("CLAUDE_CODE_USE_VERTEX", "1")
+    assert cli.main([*options(project), "--authorized"]) == 1
+    assert "assinatura pessoal compatível" in capsys.readouterr().err
+    attempt, = recent_attempts(project[1])
+    assert attempt["state"] == "refused" and attempt["provider_execution"]["outcome"] == "access_rejected"
+    assert attempt["provider_execution"]["provider_calls"] == 0 and not trace.exists()
+
+
 @pytest.mark.parametrize("raw", [b"not json", b'{"authMethod":"claude.ai","authMethod":"none"}',
                                  b'{"authMethod":[]}', b'{"authMethod":"claude.ai","loggedIn":1}'])
 def test_invalid_auth_status_never_becomes_an_authenticated_session(raw):

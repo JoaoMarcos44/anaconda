@@ -20,10 +20,12 @@ def events(*items):
 
 class CodexTests(unittest.TestCase):
     def test_chatgpt_route_rejects_key_or_endpoint_without_starting_a_client(self):
-        with (patch.dict("os.environ", {"OPENAI_API_KEY": "fixture", "OPENAI_BASE_URL": "fixture"}),
-              patch("subprocess.run") as run, self.assertRaisesRegex(ValueError, "substituições")):
-            codex.logged_in()
-        run.assert_not_called()
+        for override in ({"OPENAI_API_KEY": "fixture"}, {"OPENAI_BASE_URL": "http://example.invalid"}):
+            with self.subTest(override=next(iter(override))):
+                with (patch.dict("os.environ", override), patch("subprocess.run") as run,
+                      self.assertRaisesRegex(ValueError, "substituições")):
+                    codex.logged_in()
+                run.assert_not_called()
 
     def test_executable_rejects_checkout_binary_without_running_it(self):
         with tempfile.TemporaryDirectory() as directory:
