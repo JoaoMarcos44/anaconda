@@ -1,6 +1,8 @@
-name: Testes
+name: Regressão do merge no macOS 15 ARM64
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ["ci/macos-15-df85ece"]
 
 permissions:
   contents: read
@@ -10,12 +12,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.12", "3.13", "3.14"]
+        os: [macos-15]
+        python: ["3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: df85ece67df3eec515cbbb4df6a50c9593d38be9
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
