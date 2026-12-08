@@ -26,6 +26,8 @@ anaconda --verify-evidence AUDIT_ID
 
 No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A saída contém o ID da auditoria e a raiz Merkle. `/findings`, `/estado`, `/decidir`, `/relatorio` e `/exportar` usam as identidades e transições do Ledger. A cobertura local fica em `coverage.scanned`. A contagem de arquivos enviados ao provedor fica em `coverage.submitted`.
 
+`/critico AUDIT_ID` mostra a contagem de arquivos e os bytes analisados localmente, além do estado da seleção, quando esses dados foram registrados. A contagem de arquivos enviados é separada. Campos ausentes aparecem como indisponíveis; a consulta usa o relatório salvo sem reler as fontes.
+
 | Regra | Sinal observado | Pergunta de revisão |
 | --- | --- | --- |
 | ANA101 | Coleção mutável literal ou compreensão em valor padrão de função | O contrato permite compartilhar o objeto entre chamadas? |

@@ -212,6 +212,9 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str, *, directory=
         coverage = report.get("coverage")
         coverage = coverage if isinstance(coverage, dict) else {}
         submitted = coverage.get("submitted")
+        scanned = coverage.get("scanned")
+        analyzed = coverage.get("analyzed_bytes")
+        selection = report.get("selection_status")
         questions = [
             "O contexto e os contratos sustentam a hipótese ou existe outra explicação?",
             "Que evidência independente ou teste autorizado poderia distinguir as explicações?",
@@ -252,7 +255,12 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str, *, directory=
             limitations=limitations if isinstance(limitations, list) else [],
             limitations_recorded=isinstance(limitations, list),
             coverage={"submitted_count": len(submitted) if isinstance(submitted, list) else None,
-                      "skipped": coverage.get("skipped") if isinstance(coverage.get("skipped"), dict) else None},
+                      "skipped": coverage.get("skipped") if isinstance(coverage.get("skipped"), dict) else None,
+                      "scanned_count": (len(scanned) if isinstance(scanned, list)
+                                        and all(isinstance(path, str) for path in scanned) else None),
+                      "analyzed_bytes": analyzed if type(analyzed) is int and analyzed >= 0 else None,
+                      "selection_status": (selection if isinstance(selection, str)
+                                           and selection in {"partial", "selected_scope"} else None)},
             notice="Os estados são declarações manuais do operador; esta inspeção não confirma comportamento nem usa outro modelo.",
         )
     return result
