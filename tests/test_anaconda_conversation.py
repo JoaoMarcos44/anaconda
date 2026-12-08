@@ -677,3 +677,90 @@ def test_plain_notation_keeps_the_latest_explicit_context(accounting_path_scope,
         assert set(confirm.call_args.args[0].paths) == selected
     assert confirm.call_count == 3 and (chat.builds, chat.hits) == (2, 1)
     codex.assert_not_called()
+
+
+@pytest.fixture
+def continuity_scope(git_scope):
+    files = {
+        "src/bom.py": "def somente():\n    return 7\n",
+        "src/leste/total.py": "def calcular():\n    return 1\n",
+        "src/oeste/total.py": "def calcular():\n    return 2\n",
+        "src/grande.py": "bloco = '" + ("x" * 12000) + "'\n",
+    }
+    for name, text in files.items():
+        path = git_scope.location / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    commit(git_scope.location)
+    expected = {"src/contador.py", "src/bom.py", "src/leste/total.py", "src/oeste/total.py"}
+    return git_scope, expected
+
+
+@pytest.fixture
+def declined_context(monkeypatch):
+    submit = Mock(side_effect=AssertionError("Transporte proibido"))
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    return Mock(return_value=False)
+
+
+@pytest.mark.parametrize(("question", "error"), [
+    ("Explique ausente.py.", "Arquivo citado"),
+    ("Explique naoexiste().", "ausente ou amb"),
+    ("Explique total.py.", "Arquivo citado"),
+    ("Explique calcular().", "ausente ou amb"),
+    ("Explique src/grande.py.", "or.amento"),
+])
+def test_failed_target_does_not_poison_the_next_general_question(continuity_scope, declined_context, question, error):
+    scope, expected = continuity_scope
+    settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
+    chat = Conversation()
+    with pytest.raises(ValueError, match=error):
+        chat.ask(question, settings, scope, confirm=declined_context)
+    declined_context.assert_not_called()
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask("Conte sobre o projeto.", settings, scope, confirm=declined_context)
+    assert set(declined_context.call_args.args[0].paths) == expected
+    assert (chat.builds, chat.hits, chat.approved) == (1, 0, False)
+
+
+@pytest.mark.parametrize("previously_approved", [False, True])
+def test_failed_target_does_not_reuse_prior_context_or_consent(continuity_scope, declined_context, previously_approved):
+    scope, expected = continuity_scope
+    settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
+    chat = Conversation()
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask("Explique src/bom.py.", settings, scope, confirm=declined_context)
+    assert declined_context.call_args.args[0].paths == ("src/bom.py",)
+    if previously_approved:
+        # Model earlier consent without allowing a transport call.
+        chat.approved = True
+    with pytest.raises(ValueError, match="Arquivo citado"):
+        chat.ask("Explique ausente.py.", settings, scope, confirm=declined_context)
+    for question in ("Conte sobre o projeto.", "E agora?"):
+        with pytest.raises(ValueError, match="cancelado"):
+            chat.ask(question, settings, scope, confirm=declined_context)
+        assert set(declined_context.call_args.args[0].paths) == expected
+    assert (chat.builds, chat.hits, chat.approved) == (2, 1, False)
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask("Explique src/bom.py.", settings, scope, confirm=declined_context)
+    assert declined_context.call_args.args[0].paths == ("src/bom.py",)
+    assert declined_context.call_count == 4 and (chat.builds, chat.hits) == (3, 1)
+
+
+@pytest.mark.parametrize("change", ["commit", "scope"])
+def test_failed_target_then_new_revision_still_asks_for_consent(continuity_scope, declined_context, change):
+    scope, expected = continuity_scope
+    settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
+    chat = Conversation()
+    with pytest.raises(ValueError, match="Arquivo citado"):
+        chat.ask("Explique ausente.py.", settings, scope, confirm=declined_context)
+    if change == "commit":
+        (scope.location / "src" / "bom.py").write_text("def somente():\n    return 8\n", encoding="utf-8")
+        commit(scope.location)
+    else:
+        scope = replace(scope, scope="src/leste")
+        expected = {"src/leste/total.py"}
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask("Conte sobre o projeto.", settings, scope, confirm=declined_context)
+    assert set(declined_context.call_args.args[0].paths) == expected
+    assert declined_context.call_count == 1 and (chat.builds, chat.hits, chat.approved) == (1, 0, False)

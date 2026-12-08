@@ -324,7 +324,8 @@ class Conversation:
         if self.binding != (settings, revision) or (any(target) and target != self.target):
             self.clear()
             self.binding = (settings, revision)
-            self.target = target
+        else:
+            target = self.target
         if revision is None:
             return
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
@@ -332,9 +333,10 @@ class Conversation:
         if self.context is None:
             # Reserve half the remaining bytes for the question and conversation.
             available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
-            if any(self.target):
+            if any(target):
                 available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
-            self.context = _build_context(revision, available, self.target)
+            self.context = _build_context(revision, available, target)
+            self.target = target
             self.builds += 1
         else:
             self.hits += 1
