@@ -182,6 +182,27 @@ def test_same_scope_preserves_pagination_case_and_audit(paginated_selected_case,
     assert "calculo_061" in output and "calculo_001" not in output
 
 
+@pytest.mark.parametrize("scope", [".", "src"])
+def test_same_scope_without_case_keeps_existing_navigation_reset(paginated_selected_case, capsys, scope):
+    session, _, _, audit_id, _ = paginated_selected_case
+    session.execute_command("/caso", "off")
+    if scope == ".":
+        session.execute_command("/escopo", ".")
+        session.execute_command("/indexar", "")
+        session.execute_command("/ler", "src/long.py")
+        session.audit_id = audit_id
+        session.slice_line = 5
+    session.chat.history = [("Pergunta local", "Resposta local")]
+    session.chat.approved = True
+    assert session.investigation_id is None and session.page and session.scope == scope
+    session.execute_command("/escopo", scope)
+    assert session.page is None and not session.paths and session.slice_line is None
+    assert session.audit_id is None and session.chat.history and session.chat.approved
+    capsys.readouterr()
+    session.execute_command("/mais", "")
+    assert "Nenhuma página seguinte" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("change", ["scope", "repo"])
 def test_changed_scope_or_repository_clears_pagination(paginated_selected_case, tmp_path, capsys, change):
     session, _, _, _, _ = paginated_selected_case
