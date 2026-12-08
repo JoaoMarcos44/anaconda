@@ -103,6 +103,7 @@ detectados são retidos da visualização. Os filtros são heurísticos e não i
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
 Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser usada
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
+No console, você também pode completar o caminho com Tab e acrescentar a linha depois das aspas, como em `/ler "src/total mensal.py":61`.
 Informe uma linha positiva que exista no arquivo. Ao indicar apenas o caminho, a leitura começa na linha 1.
 O mapa de `/arquitetura` é parcial: apenas um lote de Python é analisado, e imports
 dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
@@ -140,7 +141,7 @@ O console prepara a seleção de fontes em memória e verifica o commit e a pol�
 
 `/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico medem cada texto em memória. Se uma pergunta falhar na mesma conversa, a medida anterior continua disponível até que você use `/limpar` ou mude o contexto. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
 
-`/tokens` preserva separadamente os contadores opcionais `cache_creation_input_tokens` e `cache_write_input_tokens` registrados no relatório, quando inteiros não negativos.
+`/tokens` e o Markdown exportado mostram o uso informado pelo provedor. As contagens de leitura, criação e gravação do cache aparecem separadamente. Quando o provedor informa `reasoning_output_tokens`, a contagem de raciocínio aparece junto à de saída. O valor zero é preservado. No Markdown, um campo ausente ou inválido aparece como “não informado”.
 
 ## Configurações versionadas
 
