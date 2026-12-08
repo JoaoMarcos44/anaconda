@@ -1,0 +1,124 @@
+conjunto,caso,esperado,referencia,candidato
+ANA104,contas/ausencia.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/byte.py,,ANA104@2,
+ANA104,contas/bytes_vazios.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/caractere.py,,ANA104@2,
+ANA104,contas/chamada.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/classe_atributo.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/com_mensagem.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/comparacao.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/condicao_false.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/decimal.py,,ANA104@2,
+ANA104,contas/depende_nome.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/expressao_igual.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/homonimo.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/inteiro_positivo.py,,ANA104@2,
+ANA104,contas/literal_true.py,,ANA104@2,
+ANA104,contas/modo_debug.py,,ANA104@2,
+ANA104,contas/negacao.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/operador.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/reticencias.py,,ANA104@2,
+ANA104,contas/tests/test_saldo.py,,,
+ANA104,contas/texto_vazio.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/tupla.py,ANA104@2,ANA104@2,ANA104@2
+ANA104,contas/um_com_mensagem.py,,ANA104@2,
+ANA104,contas/zero.py,ANA104@2,ANA104@2,ANA104@2
+static-v1,colecao.py,ANA101@1,ANA101@1,ANA101@1
+static-v1,comparacao.py,ANA103@2,ANA103@2,ANA103@2
+static-v1,contador.py,,,
+static-v1,contrato.py,ANA104@2,ANA104@2,ANA104@2
+static-v1,depuracao.py,,ANA104@2,
+static-v1,erro.py,ANA102@3,ANA102@3,ANA102@3
+static-v1,intervalo.py,fim-inclusivo@3,,
+static-v1,seguro.py,,,
+atribuicao_aumentada,somar,saldo,,saldo
+atribuicao_aumentada,descontar,saldo,,saldo
+atribuicao_aumentada,multiplicar,taxa,,taxa
+atribuicao_aumentada,duas_contas,saldo | taxa,,saldo | taxa
+atribuicao_aumentada,condicional,saldo,,saldo
+atribuicao_aumentada,laco,saldo,,saldo
+atribuicao_aumentada,nome_acentuado,comissão,,comissão
+atribuicao_aumentada,builtin_modulo,sum,,sum
+atribuicao_aumentada,simples,,,
+atribuicao_aumentada,leitura_repetida,saldo,saldo,saldo
+atribuicao_aumentada,parametro,,,
+atribuicao_aumentada,local,,,
+atribuicao_aumentada,atributo,,,
+atribuicao_aumentada,indice,parcelas,parcelas,parcelas
+atribuicao_aumentada,outra_funcao,,,
+atribuicao_aumentada,aninhado_parametro,,,
+atribuicao_aumentada,classe_local,,,
+atribuicao_aumentada,builtin_nativo,,,
+atribuicao_aumentada,comp_direita,saldo,,saldo
+controles_anteriores,global_compreensao,taxa,,
+controles_anteriores,global_direto,taxa,,
+controles_anteriores,global_nao_usado,,valor,valor
+controles_anteriores,global_comp_local,,,
+controles_anteriores,global_lambda_local,,,
+controles_anteriores,global_builtin,sum,,
+controles_anteriores,global_default_interno,taxa,ajustar | valor,ajustar | valor
+controles_anteriores,global_def_sombreado,,ajustar,ajustar
+controles_anteriores,global_profundo,taxa,ajustar,ajustar
+controles_anteriores,nonlocal,origem_taxa,origem_taxa,origem_taxa
+controles_anteriores,ast_sem_scope_valido,,,
+controles_anteriores,global_comp_lambda,taxa,,
+controles_anteriores,global_primeira_iter,taxa,,
+controles_anteriores,holdout_global_comp,taxa,,
+controles_anteriores,holdout_comp_lambda,taxa,,
+controles_anteriores,holdout_comp_def,taxa,interna,interna
+controles_anteriores,lexico_00,aliquota,aliquota,aliquota
+controles_anteriores,lexico_01,aliquota | sum,aliquota | sum,aliquota | sum
+controles_anteriores,lexico_02,entradas,entradas,entradas
+controles_anteriores,lexico_03,desconto,desconto,desconto
+controles_anteriores,lexico_04,aliquota,aliquota,aliquota
+controles_anteriores,lexico_05,referencia,referencia,referencia
+controles_anteriores,lexico_06,referencia,referencia,referencia
+controles_anteriores,lexico_07,premio,premio,premio
+controles_anteriores,lexico_08,juros,juros,juros
+controles_anteriores,lexico_09,,,
+controles_anteriores,lexico_10,taxa,taxa,taxa
+controles_anteriores,lexico_11,taxa,taxa,taxa
+controles_anteriores,lexico_12,aliquota,aliquota,aliquota
+controles_anteriores,lexico_13,aliquota,aliquota,aliquota
+controles_anteriores,lexico_14,cadastro | taxa,cadastro | taxa,cadastro | taxa
+controles_anteriores,lexico_15,coluna | planilha | taxa,coluna | planilha | taxa,coluna | planilha | taxa
+controles_anteriores,lexico_16,aliquota | cadastro | coluna | planilha,aliquota | cadastro | coluna | planilha,aliquota | cadastro | coluna | planilha
+controles_anteriores,lexico_17,taxa,taxa,taxa
+controles_anteriores,lexico_18,cadastro | origem,cadastro | origem,cadastro | origem
+controles_anteriores,lexico_19,planilha,planilha,planilha
+controles_anteriores,lexico_20,coluna | planilha,coluna | planilha,coluna | planilha
+controles_anteriores,lexico_21,taxa,taxa,taxa
+controles_anteriores,lexico_22,taxa,taxa,taxa
+controles_anteriores,async_aninhado,taxa,,
+controles_anteriores,default_local,,,
+controles_anteriores,default_modulo,taxa,taxa,taxa
+controles_anteriores,captura_dois_niveis,origem_taxa,interna | origem_taxa,interna | origem_taxa
+controles_anteriores,global_pai_local_filho,,interna,interna
+controles_anteriores,decorador_global,decorar | taxa,decorar,decorar
+controles_anteriores,recursao_aninhada,,item,item
+controles_anteriores,recursao_raiz,,,
+controles_anteriores,global_alvo_composto,coluna | planilha | taxa,coluna | planilha,coluna | planilha
+controles_anteriores,nonlocal_regular,origem_taxa,origem_taxa,origem_taxa
+controles_anteriores,global_raiz,taxa,taxa,taxa
+controles_anteriores,classe_metodo,aliquota,aliquota | valor,aliquota | valor
+controles_anteriores,classe_default,,taxa | valor,taxa | valor
+controles_anteriores,classe_generica,Limite,Limite | T | valor,Limite | T | valor
+controles_anteriores,classe_global,taxa,,
+controles_anteriores,funcao_generica,Limite,Limite | T,Limite | T
+controles_anteriores,linha_literal,taxa,taxa,taxa
+controles_anteriores,decorador_raiz,marcar,marcar,marcar
+controles_anteriores,arquivo_inteiro,,taxa,taxa
+controles_anteriores,metodo_homonimo,aplicar,aplicar | valor,aplicar | valor
+controles_anteriores,classe_default_antes,taxa,taxa | valor,taxa | valor
+controles_anteriores,classe_default_deletado,taxa,taxa | valor,taxa | valor
+controles_anteriores,classe_aninhada,taxa,taxa | valor,taxa | valor
+controles_anteriores,classe_default_metodo,,regra | valor,regra | valor
+controles_anteriores,generico_default_externo,T,T,T
+controles_anteriores,generico_metodo,Limite,Limite | T | valor,Limite | T | valor
+controles_anteriores,classe_condicional,condicao | taxa,condicao | taxa | valor,condicao | taxa | valor
+controles_anteriores,classe_global_corpo,taxa,,
+controles_anteriores,classe_del_condicional,condicao | taxa,condicao | taxa | valor,condicao | taxa | valor
+controles_anteriores,classe_comp,taxa,taxa,taxa
+controles_anteriores,classe_lambda,taxa,taxa,taxa
+controles_anteriores,except_apaga_taxa,taxa,taxa | valor,taxa | valor
+controles_anteriores,except_nome_distinto,,taxa | valor,taxa | valor

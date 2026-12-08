@@ -81,6 +81,23 @@ O benchmark das quatro regras estáticas da 1.2 também foi repetido no pacote 1
 
 Execute `python -m benchmarks.medir_estatica` para repetir a medição nos mesmos oito arquivos. Com a regra ANA104 atualizada, os passes frio e quente identificaram quatro dos cinco defeitos rotulados e emitiram zero falsos positivos. A asserção de depuração intencional deixou de gerar um aviso. O erro de limite final continua fora do catálogo. A precisão foi 1,00, o recall foi 0,80 e o F1 foi 0,89. As quatro citações conferiram com o commit da fixture. Esses arquivos de desenvolvimento já eram conhecidos antes da mudança. [Benchmark e rótulos](../benchmarks/medir_estatica.py)
 
+### Precisão e evidências na revisão `0834efbe`
+
+O ensaio offline comparou as regras estáticas de `7aa03306` e `0834efbe` pela CLI, nos mesmos arquivos e com orçamento de 32.000 bytes. Os achados foram recuperados do Ledger e as citações conferidas contra as fontes da fixture. O filtro da regra de asserções ANA104 entrou em `c24b6646`. Nenhum dos braços fez chamadas a modelos.
+
+| Conjunto | Medida | Referência | Candidato |
+| --- | --- | ---: | ---: |
+| 24 casos de asserções | Acertos / falsos positivos / omissões | 15 / 8 / 0 | 15 / 0 / 0 |
+| 8 arquivos do benchmark | Acertos / falsos positivos / omissões | 4 / 1 / 1 | 4 / 0 / 1 |
+| 19 casos de atribuição aumentada | Casos com o conjunto exato de nomes externos | 10 | 19 |
+| 72 controles anteriores de escopo | Casos com o conjunto exato de nomes externos | 37 | 37 |
+
+As duas últimas linhas vêm das medições de seleção de contexto em `7914ed48` e `999167f2`, sob limite de 1.000 bytes. Em uma função com `global saldo` e `saldo += valor`, o recorte passou a informar que a operação lê o saldo do módulo. A prévia cresceu de 209 para 216 bytes. As linhas citadas foram idênticas nos 91 pares. O arquivo de seleção permaneceu idêntico entre `999167f2` e `0834efbe`. [Regressões de seleção](../tests/test_function_lexical_context.py)
+
+Os 72 controles registraram 29 relações de nome indevidas e 15 omitidas em ambos os braços. Dois casos indicam onde investigar a seguir. Em `global_direto`, a seleção omitiu `taxa`. Em `global_nao_usado`, incluiu `valor` indevidamente. Para as regras, permanece a omissão do limite inclusivo em `intervalo.py`. Todos esses casos eram conhecidos. O efeito na investigação de bugs reais e o custo em tokens seguem em aberto.
+
+O CSV reúne uma linha por caso com o resultado esperado e os dois resultados observados. Colunas de resultado vazias indicam conjunto vazio. Nas regras, cada item identifica regra e linha. Na seleção, identifica um nome externo. [Resultados dos 123 casos](experiments/rsi-precisao-0834efbe.csv) · [Regressões de asserções](../tests/test_static_investigation.py)
+
 ## Avaliação do caminho normal de auditoria
 
 `audit-fixture` cria um repositório Git sintético, sem executar ou importar seus arquivos. O manifesto impresso tem três commits reproduzíveis com escopo `src`, cada um com `discount.py` e `total.py`. O contrato é calcular o total com 10% de desconto: para um subtotal de 100, o resultado deve ser 90. Em `discount_bug`, o valor do desconto é somado; em `discount_fixed`, ele é subtraído; em `discount_control`, a expressão equivalente é um controle negativo. Os critérios e os nomes dos casos ficam fora do conteúdo selecionado para o prompt. O último commit fica em HEAD; selecione o commit do caso desejado pelo manifesto.
