@@ -251,12 +251,14 @@ class Conversation:
     builds: int = 0
     hits: int = 0
     last_usage: dict | None = None
+    last_prompt_bytes: int | None = None
 
     def clear(self) -> None:
         self.binding = None
         self.target = ((), ())
         self.context = None
         self.last_usage = None
+        self.last_prompt_bytes = None
         self.history.clear()
         self.approved = False
 
@@ -333,6 +335,7 @@ class Conversation:
             remaining -= cost
         self.history = recent[::-1]
         self.last_usage = usage
+        self.last_prompt_bytes = size
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(self.context.paths) if self.context else [],
                 "prompt_bytes": size, "provider_usage": usage, **metadata}
