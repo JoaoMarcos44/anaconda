@@ -10,13 +10,19 @@ from .reporting import investigation_sections
 from .snapshot import repository_root
 
 
+def _set_case(session, case_id):
+    if session.investigation_id != case_id:
+        session.chat.clear()
+    session.investigation_id = case_id
+
+
 def select_case(session, case_id, *, adopt_scope=False):
     state = investigations.resume(session.data_dir, session.repo, case_id)
     if adopt_scope:
         session.select_repository(session.repo, state["scope"])
     if state["scope"] != session.scope:
         raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
-    session.investigation_id = case_id
+    _set_case(session, case_id)
     return state
 
 
@@ -81,7 +87,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
 
     if command == "/caso":
         if arg and arg.casefold() == "off":
-            session.investigation_id = None
+            _set_case(session, None)
             print("Caso desvinculado da sessão.")
             return
         case_id = arg or session.investigation_id
@@ -98,7 +104,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             raise ValueError("Criação do caso cancelada.")
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
-        session.investigation_id = state["id"]
+        _set_case(session, state["id"])
         show(state)
         return
 
@@ -124,7 +130,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         else:
             state = investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
                                           request_id="console-" + uuid4().hex)
-        session.investigation_id = state["id"]
+        _set_case(session, state["id"])
         show({"Caso": state["id"], "Status": state["status"], "Hipótese": state["hypothesis"],
               "Próxima ação": state["next_action"] or "Não registrada."})
         print("Detalhes do caso: /caso")
