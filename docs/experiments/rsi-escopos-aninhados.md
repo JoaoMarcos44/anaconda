@@ -27,7 +27,7 @@ python -m benchmarks.medir_escopos
 
 O JSON de saída contém os totais por grupo, o resultado dos três controles e, para cada identificador, nomes esperados e observados, erro, linhas literais e bytes de fonte. O arquivo `benchmarks/casos_escopos.jsonl` contém os 130 textos e rótulos. Em 71 casos o campo `padded` indica a mesma atribuição final com 8.000 caracteres repetidos usada no ensaio original. O medidor reconstrói a fonte e chama a seleção estática. O orçamento de fonte é de 1.000 bytes por caso.
 
-Para comparar dois commits, prepare uma cópia isolada de cada revisão do produto e use em ambas os mesmos arquivos aprovados `benchmarks/medir_escopos.py` e `benchmarks/casos_escopos.jsonl`. Guarde o JSON de cada execução. Para esta tabela, as revisões de produto são `be28d36` e `d0ca53b`. A reprodução cobre os nomes, os erros, as linhas e os bytes da matriz. A medição de tempo e o exemplo do planejador foram execuções separadas.
+Para comparar dois commits, prepare uma cópia isolada de cada revisão do produto e use em ambas os mesmos arquivos aprovados `benchmarks/medir_escopos.py` e `benchmarks/casos_escopos.jsonl`. Guarde o JSON de cada execução. Para reproduzir a tabela histórica acima, congele esses dois arquivos de `96d3fcd` e avalie as revisões de produto `be28d36` e `d0ca53b`. A reprodução cobre os nomes, os erros, as linhas e os bytes da matriz. A medição de tempo e o exemplo do planejador foram execuções separadas.
 
 A primeira variante chegou a 56 casos exatos na matriz principal. Foi rejeitada porque perdeu uma leitura correta de `taxa` em compreensão e o tipo `Moeda` em anotações. A segunda recuperou essas leituras. Dos 35 casos originalmente divergentes, 13 ainda divergem. A omissão restante na matriz principal é `taxa` em `antigo_066_classe_global_corpo`. Os demais desvios incluem nomes adicionais em classes, funções genéricas e manipuladores de exceção.
 
@@ -52,3 +52,16 @@ Na referência `3508bb2`, um parâmetro de método como `valor=taxa` podia levar
 Na mesma matriz, seis casos passaram a exatos e oito relações indevidas desapareceram. O grupo principal passou de 60 para 66 exatos em 72, com nove relações indevidas e zero omissões. Nenhum outro caso perdeu uma leitura correta ou ganhou uma relação indevida. No exemplo do planejador, o orçamento antes gasto só com `calculo.py` passou a comportar também a linha de `regras.py` que arredonda o valor.
 
 Uma primeira variante tratou quatro nomes inicializados pelo compilador como dependências do módulo. A inspeção das instruções compiladas em Python 3.14.1 confirmou a atribuição anterior à leitura. A variante aceita preserva o fallback para nomes especiais, classes com bases ou metaclasse e instruções fora do subconjunto reconhecido. Os casos que envolvem exceções e parâmetros de tipo ainda têm divergências.
+
+## Correção do rótulo de arquivo inteiro
+
+O grupo `names` mede nomes externos à função. Em `antigo_057_arquivo_inteiro`, a compreensão lê a variável de módulo `taxa`. A linha da definição pode caber na seleção e a leitura continua sendo externa à função. O rótulo histórico vazio contava essa resposta correta como uma relação indevida.
+
+Pela inspeção das instruções compiladas, a função lê `taxa` com `LOAD_GLOBAL`. No controle com `taxa` como parâmetro, a leitura global desaparece. Na seleção pelo ANACONDA, alternar a inclusão do módulo muda a presença da linha `taxa = 5` e conserva o nome externo. A correção altera apenas o resultado esperado desse caso.
+
+| Produto | Exatos de 72, rótulo antigo → corrigido | Relações indevidas | Relações omitidas |
+| --- | ---: | ---: | ---: |
+| `96d3fcd` | 59 → 60 | 17 → 16 | 1 → 1 |
+| `c3db412` | 66 → 67 | 9 → 8 | 0 → 0 |
+
+Nas duas revisões foram comparados os mesmos 130 identificadores, fontes, nomes observados, erros, linhas e bytes. O novo critério acrescenta um caso exato às duas pontuações. A diferença atribuível às mudanças no seletor permanece em sete casos exatos.
