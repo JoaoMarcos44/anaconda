@@ -15,8 +15,9 @@ O resumo mostra caso, status, hipótese e próxima ação; `/caso` conserva a
 inspeção completa. Um caso já ativo também mostra o resumo, sem criar revisão.
 Quando não existe próxima ação registrada, a saída informa essa ausência.
 
-A TUI exige o mesmo repositório e escopo já escolhidos. A CLI mantém a adoção
-de escopo de `--case-id`; quando também há ID posicional, IDs divergentes são
+A TUI exige o mesmo repositório e escopo já escolhidos. Com `--repo` explícito
+e `--scope` omitido, a CLI usa a mesma adoção de escopo para ID posicional e
+`--case-id`; quando ambos são informados, IDs divergentes são
 recusados antes de selecionar o caso. O comando continua explícito e local:
 seleção e restauração de checkpoint não passam a retomar casos automaticamente.
 
@@ -58,6 +59,12 @@ inclui caminhos locais e sua extensão pode variar com o diretório da cópia.
 - Revisão da reprodução: RED `4c2095b9f9e205bdb98b225ba9300af47f26049c`,
   três falhas; GREEN, três testes passando em 4,96 s, com limpeza e vizinhos
   preservados após sucesso, erro e medição sem jornadas bem-sucedidas.
+- Equivalência de escopo na CLI: o ensaio independente encontrou a forma
+  posicional falhando sem `--scope` para um caso salvo em `src`. RED
+  `8453b4597eaa17bca40606a43dbb4c2daece1de4`, uma falha e 27 controles;
+  GREEN `ed34d10febfb02ea8c971ac59e488da537c8283c`, 28 testes passando em
+  50,18 s. São três linhas na inicialização da CLI, reutilizando `select_case`;
+  a TUI aberta, escopos explícitos, diretórios e conflitos continuam cobertos.
 
 Os testes públicos exercitam TUI e CLI, seleção anterior, IDs inválidos ou
 excessivamente longos, conflito de IDs, repositório/escopo/diretório, drift de
