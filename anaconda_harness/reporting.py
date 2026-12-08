@@ -177,9 +177,17 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
     if "prompt_reserve_bytes" in planning:
         lines.append(f"- Prompt: {_literal(planning['prompt_reserve_bytes'])} bytes UTF-8")
     usage = report.get("provider_usage")
-    if isinstance(usage, dict):
-        lines.append(f"- Tokens informados pelo provedor: entrada {_literal(usage.get('input_tokens'))}, "
-                     f"saída {_literal(usage.get('output_tokens'))}")
+    usage = usage if isinstance(usage, dict) else {}
+    fields = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens",
+              "cache_write_input_tokens", "reasoning_output_tokens")
+    values = {key: usage.get(key) if type(usage.get(key)) is int and usage[key] >= 0 else None for key in fields}
+    lines.append(f"- Tokens informados pelo provedor: entrada {_literal(values['input_tokens'])}, "
+                 f"saída {_literal(values['output_tokens'])}")
+    for key, label in (("cached_input_tokens", "Tokens lidos do cache"),
+                       ("cache_creation_input_tokens", "Tokens de criação do cache"),
+                       ("cache_write_input_tokens", "Tokens gravados no cache"),
+                       ("reasoning_output_tokens", "Tokens de raciocínio de saída")):
+        lines.append(f"- {label}: {_literal(values[key])}")
     skipped = coverage.get("skipped")
     if isinstance(skipped, dict):
         lines.append("Omissões registradas:")

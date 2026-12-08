@@ -9,8 +9,10 @@ import subprocess
 import sys
 
 import pytest
+from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.document import Document
 
-from anaconda_harness import cli, investigations, reader, snapshot, terminal
+from anaconda_harness import cli, console_ui, investigations, reader, snapshot, terminal
 from anaconda_harness.policy import set_policy
 
 
@@ -250,6 +252,65 @@ def test_line_references_accept_windows_separators_and_quoted_spaces(repo, tmp_p
     assert cli.main(["ler", r"src\total mensal.py:61", "--repo", str(repo), "--scope", "src",
                      "--ledger-dir", str(profile)]) == 0
     assert "61 │ linha_61" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("entry", ["tui", "cli"])
+def test_completed_quoted_path_accepts_line_suffix(repo, tmp_path, capsys, quote, entry):
+    path = "src/total mensal.py"
+    write(repo, path, "".join(f"parcela{i:03} = {i}\n" for i in range(1, 131)))
+    commit(repo)
+    write(repo, path, "alteracao_local = 0\n")
+    profile = tmp_path / "profile"
+    session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    session.execute("/indexar")
+    capsys.readouterr()
+    completer = console_ui._ConsoleCompleter({"/ler": "ler"})
+    completer.paths = session.paths
+    prefix = f"/ler {quote}src/total"
+    suggestions = completer.get_completions(Document(prefix), CompleteEvent(completion_requested=True))
+    completion = next(item for item in suggestions if item.text == f"{quote}{path}{quote}")
+    command = prefix[:len(prefix) + completion.start_position] + completion.text + ":61"
+    assert command == f"/ler {quote}{path}{quote}:61"
+
+    if entry == "tui":
+        session.execute(command)
+    else:
+        assert cli.main(["ler", command.removeprefix("/ler "), "--repo", str(repo), "--scope", "src",
+                         "--ledger-dir", str(profile)]) == 0
+    output = capsys.readouterr().out
+    assert "61 │ parcela061 = 61" in output and "alteracao_local" not in output
+
+
+def test_quoted_read_references_keep_existing_forms_and_reject_invalid_lines(repo, tmp_path, capsys):
+    path = "src/total mensal.py"
+    write(repo, path, "".join(f"parcela{i:03} = {i}\n" for i in range(1, 131)))
+    commit(repo)
+    profile = tmp_path / "profile"
+    session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    options = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile)]
+
+    for reference, line in ((f'"{path}:61"', 61), (f"'{path}:61'", 61),
+                            (f"{path}:61", 61), (f'"{path}"', 1)):
+        session.execute("/ler " + reference)
+        assert f"{line} │ parcela{line:03} = {line}" in capsys.readouterr().out
+        assert cli.main(["ler", reference, *options]) == 0
+        assert f"{line} │ parcela{line:03} = {line}" in capsys.readouterr().out
+
+    invalid = [('"":61', "Use /ler CAMINHO"), ("'':61", "Use /ler CAMINHO"),
+               (f'"{path}":0', "Paginação inválida"), (f'"{path}":131', "fim do arquivo"),
+               (f'"{path}":' + "9" * 100, "linha inválido"),
+               (f'"{path}":abc', "Feche as aspas"), (f'"{path}:61', "Feche as aspas"),
+               (f'"{path}\':61', "Feche as aspas")]
+    for reference, error in invalid:
+        with pytest.raises(ValueError, match=error):
+            session.execute("/ler " + reference)
+        assert cli.main(["ler", reference, *options]) == 1
+        captured = capsys.readouterr()
+        assert error in captured.err and "parcela061" not in captured.out
+
+    with pytest.raises(ValueError, match="Feche as aspas"):
+        session.execute('/escopo "src":61')
 
 
 def test_literal_posix_colons_in_git_paths_survive_line_references(repo, tmp_path, capsys):
