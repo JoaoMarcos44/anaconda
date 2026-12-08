@@ -375,6 +375,23 @@ class StatementGraph:
             following = (i,)
         return following
 
+    def _enclosing_origins(self, scope, name, bindings, declarations):
+        """Resolve a free name in the functions around scope; class bodies are invisible to nested scopes."""
+        hops = 0
+        scope = self.owner[scope]
+        while scope is not None:
+            hops += 1
+            kind, _ = declarations.get((scope, name), (None, ()))
+            if not isinstance(self.nodes[scope], ast.ClassDef) and kind is not ast.Nonlocal:
+                if kind is ast.Global:
+                    break
+                if name in self.parameters[scope]:
+                    return {scope}, hops
+                if bindings.get((scope, name)):
+                    return set(bindings[scope, name]), hops
+            scope = self.owner[scope]
+        return None, hops
+
     def slice(self, line):
         criteria = [i for i in range(len(self.nodes)) if self.start[i] <= line <= self.end[i]]
         if not criteria:
@@ -386,6 +403,15 @@ class StatementGraph:
             if self.owner[i] is None:
                 for name in names:
                     global_defs[name].add(i)
+        # Per scope: statements binding each name, and global/nonlocal declarations (kind, statements).
+        bindings, declarations = defaultdict(set), {}
+        for i, names in self.defs.items():
+            for name in names:
+                bindings[self.owner[i], name].add(i)
+        for i, node in enumerate(self.nodes):
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                for name in node.names:
+                    declarations.setdefault((self.owner[i], name), (type(node), set()))[1].add(i)
         steps = 0
         while pending:
             target = pending.pop()
@@ -416,8 +442,24 @@ class StatementGraph:
                         previous.extend(self.pred[node])
                 owner = self.owner[target]
                 if entry and owner is not None:
-                    if name in self.parameters[owner]:
+                    kind, declared = declarations.get((owner, name), (None, ()))
+                    for declaration in declared:
+                        edges.add((declaration, target, "data"))
+                        pending.append(declaration)
+                    local = kind is None and (name in self.parameters[owner] or bool(bindings.get((owner, name))))
+                    outer = None
+                    if kind is ast.Nonlocal or not (kind or local):
+                        outer, hops = self._enclosing_origins(owner, name, bindings, declarations)
+                        steps += hops
+                        if steps > 150_000:
+                            raise ValueError("O fatiamento excedeu o limite de fluxo. Selecione um escopo menor.")
+                    if outer is not None:
+                        origins.update(outer)
+                    elif local and name in self.parameters[owner]:
                         origins.add(owner)
+                    elif local and not isinstance(self.nodes[owner], ast.ClassDef):
+                        # A name bound in the function is local to it: Python never looks outward for it.
+                        unresolved.add(name)
                     else:
                         globals_found = global_defs[name] - {target}
                         origins.update(globals_found)
