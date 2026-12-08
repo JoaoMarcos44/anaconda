@@ -75,6 +75,36 @@ def test_nested_function_owns_its_parameters_and_global_reads(inner, expected):
 
 
 @pytest.mark.parametrize(("body", "expected"), [
+    ("global taxa\n        total = taxa", ["taxa"]),
+    ("global taxa\n        taxa += valor", ["taxa"]),
+    ("global taxa\n        taxa = valor", []),
+    ("total = taxa", []),
+    ("nonlocal taxa\n        taxa += valor", []),
+    ("global taxa\n        total = [taxa for taxa in valor]", []),
+])
+def test_class_without_methods_owns_its_global_reads(body, expected):
+    source = ("taxa = 7\n\ndef calcular(valor):\n    taxa = valor\n"
+              f"    class Livro:\n        {body}\n    return Livro\n")
+    lines, size, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(lines.values()) == source.splitlines()[2:]
+    assert size == len(source[source.index("def calcular"):].encode("utf-8"))
+
+
+def test_class_global_read_includes_the_module_definition_in_planned_context(tmp_path):
+    source = ("taxa = 7\n\ndef calcular(valor):\n    taxa = valor\n"
+              "    class Livro:\n        global taxa\n        total = taxa\n    return Livro\n")
+    files = {"calculo.py": source}
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"contas/calculo.py": source}, "leitura global na classe")
+    case = prepare(repo, "contas", {"files": files, "function": "calcular",
+                                   "contract": "Conferir a origem da taxa."}, tmp_path / "perfil", len(source.encode()))
+    result = context(case, planning=True, slicing=True)
+    assert result["lines"]["calculo.py"][1] == "taxa = 7"
+    assert result["coverage"]["target_complete"]
+
+
+@pytest.mark.parametrize(("body", "expected"), [
     ("    def aplicar(item: Moeda) -> Moeda:\n        return item", ["Moeda"]),
     ("    def aplicar(item):\n        montante: Moeda = item\n        return montante", ["Moeda"]),
     ("    Moeda = type(lote)\n    def aplicar(item: Moeda) -> Moeda:\n        return item", []),

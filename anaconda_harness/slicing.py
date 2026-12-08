@@ -144,7 +144,7 @@ def _header_loads(expressions: list[ast.AST | None], *, include_nested_bodies=Tr
 
 def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str] | None:
     nodes = list(ast.walk(node))
-    if not any(item is not node and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) for item in nodes):
+    if not any(item is not node and isinstance(item, _SCOPES) for item in nodes):
         return None
     # Type parameters and class-private names require separate name resolution.
     if any(getattr(item, "type_params", ()) for item in nodes):
