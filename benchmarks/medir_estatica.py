@@ -6,6 +6,7 @@ from itertools import combinations
 import json
 from pathlib import Path
 import platform
+import sys
 import tempfile
 import time
 import tracemalloc
@@ -84,7 +85,9 @@ def measure(folder):
     case.write_text(json.dumps({"conditions": conditions, "failure_id": "soma-incorreta", "observations": observations}))
     return {"fixture": "static-v1", "commit": index.commit, "fixture_sha256": hashlib.sha256(
                 json.dumps(FIXTURES, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
-            "python": platform.python_version(), "platform": platform.system(), "harness_version": package_version(),
+            "python": platform.python_version(),
+            "platform": "Windows" if sys.platform == "win32" else platform.system(),
+            "harness_version": package_version(),
             "config": {"engine": report["model"], "rules": report["rule_ids"], "cache_capacity": cache.capacity},
             "runs": runs, "codex_prompt_bytes": {"whole_file": prompt_size(None), "slice": prompt_size(criterion)},
             "coverage_ablation": {"budget": 2, "alphabetical": len(goals["a"] | goals["b"]), "planned": plan["covered_weight"]},
