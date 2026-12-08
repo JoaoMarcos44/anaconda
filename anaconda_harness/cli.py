@@ -15,7 +15,7 @@ from review_ledger.models import LedgerError
 from . import claude_code, sarif
 from .claims import claim_graph
 from .integrity import verify_seal
-from .slicing import committed_slice
+from .slicing import committed_slice, physical_lines
 from .static_rules import BY_ID, catalog
 from .triage import analyze
 from .validation import minimize, ochiai
@@ -78,8 +78,8 @@ def verify(answer: dict, files: dict[str, str]) -> None:
         if (not _text(path, 2048) or path not in files or type(n) is not int or
                 not _text(quote, 2000) or len(quote.splitlines()) != 1 or "\n" in quote or "\r" in quote):
             raise ValueError("Observação sem citação válida dentro do escopo.")
-        lines = files[path].split("\n")
-        if n < 1 or n > len(lines) or quote not in lines[n - 1].removesuffix("\r"):
+        lines = physical_lines(files[path])
+        if n < 1 or n > len(lines) or quote not in lines[n - 1]:
             raise ValueError("A citação não corresponde à linha indicada no commit.")
         return path, n, quote
 
