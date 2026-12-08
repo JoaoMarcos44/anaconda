@@ -44,6 +44,21 @@ def test_function_external_names_respect_comprehension_scopes(source, expected):
     assert rows == {number: line for number, line in enumerate(lines, 1) if number >= start}
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ("    global saldo\n    saldo += parcela", ["saldo"]),
+    ("    global saldo, taxa\n    saldo -= parcela\n    taxa *= 2", ["saldo", "taxa"]),
+    ("    global saldo\n    saldo = parcela", []),
+    ("    saldo = 0\n    saldo += parcela", []),
+    ("    global saldo\n    def ajustar(saldo):\n        saldo += parcela\n    return ajustar(parcela)", []),
+    ("    global saldo\n    class Contagem:\n        saldo = 1\n        saldo += 2\n    return Contagem()", []),
+])
+def test_augmented_assignment_reports_direct_module_reads(body, expected):
+    source = "saldo = 20\ntaxa = 2\n\ndef calcular(parcela):\n" + body + "\n"
+    rows, _, external = contract_source(source, "calcular", 1000, include_module=False)
+    assert external == expected
+    assert list(rows.values()) == ["def calcular(parcela):", *body.splitlines()]
+
+
 @pytest.mark.parametrize("whole_file", [False, True])
 def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path, monkeypatch, whole_file):
     repo = tmp_path / "repo"
