@@ -1,8 +1,15 @@
-"""The RSI evaluator compares the nominated revisions using independent pytest logs."""
+"""Contract tests for comparing independently attested pytest runs."""
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import re
 import runpy
+import sys
 
 import pytest
 
@@ -12,81 +19,735 @@ OLD, REFERENCE, CANDIDATE = "1" * 40, "2" * 40, "3" * 40
 BASE_TEST = "tests/test_recibo.py"
 NEW_TEST = "tests/test_historico.py"
 FAILED = BASE_TEST + "::test_selecao"
+PASSED = BASE_TEST + "::test_validacao"
+EXTRA = BASE_TEST + "::test_extra"
+NEW_ID = NEW_TEST + "::test_historico"
+COLLECTOR_SHA = hashlib.sha256(b"independent collector fixture v1\n").hexdigest()
+FILES = {
+    BASE_TEST: hashlib.sha256(b"def test_selecao():\n    assert 1 == 1\n").hexdigest(),
+    NEW_TEST: hashlib.sha256(b"def test_historico():\n    assert True\n").hexdigest(),
+}
+FAILURE_STATES = {"failed", "error", "xpassed_strict"}
 
 
-def receipt(folder, name, commit, *, failed=False, tests=(BASE_TEST,), log=None, summary=None):
-    if summary is None:
-        summary = "1 failed, 2 passed in 0.42s" if failed else "3 passed in 0.42s"
-    if log is None:
-        log = (f"FAILED {FAILED} - AssertionError\n" if failed else "") + summary + "\n"
-    path = folder / (name + ".json")
-    raw = log.encode()
-    path.with_suffix(".log").write_bytes(raw)
-    path.write_text(json.dumps({"tests": list(tests), "commit": commit, "exit_code": int(failed),
-                                "log_sha256": hashlib.sha256(raw).hexdigest(),
-                                "elapsed_s": 0.42, "summary": summary}), encoding="utf-8")
+def sha256(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def make_oracle(folder, data=None):
+    path = folder / "oracle.json"
+    if data is None:
+        data = {"version": 1, "collector_sha256": COLLECTOR_SHA, "files": FILES}
+    path.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
     return path
 
 
-def compare(left, left_sha, right, right_sha):
-    return main(["--reference", left_sha, "--candidate", right_sha, str(left), str(right)])
+@pytest.fixture
+def oracle(tmp_path):
+    return make_oracle(tmp_path)
 
 
-def test_latest_reference_exposes_reintroduced_failure_and_only_new_modules(tmp_path, capsys):
-    old = receipt(tmp_path, "original", OLD, failed=True)
-    reference = receipt(tmp_path, "validado", REFERENCE, tests=(BASE_TEST, NEW_TEST))
-    candidate = receipt(tmp_path, "candidato", CANDIDATE, failed=True, tests=(BASE_TEST, NEW_TEST))
-    assert compare(old, OLD, candidate, CANDIDATE) == 0
-    historical = json.loads(capsys.readouterr().out)
-    assert historical["added_test_modules"] == [NEW_TEST] and historical["shared_failures"] == [FAILED]
-    assert compare(reference, REFERENCE, candidate, CANDIDATE) == 1
-    incremental = json.loads(capsys.readouterr().out)
-    assert incremental["reference"]["commit"] == REFERENCE and incremental["candidate"]["commit"] == CANDIDATE
-    assert incremental["new_failures"] == [FAILED] and incremental["added_test_modules"] == []
-    assert compare(old, OLD, reference, REFERENCE) == 0
-    fixed = json.loads(capsys.readouterr().out)
-    assert fixed["resolved_failures"] == [FAILED] and fixed["new_failures"] == []
+def pytest_summary(outcomes):
+    counts = Counter("failed" if state == "xpassed_strict" else state for state in outcomes.values())
+    parts = []
+    for state in ("failed", "error", "passed", "skipped", "xfailed", "xpassed"):
+        if counts[state]:
+            label = "errors" if state == "error" and counts[state] != 1 else state
+            parts.append(f"{counts[state]} {label}")
+    return ", ".join(parts) + " in 0.42s"
+
+
+def receipt(
+    folder,
+    name,
+    commit,
+    oracle_path,
+    *,
+    outcomes=None,
+    tests=(BASE_TEST,),
+    summary=None,
+    prefix="",
+    reported=None,
+    marker="before",
+    newline="\n",
+    sidecar_overrides=None,
+    drop_sidecar_fields=(),
+    metadata_overrides=None,
+    raw_sidecar=None,
+):
+    if outcomes is None:
+        outcomes = {FAILED: "passed", PASSED: "passed", EXTRA: "passed"}
+    outcomes = dict(outcomes)
+    exit_code = int(any(state in FAILURE_STATES for state in outcomes.values()))
+    sidecar = {
+        "version": 1,
+        "commit": commit,
+        "oracle_sha256": sha256(oracle_path.read_bytes()),
+        "collector_sha256": COLLECTOR_SHA,
+        "files": dict(FILES),
+        "collected": list(outcomes),
+        "outcomes": outcomes,
+        "complete": True,
+        "exit_code": exit_code,
+    }
+    if sidecar_overrides:
+        sidecar.update(sidecar_overrides)
+    for field in drop_sidecar_fields:
+        sidecar.pop(field)
+
+    path = folder / (name + ".json")
+    sidecar_raw = raw_sidecar if raw_sidecar is not None else (json.dumps(sidecar, indent=2) + "\n").encode("utf-8")
+    path.with_suffix(".outcomes.json").write_bytes(sidecar_raw)
+    marker_line = "ANACONDA_RSI_OUTCOMES_SHA256 " + sha256(sidecar_raw)
+    if marker == "wrong":
+        marker_line = "ANACONDA_RSI_OUTCOMES_SHA256 " + "0" * 64
+
+    if reported is None:
+        reported = [(nodeid, state) for nodeid, state in outcomes.items() if state in FAILURE_STATES]
+    report_lines = []
+    for nodeid, state in reported:
+        if state == "error":
+            report_lines.append(f"ERROR {nodeid} - RuntimeError: fixture")
+        elif state == "xpassed_strict":
+            report_lines.append(f"FAILED {nodeid} - [XPASS(strict)] fixture")
+        else:
+            report_lines.append(f"FAILED {nodeid} - AssertionError: fixture")
+
+    if summary is None:
+        summary = pytest_summary(outcomes)
+    lines = []
+    if prefix:
+        lines.append(prefix)
+    if marker in ("before", "wrong"):
+        lines.append(marker_line)
+    if report_lines:
+        lines.append("======== short test summary info ========")
+        lines.extend(report_lines)
+    lines.append(summary)
+    if marker == "after":
+        lines.append(marker_line)
+    log_raw = (newline.join(lines) + newline).encode("utf-8")
+    path.with_suffix(".log").write_bytes(log_raw)
+    metadata = {
+        "tests": list(tests),
+        "commit": commit,
+        "exit_code": exit_code,
+        "log_sha256": sha256(log_raw),
+        "elapsed_s": 0.42,
+        "summary": summary,
+    }
+    if metadata_overrides:
+        metadata.update(metadata_overrides)
+    path.write_bytes((json.dumps(metadata, indent=2) + "\n").encode("utf-8"))
+    return path
+
+
+def compare(left, left_sha, right, right_sha, oracle_path):
+    return main([
+        "--reference", left_sha, "--candidate", right_sha,
+        "--oracle", str(oracle_path), str(left), str(right),
+    ])
+
+
+def output(capsys):
+    return json.loads(capsys.readouterr().out)
+
+
+def test_latest_reference_exposes_reintroduced_failure_and_only_new_modules(tmp_path, oracle, capsys):
+    old_outcomes = {FAILED: "failed", PASSED: "passed", EXTRA: "passed"}
+    reference_outcomes = {FAILED: "passed", PASSED: "passed", EXTRA: "passed", NEW_ID: "passed"}
+    candidate_outcomes = {**reference_outcomes, FAILED: "failed"}
+    old = receipt(tmp_path, "original", OLD, oracle, outcomes=old_outcomes)
+    reference = receipt(
+        tmp_path, "validado", REFERENCE, oracle,
+        tests=(BASE_TEST, NEW_TEST), outcomes=reference_outcomes,
+    )
+    candidate = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle,
+        tests=(BASE_TEST, NEW_TEST), outcomes=candidate_outcomes,
+    )
+
+    assert compare(old, OLD, candidate, CANDIDATE, oracle) == 0
+    historical = output(capsys)
+    assert historical["added_test_modules"] == [NEW_TEST]
+    assert historical["added_tests"] == [NEW_ID]
+    assert historical["shared_failures"] == [FAILED]
+
+    assert compare(reference, REFERENCE, candidate, CANDIDATE, oracle) == 1
+    incremental = output(capsys)
+    assert incremental["reference"]["commit"] == REFERENCE
+    assert incremental["candidate"]["commit"] == CANDIDATE
+    assert incremental["new_failures"] == [FAILED]
+    assert incremental["added_test_modules"] == []
+
+    assert compare(old, OLD, reference, REFERENCE, oracle) == 0
+    fixed = output(capsys)
+    assert fixed["resolved_failures"] == [FAILED]
+    assert fixed["new_failures"] == []
 
 
 @pytest.mark.parametrize("problem", ["reference_sha", "candidate_sha", "missing_module", "changed_log", "partial"])
-def test_incomparable_runs_produce_no_approval(tmp_path, capsys, problem):
-    base = receipt(tmp_path, "base", REFERENCE, tests=(BASE_TEST, NEW_TEST))
-    modules = (BASE_TEST,) if problem == "missing_module" else (BASE_TEST, NEW_TEST)
-    candidate = receipt(tmp_path, "candidato", CANDIDATE, tests=modules,
-                        log="stopping after 1 failures\n3 passed in 0.42s\n" if problem == "partial" else None)
+def test_incomparable_runs_produce_no_approval(tmp_path, oracle, problem):
+    full_outcomes = {FAILED: "passed", PASSED: "passed", NEW_ID: "passed"}
+    base = receipt(
+        tmp_path, "base", REFERENCE, oracle,
+        tests=(BASE_TEST, NEW_TEST), outcomes=full_outcomes,
+    )
+    missing = problem == "missing_module"
+    modules = (BASE_TEST,) if missing else (BASE_TEST, NEW_TEST)
+    outcomes = {FAILED: "passed", PASSED: "passed"} if missing else full_outcomes
+    candidate = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle, tests=modules, outcomes=outcomes,
+        prefix="stopping after 1 failures" if problem == "partial" else "",
+    )
     if problem == "changed_log":
-        candidate.with_suffix(".log").write_text("3 passed in 0.10s\n", encoding="utf-8")
-    assert compare(base, OLD if problem == "reference_sha" else REFERENCE,
-                   candidate, OLD if problem == "candidate_sha" else CANDIDATE) == 2
-    output = capsys.readouterr()
-    assert output.out == "" and "inconclusiva" in output.err
+        candidate.with_suffix(".log").write_bytes(b"3 passed in 0.10s\n")
+    assert compare(
+        base, OLD if problem == "reference_sha" else REFERENCE,
+        candidate, OLD if problem == "candidate_sha" else CANDIDATE, oracle,
+    ) == 2
 
 
-def test_historical_windows_log_keeps_both_hashes(tmp_path, capsys):
-    left = receipt(tmp_path, "base", REFERENCE)
-    right = receipt(tmp_path, "candidato", CANDIDATE, log="3 passed in 0.42s\r\n")
+def test_historical_windows_log_keeps_both_hashes(tmp_path, oracle, capsys):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, newline="\r\n")
     path = right.with_suffix(".log")
-    path.write_bytes(b"3 passed in 0.42s\r\r\n")
-    assert compare(left, REFERENCE, right, CANDIDATE) == 0
-    observed = json.loads(capsys.readouterr().out)["candidate"]
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\r\r\n"))
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 0
+    observed = output(capsys)["candidate"]
     assert observed["hash_representation"] == "before_windows_newline_translation"
     assert observed["stored_log_sha256"] != observed["declared_log_sha256"]
 
 
-def test_all_failures_are_compared_in_both_directions(tmp_path, capsys):
-    left = receipt(tmp_path, "base", REFERENCE, summary="1 passed in 0.42s")
-    right = receipt(tmp_path, "candidato", CANDIDATE, failed=True, summary="1 failed in 0.42s")
-    assert compare(left, REFERENCE, right, CANDIDATE) == 1
-    assert json.loads(capsys.readouterr().out)["new_failures"] == [FAILED]
-    assert compare(right, CANDIDATE, left, REFERENCE) == 0
-    assert json.loads(capsys.readouterr().out)["resolved_failures"] == [FAILED]
+@pytest.mark.parametrize("state", ["failed", "error", "xpassed_strict"])
+def test_all_failures_are_compared_in_both_directions(tmp_path, oracle, capsys, state):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "passed"})
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes={FAILED: state})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 1
+    assert output(capsys)["new_failures"] == [FAILED]
+    assert compare(right, CANDIDATE, left, REFERENCE, oracle) == 0
+    assert output(capsys)["resolved_failures"] == [FAILED]
 
 
 @pytest.mark.parametrize("partial", ["base", "candidato"])
-def test_deselected_cases_make_either_run_inconclusive(tmp_path, capsys, partial):
+def test_deselected_cases_make_either_run_inconclusive(tmp_path, oracle, partial):
     summary = "2 passed, 1 deselected in 0.42s"
-    left = receipt(tmp_path, "base", REFERENCE, summary=summary if partial == "base" else None)
-    right = receipt(tmp_path, "candidato", CANDIDATE, summary=summary if partial == "candidato" else None)
-    assert compare(left, REFERENCE, right, CANDIDATE) == 2
-    output = capsys.readouterr()
-    assert output.out == "" and "inconclusiva" in output.err
+    outcomes = {FAILED: "passed", PASSED: "passed"}
+    left = receipt(
+        tmp_path, "base", REFERENCE, oracle, outcomes=outcomes,
+        summary=summary if partial == "base" else None,
+    )
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle, outcomes=outcomes,
+        summary=summary if partial == "candidato" else None,
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("state", ["passed", "skipped", "xfailed", "xpassed"])
+def test_unchanged_nonfailure_outcomes_are_comparable(tmp_path, oracle, capsys, state):
+    outcomes = {FAILED: state, PASSED: "passed"}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes=outcomes)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes=outcomes)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 0
+    assert output(capsys)["new_failures"] == []
+
+
+def test_two_suites_with_only_skipped_tests_are_inconclusive(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "skipped"})
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes={FAILED: "skipped"})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("state", ["failed", "error", "xpassed_strict"])
+def test_unchanged_failures_remain_shared(tmp_path, oracle, capsys, state):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: state})
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes={FAILED: state})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 0
+    assert output(capsys)["shared_failures"] == [FAILED]
+
+
+@pytest.mark.parametrize("failure", ["failed", "error", "xpassed_strict"])
+@pytest.mark.parametrize("nonpassing", ["skipped", "xfailed", "xpassed"])
+def test_failure_cannot_be_resolved_by_a_nonpassing_outcome(tmp_path, oracle, failure, nonpassing):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: failure, PASSED: "passed"})
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes={FAILED: nonpassing, PASSED: "passed"})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("state", ["skipped", "xfailed", "xpassed"])
+def test_losing_a_previously_passed_outcome_is_inconclusive(tmp_path, oracle, state):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "passed", PASSED: "passed"})
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes={FAILED: state, PASSED: "passed"})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_new_passing_id_is_reported_and_can_be_compared(tmp_path, oracle, capsys):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={PASSED: "passed"})
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle,
+        outcomes={PASSED: "passed", EXTRA: "passed"},
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 0
+    observed = output(capsys)
+    assert observed["added_tests"] == [EXTRA]
+    assert observed["removed_tests"] == []
+
+
+@pytest.mark.parametrize("previous", ["passed", "failed", "error", "xpassed_strict"])
+def test_missing_id_is_reported_and_never_counted_as_resolved(tmp_path, oracle, capsys, previous):
+    left = receipt(
+        tmp_path, "base", REFERENCE, oracle,
+        outcomes={FAILED: previous, PASSED: "passed"},
+    )
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes={PASSED: "passed"})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+    observed = output(capsys)
+    assert observed["removed_tests"] == [FAILED]
+    assert observed["added_tests"] == []
+    assert FAILED not in observed.get("resolved_failures", [])
+
+
+def test_renamed_id_reports_both_sides_and_does_not_resolve_failure(tmp_path, oracle, capsys):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "failed", PASSED: "passed"})
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes={EXTRA: "passed", PASSED: "passed"})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+    observed = output(capsys)
+    assert observed["removed_tests"] == [FAILED]
+    assert observed["added_tests"] == [EXTRA]
+    assert FAILED not in observed.get("resolved_failures", [])
+
+
+@pytest.mark.parametrize("missing", ["reference", "candidate", "both"])
+def test_legacy_receipts_without_outcome_sidecars_are_inconclusive(tmp_path, oracle, missing):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    if missing in ("reference", "both"):
+        left.with_suffix(".outcomes.json").unlink()
+    if missing in ("candidate", "both"):
+        right.with_suffix(".outcomes.json").unlink()
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_oracle_argument_is_required_even_when_receipts_exist(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    try:
+        code = main(["--reference", REFERENCE, "--candidate", CANDIDATE, str(left), str(right)])
+    except SystemExit as exc:
+        code = exc.code
+    assert code == 2
+
+
+@pytest.mark.parametrize("marker", ["missing", "wrong", "after"])
+def test_log_must_bind_sidecar_bytes_before_summary(tmp_path, oracle, marker):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, marker=marker)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_sidecar_whitespace_tampering_breaks_the_log_digest(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    sidecar = right.with_suffix(".outcomes.json")
+    sidecar.write_bytes(sidecar.read_bytes() + b" \n")
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("raw_sidecar", [b"{invalid json", b"null\n", b"[]\n"])
+def test_malformed_sidecar_is_inconclusive_even_when_its_bytes_are_bound(tmp_path, oracle, raw_sidecar):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, raw_sidecar=raw_sidecar)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_oracle_whitespace_tampering_breaks_both_sidecar_digests(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    oracle.write_bytes(oracle.read_bytes() + b" \n")
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("raw_oracle", [b"{invalid json", b"null\n", b"[]\n"])
+def test_malformed_oracle_is_inconclusive_even_when_its_bytes_are_bound(tmp_path, raw_oracle):
+    oracle = tmp_path / "oracle.json"
+    oracle.write_bytes(raw_oracle)
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_missing_oracle_is_inconclusive(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    oracle.unlink()
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("side", ["reference", "candidate"])
+def test_missing_log_is_inconclusive(tmp_path, oracle, side):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    (left if side == "reference" else right).with_suffix(".log").unlink()
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("field", [
+    "version", "commit", "oracle_sha256", "collector_sha256", "files",
+    "collected", "outcomes", "complete", "exit_code",
+])
+def test_each_sidecar_field_is_required(tmp_path, oracle, field):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle, drop_sidecar_fields=(field,),
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("overrides", [
+    {"version": 2},
+    {"commit": OLD},
+    {"oracle_sha256": "0" * 64},
+    {"collector_sha256": "0" * 64},
+    {"files": {**FILES, BASE_TEST: "0" * 64}},
+    {"collected": [FAILED, PASSED, EXTRA, EXTRA]},
+    {"collected": [FAILED, PASSED]},
+    {"outcomes": {FAILED: "passed", PASSED: "passed"}},
+    {"outcomes": {FAILED: "passed", PASSED: "passed", EXTRA: "unknown"}},
+    {"complete": False},
+    {"exit_code": 1},
+])
+def test_invalid_sidecar_is_inconclusive_even_with_a_matching_marker(tmp_path, oracle, overrides):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, sidecar_overrides=overrides)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("overrides", [
+    {"collector_sha256": "0" * 64},
+    {"files": {**FILES, BASE_TEST: hashlib.sha256(b"def test_selecao():\n    assert 0 == 1\n").hexdigest()}},
+])
+def test_two_matching_sidecars_cannot_override_the_independent_oracle(tmp_path, oracle, overrides):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, sidecar_overrides=overrides)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, sidecar_overrides=overrides)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("oracle_data", [
+    {"collector_sha256": COLLECTOR_SHA, "files": FILES},
+    {"version": 2, "collector_sha256": COLLECTOR_SHA, "files": FILES},
+    {"version": 1, "files": FILES},
+    {"version": 1, "collector_sha256": "invalid", "files": FILES},
+    {"version": 1, "collector_sha256": COLLECTOR_SHA},
+    {"version": 1, "collector_sha256": COLLECTOR_SHA, "files": {BASE_TEST: "invalid"}},
+])
+def test_invalid_oracle_is_inconclusive_even_when_its_bytes_are_bound(tmp_path, oracle_data):
+    oracle = make_oracle(tmp_path, oracle_data)
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("reported", [
+    [],
+    [(PASSED, "failed")],
+    [(FAILED, "error")],
+])
+def test_failed_outcome_requires_a_matching_failed_log_line(tmp_path, oracle, reported):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "passed"})
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle,
+        outcomes={FAILED: "failed"}, reported=reported,
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize("reported", [
+    [],
+    [(PASSED, "error")],
+    [(FAILED, "failed")],
+])
+def test_error_outcome_requires_a_matching_error_log_line(tmp_path, oracle, reported):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "passed"})
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle,
+        outcomes={FAILED: "error"}, reported=reported,
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_log_must_not_report_a_failure_absent_from_outcomes(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "passed"})
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle,
+        outcomes={FAILED: "passed"}, reported=[(FAILED, "failed")],
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_sidecar_exit_code_must_agree_with_receipt(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle, metadata_overrides={"exit_code": 1},
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize(("state", "invalid_exit"), [
+    ("failed", 0), ("error", 0), ("xpassed_strict", 0), ("passed", 1),
+    ("skipped", 1), ("xfailed", 1), ("xpassed", 1),
+])
+def test_exit_codes_must_agree_with_outcomes_even_when_receipts_match(tmp_path, oracle, state, invalid_exit):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "passed"})
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle, outcomes={FAILED: state},
+        sidecar_overrides={"exit_code": invalid_exit}, metadata_overrides={"exit_code": invalid_exit},
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_collected_ids_must_belong_to_declared_modules(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={PASSED: "passed"})
+    right = receipt(
+        tmp_path, "candidato", CANDIDATE, oracle,
+        outcomes={PASSED: "passed", NEW_ID: "passed"}, tests=(BASE_TEST,),
+    )
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_declared_module_without_collected_items_is_inconclusive(tmp_path, oracle):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, tests=(BASE_TEST, NEW_TEST))
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.fixture
+def real_pytest_run(tmp_path, monkeypatch):
+    """Build actual pytest evidence while keeping the oracle and test code fixed."""
+    module = tmp_path / "test_rsi_live_contract.py"
+    module.write_bytes(b'''import json
+from pathlib import Path
+import unittest
+
+import pytest
+
+
+def state():
+    return json.loads((Path(__file__).parent / "synthetic_state.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def lifecycle(request):
+    mode = state()["mode"] if request.node.callspec.params["case"] == "alvo" else "pass"
+    if mode == "setup_error":
+        raise RuntimeError("synthetic setup error")
+    yield
+    if mode == "teardown_error":
+        raise RuntimeError("synthetic teardown error")
+
+
+@pytest.mark.parametrize("case", state()["cases"])
+def test_parametrizado(case, lifecycle):
+    if case != "alvo":
+        return
+    mode = state()["mode"]
+    if mode == "skip":
+        pytest.skip("synthetic skip")
+    assert mode != "fail", "synthetic failure"
+
+
+def test_sentinela():
+    assert True
+
+
+class TestPai(unittest.TestCase):
+    def test_unittest(self):
+        subtest = state()["subtest"]
+        if subtest != "absent":
+            with self.subTest(label="etiqueta_estavel"):
+                self.assertEqual(subtest, "pass")
+''')
+    ini = tmp_path / "pytest.ini"
+    ini.write_bytes(b"[pytest]\n")
+    collector_path = Path(__file__).resolve().parents[1] / "benchmarks/pytest_outcomes.py"
+    manifest = {
+        "version": 1,
+        "collector_sha256": sha256(collector_path.read_bytes()),
+        "files": {
+            module.name: sha256(module.read_bytes()),
+            ini.name: sha256(ini.read_bytes()),
+        },
+    }
+    oracle = tmp_path / "real_oracle.json"
+    oracle.write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+    original_oracle = oracle.read_bytes()
+    state_file = tmp_path / "synthetic_state.json"
+
+    def forget_test_module():
+        for name, loaded in tuple(sys.modules.items()):
+            module_file = getattr(loaded, "__dict__", {}).get("__file__")
+            if (
+                isinstance(module_file, str)
+                and Path(module_file).name == module.name
+                and Path(module_file).resolve() == module.resolve()
+            ):
+                sys.modules.pop(name, None)
+
+    def run(name, commit, *, mode="pass", cases=("alvo", "outro"), subtest="absent", extra_args=()):
+        state_file.write_bytes(json.dumps({
+            "mode": mode, "cases": list(cases), "subtest": subtest,
+        }).encode("utf-8"))
+        spec = importlib.util.spec_from_file_location("_rsi_live_collector", collector_path)
+        assert spec is not None and spec.loader is not None
+        collector = importlib.util.module_from_spec(spec)
+        stream = io.StringIO()
+        record = tmp_path / (name + ".json")
+        log = record.with_suffix(".log")
+        pytest_log = tmp_path / (name + ".pytest-logging.log")
+        sidecar = record.with_suffix(".outcomes.json")
+        args = [
+            str(module),
+            "--rootdir", str(tmp_path),
+            "--confcutdir", str(tmp_path),
+            "-c", str(ini),
+            "--log-file", str(pytest_log),
+            "-p", "no:cacheprovider",
+            "--import-mode=importlib",
+            "--capture=sys",
+            "-q",
+            "-rfE",
+            "--color=no",
+            "--rsi-outcomes", str(sidecar),
+            "--rsi-revision", commit,
+            "--rsi-oracle", str(oracle),
+            *extra_args,
+        ]
+        forget_test_module()
+        current_test = os.environ.get("PYTEST_CURRENT_TEST")
+        try:
+            with monkeypatch.context() as env, redirect_stdout(stream), redirect_stderr(stream):
+                env.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+                env.delenv("PYTEST_ADDOPTS", raising=False)
+                env.delenv("PYTEST_PLUGINS", raising=False)
+                if current_test is not None:
+                    env.setenv("PYTEST_CURRENT_TEST", current_test)
+                env.setitem(sys.modules, spec.name, collector)
+                spec.loader.exec_module(collector)
+                code = int(pytest.main(args, plugins=[collector]))
+        finally:
+            forget_test_module()
+
+        terminal = stream.getvalue()
+        nonempty_lines = [line for line in terminal.splitlines() if line.strip()]
+        assert nonempty_lines, terminal
+        summary = nonempty_lines[-1]
+        elapsed = re.search(r"\bin ([0-9.]+)s\b", summary)
+        assert elapsed is not None
+        sidecar_bytes = sidecar.read_bytes()
+        marker = "ANACONDA_RSI_OUTCOMES_SHA256 " + sha256(sidecar_bytes)
+        assert marker in terminal.splitlines()
+        log_bytes = terminal.encode("utf-8")
+        log.write_bytes(log_bytes)
+        record.write_bytes((json.dumps({
+            "tests": [module.name],
+            "commit": commit,
+            "exit_code": code,
+            "log_sha256": sha256(log_bytes),
+            "elapsed_s": float(elapsed.group(1)),
+            "summary": summary,
+        }, indent=2) + "\n").encode("utf-8"))
+        assert oracle.read_bytes() == original_oracle
+        return record, json.loads(sidecar_bytes), code
+
+    return {"run": run, "oracle": oracle, "module": module}
+
+
+@pytest.mark.parametrize(("before", "after", "expected", "field"), [
+    ("fail", "pass", 0, "resolved_failures"),
+    ("pass", "fail", 1, "new_failures"),
+    ("fail", "skip", 2, None),
+    ("setup_error", "pass", 0, "resolved_failures"),
+    ("pass", "setup_error", 1, "new_failures"),
+    ("teardown_error", "pass", 0, "resolved_failures"),
+    ("pass", "teardown_error", 1, "new_failures"),
+])
+def test_real_pytest_outcomes_match_comparison_contract(real_pytest_run, capsys, before, after, expected, field):
+    run = real_pytest_run["run"]
+    left, left_sidecar, left_exit = run("base", REFERENCE, mode=before)
+    right, right_sidecar, right_exit = run("candidato", CANDIDATE, mode=after)
+    target = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    sentinel = real_pytest_run["module"].name + "::test_sentinela"
+    states = {
+        "pass": "passed", "fail": "failed", "skip": "skipped",
+        "setup_error": "error", "teardown_error": "error",
+    }
+    assert left_sidecar["outcomes"][target] == states[before]
+    assert right_sidecar["outcomes"][target] == states[after]
+    assert left_sidecar["outcomes"][sentinel] == "passed"
+    assert right_sidecar["outcomes"][sentinel] == "passed"
+    assert left_exit == int(before in ("fail", "setup_error", "teardown_error"))
+    assert right_exit == int(after in ("fail", "setup_error", "teardown_error"))
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
+    if field is not None:
+        assert target in output(capsys)[field]
+
+
+@pytest.mark.parametrize("before", ["fail", "pass"])
+def test_real_pytest_missing_parametrized_id_is_inconclusive(real_pytest_run, capsys, before):
+    run = real_pytest_run["run"]
+    left, old, _ = run("base", REFERENCE, mode=before)
+    right, new, _ = run("candidato", CANDIDATE, cases=("outro",))
+    target = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    assert target in old["collected"]
+    assert target not in new["collected"]
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == 2
+    observed = output(capsys)
+    assert target in observed["removed_tests"]
+    assert target not in observed.get("resolved_failures", [])
+
+
+def test_real_pytest_deselection_is_inconclusive(real_pytest_run):
+    run = real_pytest_run["run"]
+    left, _, _ = run("base", REFERENCE)
+    right, sidecar, code = run("candidato", CANDIDATE, extra_args=("-k", "sentinela"))
+    sentinel = real_pytest_run["module"].name + "::test_sentinela"
+    assert code == 0
+    assert sidecar["outcomes"][sentinel] == "passed"
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == 2
+
+
+def test_real_pytest_changed_assertion_cannot_bypass_oracle_with_same_nodeid(real_pytest_run):
+    run = real_pytest_run["run"]
+    left, old, _ = run("base", REFERENCE)
+    module = real_pytest_run["module"]
+    original = module.read_bytes()
+    assert b'assert mode != "fail"' in original
+    module.write_bytes(original.replace(b'assert mode != "fail"', b'assert mode not in ("fail",)'))
+    right, new, _ = run("candidato", CANDIDATE)
+    target = module.name + "::test_parametrizado[alvo]"
+    assert target in old["collected"] and target in new["collected"]
+    assert old["files"][module.name] != new["files"][module.name]
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == 2
+
+
+def test_real_pytest_labeled_unittest_subtest_must_reappear_to_resolve(real_pytest_run, capsys):
+    if int(pytest.__version__.split(".", 1)[0]) < 9:
+        pytest.skip("pytest 9 provides built-in unittest subtest reports")
+    run = real_pytest_run["run"]
+    left, _, left_exit = run("base", REFERENCE, subtest="fail")
+    fixed, _, fixed_exit = run("corrigido", CANDIDATE, subtest="pass")
+    absent, absent_sidecar, absent_exit = run("ausente", CANDIDATE, subtest="absent")
+    parent = real_pytest_run["module"].name + "::TestPai::test_unittest"
+    assert (left_exit, fixed_exit, absent_exit) == (1, 0, 0)
+    assert absent_sidecar["outcomes"][parent] == "passed"
+    assert compare(left, REFERENCE, fixed, CANDIDATE, real_pytest_run["oracle"]) == 0
+    assert parent in output(capsys)["resolved_failures"]
+    assert compare(left, REFERENCE, absent, CANDIDATE, real_pytest_run["oracle"]) == 2
+    captured = capsys.readouterr().out.strip()
+    if captured:
+        try:
+            result = json.loads(captured)
+        except json.JSONDecodeError:
+            pass
+        else:
+            assert parent not in result.get("resolved_failures", [])

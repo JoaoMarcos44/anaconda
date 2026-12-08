@@ -1,24 +1,55 @@
-"""Compare two explicitly identified pytest runs from their receipts and saved logs."""
+"""Compare pytest runs against a validation manifest supplied by the operator."""
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 
 
-def verified(receipt: Path, expected_commit: str) -> dict:
-    data = json.loads(receipt.read_bytes())
-    if not re.fullmatch(r"[0-9a-f]{40}", expected_commit) or data["commit"] != expected_commit:
-        raise ValueError(f"O recibo {receipt.name} pertence a outra revisão.")
-    tests = data["tests"]
-    if not isinstance(tests, list) or not tests or not all(isinstance(t, str) and t for t in tests):
-        raise ValueError(f"Seleção de testes inválida em {receipt.name}.")
-    if len(set(tests)) != len(tests):
-        raise ValueError(f"Seleção de testes duplicada em {receipt.name}.")
+FAILURES = {"failed", "error", "xpassed_strict"}
+UNCONFIRMED = {"skipped", "xfailed", "xpassed"}
+MARKER = "ANACONDA_RSI_OUTCOMES_SHA256 "
+COUNT = re.compile(r"(\d+) (subtests passed|passed|failed|skipped|deselected|errors?|xfailed|xpassed)\b")
 
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Chave JSON repetida no registro.")
+    return result
+
+
+def read_object(raw: bytes) -> dict:
+    value = json.loads(raw, object_pairs_hook=unique_keys)
+    if not isinstance(value, dict):
+        raise ValueError("O registro deve ser um objeto JSON.")
+    return value
+
+
+def revision_one(data: dict) -> bool:
+    return type(data.get("version")) is int and data["version"] == 1
+
+
+def read_oracle(path: Path) -> dict:
+    raw = path.read_bytes()
+    spec = read_object(raw)
+    files = spec.get("files")
+    if (not revision_one(spec) or not re.fullmatch("[a-f0-9]{64}", spec.get("collector_sha256", ""))
+            or not isinstance(files, dict) or not files):
+        raise ValueError("Manifesto de validação inválido.")
+    for name, digest in files.items():
+        relative = PurePosixPath(name)
+        if (not relative.parts or relative.is_absolute() or relative.as_posix() != name or ".." in relative.parts
+                or any(c in name for c in "\\:\0") or not re.fullmatch("[a-f0-9]{64}", digest)):
+            raise ValueError(f"Entrada inválida no manifesto de validação: {name!r}.")
+    return {**spec, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def verify_log(receipt: Path, data: dict) -> tuple[list[str], dict]:
     raw = receipt.with_suffix(".log").read_bytes()
     declared = data["log_sha256"]
     stored = hashlib.sha256(raw).hexdigest()
@@ -29,32 +60,146 @@ def verified(receipt: Path, expected_commit: str) -> dict:
     else:
         raise ValueError(f"O hash do log diverge do recibo {receipt.name}.")
 
-    lines = raw.decode("utf-8").splitlines()
-    last = next((line for line in reversed(lines) if line.strip()), "")
-    if not last or last != data["summary"] or any("stopping after" in line for line in lines):
+    lines = [line for line in raw.decode("utf-8").splitlines() if line.strip()]
+    if not lines or lines[-1] != data["summary"] or any("stopping after" in line for line in lines):
         raise ValueError(f"O log de {receipt.name} está incompleto.")
-    failed = sorted(line.removeprefix("FAILED ").partition(" - ")[0] for line in lines if line.startswith("FAILED "))
-    counts = {label: int(n) for n, label in re.findall(r"(\d+) (subtests passed|passed|failed|skipped|deselected|errors?)\b", last)}
-    if ("interrupted" in last or counts.get("deselected") or counts.get("error") or counts.get("errors")
-            or not (counts.get("passed") or failed)
-            or counts.get("failed", 0) != len(failed) or len(failed) != len(set(failed))
-            or type(data["exit_code"]) is not int or data["exit_code"] != int(bool(failed))):
-        raise ValueError(f"As contagens do pytest divergem da conclusão de {receipt.name}.")
-    return {"commit": expected_commit, "tests": tests, "pytest_exit": data["exit_code"], "counts": counts,
-            "failed": failed, "declared_log_sha256": declared, "stored_log_sha256": stored,
-            "hash_representation": representation, "elapsed_s": data["elapsed_s"]}
+    counts = {"error" if key == "errors" else key: int(n) for n, key in COUNT.findall(lines[-1])}
+    if not counts or counts.get("deselected") or "interrupted" in lines[-1]:
+        raise ValueError(f"Execução incompleta em {receipt.name}.")
+    return lines, {"counts": counts, "declared_log_sha256": declared, "stored_log_sha256": stored,
+                   "hash_representation": representation}
 
 
-def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str) -> dict:
-    reference = verified(reference_receipt, reference_sha)
-    candidate = verified(candidate_receipt, candidate_sha)
-    missing = sorted(set(reference["tests"]) - set(candidate["tests"]))
-    if missing:
-        raise ValueError("O candidato omitiu módulos da referência: " + ", ".join(missing))
+def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
+    # Multiple reports can belong to an item, e.g. a passed call followed by a teardown error.
+    expected_counts = detail.get("terminal_counts")
+    if expected_counts is None:
+        expected_counts = Counter("failed" if state == "xpassed_strict" else state for state in items.values())
+    if (not isinstance(expected_counts, dict) or any(type(n) is not int or n < 0 for n in expected_counts.values())
+            or {key: n for key, n in expected_counts.items() if n} != counts):
+        raise ValueError("As contagens do log divergem dos resultados registrados.")
+
+    failing = {nodeid for nodeid, status in items.items() if status in FAILURES}
+    display = detail.get("terminal_ids", {nodeid: nodeid for nodeid in failing})
+    if (not isinstance(display, dict) or display.keys() != failing
+            or any(not isinstance(label, str) or not label for label in display.values())
+            or len(set(display.values())) != len(failing)):
+        raise ValueError("Identificadores inconsistentes no resumo do pytest.")
+    canonical = {label: nodeid for nodeid, label in display.items()}
+    observed = set()
+    observed_errors = set()
+    short_counts = Counter()
+    for line in lines[:-1]:
+        if line.startswith("FAILED "):
+            category, body = "failed", line[7:]
+        elif line.startswith("ERROR "):
+            category, body = "error", line[6:]
+        elif line.startswith("SUBFAILED"):
+            category, body = "subfailed", line
+        else:
+            continue
+        if category == "subfailed":
+            matches = [n for n in canonical if " " + n + " - " in body or body.endswith(" " + n)]
+        else:
+            matches = [n for n in canonical if body == n or body.startswith(n + " - ")]
+        if not matches:
+            raise ValueError(f"Falha sem item correspondente no resumo do pytest: {body}")
+        nodeid = canonical[max(matches, key=len)]
+        if category == "error":
+            observed_errors.add(nodeid)
+        observed.add(nodeid)
+        short_counts["error" if category == "error" else "failed"] += 1
+    if (failing != observed or short_counts["error"] != counts.get("error", 0)
+            or short_counts["failed"] != counts.get("failed", 0)
+            or observed_errors != {n for n, state in items.items() if state == "error"}
+            or sum(state == "passed" for state in items.values()) > counts.get("passed", 0)):
+        raise ValueError("As falhas identificadas divergem do resumo do pytest. Use -rfE.")
+
+
+def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) -> dict:
+    data = read_object(receipt.read_bytes())
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_commit) or data["commit"] != expected_commit:
+        raise ValueError(f"O recibo {receipt.name} pertence a outra revisão.")
+    tests = data["tests"]
+    if (not isinstance(tests, list) or not tests or not all(isinstance(t, str) and t for t in tests)
+            or len(set(tests)) != len(tests)):
+        raise ValueError(f"Seleção de testes inválida em {receipt.name}.")
+    lines, log = verify_log(receipt, data)
+    if type(data["exit_code"]) is not int or data["exit_code"] not in (0, 1):
+        raise ValueError(f"Pytest interrompido em {receipt.name}.")
+    run = {"commit": expected_commit, "tests": tests, "pytest_exit": data["exit_code"],
+           "elapsed_s": data["elapsed_s"], **log}
+    if oracle is None:
+        failed = [line[7:].partition(" - ")[0] for line in lines if line.startswith("FAILED ")]
+        if (len(failed) != len(set(failed)) or len(failed) != log["counts"].get("failed", 0)
+                or data["exit_code"] != int(bool(failed)) or log["counts"].get("error")
+                or not (failed or log["counts"].get("passed"))):
+            raise ValueError(f"Resumo agregado inconsistente ou incompleto em {receipt.name}.")
+        return {**run, "failed": sorted(failed)}
+
+    raw = receipt.with_suffix(".outcomes.json").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if [line for line in lines if line.startswith(MARKER)] != [MARKER + digest]:
+        raise ValueError(f"O log de {receipt.name} não identifica os resultados por teste.")
+    detail = read_object(raw)
+    if (not revision_one(detail) or detail["commit"] != expected_commit
+            or detail["oracle_sha256"] != oracle["sha256"] or detail["collector_sha256"] != oracle["collector_sha256"]):
+        raise ValueError(f"Revisão, coletor ou manifesto divergente em {receipt.name}.")
+    if detail["files"] != oracle["files"]:
+        observed = detail["files"]
+        changed = [p for p in oracle["files"] if not isinstance(observed, dict) or observed.get(p) != oracle["files"][p]]
+        raise ValueError(f"Arquivos da validação divergentes em {receipt.name}: {', '.join(changed)}.")
+    if detail["complete"] is not True or type(detail["exit_code"]) is not int or detail["exit_code"] != data["exit_code"]:
+        raise ValueError(f"Execução parcial ou código de saída divergente em {receipt.name}.")
+    collected, items = detail["collected"], detail["outcomes"]
+    if (not isinstance(collected, list) or not collected or not isinstance(items, dict)
+            or set(collected) != items.keys() or len(collected) != len(items)
+            or any(not isinstance(nodeid, str) or not nodeid.partition("::")[2] for nodeid in collected)
+            or {nodeid.partition("::")[0] for nodeid in items} != set(tests) or not set(tests) <= oracle["files"].keys()
+            or not all(state in FAILURES | UNCONFIRMED | {"passed"} for state in items.values())
+            or int(any(state in FAILURES for state in items.values())) != data["exit_code"]):
+        raise ValueError(f"Coleção ou desfechos inconsistentes em {receipt.name}.")
+    subtests = detail.get("subtests", {})
+    if (not isinstance(subtests, dict) or not subtests.keys() <= items.keys()
+            or not all(isinstance(names, list) and all(isinstance(n, str) for n in names) for names in subtests.values())):
+        raise ValueError(f"Registro de subtestes inconsistente em {receipt.name}.")
+    check_terminal(lines, run["counts"], items, detail)
+    return {**run, "outcomes_sha256": digest, "outcomes": items, "subtests": subtests,
+            "failed": sorted(n for n, s in items.items() if s in FAILURES)}
+
+
+def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
+            oracle_path: Path | None = None) -> dict:
+    oracle = read_oracle(oracle_path) if oracle_path is not None else None
+    reference = verified(reference_receipt, reference_sha, oracle)
+    candidate = verified(candidate_receipt, candidate_sha, oracle)
+    result = {"reference": reference, "candidate": candidate, "status": "inconclusive", "resolved_failures": []}
+    if oracle is None:
+        return {**result, "reason": "Recibos agregados sem manifesto independente e resultados por teste."}
+
+    before, after = reference["outcomes"], candidate["outcomes"]
     previous, current = set(reference["failed"]), set(candidate["failed"])
-    return {"reference": reference, "candidate": candidate,
-            "new_failures": sorted(current - previous), "resolved_failures": sorted(previous - current),
-            "shared_failures": sorted(previous & current),
+    removed = sorted(before.keys() - after.keys())
+    changes = {n: [before[n], after[n]] for n in sorted(before.keys() & after.keys()) if before[n] != after[n]}
+    lost = [n for n, (old, new) in changes.items() if new in UNCONFIRMED or old in FAILURES and new in FAILURES]
+    missing_subtests = {}
+    for nodeid, names in reference["subtests"].items():
+        missing = Counter(names) - Counter(candidate["subtests"].get(nodeid, []))
+        if missing:
+            missing_subtests[nodeid] = sorted(missing.elements())
+    new_failures = sorted(current - previous)
+    status = "comparable"
+    if new_failures:
+        status = "regression"
+    elif (removed or lost or missing_subtests or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
+          or all(s in UNCONFIRMED for s in before.values()) or all(s in UNCONFIRMED for s in after.values())):
+        status = "inconclusive"
+    return {**result, "status": status, "oracle_sha256": oracle["sha256"],
+            "new_failures": new_failures, "shared_failures": sorted(previous & current),
+            "resolved_failures": sorted(n for n in previous if after.get(n) == "passed" and n not in missing_subtests),
+            "removed_tests": removed, "added_tests": sorted(after.keys() - before.keys()),
+            "outcome_changes": changes, "unconfirmed_changes": lost, "missing_subtests": missing_subtests,
+            "removed_test_modules": sorted(set(reference["tests"]) - set(candidate["tests"])),
             "added_test_modules": sorted(set(candidate["tests"]) - set(reference["tests"]))}
 
 
@@ -62,17 +207,18 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Conferir dois recibos pytest do RSI e seus logs locais.")
     parser.add_argument("--reference", required=True, help="SHA completo da referência selecionada")
     parser.add_argument("--candidate", required=True, help="SHA completo da revisão candidata")
+    parser.add_argument("--oracle", type=Path, help="Manifesto de validação congelado pelo operador")
     parser.add_argument("reference_receipt", type=Path)
     parser.add_argument("candidate_receipt", type=Path)
     args = parser.parse_args(argv)
     try:
-        result = compare(args.reference_receipt, args.reference, args.candidate_receipt, args.candidate)
+        result = compare(args.reference_receipt, args.reference, args.candidate_receipt, args.candidate, args.oracle)
     except (KeyError, OSError, TypeError, ValueError) as error:
         print(f"Comparação inconclusiva. {error}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=True, indent=2))
-    return int(bool(result["new_failures"]))
+    return {"comparable": 0, "regression": 1, "inconclusive": 2}[result["status"]]
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

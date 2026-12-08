@@ -168,13 +168,43 @@ Quatro recibos informaram, em conjunto, 342.264 ms, 12 tokens de entrada, 22.110
 
 ## Comparar duas revisões no ciclo RSI
 
-O operador escolhe a referência validada, congela os critérios e executa as variantes. O controlador local arquiva um recibo JSON e o log do pytest para cada revisão. O comparador confere o SHA solicitado, o hash do log, o resumo terminal e os módulos selecionados antes de calcular quais falhas surgiram ou foram resolvidas.
+O operador escolhe o último commit validado e congela a suíte, os resultados esperados, o coletor e o comparador em uma área sob seu controle. Calcula SHA-256 sobre os **bytes que serão usados**. O manifesto `oracle.json` tem esta estrutura, substituindo os valores entre sinais de menor e maior por hashes hexadecimais de 64 caracteres.
 
-```shell
-python benchmarks/compare_pytest.py --reference SHA_VALIDADO --candidate SHA_CANDIDATO referencia.json candidato.json
+```json
+{
+  "version": 1,
+  "collector_sha256": "<hash de pytest_outcomes.py>",
+  "files": {
+    "pyproject.toml": "<hash da configuração pytest>",
+    "tests/conftest.py": "<hash das fixtures>",
+    "tests/test_exemplo.py": "<hash dos testes e das asserções>"
+  }
+}
 ```
 
-Use os SHAs Git completos. Cada JSON deve ter ao lado um arquivo de mesmo nome com extensão `.log` e conter `commit`, `tests` (módulos selecionados), `exit_code`, `elapsed_s`, `log_sha256` e `summary` (última linha do pytest). O código de saída 0 indica comparação completa sem novas falhas, 1 indica novas falhas, e 2 indica evidência inconclusiva. O operador pode congelar o script fora da árvore candidata e executar a mesma cópia sobre os dois recibos.
+Inclua no mapa os auxiliares e os dados que definem a resposta esperada. Os caminhos são relativos à raiz da suíte. O coletor confere os módulos coletados, a configuração ativa e os `conftest.py` carregados. A identificação das demais dependências de validação cabe ao operador.
+
+Em cada revisão, monte a mesma suíte congelada, confirme o commit do código sob teste e use o mesmo Python, versões de pytest/plugins, argumentos e ambiente. Deixe a **cópia aprovada** de `pytest_outcomes.py` no caminho de importação do operador como módulo `pytest_outcomes` e desative plugins externos com `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`. A partir da raiz da suíte, execute o comando abaixo, substituindo os marcadores pelos caminhos do controlador e pelo SHA Git completo do braço. Capture stdout e stderr juntos em UTF-8, preservando os bytes do log e o código de saída do pytest.
+
+```shell
+python -P -m pytest -q -rfE --color=no --confcutdir=. --import-mode=importlib -p pytest_outcomes --rsi-oracle CONTROLE/oracle.json --rsi-revision SHA_VALIDADO --rsi-outcomes SAIDA/referencia.outcomes.json tests/test_exemplo.py
+```
+
+Repita com `SHA_CANDIDATO` e `candidato.outcomes.json`. O controlador guarda para cada braço os três arquivos de mesmo prefixo: `.outcomes.json` com os identificadores e desfechos, `.log` com o marcador do coletor e o resumo final, e `.json` com `commit`, `tests` (lista dos módulos selecionados), `exit_code`, `elapsed_s`, `log_sha256` e `summary` (última linha não vazia). Em seguida, use a cópia congelada do comparador.
+
+```shell
+python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --reference SHA_VALIDADO --candidate SHA_CANDIDATO SAIDA/referencia.json SAIDA/candidato.json
+```
+
+| Saída | Interpretação |
+| --- | --- |
+| 0 | Os braços são comparáveis e nenhuma falha nova foi observada. Falhas compartilhadas continuam no relatório. |
+| 1 | Pelo menos um identificador passou a falhar ou apresentou erro. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
+| 2 | Comparação inconclusiva. Exemplos incluem item removido, renomeado ou desmarcado, aprovação substituída por skip, execução parcial e divergência no manifesto ou nos hashes. |
+
+Uma falha entra em `resolved_failures` quando o mesmo identificador passa, com coleção e evidências verificadas. O relatório registra itens acrescentados e removidos, mudanças de estado e subtestes ausentes quando o pytest informa suas identidades. No pytest 9, uma falha de subteste fica associada ao item que o contém. A remoção de uma etiqueta observada impede certificar a correção desse item. No pytest 8 a visibilidade dos subtestes depende dos relatórios emitidos pelos plugins ativos.
+
+O operador precisa proteger a escrita nos critérios, no coletor, no comparador e nos recibos arquivados. Os hashes permitem conferir alterações de bytes entre as leituras. A execução usa o SHA de revisão informado pelo controlador. Código com permissão para substituir o avaliador ou forjar os dois registros está fora da garantia. Ao mudar uma asserção ou o avaliador, congele uma nova versão e reavalie ambos os commits. O retorno 0 mede ausência de regressão observada nessa suíte. A aceitação do candidato ainda requer evidência da melhoria proposta.
 
 Na qualificação de `999167f2`, o controlador havia indicado `7914ed48` como referência, mas o comparador consultou o recibo fixo de `adbc736f`. Reavaliamos os logs preservados. O único módulo acrescentado desde a referência escolhida foi `tests/test_history_selection_display.py`.
 
@@ -185,7 +215,9 @@ Na qualificação de `999167f2`, o controlador havia indicado `7914ed48` como re
 
 Os hashes SHA-256 dos logs do checkout foram `7d2933cbc11ba14d5d25424be77916498b656cb44d47655b547cbc8f622aa932` na referência e `66d068fbe893f2bd734ba110b8547e06ab6160e2da7a21f3e734149582c6581d` no candidato. A reavaliação foi offline. Os controles também cobrem uma falha corrigida e reintroduzida, a escolha do SHA errado, um módulo omitido e um log parcial ou alterado. Uma suíte com todos os testes falhos permite identificar as regressões pelos IDs. Se o pytest registrar testes desmarcados (`deselected`), a comparação da suíte fica inconclusiva.
 
-O resultado acompanha módulos selecionados e IDs de testes com falha. A identidade de cada teste aprovado ou ignorado dentro de um módulo exige um registro mais detalhado. A causa das falhas compartilhadas, a qualidade da investigação e o resultado da matriz de CI têm evidências próprias.
+Esses recibos históricos acompanharam os módulos selecionados e os identificadores com falha. O comparador atual pode exibir seus totais sem `--oracle`, com retorno 2. Para certificar a resolução por item, é preciso executar as revisões com o coletor.
+
+Na rodada sobre `2d9196c`, os dois comparadores leram os mesmos recibos e logs de testes sintéticos executados por pytest 9.0.2 no Windows, com Python 3.14.1. Foram 13 comparações. O anterior aprovou quatro alterações que exigiam investigação: omissão de um parâmetro anteriormente aprovado, omissão de um parâmetro anteriormente falho, falha transformada em skip e alteração de uma asserção com o mesmo identificador. O novo comparador classificou as quatro como inconclusivas. Ambos reconheceram a correção efetiva e a nova falha do parâmetro. O novo também distinguiu erros de preparação e de desmontagem e verificou o reaparecimento de um subteste anteriormente falho. Os cenários são reproduzíveis em `tests/test_benchmark_suite_comparison.py` com `-k real_pytest`.
 
 ## Custo da exportação do caso
 

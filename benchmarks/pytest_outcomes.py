@@ -1,0 +1,226 @@
+"""Record complete pytest item outcomes for the local RSI benchmark."""
+from __future__ import annotations
+
+from fnmatch import fnmatch
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import re
+
+import pytest
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("O oráculo contém chaves duplicadas.")
+    return result
+
+
+def _relative_file(name: str) -> bool:
+    path = PurePosixPath(name)
+    return bool(path.parts and not path.is_absolute() and ".." not in path.parts
+                and path.as_posix() == name and not any(char in name for char in "\\:\0"))
+
+
+def _valid_hash(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _read_oracle(path: Path) -> tuple[str, str, dict[str, str]]:
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw, object_pairs_hook=_unique_object)
+    except (OSError, ValueError) as error:
+        raise pytest.UsageError(f"Não foi possível ler o oráculo RSI. {error}") from error
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise pytest.UsageError("Versão do oráculo RSI inválida.")
+    collector = data.get("collector_sha256")
+    files = data.get("files")
+    if (not _valid_hash(collector) or not isinstance(files, dict) or not files
+            or not all(_relative_file(name) and _valid_hash(digest) for name, digest in files.items())):
+        raise pytest.UsageError("Arquivos ou hashes do oráculo RSI inválidos.")
+    return hashlib.sha256(raw).hexdigest(), collector, files
+
+
+def _file_hash(path: Path) -> str | None:
+    try:
+        if path.is_file():
+            with path.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        pass
+    return None
+
+
+def _approved_file_hash(root: Path, name: str) -> str | None:
+    try:
+        resolved = (root / name).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return _file_hash(resolved) if resolved.is_relative_to(root) else None
+
+
+def _phase_status(report: pytest.TestReport) -> str:
+    if hasattr(report, "wasxfail"):
+        if report.skipped:
+            return "xfailed"
+        if report.passed:
+            return "xpassed"
+    if (report.when == "call" and report.failed and isinstance(report.longrepr, str)
+            and report.longrepr.startswith("[XPASS(strict)] ")):
+        return "xpassed_strict"
+    return report.outcome
+
+
+def _item_status(phases: dict[str, str], subtests: list[str]) -> str | None:
+    expected = ["setup", "call", "teardown"] if phases.get("setup") == "passed" else ["setup", "teardown"]
+    if list(phases) != expected:
+        return None
+    if "failed" in (phases["setup"], phases["teardown"]):
+        return "error"
+    if "failed" in subtests or phases.get("call") == "failed":
+        return "failed"
+    for status in ("xpassed_strict", "xfailed", "skipped", "xpassed"):
+        if status in phases.values() or status in subtests:
+            return status
+    return "passed"
+
+
+class _OutcomesRecorder:
+    def __init__(self, config: pytest.Config, output: Path, revision: str, oracle: Path):
+        self.output = output
+        self.revision = revision
+        self.root = config.rootpath.resolve()
+        self.oracle_hash, self.expected_collector, self.expected_files = _read_oracle(oracle)
+        self.collector = Path(__file__).absolute()
+        self.initial_collector = _file_hash(self.collector)
+        if self.initial_collector is None:
+            raise pytest.UsageError("Não foi possível verificar o coletor RSI.")
+        self.initial_files = self._observed_files()
+        patterns = config.getini("python_files")
+        self.expected_modules = {
+            name for name in self.expected_files if name.endswith(".py")
+            and any(fnmatch(PurePosixPath(name).name, pattern) or fnmatch(name, pattern) for pattern in patterns)
+        }
+        self.collected: list[str] = []
+        self.phases: dict[str, dict[str, str]] = {}
+        self.subtests: dict[str, list[tuple[str, str]]] = {}
+        self.incomplete = config.getoption("collectonly")
+
+    def _observed_files(self) -> dict[str, str | None]:
+        return {name: _approved_file_hash(self.root, name) for name in self.expected_files}
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_finish(self, session: pytest.Session):
+        controls = [Path(plugin.__file__) for _, plugin in session.config.pluginmanager.list_name_plugin()
+                    if getattr(plugin, "__file__", None) and Path(plugin.__file__).name == "conftest.py"]
+        if session.config.inipath:
+            controls.append(session.config.inipath)
+        for path in controls:
+            path = path.resolve()
+            if not path.is_relative_to(self.root) or path.relative_to(self.root).as_posix() not in self.expected_files:
+                self.incomplete = True
+        self.collected = [item.nodeid for item in session.items]
+        self.phases = {nodeid: {} for nodeid in self.collected}
+        modules = set()
+        for item in session.items:
+            module = item.nodeid.partition("::")[0]
+            modules.add(module)
+            if module not in self.expected_files or session.config.rootpath / module != item.path:
+                self.incomplete = True
+        if len(self.phases) != len(self.collected) or not self.expected_modules <= modules:
+            self.incomplete = True
+
+    def pytest_collectreport(self, report: pytest.CollectReport):
+        if report.failed or report.skipped:
+            self.incomplete = True
+
+    def pytest_deselected(self, items: list[pytest.Item]):
+        if items:
+            self.incomplete = True
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_runtest_logreport(self, report: pytest.TestReport):
+        phases = self.phases.get(report.nodeid)
+        if phases is None or report.when not in ("setup", "call", "teardown"):
+            self.incomplete = True
+        # Subtests publish separate reports for the same nodeid as their enclosing item.
+        elif hasattr(report, "context") and report.when == "call":
+            self.subtests.setdefault(report.nodeid, []).append((report.head_line, _phase_status(report)))
+        elif type(report) is not pytest.TestReport:
+            self.incomplete = True
+        elif report.when in phases or report.outcome not in ("passed", "failed", "skipped"):
+            self.incomplete = True
+        else:
+            phases[report.when] = _phase_status(report)
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int):
+        outcomes = {}
+        for nodeid, phases in self.phases.items():
+            status = _item_status(phases, [state for _, state in self.subtests.get(nodeid, [])])
+            if status is not None:
+                outcomes[nodeid] = status
+
+        final_collector = _file_hash(self.collector)
+        final_files = self._observed_files()
+        # Preserve a discrepancy detected before execution if a test restored the file.
+        files = {
+            name: self.initial_files[name] if self.initial_files[name] != expected else final_files[name]
+            for name, expected in self.expected_files.items()
+        }
+        collector = self.initial_collector
+        if collector == self.expected_collector and final_collector is not None:
+            collector = final_collector
+        terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+        exit_code = int(exitstatus)
+        failed = any(status in ("failed", "error", "xpassed_strict") for status in outcomes.values())
+        complete = (terminal is not None and not self.incomplete and not session.shouldstop and not session.shouldfail
+                    and bool(self.collected) and len(outcomes) == len(self.collected) and exit_code == int(failed)
+                    and self.initial_collector == final_collector == self.expected_collector
+                    and files == self.expected_files)
+        payload = {"version": 1, "commit": self.revision, "oracle_sha256": self.oracle_hash,
+                   "collector_sha256": collector, "files": files, "collected": self.collected,
+                   "outcomes": outcomes, "complete": complete, "exit_code": exit_code,
+                   "subtests": {nodeid: [name for name, _ in rows] for nodeid, rows in self.subtests.items()}}
+        # The short terminal summary renders failed node IDs relative to the invocation directory.
+        payload["terminal_ids"] = {nodeid: session.config.cwd_relative_nodeid(nodeid)
+                                   for nodeid, state in outcomes.items() if state in ("failed", "error", "xpassed_strict")}
+        if terminal is not None:
+            # The terminal counts reports. A passed call with a teardown error contributes to both totals.
+            payload["terminal_counts"] = {
+                name: sum(report.count_towards_summary for report in reports)
+                for name, reports in terminal.stats.items()
+                if name in ("passed", "failed", "error", "skipped", "xfailed", "xpassed", "subtests passed")
+            }
+        raw = (json.dumps(payload, ensure_ascii=True, sort_keys=True) + "\n").encode("utf-8")
+        try:
+            with self.output.open("xb") as stream:
+                stream.write(raw)
+        except OSError as error:
+            pytest.exit(f"Não foi possível gravar os resultados RSI. {error}", returncode=pytest.ExitCode.USAGE_ERROR)
+        if terminal is not None:
+            terminal.write_line("")
+            terminal.write_line("ANACONDA_RSI_OUTCOMES_SHA256 " + hashlib.sha256(raw).hexdigest())
+
+
+def pytest_addoption(parser: pytest.Parser):
+    group = parser.getgroup("anaconda-rsi")
+    group.addoption("--rsi-outcomes", type=Path, help="Arquivo novo para os resultados do pytest por item.")
+    group.addoption("--rsi-revision", help="SHA Git completo da revisão testada.")
+    group.addoption("--rsi-oracle", type=Path, help="Oráculo do operador com os hashes dos arquivos aprovados.")
+
+
+def pytest_configure(config: pytest.Config):
+    output = config.getoption("--rsi-outcomes")
+    revision = config.getoption("--rsi-revision")
+    oracle = config.getoption("--rsi-oracle")
+    if output is revision is oracle is None:
+        return
+    if output is None or revision is None or oracle is None or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise pytest.UsageError("Informe --rsi-outcomes, --rsi-revision e --rsi-oracle com um SHA Git completo.")
+    if output.exists() or output.is_symlink():
+        raise pytest.UsageError("O arquivo de resultados RSI já existe.")
+    recorder = _OutcomesRecorder(config, output.absolute(), revision, oracle)
+    config.pluginmanager.register(recorder, name="anaconda-rsi-outcomes")
