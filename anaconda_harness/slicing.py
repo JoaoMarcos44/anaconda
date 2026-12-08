@@ -142,6 +142,59 @@ def _header_loads(expressions: list[ast.AST | None], *, include_nested_bodies=Tr
     return result
 
 
+def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None:
+    """Find simple class-namespace reads that can fall through to the module."""
+    # A custom namespace or compiler-supplied class attributes can already contain a name.
+    if node.bases or node.keywords or any(name.startswith("__") and name.endswith("__") for name in names):
+        return None
+    unbound = set()
+
+    def record_read(value: ast.expr | None, bound: set[str]) -> bool:
+        if value is None or isinstance(value, ast.Constant):
+            return True
+        if not isinstance(value, ast.Name):
+            return False
+        if value.id in names and value.id not in bound:
+            unbound.add(value.id)
+        return True
+
+    def bindings_after(statements: list[ast.stmt], before: set[str]) -> set[str] | None:
+        bound = before.copy()
+        for stmt in statements:
+            if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets):
+                if not record_read(stmt.value, bound):
+                    return None
+                bound.update(t.id for t in stmt.targets)
+            elif isinstance(stmt, ast.Delete) and all(isinstance(t, ast.Name) for t in stmt.targets):
+                bound.difference_update(t.id for t in stmt.targets)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Decorators and deferred annotations have different evaluation rules.
+                annotated = stmt.returns is not None or any(
+                    isinstance(arg, ast.arg) and arg.annotation is not None for arg in ast.iter_child_nodes(stmt.args)
+                )
+                if stmt.decorator_list or annotated:
+                    return None
+                if not all(record_read(d, bound) for d in (*stmt.args.defaults, *stmt.args.kw_defaults)):
+                    return None
+                bound.add(stmt.name)
+            elif isinstance(stmt, ast.If):
+                if not record_read(stmt.test, bound):
+                    return None
+                body_bound = bindings_after(stmt.body, bound)
+                else_bound = bindings_after(stmt.orelse, bound)
+                if body_bound is None or else_bound is None:
+                    return None
+                bound = body_bound & else_bound
+            elif isinstance(stmt, ast.Expr):
+                if not record_read(stmt.value, bound):
+                    return None
+            elif not isinstance(stmt, (ast.Pass, ast.Global, ast.Nonlocal)):
+                return None
+        return bound
+
+    return unbound if bindings_after(node.body, set()) is not None else None
+
+
 def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str] | None:
     nodes = list(ast.walk(node))
     if not any(item is not node and isinstance(item, _SCOPES) for item in nodes):
@@ -184,10 +237,13 @@ def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef
             if key in matched:
                 return None
             matched.add(key)
-            owned = _header_loads(definitions[key].body, include_nested_bodies=False)
-            if kind == "class" and owned & local:
-                # Class locals can still read the module before their first binding.
-                return None
+            definition = definitions[key]
+            owned = _header_loads(definition.body, include_nested_bodies=False)
+            if isinstance(definition, ast.ClassDef) and (class_reads := owned & local):
+                unbound = _unbound_class_reads(definition, class_reads)
+                if unbound is None:
+                    return None
+                result.update(unbound)
             # Inlined comprehensions, structural annotations and augmented targets
             # can have real source reads without a corresponding reference flag.
             result.update(owned - visible)

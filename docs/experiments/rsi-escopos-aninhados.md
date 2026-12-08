@@ -44,3 +44,11 @@ As regressões permanentes exercitam relações positivas, sombreamento, anotaç
 Em `96d3fcd`, uma função podia definir `taxa` localmente e conter uma classe que declarava `global taxa`. O seletor só consultava a tabela de símbolos ao encontrar outra função. No corpo da classe, perdia tanto a leitura simples quanto a leitura implícita de `taxa += valor`. Na prévia do planejador, a definição de módulo `taxa = 7` ficava fora do contexto mesmo quando cabia no orçamento.
 
 A seleção lexical passou a reconhecer a própria classe como escopo. No ensaio individual em Windows com Python 3.14.1, o caso `antigo_066_classe_global_corpo` recuperou `taxa`. Na matriz principal congelada, os acertos exatos passaram de 59 para 60 de 72, as relações omitidas de uma para zero e as indevidas permaneceram em 17. As outras 129 entradas mantiveram o resultado. Os controles adicionais distinguem leitura, escrita pura, `nonlocal` e o nome local de uma compreensão. A medição cobre seleção estática de contexto em fontes sintéticas.
+
+## Ordem dos nomes no corpo de classe
+
+Na referência `3508bb2`, um parâmetro de método como `valor=taxa` podia levar o seletor a incluir tanto `valor` quanto uma `taxa` já atribuída na classe. O seletor agora acompanha os nomes presentes antes de cada instrução em corpos simples. Depois de um `if`, um nome só é considerado garantido quando está presente nas duas saídas. Uma leitura anterior à atribuição ou posterior à deleção ainda pode precisar da definição do módulo. O corpo do método conserva seu próprio escopo.
+
+Na mesma matriz, seis casos passaram a exatos e oito relações indevidas desapareceram. O grupo principal passou de 60 para 66 exatos em 72, com nove relações indevidas e zero omissões. Nenhum outro caso perdeu uma leitura correta ou ganhou uma relação indevida. No exemplo do planejador, o orçamento antes gasto só com `calculo.py` passou a comportar também a linha de `regras.py` que arredonda o valor.
+
+Uma primeira variante tratou quatro nomes inicializados pelo compilador como dependências do módulo. A inspeção das instruções compiladas em Python 3.14.1 confirmou a atribuição anterior à leitura. A variante aceita preserva o fallback para nomes especiais, classes com bases ou metaclasse e instruções fora do subconjunto reconhecido. Os casos que envolvem exceções e parâmetros de tipo ainda têm divergências.

@@ -104,6 +104,60 @@ def test_class_global_read_includes_the_module_definition_in_planned_context(tmp
     assert result["coverage"]["target_complete"]
 
 
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ("        taxa = 2\n", "", []),
+    ("", "        taxa = 2\n", ["taxa"]),
+    ("        taxa = 2\n        del taxa\n", "", ["taxa"]),
+    ("        if ativo:\n            taxa = 2\n", "", ["ativo", "taxa"]),
+    ("        if ativo:\n            taxa = 2\n        else:\n            taxa = 3\n", "", ["ativo"]),
+    ("        taxa = 2\n        if ativo:\n            del taxa\n", "", ["ativo", "taxa"]),
+    ("        def taxa(self):\n            return 2\n", "", []),
+])
+def test_method_default_sees_bindings_already_present_in_the_class(before, after, expected):
+    source = ("taxa = 7\nativo = True\n\ndef calcular():\n    class Livro:\n" + before
+              + "        def aplicar(self, valor=taxa):\n            return valor\n" + after
+              + "    return Livro\n")
+    lines, _, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(lines.values()) == source.splitlines()[3:]
+
+
+@pytest.mark.parametrize("body", [
+    "        anterior = taxa\n        taxa = 2",
+    "        taxa = 2\n        def aplicar(self, valor=taxa):\n            return valor + taxa",
+    "        taxa = 2\n        valores = [taxa for item in (1, 2)]",
+])
+def test_class_namespace_does_not_hide_a_real_module_dependency(body):
+    source = f"taxa = 7\n\ndef calcular():\n    class Livro:\n{body}\n    return Livro\n"
+    _, _, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert "taxa" in names
+
+
+@pytest.mark.parametrize("name", ["__module__", "__qualname__", "__doc__"])
+def test_class_metadata_exists_before_an_explicit_assignment(name):
+    source = (f'{name} = "módulo"\n\ndef calcular({name}):\n'
+              f'    class Livro:\n        "Registro"\n        def aplicar(self, valor={name}):\n'
+              f'            return valor\n        {name} = "metadado"\n    return Livro\n')
+    _, _, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert name not in names
+
+
+def test_class_default_leaves_context_for_the_imported_rule(tmp_path):
+    source = ("# " + "n" * 512 + "\n\ndef calcular():\n    from .regras import arredondar\n"
+              "    class Livro:\n        taxa = 2\n        def aplicar(self, valor=taxa):\n"
+              "            return arredondar(valor)\n    return Livro\n")
+    files = {"calculo.py": source, "regras.py": "def arredondar(valor):\n    return max(0, valor)\n"}
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"contas/" + name: text for name, text in files.items()}, "default de classe")
+    budget = len(source.encode("utf-8"))
+    case = prepare(repo, "contas", {"files": files, "function": "calcular",
+                                   "contract": "Conferir o arredondamento do valor padrão."}, tmp_path / "perfil", budget)
+    result = context(case, planning=True, slicing=True)
+    assert result["selected"] == ["calculo.py", "regras.py"]
+    assert result["lines"]["regras.py"][2] == "    return max(0, valor)"
+    assert result["coverage"]["target_complete"] and result["source_bytes"] <= budget
+
+
 @pytest.mark.parametrize(("body", "expected"), [
     ("    def aplicar(item: Moeda) -> Moeda:\n        return item", ["Moeda"]),
     ("    def aplicar(item):\n        montante: Moeda = item\n        return montante", ["Moeda"]),
