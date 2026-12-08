@@ -1,5 +1,6 @@
 """Critical inspection reports only the coverage already stored in the audit."""
 
+from contextlib import closing
 import sqlite3
 
 import pytest
@@ -15,7 +16,7 @@ INVALID_SOURCE = "def parcela_incompleta(:\n    return 0\n"
 
 def ledger_snapshot(profile):
     path = _store(profile).path
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as conn:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
         return tuple(conn.iterdump())
 
 
