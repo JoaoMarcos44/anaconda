@@ -13,6 +13,7 @@ from review_ledger.storage import MIN_SQLITE_VERSION, now
 
 from . import policy, snapshot
 from .ledger import _store
+from .reader import _safe_path
 from .review import validate_settings
 
 
@@ -65,10 +66,29 @@ def _investigation(data_dir: Path, repo: Path, scope: str, investigation_id: str
     return case
 
 
+def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, commit: str) -> dict | None:
+    if not isinstance(page, dict) or page.get("commit") != commit:
+        return None
+    path, line = page.get("path"), page.get("next_line")
+    if not isinstance(path, str) or type(line) is not int or not 1 <= line < 2**63:
+        return None
+    try:
+        if path == "[caminho oculto]" or _safe_path(path) != path or path == ".":
+            return None
+        if scope != "." and path != scope and not path.startswith(scope + "/"):
+            return None
+        if not (root / path).is_relative_to(location) or not policy.policy_for(data_dir, root).includes(path):
+            return None
+    except ValueError:
+        return None
+    return {"path": path, "next_line": line, "commit": commit}
+
+
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
                skill: str | None = None, slice_line: int | None = None, use_sources: bool = True,
-               include_config: bool = False, investigation_id: str | None = None) -> dict:
+               include_config: bool = False, investigation_id: str | None = None,
+               page: dict | None = None) -> dict:
     """Atomically replace one repository's operator state without saving source text."""
     scope = _validate(scope, budget_tokens, audit_id, slice_line)
     validate_settings(provider, model, blue, skill)
@@ -95,13 +115,14 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             _access(case, location, root)
             if case["scope"] != scope:
                 raise ValueError("investigation scope differs from checkpoint scope")
+        page = _valid_page(data_dir, location, root, scope, page, commit)
         conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_session_state (
             repository TEXT PRIMARY KEY, commit_id TEXT NOT NULL, scope TEXT NOT NULL,
             model TEXT NOT NULL, budget_tokens INTEGER NOT NULL, audit_id TEXT,
             updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
             provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER,
             use_sources INTEGER NOT NULL DEFAULT 1, include_config INTEGER NOT NULL DEFAULT 0,
-            investigation_id TEXT
+            investigation_id TEXT, read_path TEXT, read_next_line INTEGER
         )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
         if "blue" not in columns:
@@ -118,18 +139,24 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN use_sources INTEGER NOT NULL DEFAULT 1")
         if "investigation_id" not in columns:
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN investigation_id TEXT")
+        if "read_path" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN read_path TEXT")
+        if "read_next_line" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN read_next_line INTEGER")
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
-             blue, provider, skill, slice_line, use_sources, include_config, investigation_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
                 provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
                 use_sources=excluded.use_sources, include_config=excluded.include_config,
-                investigation_id=excluded.investigation_id""",
+                investigation_id=excluded.investigation_id, read_path=excluded.read_path,
+                read_next_line=excluded.read_next_line""",
             (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
-             int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id))
+             int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id,
+             page["path"] if page else None, page["next_line"] if page else None))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": use_sources,
@@ -209,7 +236,9 @@ def _read(data_dir: Path, root: Path) -> dict:
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources),
             **({"slice_line": slice_line} if slice_line is not None else {}),
-            **({"investigation_id": investigation_id} if investigation_id is not None else {})}
+            **({"investigation_id": investigation_id} if investigation_id is not None else {}),
+            **({"_page": {"path": row["read_path"], "next_line": row["read_next_line"], "commit": commit}}
+               if "read_path" in row.keys() and "read_next_line" in row.keys() else {})}
 
 
 def resume(data_dir: Path, repo: Path) -> dict:
@@ -218,7 +247,12 @@ def resume(data_dir: Path, repo: Path) -> dict:
     state = _read(data_dir, root)
     _check_scope(data_dir, location, root, state["scope"])
     current = _head(root, state["scope"], env, deadline)
+    page = state.pop("_page", None)
     result = {**state, "current_commit": current, "stale": current != state["commit"]}
+    if not result["stale"]:
+        page = _valid_page(data_dir, location, root, state["scope"], page, current)
+        if page:
+            result["page"] = page
     if investigation_id := state.get("investigation_id"):
         case = _investigation(data_dir, location, state["scope"], investigation_id)
         result.update(investigation_status=case["status"], investigation_stale=case["stale"],

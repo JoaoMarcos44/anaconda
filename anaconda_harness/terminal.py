@@ -698,7 +698,7 @@ class Session:
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
                                 slice_line=self.slice_line, use_sources=self.use_sources, include_config=self.include_config,
-                                investigation_id=self.investigation_id)
+                                investigation_id=self.investigation_id, page=self.page)
             print(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}")
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
@@ -709,6 +709,7 @@ class Session:
             if self.provider == "claude":
                 print("O checkpoint guarda a antiga API. Escolha /provedor claude-code ou /provedor codex antes de enviar.")
             self.clear_navigation()
+            self.page = saved.get("page")
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]
             self.include_config = saved.get("include_config", False)
