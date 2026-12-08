@@ -109,6 +109,7 @@ def _header_loads(expressions: list[ast.AST | None]) -> set[str]:
                      if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)}
             inner = bound | names
             for index, generator in enumerate(generators):
+                pending.append((generator.target, inner))
                 if index:
                     pending.append((generator.iter, inner))
                 pending.extend((condition, inner) for condition in generator.ifs)
@@ -131,8 +132,7 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     node, = definitions
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
-    used = {item.id for statement in node.body for item in ast.walk(statement)
-            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)}
+    used = _header_loads(node.body)
     args = node.args
     header = [*node.decorator_list, *args.defaults, *args.kw_defaults, node.returns,
               *(arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)),
