@@ -99,18 +99,77 @@ class SourceContext:
     lines: tuple[int, ...] = ()
 
 
-_REFERENCE_WORD = re.compile(r'''`([^`\n]+)`|"([^"\n]+)"|([\w./-]+)''')
+_QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'""")
+_REFERENCE_CHUNK = re.compile(r'''[^\s`"()\[\]{};]+''')
+_POSIX_WORD = re.compile(r"(?:[A-Za-z]:)?[\w./-]+")
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
+
+
+def _unquoted_reference_words(question, start, end):
+    segment = question[start:end]
+    if "\\" in segment and ('"' in segment or "`" in segment):
+        raise ValueError("Aspas não fechadas; cite o caminho inteiro.")
+    for chunk in _REFERENCE_CHUNK.finditer(question, start, end):
+        word = chunk.group()
+        if "\\" in word:
+            yield word, False, chunk.start()
+        else:
+            for token in _POSIX_WORD.finditer(word):
+                yield token.group(), False, chunk.start() + token.start()
+
+
+def _reference_words(question):
+    """Keep quoted and Windows references intact while preserving POSIX tokenization."""
+    start = 0
+    for match in _QUOTED_REFERENCE.finditer(question):
+        preceding = None
+        for chunk in _REFERENCE_CHUNK.finditer(question, start, match.start()):
+            if chunk.end() == match.start():
+                preceding = chunk
+        if preceding is not None and "\\" in preceding.group():
+            raise ValueError("Caminho parcialmente citado; use aspas no caminho inteiro.")
+        reference = next(part for part in match.groups() if part)
+        drive_start = match.start() - 2
+        drive = drive_start >= start and re.fullmatch(r"[A-Za-z]:", question[drive_start:match.start()])
+        if drive and (drive_start == 0 or not re.match(r"\w", question[drive_start - 1])):
+            yield from _unquoted_reference_words(question, start, drive_start)
+            yield question[drive_start:match.start()] + reference, True, drive_start
+        else:
+            yield from _unquoted_reference_words(question, start, match.start())
+            yield reference, True, match.start()
+        start = match.end()
+    yield from _unquoted_reference_words(question, start, len(question))
 
 
 def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     paths = set()
-    for match in _REFERENCE_WORD.finditer(question):
-        name = next(part for part in match.groups() if part).rstrip(".")
+    for raw, quoted, start in _reference_words(question):
+        name = raw.rstrip(".")
+        label = None
+        windows = "\\" in name
+        if windows:
+            if not quoted:
+                label = re.match(r"^(?:arquivo|file|caminho|path):", name, re.I)
+                if label:
+                    name = name[label.end():]
+                name = name.rstrip(".?:!,")
+            name = re.sub(r":\d+$", "", name)
+        name = name.replace("\\", "/")
         suffix = PurePosixPath(name).suffix.casefold()
-        named_file = match.start() > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, match.start() - 20):match.start()], re.I)
-        if suffix in _SOURCE_SUFFIXES or (named_file and (suffix or name.startswith("."))):
+        named_file = start > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, start - 20):start], re.I)
+        parts = re.split(r"[/?:*<>|,']", name) if windows else ()
+        source_part = any(PurePosixPath(part).suffix.casefold() in _SOURCE_SUFFIXES for part in parts)
+        if windows and not quoted:
+            terminal = raw.rstrip(".,?:!")
+            if ("," in terminal or terminal.endswith("'")) and (
+                suffix in _SOURCE_SUFFIXES or source_part or named_file or label
+            ):
+                raise ValueError("Referência ambígua: use aspas no caminho inteiro ou vírgula e espaço.")
+        if suffix in _SOURCE_SUFFIXES or source_part or (named_file and (suffix or name.startswith("."))):
+            tail = name[2:] if re.match(r"^[A-Za-z]:", name) else name
+            if windows and any(char in tail for char in "?*:<>|"):
+                raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
     functions = {a or b for a, b in re.findall(r"\b(?:função|funcao|function)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question)}
     if max(len(paths), len(functions)) > MAX_FILES:
@@ -125,7 +184,7 @@ def _targeted_context(index, revision, budget, target):
     for filename in filenames:
         literal = _scope(filename)
         matches = {p for p in (literal, f"{index.scope}/{literal}") if p in available}
-        if not matches and "/" not in literal:
+        if not matches and "/" not in filename:
             matches = {p for p in available if PurePosixPath(p).name == literal}
         if len(matches) != 1:
             raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
