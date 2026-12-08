@@ -44,7 +44,7 @@ def _safe_path(path: str) -> bool:
     )
 
 
-def _nodes_without_nested_scope(node: ast.AST):
+def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False):
     """Walk a scope while treating nested functions, classes and lambdas as opaque."""
     pending = [node]
     while pending:
@@ -52,7 +52,12 @@ def _nodes_without_nested_scope(node: ast.AST):
         yield current
         if current is not node and isinstance(current, _SCOPE):
             continue
-        pending.extend(reversed(list(ast.iter_child_nodes(current))))
+        children = list(ast.iter_child_nodes(current))
+        if module_bindings and (isinstance(current, ast.comprehension)
+                                or isinstance(current, ast.AnnAssign) and current.value is None):
+            # Iterators are local to comprehensions; annotation-only targets do not bind.
+            children.remove(current.target)
+        pending.extend(reversed(children))
 
 
 def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef):
@@ -134,7 +139,7 @@ def _module_bindings(path, tree, definitions, targets):
                         options.append(("module", child, ""))
                 add(bound, options[0] if len(options) == 1 else None)
         else:
-            for item in _nodes_without_nested_scope(statement):
+            for item in _nodes_without_nested_scope(statement, module_bindings=True):
                 if binding := _named_binding(item):
                     add(binding, None)
                 elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
