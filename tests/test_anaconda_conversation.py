@@ -339,3 +339,88 @@ def test_named_ineligible_file_cannot_silently_send_helpers(git_scope, codex):
     with pytest.raises(ValueError, match="Arquivo citado ausente"):
         Conversation().ask("Explique o arquivo README.md", ChatSettings(), git_scope, confirm=lambda _: True)
     codex.assert_not_called()
+
+
+@pytest.fixture
+def question_path_scope(git_scope):
+    files = {
+        "src/leste/total.py": "side = 'leste'\n",
+        "src/oeste/total.py": "side = 'oeste'\n",
+        "src/pasta com espaco/nota final.py": "note = 'fixture'\n",
+        "src/pasta com espaco/nota (final), v1.py": "note = 'fixture'\n",
+        "src/unico.py": "value = 1\n",
+        "outros/unico.py": "value = 2\n",
+    }
+    for name, content in files.items():
+        file = git_scope.location / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+    commit(git_scope.location)
+    return git_scope
+
+
+@pytest.mark.parametrize(("question", "selected"), [
+    ("Explique src/oeste/total.py", ("src/oeste/total.py",)),
+    ("Explique src/oeste/total.py:linha", ("src/oeste/total.py",)),
+    ("Explique leste/total.py", ("src/leste/total.py",)),
+    ('Explique "src/pasta com espaco/nota final.py"', ("src/pasta com espaco/nota final.py",)),
+    ("Explique unico.py", ("src/unico.py",)),
+    (r"Explique src\oeste\total.py", ("src/oeste/total.py",)),
+    (r"Explique leste\total.py", ("src/leste/total.py",)),
+    (r"Explique src\\leste\\total.py", ("src/leste/total.py",)),
+    (r"Compare src\leste\total.py e src\oeste\total.py", ("src/leste/total.py", "src/oeste/total.py")),
+    (r'Explique "src\pasta com espaco\nota final.py"', ("src/pasta com espaco/nota final.py",)),
+    (r'Explique "src\pasta com espaco\nota (final), v1.py"', ("src/pasta com espaco/nota (final), v1.py",)),
+    (r"Explique 'src\pasta com espaco\nota final.py'", ("src/pasta com espaco/nota final.py",)),
+    (r"Explique `src\oeste\total.py`", ("src/oeste/total.py",)),
+    (r"Explique src/oeste\total.py", ("src/oeste/total.py",)),
+    (r"Explique .\src\oeste\total.py", ("src/oeste/total.py",)),
+    (r"Compare src\oeste\total.py e src/oeste/total.py", ("src/oeste/total.py",)),
+])
+def test_question_explicit_paths_preview_exact_files_without_sending(question_path_scope, codex, question, selected):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask(question, ChatSettings(), question_path_scope, confirm=confirm)
+    confirm.assert_called_once()
+    assert confirm.call_args.args[0].paths == selected
+    codex.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    "Explique total.py",
+    "Explique ausente/unico.py",
+    "Explique outros/unico.py",
+    r"Explique ausente\unico.py",
+    r"Explique outros\unico.py",
+    r"Explique C:\projeto\unico.py",
+    r"Explique C:unico.py",
+    r"Explique \\servidor\compartilhado\unico.py",
+    r"Explique \src\unico.py",
+    r"Explique ..\src\unico.py",
+    r"Explique src\..\unico.py",
+    r'Explique "ausente\unico.py"',
+    r'Explique "ausente\bad?unico.py"',
+    r'Explique "ausente\bad:unico.py"',
+    r'Explique "ausente\bad*unico.py"',
+    r"Explique 'ausente\unico.py'",
+    "Explique C:/projeto/unico.py",
+])
+def test_question_invalid_explicit_paths_never_reach_confirmation_or_transport(question_path_scope, codex, question):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask(question, ChatSettings(), question_path_scope, confirm=confirm)
+    confirm.assert_not_called()
+    codex.assert_not_called()
+
+
+def test_question_explicit_current_directory_does_not_fall_back_to_basename(question_path_scope, codex):
+    confirm = Mock(return_value=False)
+    root_scope = replace(question_path_scope, scope=".")
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask("Explique contador.py", ChatSettings(), root_scope, confirm=confirm)
+    assert confirm.call_args.args[0].paths == ("src/contador.py",)
+    confirm.reset_mock()
+    with pytest.raises(ValueError):
+        Conversation().ask(r"Explique .\contador.py", ChatSettings(), root_scope, confirm=confirm)
+    confirm.assert_not_called()
+    codex.assert_not_called()

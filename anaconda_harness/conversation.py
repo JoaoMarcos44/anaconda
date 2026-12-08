@@ -99,7 +99,7 @@ class SourceContext:
     lines: tuple[int, ...] = ()
 
 
-_REFERENCE_WORD = re.compile(r'''`([^`\n]+)`|"([^"\n]+)"|([\w./-]+)''')
+_REFERENCE_WORD = re.compile(r'''`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'|((?:[A-Za-z]:)?[\w./\\-]+)''')
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 
 
@@ -107,7 +107,7 @@ def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     paths = set()
     for match in _REFERENCE_WORD.finditer(question):
-        name = next(part for part in match.groups() if part).rstrip(".")
+        name = next(part for part in match.groups() if part).rstrip(".").replace("\\", "/")
         suffix = PurePosixPath(name).suffix.casefold()
         named_file = match.start() > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, match.start() - 20):match.start()], re.I)
         if suffix in _SOURCE_SUFFIXES or (named_file and (suffix or name.startswith("."))):
@@ -125,7 +125,7 @@ def _targeted_context(index, revision, budget, target):
     for filename in filenames:
         literal = _scope(filename)
         matches = {p for p in (literal, f"{index.scope}/{literal}") if p in available}
-        if not matches and "/" not in literal:
+        if not matches and "/" not in filename:
             matches = {p for p in available if PurePosixPath(p).name == literal}
         if len(matches) != 1:
             raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
