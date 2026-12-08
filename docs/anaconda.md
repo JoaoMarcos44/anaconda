@@ -66,7 +66,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
-| `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado do commit. |
+| `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado; mostrar até duas origens por destino, relações omitidas e chamadas sem resolução. |
 | `/ler CAMINHO` e `/mais` | Ler uma página de um arquivo em `HEAD` e continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
