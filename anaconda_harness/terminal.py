@@ -722,6 +722,9 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.select_repository(repo, scope)
     elif scope is not None:
         state.scope, state.use_sources = scope, True
+    if (repo is not None and scope is None and case_id is None and command
+            and command[0] == "/caso-retomar" and command[1]):
+        case_id = _argument(command[1])
     if case_id is not None:
         from .investigation_ui import select_case
         if command and command[0] == "/caso-retomar" and command[1] and _argument(command[1]) != case_id:
