@@ -381,7 +381,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     parser.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="provedor da revisão (padrão codex)")
     parser.add_argument("--model", help="modelo solicitado ao provedor")
     parser.add_argument("--skill", choices=SKILLS, help="foco aplicado à revisão")
-    parser.add_argument("--budget-tokens", "--budget-bytes", dest="budget_tokens", type=int, default=32_000,
+    parser.add_argument("--budget-bytes", "--budget-tokens", dest="budget_tokens", metavar="BYTES", type=int, default=32_000,
                         help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
     parser.add_argument("--blue", action="store_true", help="solicitar o programa oficial Daybreak Blue")
     parser.add_argument("--authorized", action="store_true",

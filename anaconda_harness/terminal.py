@@ -683,7 +683,7 @@ class Session:
             self.use_sources = saved["use_sources"]
             self.include_config = saved.get("include_config", False)
             self.chat.clear()
-            print(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget}")
+            print(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget} bytes UTF-8")
             if self.investigation_id:
                 print(f"Caso: {_safe(self.investigation_id)} · status: {_safe(saved['investigation_status'])} · "
                       f"desatualizado: {'sim' if saved['investigation_stale'] else 'não'}")

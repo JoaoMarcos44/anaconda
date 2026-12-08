@@ -191,9 +191,14 @@ def test_budget_help_uses_bytes_name_and_unit_for_both_spellings(capsys):
     with pytest.raises(SystemExit) as stopped:
         cli.main(["--help"])
     assert stopped.value.code == 0
-    help_text = " ".join(capsys.readouterr().out.split())
-    assert "--budget-bytes BYTES, --budget-tokens BYTES" in help_text
+    output = capsys.readouterr().out
+    usage = output.split("\n\n", 1)[0]
+    assert "--budget-bytes BYTES" in " ".join(usage.split())
+    detail = next(line for line in output.splitlines() if line.lstrip().startswith("--budget-bytes"))
+    assert all(value in detail for value in ("--budget-bytes", "--budget-tokens", "BYTES"))
+    help_text = " ".join(output.split())
     assert "BUDGET_TOKENS" not in help_text
+    assert "uma unidade por byte UTF-8 (padrão 32000)" in help_text
 
 
 @pytest.mark.parametrize("budget", [0, 2049])
