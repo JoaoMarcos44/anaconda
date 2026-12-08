@@ -17,6 +17,18 @@ O ensaio usou Python 3.14.1 no Windows. O código de seleção em `0834efbe` e `
 
 Três controles de fallback e erro preservaram o comportamento. A comparação verificou também as linhas e os bytes selecionados. Os 12 casos complementares foram definidos antes da implementação em um workspace compartilhado. Esta avaliação adicional teve critérios separados da implementação e não foi cega.
 
+### Reproduzir a matriz
+
+Na raiz de um checkout com as dependências locais instaladas, execute:
+
+```shell
+python -m benchmarks.medir_escopos
+```
+
+O JSON de saída contém os totais por grupo, o resultado dos três controles e, para cada identificador, nomes esperados e observados, erro, linhas literais e bytes de fonte. O arquivo `benchmarks/casos_escopos.jsonl` contém os 130 textos e rótulos. Em 71 casos o campo `padded` indica a mesma atribuição final com 8.000 caracteres repetidos usada no ensaio original. O medidor reconstrói a fonte e chama a seleção estática. O orçamento de fonte é de 1.000 bytes por caso.
+
+Para comparar dois commits, prepare uma cópia isolada de cada revisão do produto e use em ambas os mesmos arquivos aprovados `benchmarks/medir_escopos.py` e `benchmarks/casos_escopos.jsonl`. Guarde o JSON de cada execução. Para esta tabela, as revisões de produto são `be28d36` e `d0ca53b`. A reprodução cobre os nomes, os erros, as linhas e os bytes da matriz. A medição de tempo e o exemplo do planejador foram execuções separadas.
+
 A primeira variante chegou a 56 casos exatos na matriz principal. Foi rejeitada porque perdeu uma leitura correta de `taxa` em compreensão e o tipo `Moeda` em anotações. A segunda recuperou essas leituras. Dos 35 casos originalmente divergentes, 13 ainda divergem. A omissão restante na matriz principal é `taxa` em `antigo_066_classe_global_corpo`. Os demais desvios incluem nomes adicionais em classes, funções genéricas e manipuladores de exceção.
 
 ## Efeito no contexto e no custo
