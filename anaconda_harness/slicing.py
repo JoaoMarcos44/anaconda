@@ -52,7 +52,8 @@ def _module_bindings(tree: ast.Module) -> set[str]:
     return names
 
 
-def _function_bindings(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def _function_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], set[str]]:
+    """Collect local bindings and direct global reads from augmented assignments."""
     args = node.args
     names = {node.name, *(arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs))}
     if args.vararg:
@@ -60,6 +61,7 @@ def _function_bindings(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]
     if args.kwarg:
         names.add(args.kwarg.arg)
     globals_declared = set()
+    augmented = set()
     pending = list(node.body)
     while pending:
         item = pending.pop()
@@ -70,6 +72,8 @@ def _function_bindings(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]
             continue
         if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
             names.add(item.id)
+        elif isinstance(item, ast.AugAssign) and isinstance(item.target, ast.Name):
+            augmented.add(item.target.id)
         elif isinstance(item, ast.Global):
             globals_declared.update(item.names)
         elif isinstance(item, ast.Import):
@@ -81,7 +85,7 @@ def _function_bindings(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]
         elif isinstance(item, ast.MatchMapping) and item.rest:
             names.add(item.rest)
         pending.extend(ast.iter_child_nodes(item))
-    return names - globals_declared
+    return names - globals_declared, augmented & globals_declared
 
 
 def _header_loads(expressions: list[ast.AST | None]) -> set[str]:
@@ -140,9 +144,9 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
               args.kwarg.annotation if args.kwarg else None,
               *getattr(node, "type_params", ())]
     header_used = _header_loads(header)
-    bound = _function_bindings(node)
+    bound, augmented_globals = _function_names(node)
     builtin_names = set(vars(builtins)) - _module_bindings(tree)
-    external = sorted(((used - bound) | header_used) - builtin_names)
+    external = sorted(((used - bound) | header_used | augmented_globals) - builtin_names)
     whole_size = len(source.encode("utf-8"))
     # Include module-level context for free names when it fits. A function is never cut mid-body.
     if (not slicing or (external and include_module)) and whole_size <= budget:
