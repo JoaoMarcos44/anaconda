@@ -27,6 +27,7 @@ _WORDS = re.compile(r"[^\W_]+(?:_[^\W_]+)*", re.UNICODE)
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda)
+_COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _tokens(text: str) -> set[str]:
@@ -44,7 +45,7 @@ def _safe_path(path: str) -> bool:
     )
 
 
-def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False):
+def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_comprehension_targets=False):
     """Walk a scope while treating nested functions, classes and lambdas as opaque."""
     pending = [node]
     while pending:
@@ -53,19 +54,19 @@ def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False):
         if current is not node and isinstance(current, _SCOPE):
             continue
         children = list(ast.iter_child_nodes(current))
-        if module_bindings and (isinstance(current, ast.comprehension)
-                                or isinstance(current, ast.AnnAssign) and current.value is None):
-            # Iterators are local to comprehensions; annotation-only targets do not bind.
+        if isinstance(current, ast.comprehension) and (module_bindings or skip_comprehension_targets):
+            children.remove(current.target)
+        elif module_bindings and isinstance(current, ast.AnnAssign) and current.value is None:
             children.remove(current.target)
         pending.extend(reversed(children))
 
 
-def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef):
+def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_comprehension_targets=False):
     for statement in node.body:
         if isinstance(statement, _SCOPE):
             yield statement
         else:
-            yield from _nodes_without_nested_scope(statement)
+            yield from _nodes_without_nested_scope(statement, skip_comprehension_targets=skip_comprehension_targets)
 
 
 def _named_binding(node: ast.AST) -> str | None:
@@ -83,7 +84,7 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         names.add(args.vararg.arg)
     if args.kwarg:
         names.add(args.kwarg.arg)
-    for item in _function_body_nodes(node):
+    for item in _function_body_nodes(node, skip_comprehension_targets=True):
         if binding := _named_binding(item):
             names.add(binding)
         elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
@@ -97,6 +98,33 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         elif isinstance(item, ast.ImportFrom):
             names.update(alias.asname or alias.name for alias in item.names)
     return names
+
+
+def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str]):
+    """Yield calls with function and comprehension bindings that shadow module names."""
+    pending = [(statement, local) for statement in reversed(node.body)]
+    while pending:
+        current, shadowed = pending.pop()
+        if isinstance(current, _SCOPE):
+            continue
+        if isinstance(current, ast.Call):
+            yield current, shadowed
+        if isinstance(current, _COMPREHENSION):
+            inner = shadowed | {item.id for generator in current.generators
+                                for item in ast.walk(generator.target)
+                                if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
+            children = []
+            for child in ast.iter_child_nodes(current):
+                if isinstance(child, ast.comprehension):
+                    children.append((child.target, inner))
+                    # Only the first iterable runs outside the comprehension's scope.
+                    children.append((child.iter, shadowed if child is current.generators[0] else inner))
+                    children.extend((condition, inner) for condition in child.ifs)
+                else:
+                    children.append((child, inner))
+        else:
+            children = [(child, shadowed) for child in ast.iter_child_nodes(current)]
+        pending.extend(reversed(children))
 
 
 def _module_bindings(path, tree, definitions, targets):
@@ -284,10 +312,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         node = definitions.get((source, name))
         if node is None or node.lineno != lineno:
             continue
-        local = _function_locals(node)
-        for item in _function_body_nodes(node):
-            if not isinstance(item, ast.Call):
-                continue
+        for item, local in _function_calls(node, _function_locals(node)):
             if relation_count >= MAX_RELATIONS:
                 relations_limited = True
                 break
