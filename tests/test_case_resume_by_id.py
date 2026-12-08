@@ -1,4 +1,5 @@
 """Known-ID case resumption through the public console and CLI dispatchers."""
+import json
 import shutil
 import subprocess
 
@@ -6,6 +7,7 @@ import pytest
 
 from anaconda_harness import cli, investigations
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import save
 from anaconda_harness.policy import set_policy
 from anaconda_harness.snapshot import _environment, _git_executable
 from anaconda_harness.terminal import Session
@@ -221,3 +223,165 @@ def test_resume_without_selection_still_requires_a_case(paused_case):
 def test_help_advertises_optional_case_id(capsys):
     assert cli.main(["ajuda", "caso-retomar"]) == 0
     assert "/caso-retomar [ID]" in capsys.readouterr().out
+
+
+@pytest.fixture
+def case_audits(paused_case):
+    repo, profile, case_b, case_a = paused_case
+    state = investigations.get(profile, case_a)
+
+    def report(owner=None, **overrides):
+        record = {"repository": str(repo), "scope": "src", "commit": state["commit"],
+                  "policy": state["policy"], "model": "fixture-contabil", "findings": [],
+                  "summary": "Conferir valores contabeis"}
+        if owner is not None:
+            record["investigation_id"] = owner
+        record.update(overrides)
+        return save(profile, record)["audit_id"]
+
+    audit_a = report(case_a)
+    investigations.link_audit(profile, repo, case_a, audit_a, request_id=audit_a)
+    return repo, profile, case_a, case_b, audit_a, report
+
+
+def session_with_report(case_audits, audit_id=None):
+    repo, profile, case_a, _, audit_a, _ = case_audits
+    session = Session(repo=repo, scope="src", data_dir=profile)
+    session.execute(f"/caso {case_a}")
+    session.execute(f"/relatorio {audit_id or audit_a}")
+    return session
+
+
+@pytest.mark.parametrize("form", ["caso", "caso-retomar", "caso-criar"])
+def test_switching_cases_clears_unrelated_implicit_audit(case_audits, tmp_path, monkeypatch, form):
+    _, _, case_a, case_b, _, _ = case_audits
+    session = session_with_report(case_audits)
+    if form == "caso-criar":
+        path = tmp_path / "caso.json"
+        path.write_text(json.dumps({"hypothesis": "Conferir saldo", "contract": "Conciliar valores"}), encoding="utf-8")
+        monkeypatch.setattr("builtins.input", lambda _: "sim")
+        session.execute(f'/caso-criar "{path}"')
+    else:
+        session.execute(f"/{form} {case_b}")
+    assert session.investigation_id != case_a
+    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+        session.execute("/relatorio")
+
+
+def test_explicit_audit_request_remains_available_after_switch(case_audits, capsys):
+    _, _, _, case_b, audit_a, _ = case_audits
+    session = session_with_report(case_audits)
+    session.execute(f"/caso {case_b}")
+    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+        session.execute("/relatorio")
+    session.execute(f"/relatorio {audit_a}")
+    session.execute("/relatorio")
+    assert capsys.readouterr().out.count(f"ID da auditoria: {audit_a}") == 3
+
+
+def test_switch_preserves_audit_linked_to_both_cases(case_audits, capsys):
+    repo, profile, case_a, case_b, _, report = case_audits
+    shared = report()
+    for case_id in (case_a, case_b):
+        investigations.link_audit(profile, repo, case_id, shared, request_id=shared)
+    session = session_with_report(case_audits, shared)
+    session.execute(f"/caso {case_b}")
+    session.execute("/relatorio")
+    assert capsys.readouterr().out.count(f"ID da auditoria: {shared}") == 2
+
+
+def test_inspecting_case_preserves_a_selected_qualified_pending_audit(case_audits, capsys):
+    _, profile, _, case_b, _, report = case_audits
+    pending = report(case_b)
+    session = session_with_report(case_audits, pending)
+    session.execute(f"/caso {case_b}")
+    session.execute("/relatorio")
+    state = investigations.get(profile, case_b)
+    assert pending in state["unlinked_audits"] and not state["audits"]
+    assert capsys.readouterr().out.count(f"ID da auditoria: {pending}") == 2
+
+
+@pytest.mark.parametrize("already_active", [False, True])
+def test_resume_recovers_selected_pending_audit_before_preserving_it(case_audits, capsys, already_active):
+    repo, profile, _, case_b, _, report = case_audits
+    if already_active:
+        investigations.update(profile, repo, case_b, {"type": "resume"}, request_id="active-before-test")
+    pending = report(case_b)
+    session = session_with_report(case_audits, pending)
+    session.execute(f"/caso-retomar {case_b}")
+    session.execute("/relatorio")
+    state = investigations.get(profile, case_b)
+    assert not state["unlinked_audits"]
+    assert [link["audit_id"] for link in state["audits"]] == [pending]
+    assert capsys.readouterr().out.count(f"ID da auditoria: {pending}") == 2
+
+
+@pytest.mark.parametrize("problem", ["other-case", "scope", "commit", "policy"])
+def test_switch_clears_pending_audit_that_does_not_qualify(case_audits, problem):
+    _, profile, case_a, case_b, audit_a, report = case_audits
+    policy = investigations.get(profile, case_b)["policy"]
+    candidate = {"other-case": lambda: audit_a,
+                 "scope": lambda: report(case_b, scope="other"),
+                 "commit": lambda: report(case_b, commit="0" * 40),
+                 "policy": lambda: report(case_b, policy={**policy, "allow": ["other"]})}[problem]()
+    assert candidate not in investigations.get(profile, case_b)["unlinked_audits"]
+    session = session_with_report(case_audits, candidate)
+    session.execute(f"/caso {case_b}")
+    assert session.investigation_id == case_b and case_a != case_b
+    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+        session.execute("/relatorio")
+
+
+def test_switch_does_not_automatically_choose_between_pending_audits(case_audits):
+    repo, profile, case_a, case_b, _, report = case_audits
+    pending = {report(case_b), report(case_b)}
+    assert set(investigations.get(profile, case_b)["unlinked_audits"]) == pending
+    session = Session(repo=repo, scope="src", data_dir=profile)
+    session.execute(f"/caso {case_a}")
+    session.execute(f"/caso {case_b}")
+    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+        session.execute("/relatorio")
+
+
+def test_repeat_off_checkpoint_and_failed_switch_preserve_selection(case_audits, capsys):
+    repo, profile, case_a, _, audit_a, _ = case_audits
+    session = session_with_report(case_audits)
+    session.execute(f"/caso {case_a}")
+    session.execute(f"/caso-retomar {case_a}")
+    with pytest.raises(ValueError, match="unknown investigation ID"):
+        session.execute("/caso investigation_missing")
+    session.execute("/checkpoint")
+    restored = Session(repo=repo, scope="src", data_dir=profile)
+    restored.execute("/retomar")
+    assert restored.investigation_id == case_a
+    restored.execute("/caso off")
+    restored.execute("/relatorio")
+    assert f"ID da auditoria: {audit_a}" in capsys.readouterr().out
+
+
+def test_stale_case_can_show_original_selected_report_but_blocks_new_plan(tmp_path, monkeypatch, capsys):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    original = fixture_repository(repo, {"src/contas.py": "saldo = 200\n"}, "fixture contabil")
+    case_a, case_b = [investigations.create(profile, repo, "src", authorized=True,
+                                            hypothesis="Conferir " + name, contract="Conciliar valores")
+                      for name in ("A", "B")]
+    audit_b = save(profile, {"repository": str(repo), "scope": "src", "commit": original,
+                             "policy": case_b["policy"], "model": "fixture-contabil", "findings": [],
+                             "investigation_id": case_b["id"]})["audit_id"]
+    monkeypatch.setattr(Session, "ask", lambda *a, **kw: pytest.fail("unexpected model conversation"))
+    session = Session(repo=repo, scope="src", data_dir=profile)
+    session.execute(f"/caso {case_a['id']}")
+    session.execute(f"/relatorio {audit_b}")
+    capsys.readouterr()
+    (repo / "src/contas.py").write_text("saldo = 250\n", encoding="utf-8")
+    for args in (["add", "src/contas.py"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "-qm", "novo saldo"]):
+        subprocess.run([_git_executable(), "-C", str(repo), *args], env=_environment(),
+                       check=True, capture_output=True, timeout=30)
+    session.execute(f"/caso {case_b['id']}")
+    assert "stale: True" in capsys.readouterr().out
+    session.execute("/relatorio")
+    output = capsys.readouterr().out
+    assert f"ID da auditoria: {audit_b}" in output and original in output
+    with pytest.raises(ValueError, match="stale investigation"):
+        session.execute("/plano")

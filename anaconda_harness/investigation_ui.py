@@ -10,9 +10,15 @@ from .reporting import investigation_sections
 from .snapshot import repository_root
 
 
-def _set_case(session, case_id):
+def _set_case(session, state):
+    case_id = state["id"] if state is not None else None
     if session.investigation_id != case_id:
         session.chat.clear()
+        if state is not None and session.audit_id and (
+            session.audit_id not in state["unlinked_audits"]
+            and not any(item["audit_id"] == session.audit_id for item in state["audits"])
+        ):
+            session.audit_id = None
     session.investigation_id = case_id
 
 
@@ -22,7 +28,7 @@ def select_case(session, case_id, *, adopt_scope=False):
         session.select_repository(session.repo, state["scope"])
     if state["scope"] != session.scope:
         raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
-    _set_case(session, case_id)
+    _set_case(session, state)
     return state
 
 
@@ -104,7 +110,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             raise ValueError("Criação do caso cancelada.")
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
-        _set_case(session, state["id"])
+        _set_case(session, state)
         show(state)
         return
 
@@ -123,14 +129,14 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         if state["stale"]:
             raise ValueError("O caso está desatualizado; revise commit e política antes de retomá-lo.")
         for audit_id in state["unlinked_audits"]:
-            investigations.link_audit(session.data_dir, session.repo, state["id"], audit_id, request_id=audit_id)
+            state = investigations.link_audit(session.data_dir, session.repo, state["id"], audit_id, request_id=audit_id)
             print(f"Auditoria recuperada e vinculada ao caso: {audit_id}")
         if state["status"] == "active":
             print("O caso já está ativo.")
         else:
             state = investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
                                           request_id="console-" + uuid4().hex)
-        _set_case(session, state["id"])
+        _set_case(session, state)
         show({"Caso": state["id"], "Status": state["status"], "Hipótese": state["hypothesis"],
               "Próxima ação": state["next_action"] or "Não registrada."})
         print("Detalhes do caso: /caso")
