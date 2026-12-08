@@ -14,7 +14,7 @@ def _set_case(session, state):
     case_id = state["id"] if state is not None else None
     if session.investigation_id != case_id:
         session.chat.clear()
-        if state is not None and session.audit_id and (
+        if session.investigation_id is not None and state is not None and session.audit_id and (
             session.audit_id not in state["unlinked_audits"]
             and not any(item["audit_id"] == session.audit_id for item in state["audits"])
         ):

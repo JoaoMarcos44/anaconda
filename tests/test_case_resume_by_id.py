@@ -244,6 +244,33 @@ def case_audits(paused_case):
     return repo, profile, case_a, case_b, audit_a, report
 
 
+@pytest.mark.parametrize("command", ["/caso", "/caso-retomar", "/caso-criar"])
+def test_first_case_keeps_explicit_report_through_checkpoint(case_audits, tmp_path, monkeypatch, capsys, command):
+    repo, profile, _, case_id, _, report = case_audits
+    audit_id = report()
+    session = Session(repo=repo, scope="src", data_dir=profile)
+    session.execute(f"/relatorio {audit_id}")
+    if command == "/caso-criar":
+        path = tmp_path / "caso.json"
+        path.write_text(json.dumps({"hypothesis": "Conferir saldo", "contract": "Conciliar valores"}), encoding="utf-8")
+        monkeypatch.setattr("builtins.input", lambda _: "sim")
+        session.execute(f'/caso-criar "{path}"')
+        case_id = session.investigation_id
+    else:
+        session.execute(f"{command} {case_id}")
+
+    session.execute("/checkpoint")
+    restored = Session(repo=repo, scope="src", data_dir=profile)
+    restored.execute("/retomar")
+    assert restored.investigation_id == case_id
+    assert restored.audit_id == audit_id
+    capsys.readouterr()
+    restored.execute("/relatorio")
+    assert f"ID da auditoria: {audit_id}" in capsys.readouterr().out
+    state = investigations.get(profile, case_id)
+    assert state["audits"] == [] and state["unlinked_audits"] == []
+
+
 def session_with_report(case_audits, audit_id=None):
     repo, profile, case_a, _, audit_a, _ = case_audits
     session = Session(repo=repo, scope="src", data_dir=profile)
