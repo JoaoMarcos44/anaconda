@@ -687,6 +687,15 @@ class Session:
             if self.investigation_id:
                 print(f"Caso: {_safe(self.investigation_id)} · status: {_safe(saved['investigation_status'])} · "
                       f"desatualizado: {'sim' if saved['investigation_stale'] else 'não'}")
+                if saved["investigation_stale"]:
+                    reasons = saved["investigation_stale_reasons"]
+                    changed = [label for key, label in (("commit", "commit"), ("policy", "política")) if key in reasons]
+                    print(f"Divergência de {' e '.join(changed)}. Confira /caso antes de usar a ação anterior.")
+                elif saved["investigation_status"] == "completed":
+                    print(f"Motivo da conclusão: {_safe(saved['investigation_completion_reason'] or 'Não registrado.')}")
+                elif saved["investigation_status"] in {"active", "paused"}:
+                    print(f"Hipótese: {_safe(saved['investigation_hypothesis'] or 'Não registrada.')}")
+                    print(f"Próxima ação: {_safe(saved['investigation_next_action'] or 'Não registrada.')}")
             if self.slice_line is not None:
                 print(f"Fatia de contexto na linha {self.slice_line}.")
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")

@@ -223,4 +223,10 @@ def resume(data_dir: Path, repo: Path) -> dict:
         case = _investigation(data_dir, location, state["scope"], investigation_id)
         result.update(investigation_status=case["status"], investigation_stale=case["stale"],
                       investigation_stale_reasons=case["stale_reasons"])
+        if not case["stale"]:
+            if case["status"] == "completed":
+                result["investigation_completion_reason"] = case.get("completion_reason", "")
+            elif case["status"] in {"active", "paused"}:
+                result.update(investigation_hypothesis=case.get("hypothesis", ""),
+                              investigation_next_action=case.get("next_action", ""))
     return result
