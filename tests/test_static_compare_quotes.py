@@ -153,21 +153,25 @@ def test_local_quote_does_not_expand_scope_or_change_external_validation(tmp_pat
         compare_evidence(report, Snapshot(tmp_path / "outro", "b" * 40, "src", {}, {}))
 
 
-def test_legacy_unsealed_local_report_compares_without_mutation(tmp_path, capsys):
-    repo, profile = tmp_path / "repo", tmp_path / "perfil"
-    fixture_repository(repo, {PATH: "assert 1 # calendário\fmensal\n"}, "Cálculo sintético")
-    report = analyze(repo, profile, capsys)
-    audit_id = report["audit_id"]
+def remove_seal(profile, audit_id):
     store = _store(profile)
     with store.connect() as conn, store.transaction(conn):
         metadata = json.loads(conn.execute("SELECT report_json FROM anaconda_audits WHERE audit_id=?", (audit_id,)).fetchone()[0])
         metadata.pop("evidence_seal")
         conn.execute("UPDATE anaconda_audits SET report_json=? WHERE audit_id=?", (json.dumps(metadata), audit_id))
         conn.execute("DELETE FROM anaconda_audit_seals WHERE audit_id=?", (audit_id,))
-    legacy = load(profile, audit_id)
-    assert "evidence_seal" not in legacy
-    assert compare(repo, profile, audit_id, capsys)["status"] == "same_line"
-    assert load(profile, audit_id) == legacy
+
+
+def test_unsealed_local_ast_report_is_still_rejected(tmp_path, capsys):
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, {PATH: "assert 1 # calendário\fmensal\n"}, "Cálculo sintético")
+    audit_id = analyze(repo, profile, capsys)["audit_id"]
+    remove_seal(profile, audit_id)
+    with pytest.raises(ValueError, match="Selo de integridade ausente"):
+        load(profile, audit_id)
+    args = ["--repo", str(repo), "--scope", PATH, "--authorized", "--compare", audit_id, "--ledger-dir", str(profile)]
+    assert cli.main(args) == 1
+    assert "Selo de integridade ausente" in capsys.readouterr().err
 
 
 def test_legacy_external_report_still_compares_without_mutation(tmp_path, capsys):
@@ -176,5 +180,9 @@ def test_legacy_external_report_still_compares_without_mutation(tmp_path, capsys
     old = {"repository": str(repo), "commit": sha, "scope": PATH, "model": "fixture-model", "findings": [{
         "path": PATH, "line": 1, "quote": "assert 1", "observation": "Observação.", "recommendation": "Confira."}]}
     stored = save(profile, old)
-    assert compare(repo, profile, stored["audit_id"], capsys)["status"] == "same_line"
-    assert load(profile, stored["audit_id"]) == stored
+    audit_id = stored["audit_id"]
+    remove_seal(profile, audit_id)
+    legacy = load(profile, audit_id)
+    assert "evidence_seal" not in legacy
+    assert compare(repo, profile, audit_id, capsys)["status"] == "same_line"
+    assert load(profile, audit_id) == legacy
