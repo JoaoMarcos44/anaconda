@@ -186,3 +186,40 @@ def test_tokens_does_not_combine_two_optional_cache_measures(project):
     values = inspection.inspect_report(profile, repo, saved["audit_id"], "tokens")["provider_usage"]
     assert values == {"input_tokens": None, "cached_input_tokens": None, "output_tokens": None,
                       "cache_creation_input_tokens": 0, "cache_write_input_tokens": 37}
+
+def test_budget_help_uses_bytes_name_and_unit_for_both_spellings(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--help"])
+    assert stopped.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "--budget-bytes BYTES, --budget-tokens BYTES" in help_text
+    assert "BUDGET_TOKENS" not in help_text
+
+
+@pytest.mark.parametrize("budget", [0, 2049])
+def test_checkpoint_resume_displays_restored_utf8_byte_limit(project, capsys, budget):
+    repo, profile, _ = project
+    session = Session(repo=repo, scope="src", data_dir=profile, budget=budget)
+    session.execute("/checkpoint")
+    saved = session_state.resume(profile, repo)
+    assert saved["budget_tokens"] == budget and "budget_bytes" not in saved
+    capsys.readouterr()
+    session.budget = 999
+    session.execute("/retomar")
+    output = capsys.readouterr().out
+    assert f"or\u00e7amento {budget} bytes UTF-8" in output
+    assert session.budget == budget and session.scope == "src"
+
+
+@pytest.mark.parametrize("budget", [0, 2049])
+def test_cli_resume_displays_saved_byte_limit_with_either_option(project, capsys, budget):
+    repo, profile, _ = project
+    Session(repo=repo, scope="src", data_dir=profile, budget=budget).execute("/checkpoint")
+    capsys.readouterr()
+    outputs = []
+    for flag in ("--budget-bytes", "--budget-tokens"):
+        assert cli.main(["retomar", "--repo", str(repo), "--ledger-dir", str(profile), flag, "999"]) == 0
+        outputs.append(capsys.readouterr().out)
+        assert f"or\u00e7amento {budget} bytes UTF-8" in outputs[-1]
+        assert session_state.resume(profile, repo)["budget_tokens"] == budget
+    assert outputs[0] == outputs[1]
