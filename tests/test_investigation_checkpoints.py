@@ -84,6 +84,7 @@ def test_checkpoint_restores_next_page_without_source_or_review(reading_project,
     restored = Session(repo=repo, data_dir=profile, model="other-model")
     output = restore_without_reading(restored, monkeypatch, capsys)
     assert "registro_" not in output and path not in output
+    assert "/mais" in output and f"linha {pages * 60 + 1}" in output
     assert (restored.model, restored.budget, restored.audit_id) == ("fixture-model", 12345, "audit_fixture")
     assert restored.investigation_id == (case["id"] if case else None)
     restored.execute("/mais")
@@ -102,7 +103,8 @@ def test_checkpoint_does_not_resume_an_absent_or_finished_page(reading_project, 
             first.execute("/mais")
     first.execute("/checkpoint")
     restored = Session(repo=repo, data_dir=profile)
-    assert "registro_" not in restore_without_reading(restored, monkeypatch, capsys)
+    output = restore_without_reading(restored, monkeypatch, capsys)
+    assert "registro_" not in output and "/mais" not in output
     restored.execute("/mais")
     assert "Nenhuma página seguinte" in capsys.readouterr().out
 
