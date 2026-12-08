@@ -59,7 +59,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
-| `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Com caso selecionado, repetir o mesmo escopo preserva a navegação e a auditoria; sem caso, limpa ambas. |
+| `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
 | `/daybreak` ou `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
@@ -100,7 +100,7 @@ detectados são retidos da visualização. Os filtros são heurísticos e não i
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
 Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser usada
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
-A linha deve ser positiva e existir no arquivo; sem sufixo, a leitura começa na linha 1.
+Informe uma linha positiva que exista no arquivo. Ao indicar apenas o caminho, a leitura começa na linha 1.
 O mapa de `/arquitetura` é parcial: apenas um lote de Python é analisado, e imports
 dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
 não uma garantia de que todos os problemas foram encontrados.
@@ -135,7 +135,7 @@ anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?
 
 O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. Um nome de função requer uma definição de módulo no lote autorizado. Para arquivos com espaços, use aspas ou selecione o caminho com `/escopo`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
 
-`/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico contam apenas esses textos e não estimam tokens. Uma falha na mesma conversa preserva a última medição; `/limpar` ou uma mudança de contexto a descarta. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
+`/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico medem cada texto em memória. Se uma pergunta falhar na mesma conversa, a medida anterior continua disponível até que você use `/limpar` ou mude o contexto. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
 
 `/tokens` preserva separadamente os contadores opcionais `cache_creation_input_tokens` e `cache_write_input_tokens` registrados no relatório, quando inteiros não negativos.
 
