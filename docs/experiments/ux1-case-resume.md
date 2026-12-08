@@ -44,6 +44,8 @@ próxima ação com rótulos em português e o caminho de inspeção dos detalhe
 As reduções são de ações explícitas e volume de saída nesta fixture. Não se
 mediram tempo humano, compreensão por usuários, tokens ou latência de provedor.
 Não há alegação de redução de ações na CLI.
+As contagens de caracteres pertencem à execução registrada; a saída completa
+inclui caminhos locais e sua extensão pode variar com o diretório da cópia.
 
 ## RED, GREEN e controles
 
@@ -53,6 +55,9 @@ Não há alegação de redução de ações na CLI.
 - GREEN: `1f3a0176a8fe54fc44e0772a58fdce37e3a3ca89`: 42 testes passando,
   20 novos e 22 existentes; 68,63 s.
 - Produção: `commands.py`, `investigation_ui.py`, `terminal.py`, +14/-7 linhas.
+- Revisão da reprodução: RED `4c2095b9f9e205bdb98b225ba9300af47f26049c`,
+  três falhas; GREEN, três testes passando em 4,96 s, com limpeza e vizinhos
+  preservados após sucesso, erro e medição sem jornadas bem-sucedidas.
 
 Os testes públicos exercitam TUI e CLI, seleção anterior, IDs inválidos ou
 excessivamente longos, conflito de IDs, repositório/escopo/diretório, drift de
@@ -71,12 +76,22 @@ e `PYTHONPATH` apontando para o sandbox, plugins automáticos e bytecode
 desativados. O ensaio usou apenas um processo pytest e removeu os sandboxes
 após cada execução, inclusive na falha.
 
-Para repetir a medição, copie `anaconda_harness` e
-`benchmarks/ux1_case_resume.py` para um diretório temporário `.tmp-ux1-*`, execute
-`python -B ux1_case_resume.py` com esse diretório como cwd e remova-o ao sair.
-A sonda recusa cwd sem esse prefixo. Para a base, substitua somente as cópias
-temporárias de `commands.py`, `investigation_ui.py` e `terminal.py` pelos blobs
-de `80b38c5`. Todo Git deve usar ambiente por allowlist,
+Para repetir a medição, ative a `.venv` existente e execute na raiz:
+
+```text
+python -B -m benchmarks.ux1_case_resume
+```
+
+A sonda cria seu próprio `TemporaryDirectory` exclusivo dentro do repositório,
+restaura o perfil apenas dentro dele e limpa tudo ao retornar ou lançar erro.
+Não exige nomear uma pasta e preserva diretórios vizinhos preexistentes. Se
+nenhuma jornada tiver sucesso, o resultado informa `false` e o processo retorna
+1. Os três controles de reprodução cobrem o comando publicado em uma cópia
+temporária, erro injetado, vizinhos e ausência de sucesso.
+
+Para a base, execute o mesmo módulo em uma cópia temporária, substituindo
+somente `commands.py`, `investigation_ui.py` e `terminal.py` pelos blobs de
+`80b38c5`. Todo Git deve usar ambiente por allowlist,
 `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=NUL`, hooks e assinatura desativados,
 `GIT_ALLOW_PROTOCOL` vazio e nenhum lazy fetch.
 

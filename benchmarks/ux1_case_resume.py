@@ -1,19 +1,17 @@
-"""Measure local case-resume journeys; run only inside a disposable UX1 sandbox."""
+"""Measure local case-resume journeys inside an owned, disposable sandbox."""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 
 from anaconda_harness import cli, investigations
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.terminal import Session
 
 
-def main():
-    root = Path.cwd().resolve()
-    if not root.name.startswith(".tmp-ux1-"):
-        raise ValueError("Execute esta sonda dentro de um sandbox temporário .tmp-ux1-.")
+def _measure(root):
     repo = root / "fixture"
     fixture_repository(repo, {"src/app.py": "value = 1\n"}, "UX1 local control")
     seed = root / "seed-profile"
@@ -29,7 +27,7 @@ def main():
     shutil.copytree(seed, backup)
     records, outcomes = {}, []
     for route in ("tui-two-step", "tui-by-id", "cli-case-id"):
-        assert seed.parent == root and seed.name == "seed-profile"
+        assert seed.resolve().parent == root and seed.name == "seed-profile"
         shutil.rmtree(seed)
         shutil.copytree(backup, seed)
         output, error = StringIO(), StringIO()
@@ -73,8 +71,19 @@ def main():
                 "localized_next_action": "Próxima ação:" in active_text,
                 "revision_delta": len(investigations.get(seed, case_id)["revisions"]) - len(after["revisions"]),
             }
-    return {"journeys": records, "successful_journeys_same_outcome": all(item == outcomes[0] for item in outcomes)}
+    return {"journeys": records,
+            "successful_journeys_same_outcome": bool(outcomes) and all(item == outcomes[0] for item in outcomes)}
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    with TemporaryDirectory(prefix=".tmp-ux1-", dir=root) as temporary:
+        sandbox = Path(temporary).resolve()
+        assert sandbox.parent == root
+        return _measure(sandbox)
 
 
 if __name__ == "__main__":
-    print(json.dumps(main(), ensure_ascii=False, sort_keys=True))
+    result = main()
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    raise SystemExit(0 if result["successful_journeys_same_outcome"] else 1)
