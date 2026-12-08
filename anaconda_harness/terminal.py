@@ -15,7 +15,7 @@ from . import claude_code, cli, codex
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import COMMAND_GROUPS, COMMANDS, START_ACTIONS, command_name, parse_command, unknown_command
+from .commands import COMMAND_GROUPS, COMMANDS, HELP_GROUPS, command_name, parse_command, start_actions, unknown_command
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import activity, print_answer, safe_text as _safe
@@ -154,6 +154,11 @@ def _show_policy(result: dict) -> None:
 
 
 def _help(topic: str | None = None) -> None:
+    group = HELP_GROUPS.get(topic.casefold()) if topic else None
+    if group:
+        for name in COMMAND_GROUPS[group]:
+            _help(name)
+        return
     if topic:
         name = command_name(topic)
         if name not in COMMANDS:
@@ -168,7 +173,7 @@ def _help(topic: str | None = None) -> None:
             param, description = COMMANDS[command]
             usage = f"{command} {param}".rstrip()
             print(f"  {usage:<29} {description}")
-    print("\nUse /ajuda COMANDO para consultar a sintaxe. Caminhos são relativos à raiz Git.")
+    print("\nUse /ajuda COMANDO para consultar a sintaxe ou /ajuda investigação para comandos de casos. Caminhos são relativos à raiz Git.")
 
 
 def _fields(value, indent="") -> None:
@@ -745,10 +750,10 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     console = interactive_console({name: desc for name, (_, desc) in COMMANDS.items()})
     if console:
         state.clear_input_history = console.clear_history
-        console.welcome(state.repo, state.scope, state.model)
+        console.welcome(state.repo, state.scope, state.model, provider=state.provider)
     else:
         print("ANACONDA · Revisão defensiva")
-        for name, purpose in START_ACTIONS:
+        for name, purpose in start_actions(state.provider):
             print(f"  {name:<18} {purpose}")
         print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
     try:
