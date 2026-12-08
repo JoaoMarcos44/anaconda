@@ -23,11 +23,17 @@ def test_case_commands_use_shared_dispatch(line, expected):
     assert parse_command(line) == expected
 
 
-def test_scope_change_detaches_explicit_active_case(capsys):
-    session = Session(repo=Path.cwd(), scope="src", investigation_id="case_example")
+def test_scope_change_detaches_explicit_active_case(project, tmp_path):
+    from anaconda_harness import investigations
+
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, project, "src", authorized=True,
+                                 hypothesis="Hipótese", contract="Contrato")
+    session = Session(repo=project, scope="src", data_dir=profile)
+    session.execute_command("/caso", case["id"])
     session.execute_command("/escopo", "src")
-    assert session.investigation_id == "case_example"
-    session.execute_command("/escopo", "outro")
+    assert session.investigation_id == case["id"]
+    session.execute_command("/escopo", "other")
     assert session.investigation_id is None
 
 
@@ -38,6 +44,95 @@ def project(tmp_path):
                               "other/app.py": "value = 2\n",
                               "pyproject.toml": "[project]\nname = 'fixture'\n"}, "fixture")
     return repo
+
+
+@pytest.fixture
+def selected_subdirectory_case(project, tmp_path):
+    from anaconda_harness import investigations
+
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, project / "src", "src", authorized=True,
+                                 hypothesis="Hipótese", contract="Contrato")
+    session = Session(repo=project, data_dir=profile)
+    session.execute_command("/repo", str(project / "src"))
+    session.execute_command("/caso", case["id"])
+    session.paths = ("src/app.py",)
+    session.page = {"path": "src/app.py", "next_line": 2}
+    session.slice_line = 1
+    session.audit_id = "audit_fixture"
+    session.chat.history = [("Pergunta local", "Resposta local")]
+    session.chat.approved = True
+    return session, case
+
+
+def scope_state(session):
+    return (session.repo, session.scope, session.investigation_id, session.audit_id, session.paths,
+            session.page.copy() if session.page else None, session.slice_line, tuple(session.chat.history),
+            session.chat.approved, session.ast_cache, session.use_sources)
+
+
+@pytest.mark.parametrize("scope", ["other", "."])
+def test_scope_outside_subdirectory_preserves_case_and_navigation(selected_subdirectory_case, capsys, scope):
+    from anaconda_harness import investigations
+
+    session, case = selected_subdirectory_case
+    before = scope_state(session)
+    with pytest.raises(ValueError, match="escopo ultrapassa"):
+        session.execute_command("/escopo", scope)
+    assert scope_state(session) == before
+    assert investigations.get(session.data_dir, case["id"]) == case
+    capsys.readouterr()
+    session.execute_command("/plano", "")
+    assert "src/app.py" in capsys.readouterr().out
+
+
+def test_scope_inside_subdirectory_still_detaches_case(selected_subdirectory_case, capsys):
+    session, _ = selected_subdirectory_case
+    session.execute_command("/escopo", "src/app.py")
+    assert session.scope == "src/app.py"
+    assert session.investigation_id is None
+    capsys.readouterr()
+    session.execute_command("/plano", "")
+    assert "src/app.py" in capsys.readouterr().out
+
+
+def test_scope_missing_repository_preserves_active_case(selected_subdirectory_case, project, tmp_path, capsys):
+    session, _ = selected_subdirectory_case
+    before = scope_state(session)
+    source = project / "src"
+    moved = tmp_path / "src-indisponivel"
+    source.rename(moved)
+    try:
+        with pytest.raises(ValueError, match="repositório"):
+            session.execute_command("/escopo", "src/app.py")
+        assert scope_state(session) == before
+    finally:
+        moved.rename(source)
+    capsys.readouterr()
+    session.execute_command("/plano", "")
+    assert "src/app.py" in capsys.readouterr().out
+
+
+def test_scope_can_be_configured_before_selecting_a_git_repository(tmp_path, monkeypatch):
+    from anaconda_harness import terminal
+
+    def no_repository(_):
+        raise ValueError("no Git repository")
+
+    monkeypatch.setattr(terminal, "repository_root", no_repository)
+    session = Session(repo=tmp_path, data_dir=tmp_path / "profile")
+    session.execute_command("/escopo", "src")
+    session.execute_command("/escopo", "src/app.py")
+    assert session.scope == "src/app.py"
+
+
+@pytest.mark.parametrize("scope", ["other", "."])
+def test_cli_plan_still_rejects_scope_outside_subdirectory(project, tmp_path, capsys, scope):
+    from anaconda_harness import cli
+
+    assert cli.main(["--repo", str(project / "src"), "--scope", scope, "--authorized",
+                     "--plan", "--ledger-dir", str(tmp_path / "profile")]) == 1
+    assert "escopo ultrapassa" in capsys.readouterr().err
 
 
 def write_json(tmp_path, name, data):
