@@ -81,3 +81,11 @@ Em `b8e0e2b`, os dois casos restantes divergiam porque o seletor abandonava as i
 Nos 72 casos principais, os resultados exatos passaram de 70 para 72 e as relações indevidas caíram de três para zero. As 73 relações esperadas foram preservadas. Dos outros 58 casos, 55 medem nomes e três conferem fallback ou erro. Todos corresponderam ao esperado. Os rótulos da matriz são os mesmos de `6fe300c`.
 
 Os controles suplementares incluíram a leitura do alias dentro do tratador, o nome usado em `raise ... from ...`, uma deleção anterior à exceção e o relançamento antes de outro tratador. A análise conservadora para `finally` e `except*` preservou a leitura global e, nas duas sondas, continuou incluindo um parâmetro local indevido. A matriz usa exemplos sintéticos e a seleção de contexto tem limites além dos casos medidos.
+
+## Leituras durante e depois de `finally`
+
+Em `d36c234`, o seletor incluía o parâmetro de um método ao encontrar uma limpeza na classe. Também havia uma omissão. Quando a classe apagava `taxa` no `finally`, o valor padrão de um método seguinte podia ler a variável de módulo, mesmo que a função que continha a classe tivesse outra `taxa`. As instruções compiladas da classe mostram `DELETE_NAME` seguido de `LOAD_NAME`.
+
+O seletor acompanha a limpeza tanto na saída normal quanto durante a propagação de uma exceção. Só uma saída que conclui normalmente pode alcançar a instrução seguinte. As entradas iguais compartilham o resultado. Quando entradas diferentes exigem repetir a análise, um orçamento proporcional às instruções da classe limita as revisitas. Construções sem modelo continuam usando o caminho conservador.
+
+Sete casos adicionais passaram a apresentar o conjunto exato de nomes em CPython 3.12 e 3.14. Dois recuperaram a referência de módulo que estava omitida. Em uma prévia de dois arquivos, a regra de `regras.py` passou a caber com a função no mesmo orçamento de fonte. Os 130 casos publicados preservaram seus nomes, linhas, bytes e erros.

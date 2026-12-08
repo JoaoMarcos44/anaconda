@@ -155,6 +155,7 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
     if node.bases or node.keywords or any(name.startswith("__") and name.endswith("__") for name in names):
         return None
     unbound = set()
+    visits_left = None
 
     def record_read(value: ast.expr | None, bound: set[str]) -> bool:
         if value is None or isinstance(value, ast.Constant):
@@ -178,14 +179,17 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
         return first if second is None else first & second
 
     def bindings_in_try(stmt: ast.Try, before: set[str]):
+        """Resolve the protected block and handlers before running any cleanup."""
         attempted = bindings_after(stmt.body, before)
         if attempted is None:
             return None
         completed, failed = attempted
-        aftermath = bindings_after(stmt.orelse, completed) if completed is not None else (None, None)
+        aftermath = bindings_after(stmt.orelse, completed)
         if aftermath is None or failed is None:
             return aftermath
         normal, raised = aftermath
+        if not stmt.handlers:
+            return normal, common_bindings(raised, failed)
         for handler in stmt.handlers:
             types = handler.type.elts if isinstance(handler.type, ast.Tuple) else (handler.type,)
             if not all(record_read(exception_type, failed) for exception_type in types):
@@ -206,13 +210,39 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             raised = common_bindings(raised, failed_in_handler)
         return normal, raised
 
-    def bindings_after(statements: list[ast.stmt], before: set[str]) -> tuple[set[str] | None, set[str] | None] | None:
+    def bindings_in_finally(statements: list[ast.stmt], normal: set[str] | None, raised: set[str] | None):
+        nonlocal visits_left
+        from_normal = bindings_after(statements, normal)
+        if from_normal is None:
+            return None
+        if normal == raised:
+            from_exception = from_normal
+        else:
+            if visits_left is None and normal is not None and raised is not None:
+                # Until the first replay, each statement can be visited at most once.
+                visits_left = 4 * sum(isinstance(item, ast.stmt) for item in ast.walk(node))
+            from_exception = bindings_after(statements, raised)
+        if from_exception is None:
+            return None
+        completed, raised_in_cleanup = from_normal
+        # Cleanup can finish and resume the original exception or replace it with another.
+        resumed, replaced = from_exception
+        return completed, common_bindings(raised_in_cleanup, common_bindings(resumed, replaced))
+
+    def bindings_after(statements: list[ast.stmt], before: set[str] | None) -> tuple[set[str] | None, set[str] | None] | None:
         """Return guaranteed bindings on normal and exceptional exits, or fail on unsupported code."""
+        nonlocal visits_left
+        if before is None:
+            return None, None
         bound = before.copy()
         raised = None
         for stmt in statements:
             if bound is None:
                 break
+            if visits_left is not None:
+                if visits_left == 0:
+                    return None
+                visits_left -= 1
             reads = ()
             writes = ()
             if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets):
@@ -244,8 +274,10 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                 bound = common_bindings(body_exit[0], else_exit[0])
                 raised = common_bindings(raised, common_bindings(body_exit[1], else_exit[1]))
                 continue
-            elif isinstance(stmt, ast.Try) and stmt.handlers and not stmt.finalbody:
+            elif isinstance(stmt, ast.Try):
                 try_exit = bindings_in_try(stmt, bound)
+                if try_exit is not None and stmt.finalbody:
+                    try_exit = bindings_in_finally(stmt.finalbody, *try_exit)
                 if try_exit is None:
                     return None
                 bound, failed = try_exit

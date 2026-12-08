@@ -86,3 +86,47 @@ def test_exception_handler_keeps_the_imported_rule_in_the_planned_context(tmp_pa
               "        def aplicar(self, valor=taxa):\n            return ajustar(valor)\n"
               "    return Livro\n")
     assert_imported_rule_fits(tmp_path, target)
+
+
+@pytest.mark.parametrize(("suite", "expected"), [
+    ("taxa = 2\ntry:\n    pass\nfinally:\n    pass", []),
+    ("taxa = 2\ntry:\n    pass\nfinally:\n    del taxa", ["taxa"]),
+    ("try:\n    taxa = origem\nfinally:\n    pass", ["origem"]),
+    ("try:\n    taxa = origem\nfinally:\n    vista = taxa", ["origem", "taxa"]),
+    ("try:\n    try:\n        raise Falha()\n    finally:\n        taxa = 2\n"
+     "except Falha:\n    vista = taxa", ["Falha"]),
+    ("taxa = 2\ntry:\n    try:\n        raise Falha()\n    finally:\n        del taxa\n"
+     "except Falha:\n    vista = taxa", ["Falha", "taxa"]),
+    ("taxa = 2\ntry:\n    try:\n        pass\n    finally:\n        del taxa\n        raise Outra()\n"
+     "except Outra:\n    vista = taxa", ["Outra", "taxa"]),
+    ("taxa = 2\ntry:\n    raise Falha()\nexcept Falha as taxa:\n    pass\n"
+     "finally:\n    vista = taxa", ["Falha", "taxa"]),
+    ("try:\n    condicao\nexcept Falha:\n    pass\nelse:\n    taxa = 2\nfinally:\n    taxa = 3",
+     ["Falha", "condicao"]),
+], ids=["preserved", "deleted", "normal-only", "read-while-propagating", "rebound-before-handler",
+        "deleted-before-handler", "cleanup-raises", "handler-alias-cleared", "after-else"])
+def test_finally_respects_which_exits_reach_each_class_read(suite, expected):
+    source = ("def calcular():\n    class Caixa:\n" + indent(suite, " " * 8) + "\n"
+              "        def aplicar(self, item=taxa):\n            return item\n    return Caixa\n")
+    rows, size, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(rows.values()) == source.splitlines()
+    assert size == len(source.encode("utf-8"))
+
+
+def test_finally_keeps_the_imported_rule_in_the_planned_context(tmp_path):
+    target = ("# " + "n" * 512 + "\n\ndef calcular():\n    from .regras import ajustar\n"
+              "    class Caixa:\n        taxa = 2\n        try:\n            pass\n"
+              "        finally:\n            taxa = 3\n        def aplicar(self, item=taxa):\n"
+              "            return ajustar(item)\n    return Caixa\n")
+    assert_imported_rule_fits(tmp_path, target)
+
+
+def test_cleanup_deletion_reads_module_despite_enclosing_homonym():
+    source = ("taxa = 7\n\ndef calcular():\n    taxa = 9\n    class Caixa:\n        taxa = 2\n"
+              "        try:\n            pass\n        finally:\n            del taxa\n"
+              "        def aplicar(self, item=taxa):\n            return item\n    return Caixa\n")
+    lines, size, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == ["taxa"]
+    assert lines[9] == "        finally:" and lines[10] == "            del taxa"
+    assert size == len(source.split("\n\n", 1)[1].encode("utf-8"))
