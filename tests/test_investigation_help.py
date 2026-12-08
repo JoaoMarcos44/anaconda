@@ -2,6 +2,7 @@
 import io
 import sys
 import unicodedata
+from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.completion import CompleteEvent
@@ -11,7 +12,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.utils import get_cwidth
 
-from anaconda_harness import claude_code, cli, codex, console_ui, terminal
+from anaconda_harness import claude_code, cli, codex, console_ui, conversation, terminal
 from anaconda_harness.commands import COMMANDS, COMMAND_GROUPS
 
 
@@ -166,3 +167,27 @@ def test_tab_suggests_one_natural_executable_topic_for_each_group(title, capsys)
     command = prefix[:len(prefix) + choices[0].start_position] + choices[0].text
     terminal.Session().execute(command)
     assert commands_in(capsys.readouterr().out) == set(COMMAND_GROUPS[title])
+
+def test_budget_unit_is_explicit_in_help_completion_toolbar_and_prompt_guide(capsys):
+    session = terminal.Session()
+    for topic in ("orcamento", "/orcamento"):
+        session.execute(f"/ajuda {topic}")
+        console = capsys.readouterr().out
+        assert "/orcamento [BYTES]" in console and "bytes UTF-8" in console
+        assert cli.main(["ajuda", topic]) == 0
+        assert capsys.readouterr().out == console
+    completer = console_ui._ConsoleCompleter({name: description for name, (_, description) in COMMANDS.items()})
+    for prefix in ("/orc", "orc"):
+        choices = list(completer.get_completions(Document(prefix), CompleteEvent(completion_requested=True)))
+        choice = next(item for item in choices if item.text.lstrip("/") == "orcamento")
+        assert "bytes UTF-8" in choice.display_meta_text
+    ui = object.__new__(console_ui._ConsoleUI)
+    ui._session = SimpleNamespace(default_buffer=SimpleNamespace(text="/orcamento"))
+    ui._sources, ui._destination = False, "fixture"
+    for width in (80, 120):
+        ui._width = lambda: width
+        text = "".join(value for _, value in ui._toolbar())
+        assert "/orcamento [BYTES]" in text and "bytes UTF-8" in text
+        assert get_cwidth(text) <= width
+    row = next(line for line in conversation._GUIDE.splitlines() if line.startswith("/orcamento "))
+    assert row == "/orcamento [BYTES]"
