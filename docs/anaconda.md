@@ -91,7 +91,8 @@ Ao abrir uma subpasta, o console limita o histórico, as decisões e a exportaç
 O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orçamento, commit, caso selecionado e o último ID de auditoria,
 sem copiar o código-fonte. Se houver uma página seguinte, registra também o caminho relativo
 e a posição de leitura. Ao retomar, o console verifica se o `HEAD` mudou e se o escopo
-ainda existe. Use `/mais` para continuar a leitura quando o arquivo ainda estiver autorizado.
+ainda existe. Para abrir o console no checkpoint salvo, execute `anaconda --console retomar`.
+Se a próxima página estiver autorizada, a sessão mostra a linha e o comando `/mais` para continuar.
 A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
 mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
