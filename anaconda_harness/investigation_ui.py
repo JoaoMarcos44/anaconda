@@ -32,11 +32,12 @@ def select_case(session, case_id, *, adopt_scope=False):
     return state
 
 
-def _active(session, case_id=None):
+def _active(session, case_id=None, *, export=False):
     case_id = case_id or session.investigation_id
     if not case_id:
         raise ValueError("Selecione primeiro um caso com /caso ID.")
-    state = investigations.resume(session.data_dir, session.repo, case_id)
+    read_case = investigations.export_state if export else investigations.resume
+    state = read_case(session.data_dir, session.repo, case_id)
     if state["scope"] != session.scope:
         raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
     return state
@@ -114,7 +115,8 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         show(state)
         return
 
-    state = _active(session, arg if command == "/caso-retomar" else None)
+    state = _active(session, arg if command == "/caso-retomar" else None,
+                    export=command == "/caso-exportar")
     if command == "/caso-evento":
         data = _read_json(Path(arg))
         if not isinstance(data, dict) or set(data) != {"request_id", "event"}:
@@ -145,7 +147,6 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         show(investigations.link_audit(session.data_dir, session.repo, state["id"], arg,
                                        request_id="link-" + arg))
     elif command == "/caso-exportar":
-        state = investigations.export_state(session.data_dir, session.repo, state["id"])
         content = _case_markdown(session.data_dir, session.repo, state)
         destination = Path(arg or f"anaconda-{state['id']}.md").expanduser()
         try:

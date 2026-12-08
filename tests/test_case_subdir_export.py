@@ -1,9 +1,39 @@
 """Case exports must respect the authorized directory and the Git root."""
 import json
 import re
+from unittest.mock import patch
 
-from anaconda_harness import claude_code, cli, codex
+import pytest
+
+from anaconda_harness import claude_code, cli, codex, investigations
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.terminal import Session
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_each_export_reads_current_case_once(tmp_path, nested):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, {"src/contas.py": "saldo = 100\n"}, "fixture")
+    location = repo / "src" if nested else repo
+    case = investigations.create(profile, location, "src", authorized=True,
+                                 hypothesis="Conciliar despesas", contract="Conferir saldo")
+    session = Session(repo=location, scope="src", data_dir=profile)
+    session.execute(f"/caso {case['id']}")
+
+    def export(path):
+        with (patch.object(investigations, "resume", wraps=investigations.resume) as resume,
+              patch.object(investigations, "export_state", wraps=investigations.export_state) as export_state):
+            session.execute(f'/caso-exportar "{path}"')
+        export_state.assert_called_once_with(profile, location, case["id"])
+        resume.assert_called_once_with(profile, location, case["id"])
+        return path.read_text(encoding="utf-8")
+
+    first = export(tmp_path / "primeira.md")
+    assert "Conciliar despesas" in first and "Ler abril" not in first
+    investigations.update(profile, location, case["id"], {"type": "set", "fields": {"next_action": "Ler abril"}},
+                          request_id="abril")
+    second = export(tmp_path / "segunda.md")
+    assert "Conciliar despesas" in second and "Ler abril" in second
 
 
 def test_case_created_in_subdirectory_exports_linked_audit_only_within_authorization(tmp_path, capsys, monkeypatch):

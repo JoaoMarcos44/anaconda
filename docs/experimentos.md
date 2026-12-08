@@ -169,3 +169,16 @@ Na qualificação de `999167f2`, o controlador havia indicado `7914ed48` como re
 Os hashes SHA-256 dos logs do checkout foram `7d2933cbc11ba14d5d25424be77916498b656cb44d47655b547cbc8f622aa932` na referência e `66d068fbe893f2bd734ba110b8547e06ab6160e2da7a21f3e734149582c6581d` no candidato. A reavaliação foi offline. Os controles também cobrem uma falha corrigida e reintroduzida, a escolha do SHA errado, um módulo omitido e um log parcial ou alterado.
 
 O resultado acompanha módulos selecionados e IDs de testes com falha. A identidade de cada teste aprovado ou ignorado dentro de um módulo exige um registro mais detalhado. A causa das falhas compartilhadas, a qualidade da investigação e o resultado da matriz de CI têm evidências próprias.
+
+## Custo da exportação do caso
+
+O comando `/caso-exportar` relia o mesmo estado para conferir o escopo e montar o dossiê. No protótipo sobre `873dff88`, o comando usa a leitura de `export_state` nas duas etapas. Cada nova exportação consulta o Ledger novamente e reflete as decisões registradas desde a anterior.
+
+Comparamos o Markdown em 30 pares locais, alternando a ordem das variantes. Foram cinco pares por combinação de diretório e quantidade de auditorias. Tamanho e SHA-256 coincidiram em todos os pares. Cada exportação dispensou uma leitura completa do caso. Na subpasta com seis auditorias, as verificações de fronteira mantiveram as outras 13 leituras.
+
+| Caso com seis auditorias | Mediana anterior | Mediana do protótipo |
+| --- | ---: | ---: |
+| Pela raiz autorizada | 1.937 ms | 1.040 ms |
+| Pela subpasta autorizada | 11.792 ms | 9.700 ms |
+
+Em um dos cinco pares de subpasta com uma auditoria, o protótipo demorou 66 ms a mais. O ensaio usou uma fixture contábil sintética, um processo por vez e zero chamadas a provedores. As medidas cobrem a exportação local e deixam em aberto o comportamento durante gravações concorrentes. Os testes da porta de entrada conferem o limite autorizado e uma alteração entre duas exportações.
