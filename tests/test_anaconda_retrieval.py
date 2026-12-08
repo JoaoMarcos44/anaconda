@@ -183,6 +183,79 @@ def test_annotation_without_value_is_still_a_function_local_binding(repo):
     assert result["coverage"]["examined_calls"] == result["coverage"]["unresolved_calls"] == 1
 
 
+@pytest.mark.parametrize("import_line, call, bound", [
+    ("from .helper import complete as invoke", "invoke()", "invoke"),
+    ("from . import helper as mod", "mod.complete()", "mod"),
+], ids=["imported-function", "module-alias"])
+@pytest.mark.parametrize("body, confirmed_lines, unresolved", [
+    ("return CALL", [1], 0),
+    ("values = [BOUND for BOUND in items]\nreturn CALL", [2], 0),
+    ("CALL\nvalues = [BOUND for BOUND in items]", [1], 0),
+    ("return [CALL for BOUND in items]", [], 1),
+    ("return [BOUND for BOUND in CALL]", [1], 0),
+    ("return [item for BOUND in items for item in CALL]", [], 1),
+    ("return [BOUND for BOUND in items if CALL]", [], 1),
+    ("return [item for item in items if CALL]", [1], 0),
+    ("return [item for other in items for item in CALL]", [1], 0),
+    ("values = {BOUND for BOUND in items}\nreturn CALL", [2], 0),
+    ("values = {BOUND: BOUND for BOUND in items}\nreturn CALL", [2], 0),
+    ("values = (BOUND for BOUND in items)\nreturn CALL", [2], 0),
+    ("return {CALL: item for BOUND in items}", [], 1),
+    ("return (BOUND for BOUND in CALL)", [1], 0),
+    ("BOUND = None\nreturn CALL", [], 1),
+    ("BOUND: object\nreturn CALL", [], 1),
+    ("for BOUND in items:\n    pass\nreturn CALL", [], 1),
+    ("values = [(BOUND := item) for item in items]\nreturn CALL", [], 1),
+    ("values = [item for item in items if (BOUND := item)]\nreturn CALL", [], 1),
+    ("CALL\nvalues = [(BOUND := item) for item in items]", [], 1),
+    ("values = [item for BOUND in items for item in other]\nreturn CALL", [2], 0),
+    ("values = [item for BOUND, item in items]\nreturn CALL", [2], 0),
+    ("values = [item for item, *BOUND in items]\nreturn CALL", [2], 0),
+    ("return [[CALL for item in other] for BOUND in items]", [], 1),
+    ("return [[item for item in CALL] for BOUND in items]", [], 1),
+    ("return [[BOUND for BOUND in CALL] for item in items]", [1], 0),
+    ("return [item for item in CALL for BOUND in other]", [1], 0),
+    ("return [item for item in items if CALL for BOUND in other]", [], 1),
+    ("values = [[BOUND for BOUND in items] for item in other]\nreturn CALL", [2], 0),
+    ("values = [lambda: CALL for BOUND in items]\nreturn CALL", [2], 0),
+    ("return [item for BOUND in [CALL for item in items] for item in other]", [1], 0),
+    ("return [item for BOUND in [CALL for BOUND in items] for item in other]", [], 1),
+], ids=[
+    "direct", "list-after", "call-before", "body-shadowed", "first-iterable",
+    "later-iterable-shadowed", "filter-shadowed", "filter-imported", "later-iterable-imported",
+    "set-after", "dict-after", "generator-after", "dict-key-shadowed", "generator-first-iterable",
+    "assignment", "local-annotation", "regular-loop", "walrus-body", "walrus-filter", "walrus-before",
+    "two-generators-after", "unpacking-after", "starred-after", "nested-shadowed",
+    "nested-first-iterable-shadowed", "nested-own-first-iterable", "future-target-first-iterable",
+    "future-target-filter-shadowed", "nested-after", "lambda-opaque", "nested-external-iterable",
+    "nested-external-iterable-shadowed",
+])
+def test_comprehension_targets_only_shadow_calls_in_their_own_scope(
+    repo, import_line, call, bound, body, confirmed_lines, unresolved,
+):
+    body = body.replace("BOUND", bound).replace("CALL", call)
+    source = f"{import_line}\n\ndef route_needle(items, other):\n"
+    source += "".join(f"    {line}\n" for line in body.splitlines())
+    write(repo, "src/main.py", source)
+    write(repo, "src/helper.py", "def complete():\n    return True\n")
+    revision = commit(repo)
+
+    result = search(repo, "route_needle", "src")
+    relations = [relation for row in result["results"] for relation in row["relations"]]
+    assert relations == [{
+        "kind": "calls", "source_path": "src/main.py", "source_line": 3 + number,
+        "target_path": "src/helper.py", "target_line": 1,
+    } for number in confirmed_lines]
+    assert result["coverage"]["examined_calls"] == len(confirmed_lines) + unresolved
+    assert result["coverage"]["unresolved_calls"] == unresolved
+    assert result["coverage"]["relations"] == len(confirmed_lines)
+    assert result["commit"] == revision
+    for row in result["results"]:
+        lines = source.splitlines() if row["path"] == "src/main.py" else ["def complete():", "    return True"]
+        assert row["snippet"] == lines[row["start_line"] - 1]
+        assert row["oid"] == git(repo, "rev-parse", f"HEAD:{row['path']}")
+
+
 def test_nested_functions_and_definition_time_calls_do_not_create_edges(repo):
     write(repo, "src/main.py", (
         "def helper():\n    return 1\n"
