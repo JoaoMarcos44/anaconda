@@ -69,6 +69,7 @@ pytest é único. Para repetir o RED, atribua `baseline = True`; isso substitui
 somente a cópia temporária de `retrieval.py` pelo blob da base.
 
 ```powershell
+$AnacondaPython = (Resolve-Path '..\..\.venv\Scripts\python.exe').Path
 @'
 from datetime import datetime, timezone
 import json, os, shutil, subprocess, sys, tempfile
@@ -112,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='.tmp-r1-replay-', dir=root) as temporar
     status = subprocess.run(command, cwd=sandbox, env=env, timeout=180).returncode
 print('SANDBOX_REMOVED:', not sandbox.exists())
 raise SystemExit(status)
-'@ | & 'C:\Users\Nitro\Projects\anaconda-cli\.venv\Scripts\python.exe' -B -
+'@ | & $AnacondaPython -B -
 ```
 
 ## Rejeições e limites
