@@ -607,8 +607,9 @@ class Session:
             if self.scope != scope:
                 self.investigation_id = None
             self.scope = scope
-            self.audit_id = None
-            self.clear_navigation()
+            if not self.investigation_id:
+                self.audit_id = None
+                self.clear_navigation()
             self.use_sources = True
             print(f"Escopo selecionado: {_path_label(self.scope)}")
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
