@@ -48,7 +48,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
         "assert '--output-schema' not in args and args[-1] == '-'\n"
         "assert 'include_environment_context=false' in args\n"
         "assert 'forced_login_method=\"chatgpt\"' in args and 'model_provider=\"openai\"' in args\n"
-        "assert 'OPENAI_API_KEY' not in os.environ\n"
+        "assert not {'OPENAI_API_KEY','OPENAI_BASE_URL','CODEX_ACCESS_TOKEN','CODEX_REFRESH_TOKEN_URL_OVERRIDE'} & os.environ.keys()\n"
         "assert '--ephemeral' in args and args[args.index('--sandbox') + 1] == 'read-only'\n"
         "assert args[args.index('--cyber-access-program') + 1] == 'daybreak_blue'\n"
         "assert not list(pathlib.Path.cwd().iterdir())\n"
@@ -58,6 +58,8 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
         "print(json.dumps({'type':'turn.completed','usage':{'cached_input_tokens':7}}))\n", encoding="utf-8")
     monkeypatch.setattr(conversation.codex, "verified_binary", lambda: ([sys.executable, str(child)], "a" * 64))
     monkeypatch.setattr(conversation.codex, "_login_status", lambda *_: True)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("CODEX_REFRESH_TOKEN_URL_OVERRIDE", "https://example.invalid")
     monkeypatch.setattr(sys, "stdin", io.StringIO(
         "/daybreak\n/comando-inexistente\nplano extra\nComo funciona?\nExplique de novo\n/perguntar /sair\n/cache\nsair\n"))
     monkeypatch.chdir(tmp_path)

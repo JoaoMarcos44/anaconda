@@ -19,13 +19,17 @@ def events(*items):
 
 
 class CodexTests(unittest.TestCase):
-    def test_chatgpt_route_rejects_key_or_endpoint_without_starting_a_client(self):
-        for override in ({"OPENAI_API_KEY": "fixture"}, {"OPENAI_BASE_URL": "http://example.invalid"}):
-            with self.subTest(override=next(iter(override))):
-                with (patch.dict("os.environ", override), patch("subprocess.run") as run,
-                      self.assertRaisesRegex(ValueError, "substituições")):
-                    codex.logged_in()
-                run.assert_not_called()
+    def test_chatgpt_status_isolated_from_parent_keys_and_endpoints(self):
+        overrides = {"OPENAI_API_KEY": "fixture", "OPENAI_BASE_URL": "https://example.invalid",
+                     "CODEX_ACCESS_TOKEN": "fixture", "CHATGPT_BASE_URL": "https://example.invalid"}
+        child = ("import os, sys\n"
+                 f"assert not set({list(overrides)!r}).intersection(os.environ)\n"
+                 "assert sys.argv[-2:] == ['login', 'status']\n"
+                 "print('Logged in using ChatGPT', file=sys.stderr)")
+        with (patch.dict("os.environ", overrides),
+              patch.object(codex, "executable", return_value=[sys.executable, "-I", "-c", child])):
+            self.assertTrue(codex.logged_in())
+            self.assertEqual(codex.os.environ["OPENAI_BASE_URL"], overrides["OPENAI_BASE_URL"])
 
     def test_executable_rejects_checkout_binary_without_running_it(self):
         with tempfile.TemporaryDirectory() as directory:
