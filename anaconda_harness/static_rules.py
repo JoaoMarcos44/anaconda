@@ -90,11 +90,15 @@ def inspect_tree(path, source, tree, by_node, limit):
                     omitted += 1
                     continue
                 line = match.lineno
-                # Python AST column offsets count UTF-8 bytes, including after non-ASCII identifiers.
-                column = len(lines[line-1].encode("utf-8")[:match.col_offset].decode("utf-8")) + 1
-                start = max(0, column - 81) if len(lines[line-1]) > 480 else 0
+                source_line = lines[line-1]
+                bom = line == 1 and source_line.startswith("\ufeff")
+                parsed_line = source_line[1:] if bom else source_line
+                # AST columns are UTF-8 byte offsets in the text parsed without a leading BOM.
+                column = len(parsed_line.encode("utf-8")[:match.col_offset].decode("utf-8")) + 1
+                # Quotes index the original decoded line, where the BOM is still present.
+                start = max(0, column + int(bom) - 81) if len(source_line) > 480 else 0
                 findings.append({"rule_id": rule.id, "severity": rule.severity, "path": path,
-                                 "line": line, "column": column, "quote": lines[line-1][start:start + 480],
+                                 "line": line, "column": column, "quote": source_line[start:start + 480],
                                  "quote_start_column": start + 1,
                                  "observation": rule.observation, "recommendation": rule.recommendation})
     return sorted(findings, key=lambda f: (f["line"], f["column"], f["rule_id"])), omitted
