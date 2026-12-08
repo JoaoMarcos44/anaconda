@@ -165,15 +165,64 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             unbound.add(value.id)
         return True
 
-    def bindings_after(statements: list[ast.stmt], before: set[str]) -> set[str] | None:
+    def record_raise(value: ast.expr | None, bound: set[str]) -> bool:
+        if not isinstance(value, ast.Call):
+            return record_read(value, bound)
+        operands = (value.func, *value.args, *(keyword.value for keyword in value.keywords))
+        return all(record_read(operand, bound) for operand in operands)
+
+    def common_bindings(first: set[str] | None, second: set[str] | None) -> set[str] | None:
+        # An unreachable exit contributes no paths. Copy live bindings before further writes.
+        if first is None:
+            return second.copy() if second is not None else None
+        return first if second is None else first & second
+
+    def bindings_in_try(stmt: ast.Try, before: set[str]):
+        attempted = bindings_after(stmt.body, before)
+        if attempted is None:
+            return None
+        completed, failed = attempted
+        aftermath = bindings_after(stmt.orelse, completed) if completed is not None else (None, None)
+        if aftermath is None or failed is None:
+            return aftermath
+        normal, raised = aftermath
+        for handler in stmt.handlers:
+            types = handler.type.elts if isinstance(handler.type, ast.Tuple) else (handler.type,)
+            if not all(record_read(exception_type, failed) for exception_type in types):
+                return None
+            if handler.type is not None:
+                # Matching can raise or leave the exception unhandled.
+                raised = common_bindings(raised, failed)
+            entry = failed | {handler.name} if handler.name is not None else failed
+            handled = bindings_after(handler.body, entry)
+            if handled is None:
+                return None
+            if handler.name is not None:
+                for exit_bindings in handled:
+                    if exit_bindings is not None:
+                        exit_bindings.discard(handler.name)
+            completed, failed_in_handler = handled
+            normal = common_bindings(normal, completed)
+            raised = common_bindings(raised, failed_in_handler)
+        return normal, raised
+
+    def bindings_after(statements: list[ast.stmt], before: set[str]) -> tuple[set[str] | None, set[str] | None] | None:
+        """Return guaranteed bindings on normal and exceptional exits, or fail on unsupported code."""
         bound = before.copy()
+        raised = None
         for stmt in statements:
+            if bound is None:
+                break
+            reads = ()
+            writes = ()
             if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets):
-                if not record_read(stmt.value, bound):
-                    return None
-                bound.update(t.id for t in stmt.targets)
+                reads = (stmt.value,)
+                writes = tuple(target.id for target in stmt.targets)
             elif isinstance(stmt, ast.Delete) and all(isinstance(t, ast.Name) for t in stmt.targets):
-                bound.difference_update(t.id for t in stmt.targets)
+                for target in stmt.targets:
+                    if target.id not in bound:
+                        raised = common_bindings(raised, bound)
+                    bound.discard(target.id)
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 # Decorators and deferred annotations or type bounds have different evaluation rules.
                 annotated = stmt.returns is not None or any(
@@ -181,23 +230,43 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                 )
                 if stmt.decorator_list or annotated or getattr(stmt, "type_params", ()):
                     return None
-                if not all(record_read(d, bound) for d in (*stmt.args.defaults, *stmt.args.kw_defaults)):
-                    return None
-                bound.add(stmt.name)
+                reads = (*stmt.args.defaults, *stmt.args.kw_defaults)
+                writes = (stmt.name,)
             elif isinstance(stmt, ast.If):
                 if not record_read(stmt.test, bound):
                     return None
-                body_bound = bindings_after(stmt.body, bound)
-                else_bound = bindings_after(stmt.orelse, bound)
-                if body_bound is None or else_bound is None:
+                if isinstance(stmt.test, ast.Name):
+                    raised = common_bindings(raised, bound)
+                body_exit = bindings_after(stmt.body, bound)
+                else_exit = bindings_after(stmt.orelse, bound)
+                if body_exit is None or else_exit is None:
                     return None
-                bound = body_bound & else_bound
+                bound = common_bindings(body_exit[0], else_exit[0])
+                raised = common_bindings(raised, common_bindings(body_exit[1], else_exit[1]))
+                continue
+            elif isinstance(stmt, ast.Try) and stmt.handlers and not stmt.finalbody:
+                try_exit = bindings_in_try(stmt, bound)
+                if try_exit is None:
+                    return None
+                bound, failed = try_exit
+                raised = common_bindings(raised, failed)
+                continue
+            elif isinstance(stmt, ast.Raise):
+                if not all(record_raise(value, bound) for value in (stmt.exc, stmt.cause)):
+                    return None
+                raised = common_bindings(raised, bound)
+                bound = None
+                continue
             elif isinstance(stmt, ast.Expr):
-                if not record_read(stmt.value, bound):
-                    return None
+                reads = (stmt.value,)
             elif not isinstance(stmt, (ast.Pass, ast.Global, ast.Nonlocal)):
                 return None
-        return bound
+            if not all(record_read(value, bound) for value in reads):
+                return None
+            if any(isinstance(value, ast.Name) and value.id not in bound for value in reads):
+                raised = common_bindings(raised, bound)
+            bound.update(writes)
+        return bound, raised
 
     return unbound if bindings_after(node.body, set()) is not None else None
 

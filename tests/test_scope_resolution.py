@@ -1,5 +1,6 @@
 """Regression cases for lexical dependencies in Python function contexts."""
 import sys
+from textwrap import indent
 
 import pytest
 
@@ -35,9 +36,7 @@ def test_generic_definition_preserves_external_reads(source, expected):
     assert size == len(source.encode("utf-8"))
 
 
-def test_generic_function_keeps_the_imported_rule_in_the_planned_context(tmp_path):
-    target = ("# " + "n" * 512 + "\n\ndef calcular[T](valor: T) -> T:\n"
-              "    from .regras import ajustar\n    return ajustar(valor)\n")
+def assert_imported_rule_fits(tmp_path, target):
     rule = "def ajustar(valor):\n    return valor\n"
     files = {"calculo.py": target, "regras.py": rule}
     repo = tmp_path / "repo"
@@ -49,3 +48,41 @@ def test_generic_function_keeps_the_imported_rule_in_the_planned_context(tmp_pat
     assert result["selected"] == ["calculo.py", "regras.py"]
     assert result["lines"]["regras.py"][2] == "    return valor"
     assert result["coverage"]["target_complete"] and result["source_bytes"] <= budget
+
+
+def test_generic_function_keeps_the_imported_rule_in_the_planned_context(tmp_path):
+    target = ("# " + "n" * 512 + "\n\ndef calcular[T](valor: T) -> T:\n"
+              "    from .regras import ajustar\n    return ajustar(valor)\n")
+    assert_imported_rule_fits(tmp_path, target)
+
+
+@pytest.mark.parametrize(("protected", "handlers", "read", "expected"), [
+    ("raise Falha()", "except Falha as taxa:\n    pass", "taxa", ["Falha", "taxa"]),
+    ("raise Falha()", "except Falha as erro:\n    pass", "taxa", ["Falha"]),
+    ("raise Falha()", "except Falha as taxa:\n    vista = taxa", "0", ["Falha"]),
+    ("raise Falha(taxa)", "except Falha as erro:\n    pass", "taxa", ["Falha"]),
+    ("del taxa\nraise Falha()", "except Falha as erro:\n    vista = taxa", "0", ["Falha", "taxa"]),
+    ("condicao", "except Erro as taxa:\n    pass\nexcept Falha as outro:\n    pass",
+     "taxa", ["Erro", "Falha", "condicao", "taxa"]),
+    ("condicao", "except Erro:\n    pass\nelse:\n    del taxa", "taxa", ["Erro", "condicao", "taxa"]),
+    ("condicao", "except Erro as erro:\n    taxa = 8\nelse:\n    taxa = 6", "taxa", ["Erro", "condicao"]),
+])
+def test_class_after_exception_keeps_only_definite_bindings(protected, handlers, read, expected):
+    body = indent(protected, " " * 12)
+    clauses = indent(handlers, " " * 8)
+    source = ("def calcular():\n    class Livro:\n        taxa = 2\n        try:\n"
+              f"{body}\n{clauses}\n        def aplicar(self, valor={read}):\n"
+              "            return valor\n    return Livro\n")
+    rows, size, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(rows.values()) == source.splitlines()
+    assert size == len(source.encode("utf-8"))
+
+
+def test_exception_handler_keeps_the_imported_rule_in_the_planned_context(tmp_path):
+    target = ("# " + "n" * 512 + "\n\ndef calcular():\n    from .regras import ajustar\n"
+              "    class Livro:\n        taxa = 2\n        try:\n            raise ValueError()\n"
+              "        except ValueError as erro:\n            pass\n"
+              "        def aplicar(self, valor=taxa):\n            return ajustar(valor)\n"
+              "    return Livro\n")
+    assert_imported_rule_fits(tmp_path, target)

@@ -73,3 +73,11 @@ Em `6fe300c`, a presença de parâmetros de tipo desativava a análise lexical d
 Com os mesmos 130 casos e 1.000 bytes por caso, a matriz principal passou de 67 para 70 exatos em 72. As relações indevidas caíram de oito para três e as omitidas permaneceram em zero. O grupo histórico adicional passou de 23 para 24 exatos. As linhas e os bytes de cada recorte permaneceram iguais na matriz. Repetimos a medição no Windows com CPython 3.12.14 e 3.14.1. Na prévia de integração, o mesmo orçamento do arquivo principal passou a comportar também a regra importada de `regras.py`.
 
 Os controles adicionais conservaram o nome global em um decorador, em um valor padrão que cria uma lambda e em uma função irmã com declaração `global`. Quando o limite de tipo de um método pode depender do namespace da classe, a análise conservadora ainda pode incluir nomes extras. Os resultados cobrem seleção estática de contexto.
+
+## Nomes de tratadores de exceção no corpo de uma classe
+
+Em `b8e0e2b`, os dois casos restantes divergiam porque o seletor abandonava as informações de escopo ao encontrar o bloco `try`. Python apaga o nome de `except E as nome` ao sair do tratador. Se ele for o nome usado em seguida, a leitura pode precisar da definição de módulo. Um tratador que usa outro nome preserva o atributo da classe. O seletor agora acompanha os vínculos garantidos nas saídas normais e nas excepcionais dos blocos que consegue interpretar.
+
+Nos 72 casos principais, os resultados exatos passaram de 70 para 72 e as relações indevidas caíram de três para zero. As 73 relações esperadas foram preservadas. Dos outros 58 casos, 55 medem nomes e três conferem fallback ou erro. Todos corresponderam ao esperado. Os rótulos da matriz são os mesmos de `6fe300c`.
+
+Os controles suplementares incluíram a leitura do alias dentro do tratador, o nome usado em `raise ... from ...`, uma deleção anterior à exceção e o relançamento antes de outro tratador. A análise conservadora para `finally` e `except*` preservou a leitura global e, nas duas sondas, continuou incluindo um parâmetro local indevido. A matriz usa exemplos sintéticos e a seleção de contexto tem limites além dos casos medidos.
