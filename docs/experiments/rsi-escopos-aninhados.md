@@ -65,3 +65,11 @@ Pela inspeção das instruções compiladas, a função lê `taxa` com `LOAD_GLO
 | `c3db412` | 66 → 67 | 9 → 8 | 0 → 0 |
 
 Nas duas revisões foram comparados os mesmos 130 identificadores, fontes, nomes observados, erros, linhas e bytes. O novo critério acrescenta um caso exato às duas pontuações. A diferença atribuível às mudanças no seletor permanece em sete casos exatos.
+
+## Funções e classes genéricas
+
+Em `6fe300c`, a presença de parâmetros de tipo desativava a análise lexical de toda a função. O seletor incluía `T` da anotação e até `valor` de um método interno como dependências externas. A correção usa os escopos do compilador para os corpos. No cabeçalho de uma função, padrões de argumentos e decoradores podem ler um homônimo externo. Anotações, limites e padrões de tipo enxergam o parâmetro de tipo da própria definição.
+
+Com os mesmos 130 casos e 1.000 bytes por caso, a matriz principal passou de 67 para 70 exatos em 72. As relações indevidas caíram de oito para três e as omitidas permaneceram em zero. O grupo histórico adicional passou de 23 para 24 exatos. As linhas e os bytes de cada recorte permaneceram iguais na matriz. Repetimos a medição no Windows com CPython 3.12.14 e 3.14.1. Na prévia de integração, o mesmo orçamento do arquivo principal passou a comportar também a regra importada de `regras.py`.
+
+Os controles adicionais conservaram o nome global em um decorador, em um valor padrão que cria uma lambda e em uma função irmã com declaração `global`. Quando o limite de tipo de um método pode depender do namespace da classe, a análise conservadora ainda pode incluir nomes extras. Os resultados cobrem seleção estática de contexto.

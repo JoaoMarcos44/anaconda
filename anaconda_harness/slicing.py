@@ -89,28 +89,35 @@ def _function_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[s
     return names - globals_declared, augmented & globals_declared
 
 
-def _function_header(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST | None]:
-    args = node.args
-    return [*node.decorator_list, *args.defaults, *args.kw_defaults, node.returns,
-            *(arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)),
-            args.vararg.annotation if args.vararg else None,
-            args.kwarg.annotation if args.kwarg else None,
-            *getattr(node, "type_params", ())]
+def _definition_header(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+    """Separate expressions in the defining scope from those in the type-parameter scope."""
+    type_params = getattr(node, "type_params", ())
+    if isinstance(node, ast.ClassDef):
+        outer = node.decorator_list
+        inner = [*node.bases, *node.keywords, *type_params]
+    else:
+        args = node.args
+        outer = [*node.decorator_list, *args.defaults, *args.kw_defaults]
+        inner = [node.returns, *(arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)),
+                 args.vararg.annotation if args.vararg else None,
+                 args.kwarg.annotation if args.kwarg else None, *type_params]
+    return outer, inner, {param.name for param in type_params}
 
 
-def _header_loads(expressions: list[ast.AST | None], *, include_nested_bodies=True) -> set[str]:
-    """Find names evaluated outside lambda/comprehension-local scopes."""
+def _header_loads(expressions: list[ast.AST | None], *, bound=frozenset(), include_nested_bodies=True) -> set[str]:
+    """Find name reads from outside the local expression scopes."""
     result = set()
-    pending = [(expression, frozenset()) for expression in expressions if expression is not None]
+    pending = [(expression, bound) for expression in expressions if expression is not None]
     while pending:
         node, bound = pending.pop()
         if isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Load) and node.id not in bound:
                 result.add(node.id)
-        elif not include_nested_bodies and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            pending.extend((expression, bound) for expression in _function_header(node) if expression is not None)
-        elif not include_nested_bodies and isinstance(node, ast.ClassDef):
-            pending.extend((expression, bound) for expression in (*node.decorator_list, *node.bases, *node.keywords))
+        elif not include_nested_bodies and isinstance(node, _SCOPES):
+            outer, inner, type_names = _definition_header(node)
+            pending.extend((expression, bound) for expression in outer if expression is not None)
+            type_bound = bound | type_names
+            pending.extend((expression, type_bound) for expression in inner if expression is not None)
         elif not include_nested_bodies and isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             result.add(node.target.id)
             pending.append((node.value, bound))
@@ -168,11 +175,11 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             elif isinstance(stmt, ast.Delete) and all(isinstance(t, ast.Name) for t in stmt.targets):
                 bound.difference_update(t.id for t in stmt.targets)
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # Decorators and deferred annotations have different evaluation rules.
+                # Decorators and deferred annotations or type bounds have different evaluation rules.
                 annotated = stmt.returns is not None or any(
                     isinstance(arg, ast.arg) and arg.annotation is not None for arg in ast.iter_child_nodes(stmt.args)
                 )
-                if stmt.decorator_list or annotated:
+                if stmt.decorator_list or annotated or getattr(stmt, "type_params", ()):
                     return None
                 if not all(record_read(d, bound) for d in (*stmt.args.defaults, *stmt.args.kw_defaults)):
                     return None
@@ -197,10 +204,10 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
 
 def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str] | None:
     nodes = list(ast.walk(node))
-    if not any(item is not node and isinstance(item, _SCOPES) for item in nodes):
+    if not getattr(node, "type_params", ()) and not any(item is not node and isinstance(item, _SCOPES) for item in nodes):
         return None
-    # Type parameters and class-private names require separate name resolution.
-    if any(getattr(item, "type_params", ()) for item in nodes):
+    # Generic aliases and class-private names require separate name resolution.
+    if any(getattr(item, "type_params", ()) for item in nodes if not isinstance(item, _SCOPES)):
         return None
     if any(isinstance(item, ast.ClassDef) for item in nodes) and any(
         isinstance(item, ast.Name) and item.id.startswith("__") and not item.id.endswith("__") for item in nodes
@@ -227,6 +234,7 @@ def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef
     while pending:
         scope, enclosing = pending.pop()
         kind = scope.get_type()
+        kind = getattr(kind, "value", kind)
         symbols = scope.get_symbols()
         local = {symbol.get_name() for symbol in symbols if symbol.is_local()}
         free = {symbol.get_name() for symbol in symbols if symbol.is_free()}
@@ -272,7 +280,8 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     node, = definitions
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
-    header_used = _header_loads(_function_header(node))
+    outer, inner, type_names = _definition_header(node)
+    header_used = _header_loads(outer) | _header_loads(inner, bound=type_names)
     bound, augmented_globals = _function_names(node)
     used = _nested_body_loads(source, node)
     if used is None:
