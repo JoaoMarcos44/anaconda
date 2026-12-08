@@ -109,6 +109,23 @@ def test_checkpoint_does_not_resume_an_absent_or_finished_page(reading_project, 
     assert "Nenhuma página seguinte" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("has_page", [False, True])
+@pytest.mark.parametrize("keep_open", [False, True])
+def test_cli_resume_shows_how_to_reopen_only_when_needed(reading_project, capsys, monkeypatch, has_page, keep_open):
+    repo, profile, path = reading_project
+    writer = Session(repo=repo, scope="src", data_dir=profile)
+    if has_page:
+        writer.execute("/ler " + path)
+    writer.execute("/checkpoint")
+    capsys.readouterr()
+    monkeypatch.setattr("builtins.input", lambda _: "/sair")
+    args = ["retomar", "--repo", str(repo), "--ledger-dir", str(profile)]
+    assert cli.main([*args, "--console"] if keep_open else args) == 0
+    output = capsys.readouterr().out
+    assert ("--console" in output) == (has_page and not keep_open)
+    assert ("/mais" in output) == has_page
+
+
 def test_legacy_checkpoint_without_reading_columns_migrates_on_save(reading_project, capsys, monkeypatch):
     repo, profile, path = reading_project
     checkpoint(profile, repo, "src", "fixture-model", 100)
