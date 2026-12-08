@@ -293,15 +293,40 @@ def _introducer_lines(tree, lines):
     return result
 
 
+def _span(node):
+    """Position of a statement or except clause; a case clause's header is its pattern and guard."""
+    if isinstance(node, ast.match_case):
+        last = node.guard or node.pattern
+        return node.pattern.lineno, node.pattern.col_offset, last.end_lineno, last.end_col_offset
+    return node.lineno, node.col_offset, node.end_lineno, node.end_col_offset
+
+
+def _irrefutable(case):
+    """A case without guard whose pattern is a wildcard or a bare capture, possibly behind as/or."""
+    pattern = None if case.guard else case.pattern
+    while isinstance(pattern, (ast.MatchAs, ast.MatchOr)):
+        if isinstance(pattern, ast.MatchOr):
+            pattern = pattern.patterns[-1]
+        elif pattern.pattern is None:
+            return True
+        else:
+            pattern = pattern.pattern
+    return False
+
+
 class StatementGraph:
     def __init__(self, tree, lines=()):
-        items = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.stmt, ast.ExceptHandler))),
-                       key=lambda n: (n.lineno, n.col_offset, n.end_lineno, n.end_col_offset))
-        if len(items) > 2048:
+        items = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.stmt, ast.ExceptHandler, ast.match_case))),
+                       key=_span)
+        if sum(not isinstance(n, ast.match_case) for n in items) > 2048:
             raise ValueError("O arquivo excede o limite de 2048 instruções para fatiamento.")
         self.ids = {n: i for i, n in enumerate(items)}
         self.nodes = items
         self.pred = defaultdict(set)
+        # Failure edges of case clauses: the case's captures may or may not be bound along them.
+        self.weak = set()
+        # Each case clause's immediately preceding case of the same match, which must fail first.
+        self.previous_case = {}
         self.parent, self.owner, self.reads, self.defs, self.end = {}, {}, {}, {}, {}
         self.parameters = {}
         self.approximate = set()
@@ -309,7 +334,7 @@ class StatementGraph:
         self.entries.update(self._suite(tree.body, (), None, None, None))
         self.introducers = {self.ids[n]: line for n, line in (_introducer_lines(tree, lines) if lines else {}).items()}
         # Decorators belong to the definition: its excerpt and its criterion range start at the first one.
-        self.start = {i: n.decorator_list[0].lineno if getattr(n, "decorator_list", None) else n.lineno
+        self.start = {i: n.decorator_list[0].lineno if getattr(n, "decorator_list", None) else _span(n)[0]
                       for i, n in enumerate(items)}
 
     def _header(self, node, i):
@@ -337,6 +362,16 @@ class StatementGraph:
         self.end[i] = (max([node.lineno, *(n.end_lineno for n in expressions if getattr(n, "end_lineno", None))])
                        if compound else node.end_lineno)
 
+    def _case(self, case, i):
+        pattern = list(ast.walk(case.pattern))
+        captures = {n.name for n in pattern if isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name}
+        captures.update(n.rest for n in pattern if isinstance(n, ast.MatchMapping) and n.rest)
+        guard = [case.guard] if case.guard else []
+        # The guard runs after the pattern bound its captures, so it reads them from the pattern itself.
+        self.reads[i] = _header_loads([case.pattern]) | (_header_loads(guard) - captures)
+        self.defs[i] = captures | _header_bindings(guard)
+        self.end[i] = _span(case)[2]
+
     def _suite(self, body, after, parent, owner, loop):
         following = after
         for node in reversed(body):
@@ -363,9 +398,20 @@ class StatementGraph:
                     targets.extend(self._suite([handler], tail, i, owner, loop))
             elif isinstance(node, ast.Match):
                 self.approximate.add("match_guards")
-                targets = list(following)
-                for case in node.cases:
-                    targets.extend(self._suite(case.body, following, i, owner, loop))
+                cases = [self.ids[case] for case in node.cases]
+                # A case is tried after every earlier case failed; the last one may be irrefutable.
+                targets = () if _irrefutable(node.cases[-1]) else following
+                for case, c in zip(reversed(node.cases), reversed(cases)):
+                    self.parent[c], self.owner[c] = i, owner
+                    if c != cases[0]:
+                        self.previous_case[c] = cases[cases.index(c) - 1]
+                    self._case(case, c)
+                    for target in self._suite(case.body, following, c, owner, loop):
+                        self.pred[target].add(c)
+                    for target in targets:
+                        self.pred[target].add(c)
+                        self.weak.add((c, target))
+                    targets = (c,)
             elif isinstance(node, (ast.Return, ast.Raise)):
                 targets = ()
             elif isinstance(node, (ast.Break, ast.Continue)) and loop:
@@ -423,23 +469,29 @@ class StatementGraph:
                 relation = "contains" if parent == self.owner[target] else "controls"
                 edges.add((parent, target, relation))
                 pending.append(parent)
+            if target in self.previous_case:
+                edges.add((self.previous_case[target], target, "controls"))
+                pending.append(self.previous_case[target])
             for name in sorted(self.reads[target]):
                 origins, visited = set(), set()
-                previous = list(self.pred[target])
+                previous = [(node, target) for node in self.pred[target]]
                 entry = target in self.entries or not previous
                 while previous:
-                    node = previous.pop()
-                    if node in visited:
+                    node, successor = previous.pop()
+                    # A definition reached along a case failure edge may not have happened: walk through it.
+                    passes = (name not in self.defs[node] or isinstance(self.nodes[node], (ast.For, ast.AsyncFor))
+                              or (node, successor) in self.weak)
+                    if (node, True) in visited or (node, passes) in visited:
                         continue
-                    visited.add(node)
+                    visited.add((node, passes))
                     steps += 1
                     if steps > 150_000:
                         raise ValueError("O fatiamento excedeu o limite de fluxo. Selecione um escopo menor.")
                     if name in self.defs[node]:
                         origins.add(node)
-                    if name not in self.defs[node] or isinstance(self.nodes[node], (ast.For, ast.AsyncFor)):
+                    if passes:
                         entry |= node in self.entries or not self.pred[node]
-                        previous.extend(self.pred[node])
+                        previous.extend((p, node) for p in self.pred[node])
                 owner = self.owner[target]
                 if entry and owner is not None:
                     kind, declared = declarations.get((owner, name), (None, ()))
@@ -474,7 +526,7 @@ class StatementGraph:
             edges.update((p, target, "flow") for p in self.pred[target] if p in selected)
         numbers = {n for i in selected for n in range(self.start[i], self.end[i] + 1)}
         numbers = sorted(numbers | {self.introducers[i] for i in selected if i in self.introducers})
-        return numbers, {"nodes": [{"id": i, "type": type(self.nodes[i]).__name__, "line": self.nodes[i].lineno,
+        return numbers, {"nodes": [{"id": i, "type": type(self.nodes[i]).__name__, "line": _span(self.nodes[i])[0],
                                      "end_line": self.end[i]} for i in sorted(selected)],
                          "edges": [{"from": a, "to": b, "kind": k} for a, b, k in sorted(edges)],
                          "unresolved_names": sorted(unresolved), "approximations": sorted(self.approximate | {"intraprocedural_names", "no_alias_or_heap_tracking"})}
