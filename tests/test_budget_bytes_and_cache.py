@@ -102,6 +102,109 @@ def test_cache_distinguishes_local_utf8_text_from_provider_tokens(capsys, limit)
     assert session.chat.history == [("olá", "🌱")] and session.chat.last_usage is None
 
 
+@pytest.mark.parametrize("provider", ["codex", "claude-code"])
+@pytest.mark.parametrize("usage, incoming, outgoing", [
+    ({"input_tokens": 91, "output_tokens": 14, "cached_input_tokens": 53}, "91", "14"),
+    ({"input_tokens": 0, "output_tokens": 0}, "0", "0"),
+    ({"input_tokens": 17}, "17", "não informado"),
+    (None, "não informado", "não informado"),
+    ({"input_tokens": False, "output_tokens": -2}, "não informado", "não informado"),
+])
+def test_cache_reports_last_prompt_bytes_and_response_usage(monkeypatch, capsys, provider, usage, incoming, outgoing):
+    sent = []
+
+    def submit(prompt, settings, **kwargs):
+        sent.append(prompt.text)
+        return "Resposta local.", usage, {}
+
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = Session(provider=provider, model=DEFAULT_MODELS[provider])
+    session.execute("/cache")
+    before = capsys.readouterr().out
+    assert "Último prompt: não informado" in before
+    assert "Tokens de entrada na última resposta: não informado" in before
+    assert "Tokens de saída na última resposta: não informado" in before
+
+    session.ask("Quanto é a soma? 🌱", authorized=True)
+    assert "Resposta local." in capsys.readouterr().out
+    session.execute("/cache")
+    output = capsys.readouterr().out
+    assert f"Último prompt: {len(sent[0].encode('utf-8'))} bytes UTF-8" in output
+    assert f"Tokens de entrada na última resposta: {incoming}" in output
+    assert f"Tokens de saída na última resposta: {outgoing}" in output
+    if usage and "cached_input_tokens" in usage:
+        assert f"Tokens lidos do cache na última resposta: {usage['cached_input_tokens']}" in output
+    assert session.chat.last_usage is usage
+
+
+def test_cache_reports_final_utf8_prompt_after_budget_eviction_without_reserializing(monkeypatch, capsys):
+    question = 'Rever "ação" 🌱?'
+    message = {"role": "user", "content": question}
+    wire = conversation.ChatSettings().instructions + "\n" + json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+    budget = len(wire.encode("utf-8"))
+    session = Session(budget=budget)
+    session.chat.binding = (session.chat_settings(), None)
+    session.chat.history = [("Pergunta λ " * 24, "Resposta ágil " * 24), ("Outra 🌱 " * 24, "Cálculo ñ " * 24)]
+    sent, serialized = [], []
+    original = conversation._json
+
+    def submit(prompt, settings, **kwargs):
+        sent.append((prompt.text, prompt.messages))
+        return "Resposta local.", {"input_tokens": 6, "output_tokens": 2}, {}
+
+    def count(value):
+        serialized.append(value)
+        return original(value)
+
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    monkeypatch.setattr(conversation, "_json", count)
+    session.ask(question, authorized=True)
+    capsys.readouterr()
+    session.execute("/cache")
+    assert f"Último prompt: {budget} bytes UTF-8" in capsys.readouterr().out
+    assert sent == [(wire, [message])]
+    assert len(serialized) == 5
+
+
+def test_cache_retains_accepted_measurement_after_failures_and_clears_with_context(monkeypatch, capsys):
+    usage = {"input_tokens": 31, "output_tokens": 7, "cached_input_tokens": 11}
+    submit = Mock(side_effect=[("Resposta local.", usage, {}), ValueError("falha sintética"),
+                               ("", {"input_tokens": 99}, {}), ValueError("falha em novo contexto"),
+                               ("Nova resposta.", None, {})])
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = Session()
+    session.ask("Pergunta 🌱", authorized=True)
+    capsys.readouterr()
+    session.execute("/cache")
+    accepted = capsys.readouterr().out
+    assert "Último prompt: " in accepted and "bytes UTF-8" in accepted
+    assert "Tokens de entrada na última resposta: 31" in accepted
+    assert "Tokens de saída na última resposta: 7" in accepted
+
+    for message in ("falha sintética", "resposta vazia"):
+        with pytest.raises(ValueError, match=message):
+            session.ask("Falha controlada.", authorized=True)
+        session.execute("/cache")
+        assert capsys.readouterr().out == accepted
+    assert session.chat.last_usage is usage
+
+    session.model = "outro-modelo"
+    with pytest.raises(ValueError, match="falha em novo contexto"):
+        session.ask("Novo contexto.", authorized=True)
+    session.execute("/cache")
+    output = capsys.readouterr().out
+    assert "Último prompt: não informado" in output
+    assert "Tokens de entrada na última resposta: não informado" in output
+
+    session.ask("Pergunta retomada.", authorized=True)
+    session.execute("/limpar")
+    session.execute("/cache")
+    output = capsys.readouterr().out
+    assert "Último prompt: não informado" in output
+    assert "Tokens de entrada na última resposta: não informado" in output
+    assert "Tokens de saída na última resposta: não informado" in output
+
+
 @pytest.mark.parametrize("field", ["cache_creation_input_tokens", "cache_write_input_tokens"])
 @pytest.mark.parametrize("value", [None, 0, 37], ids=["absent", "zero", "reported"])
 def test_cache_preserves_each_reported_write_spelling(capsys, field, value):
