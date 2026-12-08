@@ -1,9 +1,7 @@
 """Exercise both public command syntaxes and their local-only boundaries."""
 import io
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 
 import pytest
@@ -142,12 +140,13 @@ def test_symbolic_lock_cannot_create_a_file_outside_the_profile(tmp_path, monkey
     assert list(profile.iterdir()) == [lock]
 
 
-def test_poc_runs_against_installed_entry_points():
-    demo = Path(__file__).resolve().parents[1] / "examples" / "poc_console.py"
-    result = subprocess.run([sys.executable, str(demo)], capture_output=True, encoding="utf-8",
-                            env={**os.environ, "PYTHONUTF8": "1"}, timeout=30)
-    assert result.returncode == 0, result.stderr
-    assert "Chamadas aos provedores: 0" in result.stdout
+def test_console_recovers_from_unknown_command_without_provider(repo, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli.Conversation, "ask", lambda *args, **kwargs: pytest.fail("local command sent to model"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/ajuad\n/ler src/um arquivo.py\n/sair\n"))
+    assert cli.main(["--console", "--repo", str(repo), "--ledger-dir", str(tmp_path / "profile")]) == 0
+    captured = capsys.readouterr()
+    assert "Comando desconhecido" in captured.out + captured.err
+    assert "saldo = 17" in captured.out
 
 
 def test_analisar_relative_path_enforces_selected_scope(repo, tmp_path, capsys):

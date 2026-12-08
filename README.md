@@ -104,8 +104,6 @@ O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A ins
 
 ## Testes do projeto
 
-Com o pacote instalado no ambiente virtual ativo, rode `python examples/poc_console.py` na raiz do checkout. A PoC cria um commit temporário, lê a mesma função pela CLI e pela TUI e verifica a recuperação após um comando desconhecido. Ela encerra com erro se houver qualquer tentativa de chamar um provedor. [PoC do console](examples/poc_console.py)
-
 A versão 1.3 inclui um experimento reproduzível com seis casos de desenvolvimento e dez casos de avaliação. Para consultar todos os modelos inventariados, ver o tamanho da comparação e medir os componentes localmente, use os comandos abaixo.
 
 ```shell
