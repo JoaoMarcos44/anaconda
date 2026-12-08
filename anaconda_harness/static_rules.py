@@ -45,6 +45,11 @@ def _identity(node, path):
 
 
 def _assertion(node, path):
+    condition = node.test
+    if isinstance(condition, ast.Constant) and bool(condition.value):
+        return []
+    if isinstance(condition, ast.Name) and condition.id == "__debug__":
+        return []
     filename = path.rsplit("/", 1)[-1]
     if "tests" in path.split("/") or filename.startswith("test_") or filename.endswith("_test.py"):
         return []
