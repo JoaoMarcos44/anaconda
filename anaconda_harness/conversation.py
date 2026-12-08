@@ -291,14 +291,20 @@ class Conversation:
         revision = source.revision() if source else None
         self._bind(settings, revision, question)
         history = self.history.copy()
-        while True:
-            prompt = Prompt(settings.instructions, self.context, _messages(history, question))
-            size = prompt.size()
-            if size <= settings.budget:
-                break
-            if not history:
+        prompt = Prompt(settings.instructions, self.context, _messages(history, question))
+        size = prompt.size()
+        if size > settings.budget:
+            # JSON escapes embedded newlines, so each serialized message occupies one line.
+            prefix, *lines = prompt.text.rsplit("\n", len(prompt.messages))
+            dropped = 0
+            while history and size > settings.budget:
+                size -= sum(len(line.encode("utf-8")) + 1 for line in lines[dropped:dropped + 2])
+                dropped += 2
+                history.pop(0)
+            if size > settings.budget:
                 raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
-            history.pop(0)
+            prompt.messages = prompt.messages[dropped:]
+            prompt.text = "\n".join([prefix, *lines[dropped:]])
         if privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
             raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
         authorized = self.approved
