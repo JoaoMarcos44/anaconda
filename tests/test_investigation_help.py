@@ -73,6 +73,15 @@ def test_full_catalog_and_every_existing_command_topic_remain_available(capsys):
             assert capsys.readouterr().out == console
 
 
+def test_read_help_describes_line_references_without_changing_command_parameter(capsys):
+    assert COMMANDS["/ler"][0] == "CAMINHO"
+    terminal.Session().execute("/ajuda ler")
+    console = capsys.readouterr().out
+    assert "CAMINHO:LINHA" in console
+    assert cli.main(["ajuda", "ler"]) == 0
+    assert capsys.readouterr().out == console
+
+
 @pytest.mark.parametrize("prefix", ["/ajuda inv", "ajuda inv", "/ajuda investigac"])
 def test_tab_completion_discovers_an_executable_group_topic(prefix, capsys):
     completer = console_ui._ConsoleCompleter({name: description for name, (_, description) in COMMANDS.items()})
