@@ -24,7 +24,7 @@ def project(tmp_path_factory):
     auxiliary = ["# apoio", "", "def resultado():", "    return 7"]
     for name, newline in (("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")):
         files[f"src/{name}/main.py"] = newline.join(main) + newline
-        files[f"src/{name}/aux.py"] = newline.join(auxiliary) + newline
+        files[f"src/{name}/support.py"] = newline.join(auxiliary) + newline
     large = [f"# linha {number}" for number in range(1, 64)]
     large[0] = "# primeira\fcontinua"
     large[3] = ""
@@ -38,7 +38,7 @@ def finding(shape):
         "path": f"src/{shape}/main.py", "line": 5, "quote": "return resultado()",
         "observation": "O cálculo usa o resultado.", "recommendation": "Confira o resultado.",
         "references": [
-            {"role": "definition", "path": f"src/{shape}/aux.py", "line": 3, "quote": "def resultado():"},
+            {"role": "definition", "path": f"src/{shape}/support.py", "line": 3, "quote": "def resultado():"},
             {"role": "context", "path": f"src/{shape}/main.py", "line": 7, "quote": "valor = 1"},
         ],
     }
