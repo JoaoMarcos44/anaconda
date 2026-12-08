@@ -76,6 +76,17 @@ class _ConsoleCompleter(Completer):
                                      display=_safe(candidate), display_meta=_safe(description))
             return
 
+        codex_match = re.fullmatch(r"\s*/?codex\s+(.*)", text, flags=re.IGNORECASE)
+        if codex_match:
+            argument = codex_match.group(1).lstrip()
+            status_match = re.fullmatch(r"login\s+(\S*)", argument, flags=re.IGNORECASE)
+            prefix = status_match.group(1) if status_match else argument
+            options = ("status",) if status_match else ("login",)
+            for option in options:
+                if option.startswith(prefix.casefold()):
+                    yield Completion(option, start_position=-len(prefix))
+            return
+
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or command_name(match.group(1)) not in self.commands:
             return
@@ -86,6 +97,14 @@ class _ConsoleCompleter(Completer):
                 candidate = name if argument.startswith("/") else name[1:]
                 if candidate.startswith(argument.casefold()):
                     yield Completion(candidate, start_position=-len(argument), display_meta=_safe(description))
+            return
+        if command == "login":
+            codex_arg = re.fullmatch(r"codex\s+(\S*)", argument, flags=re.IGNORECASE)
+            prefix = codex_arg.group(1) if codex_arg else argument
+            options = ("entrar",) if codex_arg else ("entrar", "codex", "claude-code")
+            for option in options:
+                if option.startswith(prefix.casefold()):
+                    yield Completion(option, start_position=-len(prefix))
             return
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
                    "contexto": ("on", "off")}
@@ -186,12 +205,12 @@ class _ConsoleUI:
             if name in COMMANDS:
                 param, description = COMMANDS[name]
                 hint = f" {name} {param}".rstrip() + f"  ·  {description}"
+            elif text.casefold().lstrip("/").split()[:2] == ["codex", "login"]:
+                hint = " codex login [status] · iniciar login ou consultar autenticação"
             elif text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
                 hint = (" Tab completar  ·  " + "  ".join(matches[:4]) if matches
                         else " Comando local desconhecido · /ajuda")
-            elif text.casefold().split() == ["codex", "login", "status"]:
-                hint = " /login codex · consultar autenticação local"
             else:
                 hint = f" Pergunta para {self._destination} · Fontes Git {'on' if self._sources else 'off'}"
         return [("class:hint", _fit(hint, self._width()))]

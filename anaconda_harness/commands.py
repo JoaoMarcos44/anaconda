@@ -37,7 +37,7 @@ COMMANDS = {
     "/modelo": ("NOME", "selecionar o modelo do provedor"),
     "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
     "/daybreak": ("[on|off|status]", "ativar, desativar ou consultar o programa Daybreak Blue"),
-    "/login": ("[codex|claude-code]", "consultar o modo de autenticação informado pelo cliente oficial"),
+    "/login": ("[entrar|codex [entrar]|claude-code]", "consultar autenticação ou iniciar login do Codex"),
     "/orcamento": ("[UNIDADES]", "consultar ou definir a reserva por prompt"),
     "/plano": ("", "planejar uma revisão offline"),
     "/politica": ("", "consultar a política do repositório"),
@@ -77,6 +77,7 @@ COMMAND_GROUPS = {
 
 
 START_ACTIONS = (
+    ("/login entrar", "entrar no ChatGPT pelo Codex"),
     ("/analisar", "examinar o escopo local"),
     ("/perguntar TEXTO", "conversar com o modelo selecionado"),
     ("/ajuda", "consultar os comandos"),
@@ -107,10 +108,15 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
-    if name == "/codex" and value.casefold().split()[:1] == ["login"]:
-        if value.casefold().split() != ["login", "status"]:
-            raise ValueError("Use codex login status para consultar a sessão. Execute codex login no seu terminal para entrar.")
-        return "/login", "codex"
+    codex_args = value.casefold().split() if name == "/codex" else []
+    if codex_args[:1] == ["logout"]:
+        raise ValueError("Use codex login para entrar ou codex login status para consultar a sessão.")
+    if codex_args[:1] == ["login"]:
+        if codex_args == ["login"]:
+            return "/login", "codex entrar"
+        if codex_args == ["login", "status"]:
+            return "/login", "codex"
+        raise ValueError("Use codex login para entrar ou codex login status para consultar a sessão.")
     if name in COMMANDS:
         return name, value
     if parts[0].startswith(("/", "-")):

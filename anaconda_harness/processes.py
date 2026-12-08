@@ -69,11 +69,11 @@ def _remaining(deadline):
     return max(0.0, deadline - time.monotonic())
 
 
-def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_error=None, include_stderr=False):
+def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_error=None, include_stderr=False, env=None):
     """Bound both pipes without storing provider diagnostics, prompts or transcripts."""
     if _remaining(deadline) == 0:
         raise ProviderError("timeout", f"{label} excedeu o limite de execução.")
-    with owned_process(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with owned_process(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT if include_stderr else subprocess.DEVNULL) as process:
         done = Queue()
 

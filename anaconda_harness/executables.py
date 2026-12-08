@@ -48,11 +48,13 @@ def select(name: str, *, native_windows: bool = False) -> str | None:
     return None
 
 
-def verified(path: str | None, pin_name: str, label: str) -> tuple[list[str], str]:
+def verified(path: str | None, pin_name: str, label: str, *, release_digests: tuple[str, ...] = ()) -> tuple[list[str], str]:
     if not path:
         raise ProviderError("client_unavailable", f"Instale o binário nativo oficial de {label} e confira o PATH.")
-    expected = os.environ.get(pin_name, "")
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+    expected = os.environ.get(pin_name)
+    if expected is not None and re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        release_digests = (expected.lower(),)
+    elif expected is not None or not release_digests:
         raise ProviderError("binary_integrity", f"Configure {pin_name} com o checksum do binário da distribuição ou do manifesto oficial verificado.")
     with Path(path).open("rb") as stream:
         header = stream.read(4)
@@ -66,6 +68,6 @@ def verified(path: str | None, pin_name: str, label: str) -> tuple[list[str], st
             raise ProviderError("binary_integrity", f"O arquivo selecionado não é um executável nativo de {label} para esta plataforma.")
         stream.seek(0)
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if not hmac.compare_digest(actual, expected.lower()):
-        raise ProviderError("binary_integrity", f"O executável de {label} difere do checksum oficial configurado.")
+    if not any(hmac.compare_digest(actual, digest) for digest in release_digests):
+        raise ProviderError("binary_integrity", f"O executável de {label} difere do checksum esperado. Confira {pin_name} na distribuição oficial.")
     return [path], actual

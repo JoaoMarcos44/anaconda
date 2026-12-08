@@ -6,6 +6,8 @@ from unittest.mock import Mock
 import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 from anaconda_harness import claude_code, cli, codex, console_ui, terminal
 from anaconda_harness.commands import COMMANDS
@@ -106,6 +108,7 @@ def test_failed_codex_diagnostic_offers_explicit_login(clients):
     "codex login --with-api-key",
     "codex login --issuer-base-url example.invalid",
     "codex login status extra",
+    "codex logout",
 ])
 def test_invalid_console_login_is_rejected_without_asking_model(command, clients):
     login, codex_status, claude_status, ask = clients
@@ -125,6 +128,7 @@ def test_invalid_console_login_is_rejected_without_asking_model(command, clients
     ["codex", "login", "--with-api-key"],
     ["codex", "login", "--issuer-base-url", "example.invalid"],
     ["codex", "login", "--", "--with-api-key"],
+    ["codex", "logout"],
 ])
 def test_invalid_one_shot_login_is_rejected_without_asking_model(args, clients):
     login, codex_status, claude_status, ask = clients
@@ -138,6 +142,18 @@ def test_invalid_one_shot_login_is_rejected_without_asking_model(args, clients):
     codex_status.assert_not_called()
     claude_status.assert_not_called()
     ask.assert_not_called()
+
+
+def test_codex_prose_remains_a_question(clients):
+    login, codex_status, claude_status, ask = clients
+    ask.side_effect = None
+
+    terminal.Session().execute("Codex explique este erro")
+
+    ask.assert_called_once_with("Codex explique este erro")
+    login.assert_not_called()
+    codex_status.assert_not_called()
+    claude_status.assert_not_called()
 
 
 def test_interactive_session_keeps_invalid_login_local_and_can_then_login(clients, monkeypatch, capsys):
@@ -167,6 +183,46 @@ def test_failed_login_does_not_report_success(clients, capsys):
     ask.assert_not_called()
 
 
+def test_cancelled_browser_login_returns_to_the_console(clients, monkeypatch, capsys):
+    login, status, _, ask = clients
+    login.side_effect = KeyboardInterrupt
+    monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/login entrar\n/login\n/sair\n"))
+    assert terminal.session(provider="codex") == 0
+    assert "cancelado" in capsys.readouterr().out.casefold()
+    status.assert_called_once_with()
+    ask.assert_not_called()
+
+
+@pytest.mark.parametrize("visual", [False, True])
+def test_welcome_offers_chatgpt_login_without_authenticating(visual, clients, monkeypatch, capsys):
+    login, status, claude_status, ask = clients
+    if visual:
+        with create_pipe_input() as pipe:
+            console = console_ui._ConsoleUI(
+                {name: desc for name, (_, desc) in COMMANDS.items()}, input=pipe, output=DummyOutput()
+            )
+            fragments = []
+            monkeypatch.setattr(console, "_print", lambda text: fragments.extend(text))
+            monkeypatch.setattr(console, "read", lambda *args, **kwargs: "/sair")
+            monkeypatch.setattr(terminal, "interactive_console", lambda _: console)
+            assert terminal.session() == 0
+        welcome = "".join(fragment[1] for fragment in fragments)
+    else:
+        monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
+        monkeypatch.setattr(sys, "stdin", io.StringIO("/sair\n"))
+        assert terminal.session() == 0
+        welcome = capsys.readouterr().out
+
+    login_line = next((line for line in welcome.splitlines() if "/login entrar" in line), "")
+    assert "chatgpt" in login_line.casefold() and "codex" in login_line.casefold()
+    assert welcome.index("/login entrar") < welcome.index("/ajuda")
+    login.assert_not_called()
+    status.assert_not_called()
+    claude_status.assert_not_called()
+    ask.assert_not_called()
+
+
 def test_login_help_and_completions_explain_explicit_action(capsys):
     terminal.Session().execute("/ajuda login")
     help_text = capsys.readouterr().out.casefold()
@@ -180,3 +236,5 @@ def test_login_help_and_completions_explain_explicit_action(capsys):
 
     assert {"entrar", "codex", "claude-code"} <= set(completions("/login "))
     assert "entrar" in completions("/login codex ")
+    assert "login" in completions("codex ")
+    assert "status" in completions("codex login ")

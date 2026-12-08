@@ -6,29 +6,41 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 import time
 
 from .bounded_io import read_limited
 from .circuit_breaker import CircuitBreaker
 from .executables import select as select_executable, verified
-from .processes import capture
+from .processes import capture, temporary_workdir
 from .provenance import Reply, begin, finish, session
 from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
 from .review import INSTRUCTIONS as INSTRUCTIONS
 
 
 MAX_EVENTS_BYTES = 8 * 1024 * 1024
-_CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"')
+_CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
+                   "-c", 'openai_base_url=""', "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"')
+# Digests of the native .exe assets (x86_64, aarch64) published in openai/codex rust-v0.174.0.
+_WINDOWS_RELEASE_DIGESTS = ("943ad74573ce3d54e8d052600ce1a43e2aeeba8b9622743915ec4505c94409c4",
+                            "c04346a227c6331ce94f60bb1f446d689c985cc0d9e5da217015311df6529415")
 _BREAKER = CircuitBreaker()
 
 
-def _check_route():
-    # Inspect names only. The OS passes the environment directly to the official CLI.
-    reserved = {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL",
-                "OPENAI_API_BASE", "CHATGPT_BASE_URL", "CODEX_CHATGPT_BASE_URL"}
-    if any(name.upper() in reserved for name in os.environ):
-        raise ProviderError("access_rejected", "O modo Codex pessoal exige um ambiente sem substituições de chave ou endpoint.")
+def _oauth_environment() -> dict[str, str]:
+    # The native client owns the login store. Forward platform, desktop and network
+    # settings by name so provider keys, token endpoints and other secrets stay out.
+    names = ("PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+             "HOME", "USER", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+             "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CODEX_HOME",
+             "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+             "XDG_CACHE_HOME", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS", "WSL_DISTRO_NAME", "WSL_INTEROP",
+             "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+             "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+    allowed = {name.upper() for name in names} if os.name == "nt" else set(names)
+    return {name: os.environ[name] for name in os.environ if name in allowed}
 
 
 def installed_path():
@@ -37,28 +49,37 @@ def installed_path():
 
 
 def verified_binary():
-    return verified(installed_path(), "ANACONDA_CODEX_SHA256", "codex")
+    return verified(installed_path(), "ANACONDA_CODEX_SHA256", "codex",
+                    release_digests=_WINDOWS_RELEASE_DIGESTS if os.name == "nt" else ())
 
 
 def executable() -> list[str]:
     return verified_binary()[0]
 
 
-def _login_status(argv, timeout=10):
+def _login_status(argv, env, timeout=10):
+    confirmed = False
+
     def status(stream):
+        nonlocal confirmed
         raw = stream.read(4097)
         if len(raw) > 4096:
             raise ProviderError("output_limit", "O diagnóstico de login do Codex excedeu o limite.")
-        return any(line.strip().lower() == b"logged in using chatgpt" for line in raw.splitlines())
+        lines = [line.strip().lower() for line in raw.splitlines()]
+        confirmed = b"logged in using chatgpt" in lines
+        if confirmed or b"not logged in" in lines or any(
+                line.startswith((b"api key configured", b"logged in using ")) for line in lines):
+            return confirmed
+        raise ProviderError("provider_error", "Não foi possível consultar o estado do login no Codex.")
 
     def exit_error(code):
-        kind = "authentication_rejected" if code == 1 else "provider_error"
+        kind = "authentication_rejected" if code == 1 and not confirmed else "provider_error"
         return ProviderError(kind, "O cliente Codex não confirmou o login pessoal.")
 
     with tempfile.TemporaryDirectory(prefix="anaconda-status-") as cwd:
         try:
             return capture([*argv, *_CHATGPT_CONFIG, "login", "status"], cwd, b"", status,
-                           time.monotonic() + timeout, label="Codex", include_stderr=True, exit_error=exit_error)
+                           time.monotonic() + timeout, label="Codex", include_stderr=True, exit_error=exit_error, env=env)
         except ProviderError as exc:
             if exc.kind == "authentication_rejected":
                 return False
@@ -66,8 +87,28 @@ def _login_status(argv, timeout=10):
 
 
 def logged_in() -> bool:
-    _check_route()
-    return _login_status(executable())
+    return _login_status(executable(), _oauth_environment())
+
+
+def login_chatgpt() -> None:
+    """Delegate sign-in to the verified CLI and confirm the resulting ChatGPT session."""
+    argv, env = executable(), _oauth_environment()
+    if _login_status(argv, env):
+        return
+    print("Conclua o login no navegador aberto pelo Codex. Ctrl+C para cancelar.", flush=True)
+    with temporary_workdir(prefix="anaconda-codex-login-") as cwd:
+        try:
+            # Let the CLI show its fallback link directly on a terminal. Keep OAuth
+            # URLs out of redirected output, conversation history and the Ledger.
+            result = subprocess.run([*argv, *_CHATGPT_CONFIG, "login"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=None if sys.stdout.isatty() else subprocess.DEVNULL,
+                                    stderr=None if sys.stderr.isatty() else subprocess.DEVNULL, timeout=300)
+        except subprocess.TimeoutExpired:
+            raise ProviderError("timeout", "O login no navegador expirou. Use /login entrar para tentar novamente.") from None
+        except OSError:
+            raise ProviderError("transport_error", "Não foi possível iniciar o login pelo cliente oficial Codex.") from None
+    if result.returncode or not _login_status(argv, env):
+        raise ProviderError("authentication_rejected", "O Codex não confirmou o login pelo ChatGPT. Use /login entrar para tentar novamente.")
 
 
 def _failure(prefix: str, details: str) -> ProviderError:
@@ -148,10 +189,10 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
     started = time.monotonic()
     deadline = started + TIMEOUT_SECONDS
     try:
-        _check_route()
+        env = _oauth_environment()
         argv, reply.execution["binary_sha256"] = verified_binary()
-        if not _login_status(argv, min(10, TIMEOUT_SECONDS)):
-            raise ProviderError("authentication_rejected", "O Codex não confirmou o login pessoal. Consulte codex login status.")
+        if not _login_status(argv, env, min(10, TIMEOUT_SECONDS)):
+            raise ProviderError("authentication_rejected", "O Codex não confirmou o login pelo ChatGPT. Use /login entrar no ANACONDA.")
         with tempfile.TemporaryDirectory(prefix="anaconda-codex-") as temp:
             scratch = Path(temp)
             if any((parent / ".git").exists() for parent in scratch.resolve().parents):
@@ -173,7 +214,7 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
                 done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply),
-                               deadline, label="Codex")
+                               deadline, label="Codex", env=env)
                 if not done:
                     raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
                 try:

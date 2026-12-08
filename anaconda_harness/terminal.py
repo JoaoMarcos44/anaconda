@@ -492,7 +492,12 @@ class Session:
             if line.strip():
                 self.ask(line.strip())
             return
-        return self.execute_command(*parsed)
+        try:
+            return self.execute_command(*parsed)
+        except KeyboardInterrupt:
+            if parsed[0] != "/login":
+                raise
+            print("Login cancelado.")
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         param, _ = COMMANDS[command]
@@ -518,15 +523,23 @@ class Session:
             update_package()
             return False
         elif command == "/login":
-            if arg and arg not in {"codex", "claude-code"}:
-                raise ValueError("Use /login codex ou /login claude-code.")
-            if (arg or self.provider) == "claude-code":
+            login_args = arg.casefold().split() if arg else []
+            if login_args in (["entrar"], ["codex", "entrar"]):
+                print("Iniciando autenticação do Codex pelo cliente oficial.")
+                codex.login_chatgpt()
+                print("Login local do Codex confirmado pelo ChatGPT.")
+            elif login_args not in ([], ["codex"], ["claude-code"]):
+                raise ValueError("Use /login [codex|claude-code], /login entrar ou /login codex entrar.")
+            elif (login_args[0] if login_args else self.provider) == "claude-code":
                 print("Claude Code · claude auth status")
                 _fields(claude_code.authentication_status())
+                print("Para entrar no Claude Code, use claude auth login no terminal.")
             elif codex.logged_in():
                 print("Login local do Codex confirmado pelo ChatGPT.")
+                print("Para iniciar o login, use /login entrar ou anaconda codex login.")
             else:
-                raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. Use codex login no terminal.")
+                raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. "
+                                 "Use /login entrar ou anaconda codex login para entrar.")
         elif command == "/tentativas":
             result = self.run_cli([f"--attempts={arg}"] if arg else ["--attempts"])
             if result is not None:

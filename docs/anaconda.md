@@ -40,6 +40,13 @@ completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índi
 percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
 entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
 
+Digite `/login entrar` nas boas-vindas para entrar com o ChatGPT. No shell, use
+`anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
+abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
+No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
+Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
+o executável. Um checksum configurado explicitamente tem prioridade.
+
 | Comando | Ação |
 | --- | --- |
 | `/ajuda` e `/sair` | Mostrar ajuda ou encerrar a sessão. |
@@ -50,7 +57,8 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 | `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
 | `/cache` | Mostrar quantas vezes o contexto Git foi preparado e reutilizado e os tokens de cache informados pelo provedor na última resposta da conversa. |
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
-| `/login [codex\|claude-code]` | Consultar o login do Codex ou a modalidade, plano e versão informados pelo Claude Code. `codex login status` sempre consulta o Codex. |
+| `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
+| `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |

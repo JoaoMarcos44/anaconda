@@ -241,7 +241,6 @@ def client(request, monkeypatch):
 
     if request.param == "codex":
         monkeypatch.setattr(codex, "_BREAKER", breaker)
-        monkeypatch.setattr(codex, "_check_route", lambda: None)
         monkeypatch.setattr(codex, "verified_binary", lambda: (["synthetic"], "a" * 64))
         monkeypatch.setattr(codex, "_login_status", lambda *args: True)
 
@@ -305,9 +304,9 @@ def test_local_preflight_and_consent_are_not_counted_or_blocked(client, monkeypa
     for _ in range(3):
         transient(breaker)
     if name == "codex":
-        def rejected():
-            raise ProviderError("access_rejected", "synthetic preflight")
-        monkeypatch.setattr(codex, "_check_route", rejected)
+        def rejected(*args):
+            raise ProviderError("authentication_rejected", "synthetic preflight")
+        monkeypatch.setattr(codex, "_login_status", rejected)
         with pytest.raises(ProviderError) as exc:
             invoke()
     else:
