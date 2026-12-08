@@ -39,7 +39,7 @@ COMMANDS = {
     "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
     "/daybreak": ("[on|off|status]", "ativar, desativar ou consultar o programa Daybreak Blue"),
     "/login": ("[entrar|codex [entrar]|claude-code]", "consultar autenticação ou iniciar login do Codex"),
-    "/orcamento": ("[UNIDADES]", "consultar ou definir a reserva por prompt"),
+    "/orcamento": ("[BYTES]", "consultar ou definir a reserva por prompt em bytes UTF-8"),
     "/plano": ("", "planejar uma revisão offline"),
     "/politica": ("", "consultar a política do repositório"),
     "/privacidade": ("", "examinar o lote em busca de dados sensíveis"),
