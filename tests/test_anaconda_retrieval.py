@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -417,3 +418,35 @@ def test_synthetic_judgments_compare_against_lexical_baseline(repo):
         baseline = [row for row in result["results"] if row["signals"]["lexical"] > 0]
         lexical_hits += int(any(row["path"] == relevant for row in baseline))
     assert (hybrid_hits, lexical_hits, len(cases)) == (3, 0, 3)
+
+@pytest.mark.parametrize("import_line, call", [
+    ("from .cores import tingir as Tom", "Tom(valor)"),
+    ("from . import cores as Tom", "Tom.tingir(valor)"),
+], ids=["imported-function", "module-alias"])
+@pytest.mark.parametrize("kind", ["def", "async def"], ids=["sync", "async"])
+@pytest.mark.parametrize("type_parameters, confirmed", [
+    ("[Tom]", False), ("", True), ("[Outro]", True), ("[*Tom]", False), ("[**Tom]", False),
+], ids=["type-var", "ordinary", "other-type-var", "type-var-tuple", "param-spec"])
+def test_type_parameters_shadow_only_their_own_module_alias(repo, import_line, call, kind, type_parameters, confirmed):
+    if type_parameters and sys.version_info[:2] == (3, 11):
+        pytest.skip("PEP 695 requires the Python 3.12 parser")
+    source = f"{import_line}\n\n{kind} montar_saida{type_parameters}(valor):\n    return {call}\n"
+    write(repo, "src/paleta.py", source)
+    write(repo, "src/cores.py", "def tingir(valor):\n    return str(valor)\n")
+    revision = commit(repo)
+
+    result = search(repo, "montar_saida", "src")
+    relations = [relation for row in result["results"] for relation in row["relations"]]
+    assert relations == ([{
+        "kind": "calls", "source_path": "src/paleta.py", "source_line": 4,
+        "target_path": "src/cores.py", "target_line": 1,
+    }] if confirmed else [])
+    assert result["coverage"]["python_parsed"] == 2
+    assert result["coverage"]["examined_calls"] == 1
+    assert result["coverage"]["unresolved_calls"] == int(not confirmed)
+    assert result["coverage"]["relations"] == int(confirmed)
+    assert result["commit"] == revision
+    for row in result["results"]:
+        lines = source.splitlines() if row["path"] == "src/paleta.py" else ["def tingir(valor):", "    return str(valor)"]
+        assert row["snippet"] == lines[row["start_line"] - 1]
+        assert row["oid"] == git(repo, "rev-parse", f"HEAD:{row['path']}")
