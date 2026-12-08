@@ -1,11 +1,13 @@
 """Case-aware checkpoints restore local metadata without starting any work."""
 from __future__ import annotations
 
+from contextlib import closing
+import sqlite3
 import subprocess
 
 import pytest
 
-from anaconda_harness import investigations
+from anaconda_harness import cli, investigations
 from anaconda_harness.ledger import _store
 from anaconda_harness.policy import set_policy
 from anaconda_harness.session_state import checkpoint, resume
@@ -109,3 +111,91 @@ def test_case_list_includes_next_action(project):
     investigations.update(profile, repo, case["id"],
                           {"type": "set", "fields": {"next_action": "Inspect caller"}}, request_id="next")
     assert investigations.list_for_repo(profile, repo)[0]["next_action"] == "Inspect caller"
+
+
+def ledger_contents(profile):
+    path = _store(profile).path
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        return tuple(conn.iterdump())
+
+
+@pytest.mark.parametrize("surface", ["console", "cli"])
+@pytest.mark.parametrize("scenario", ["active", "paused", "completed", "empty_next", "stale_policy", "stale_commit", "stale_both", "no_case"])
+def test_restore_shows_applicable_case_context_without_side_effects(project, capsys, monkeypatch, surface, scenario):
+    repo, profile = project
+    hypothesis = "O subtotal inclui o ajuste arredondado."
+    action = "Conferir o cálculo de oito parcelas."
+    conclusion = "Conferidos os dois totais mensais."
+    iid = None
+    if scenario != "no_case":
+        case = investigations.create(profile, repo, "src", authorized=True, hypothesis=hypothesis, contract="Preservar o subtotal.")
+        iid = case["id"]
+        if scenario != "empty_next":
+            investigations.update(profile, repo, iid, {"type": "set", "fields": {"next_action": action}}, request_id="action")
+        if scenario == "paused":
+            investigations.update(profile, repo, iid, {"type": "pause", "stop_reason": "Falta a conferência.", "next_action": action}, request_id="pause")
+        if scenario == "completed":
+            investigations.update(profile, repo, iid, {"type": "complete", "reason": conclusion}, request_id="complete")
+    checkpoint(profile, repo, "src", "fixture-model", 100, investigation_id=iid)
+    if scenario in {"stale_policy", "stale_both"}:
+        set_policy(profile, repo, ["src"], [], False)
+    if scenario in {"stale_commit", "stale_both"}:
+        (repo / "src" / "a.py").write_text("value = 2\n", encoding="utf-8")
+        git(repo, "add", "src/a.py")
+        git(repo, "commit", "-qm", "changed")
+
+    before = ledger_contents(profile)
+    case_reads = []
+    real_resume = investigations.resume
+
+    def counted_resume(*args, **kwargs):
+        case_reads.append(args[2])
+        return real_resume(*args, **kwargs)
+
+    monkeypatch.setattr(investigations, "resume", counted_resume)
+    monkeypatch.setattr(investigations, "update", lambda *args, **kwargs: pytest.fail("unexpected case update"))
+    monkeypatch.setattr(Session, "audit", lambda *args, **kwargs: pytest.fail("unexpected audit"))
+    monkeypatch.setattr("anaconda_harness.conversation.Conversation.ask", lambda *args, **kwargs: pytest.fail("unexpected transport"))
+    if surface == "console":
+        Session(repo=repo, data_dir=profile).execute("/retomar")
+    else:
+        assert cli.main(["retomar", "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
+    output = capsys.readouterr().out
+    assert ledger_contents(profile) == before
+    assert case_reads == ([iid] if iid else [])
+
+    if scenario == "no_case":
+        assert "Caso:" not in output and "Hipótese:" not in output and "Próxima ação:" not in output
+    else:
+        assert iid in output
+        if scenario.startswith("stale_"):
+            assert "desatualizado: sim" in output.casefold()
+            assert "/caso" in output
+            assert ("commit" in output.casefold()) == (scenario in {"stale_commit", "stale_both"})
+            assert ("política" in output.casefold()) == (scenario in {"stale_policy", "stale_both"})
+            assert action not in output
+        elif scenario == "completed":
+            assert conclusion in output and action not in output
+        else:
+            assert hypothesis in output
+            if scenario == "empty_next":
+                assert "não registrada" in output.casefold()
+            else:
+                assert action in output
+
+
+def test_restore_escapes_case_text_and_preserves_authorization(project, capsys):
+    repo, profile = project
+    hypothesis = "Hipótese\x1b[31m\nlinha"
+    action = "Conferir\u202echamada"
+    case = investigations.create(profile, repo, "src", authorized=True, hypothesis=hypothesis, contract="Preservar o cálculo.")
+    investigations.update(profile, repo, case["id"], {"type": "set", "fields": {"next_action": action}}, request_id="action")
+    checkpoint(profile, repo, "src", "fixture-model", 100, investigation_id=case["id"])
+    before = ledger_contents(profile)
+    Session(repo=repo, data_dir=profile).execute("/retomar")
+    output = capsys.readouterr().out
+    assert "Hipótese\\u001b[31m\\u000alinha" in output
+    assert "Conferir\\u202echamada" in output
+    with pytest.raises(ValueError, match="authoriz"):
+        resume(profile, repo / "src")
+    assert ledger_contents(profile) == before
