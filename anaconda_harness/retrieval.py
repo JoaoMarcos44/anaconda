@@ -297,6 +297,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                 binding = bindings[source].get(item.func.value.id)
                 if binding and binding[0] == "module":
                     target = (binding[1], item.func.attr)
+            if target and bindings[target[0]].get(target[1]) != ("definition", *target):
+                target = None
             definition = definitions.get(target) if target else None
             if definition is None:
                 unresolved += 1
