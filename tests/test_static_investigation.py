@@ -69,6 +69,23 @@ def test_ast_audit_reads_utf8_bom_and_preserves_cited_line(project, capsys):
     assert report["resource_usage"]["provider_calls"] == 0
 
 
+def test_assertion_rule_skips_only_truthy_literals_and_debug_flag(project, capsys):
+    repo, profile, _ = project
+    path = "src/parcelas.py"
+    lines = [
+        "assert True", "assert __debug__", "assert 1, registrar()", "assert 'total'",
+        "assert False", "assert 0", "assert None", "assert subtotal > 0",
+        "assert __debug__ and saldo", "assert (subtotal, imposto)", "assert registro.__debug__",
+    ]
+    (repo / path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    commit(repo)
+    report = invoke(["--repo", repo, "--scope", path, "--authorized", "--ledger-dir", profile,
+                     "--analyze", "--rule", "ANA104"], capsys)
+    assert [(f["line"], f["quote"]) for f in report["findings"]] == list(enumerate(lines[4:], 5))
+    assert report["coverage"]["scanned"] == [path]
+    assert report["resource_usage"]["provider_calls"] == 0
+
+
 def test_complete_local_audit_scope_evidence_graph_and_sarif(project, tmp_path, monkeypatch, capsys):
     repo, profile, sha = project
     monkeypatch.setattr(codex, "complete", Mock(side_effect=AssertionError("provider invoked")))
