@@ -349,7 +349,7 @@ def test_benchmark_reproducible_labels_and_offline_ablations(tmp_path, monkeypat
     assert result["commit"] == "f6569b0c32cec90511781915af09ab808d0a6939"
     cold, warm, limited = (result["runs"][key] for key in ("cold", "warm", "limited"))
     for entry in (cold, warm):
-        assert (entry["tp"], entry["fp"], entry["fn"]) == (4, 1, 1)
+        assert (entry["tp"], entry["fp"], entry["fn"]) == (4, 0, 1)
         assert entry["literal_quotes"] == entry["findings"] and entry["evidence_integrity"] == "verified"
     assert cold["ast_parses"] == warm["ast_cache_hits"] == 8
     assert limited["spent_bytes"] <= limited["budget"] and (limited["tp"], limited["fp"], limited["fn"]) == (3, 0, 2)
