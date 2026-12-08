@@ -1,0 +1,107 @@
+# Fatiador regressivo: ciclos RSI da branch `rsi/claude`
+
+Registro dos ciclos de melhoria do fatiador (`StatementGraph` em `anaconda_harness/slicing.py`) feitos em paralelo à sessão do Codex. A base é `3508bb25f63da4dfcdec281178c6886d569ee369`. Nada aqui foi integrado à `main`.
+
+## Divisão de trabalho e isolamento
+
+- Worktree e branch próprios (`rsi/claude`), ambiente virtual, diretórios temporários e recibos separados. A branch do Codex nunca foi alterada; as revisões dela foram lidas pelo armazenamento de objetos compartilhado.
+- Em `slicing.py`, esta branch só altera o que vem de `_SCOPES` em diante (o fatiador por linha). O que vem antes (`contract_source`, `_unbound_class_reads`, parâmetros de tipo) é a área em que o Codex está trabalhando. Cada commit daqui foi conferido para não ter hunks antes dessa linha.
+- A integração foi simulada a cada ciclo com `git merge-tree --write-tree`, sem tocar em nenhuma branch: sem conflitos contra `fdacdaa`, `d36c234` e `751dca0`. Na árvore integrada com `d36c234`, a matriz de fatias repete caso a caso o resultado desta branch.
+
+## Como cada candidato foi avaliado
+
+O candidato não escolhe os critérios da própria aprovação. As camadas abaixo foram fixadas antes da implementação de cada ciclo.
+
+1. **Matriz congelada** (`benchmarks/casos_fatias.jsonl`, 51 casos em 7 grupos, commit `90c431d`). Os rótulos foram escritos antes da primeira correção e não mudaram desde então. `python -m benchmarks.medir_fatias` conta, por grupo, casos exatos, linhas que sobram e linhas que faltam.
+2. **Casos inéditos** mantidos fora do repositório, escritos pelo orquestrador antes de delegar cada ciclo e nunca mostrados ao implementador. Cada ciclo inclui controles negativos.
+3. **RED → GREEN**: os testes novos têm de falhar no commit anterior pelo motivo esperado e passar no candidato; os controles negativos têm de passar nos dois.
+4. **Diferencial em código real**: 3.307 critérios em `anaconda_harness/`, `tests/` e na biblioteca padrão. Cada diferença entre dois commits precisa ser explicada pela capacidade do ciclo; o que não for explicado é investigado à mão.
+5. **Fuzzer com oráculo dinâmico** (a partir do ciclo 4): programas gerados são executados com rastreamento por opcode e a dependência de dados observada tem de estar contida na fatia estática. O oráculo só subestima (caminhos não executados e dependências de controle ficam de fora), então toda divergência é uma omissão real.
+6. **Suíte do projeto** com o coletor e o comparador do protocolo RSI (`docs/experimentos.md`): suíte congelada completa no ciclo 1 e na entrega final; subconjunto de cinco módulos que exercitam o fatiador nos ciclos intermediários.
+
+## Resultado por ciclo
+
+Matriz congelada, casos exatos por grupo:
+
+| Revisão | Total | escopo_expressao | introdutores | closures | match | excecoes | saltos | laco_alvo | Linhas que faltam | Linhas que sobram |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `3508bb2` (referência) | 15/51 | 6/12 | 2/11 | 3/10 | 0/6 | 2/5 | 1/5 | 1/2 | 45 | 9 |
+| `6839e41` (ciclo 1) | 21/51 | 12/12 | 2/11 | 3/10 | 0/6 | 2/5 | 1/5 | 1/2 | 44 | 3 |
+| `e0d4f5f` (ciclo 2) | 30/51 | 12/12 | 11/11 | 3/10 | 0/6 | 2/5 | 1/5 | 1/2 | 32 | 3 |
+| `1fe2675` (ciclo 3) | 37/51 | 12/12 | 11/11 | 10/10 | 0/6 | 2/5 | 1/5 | 1/2 | 24 | 2 |
+| `adb72da` (ciclo 4) | 43/51 | 12/12 | 11/11 | 10/10 | 6/6 | 2/5 | 1/5 | 1/2 | 12 | 1 |
+
+Em nenhum ciclo um caso antes exato deixou de ser exato, e nenhum caso ganhou linha indevida ou perdeu linha esperada.
+
+| Ciclo | Commit | Testes novos (RED na base → GREEN) | Inéditos | Diferencial em código real | Suíte |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `6839e41` | 10 falham → 10 passam | 12/12 | 3.110 iguais, 191 explicadas, 6 conferidas à mão | completa: 1.777 identificadores iguais, 1.773 aprovados e 4 pulados nos dois lados, `comparable` |
+| 2 | `e0d4f5f` | 17 falham, 5 controles passam → 22 passam | 18/18 (antes 4/18) | 2.651 iguais, 656 explicadas, 0 inesperadas | subconjunto: 264/264, `comparable` |
+| 3 | `1fe2675` | 17 falham, 9 controles passam → 26 passam | 17/17 (antes 5/17) | 3.226 iguais, 81 explicadas, 0 inesperadas | subconjunto: 264/264, `comparable` |
+| 4 | `adb72da` | 25 falham, 2 controles passam → 27 passam | 11/11 (antes 2/11) | 3.302 iguais, 5 explicadas, 0 inesperadas | subconjunto: 264/264, `comparable` |
+
+As seis diferenças do ciclo 1 conferidas à mão têm as mesmas linhas nos dois lados; só deixou de aparecer, entre os nomes não resolvidos, a variável de uma compreensão escrita dentro de um decorador.
+
+### Causas-raiz
+
+1. **Escopos de expressão** (defeito confirmado). Variáveis de compreensão e parâmetros de lambda eram tratados como nomes da instrução que os contém. A fatia trazia definições homônimas de fora e listava a variável interna como não resolvida; alvos de compreensão encerravam o percurso de definições externas.
+2. **Linhas introdutoras e decoradores** (defeito confirmado). O trecho selecionado omitia a linha `else:`/`finally:` do bloco e as linhas de decorador da definição, e recusava uma linha de decorador como critério. O custo medido no código real foi de 24.681 para 26.023 linhas selecionadas nos 3.307 critérios (+5,4%), só com essas linhas.
+3. **Escopos envolventes** (defeito confirmado). Um nome livre de função aninhada era procurado direto no módulo. Agora o percurso sobe pelas funções envolventes, respeita `global` e `nonlocal`, ignora corpos de classe e não troca um nome local sem definição alcançável por um homônimo do módulo. Nomes não resolvidos no código real: 3.214 → 3.129.
+4. **`match`/`case`** (defeito confirmado). Os corpos dos `case` ficavam pendurados direto no `match`: capturas não eram definições, padrões e guardas não eram lidos e uma linha de `case` não servia de critério. Cada cláusula virou um nó; a aresta de falha entre cláusulas é fraca (a captura pode ou não ter sido vinculada) e cada cláusula depende por controle da imediatamente anterior.
+
+### Fuzzer com oráculo dinâmico
+
+1.500 programas por rodada. As duas primeiras linhas usam a mesma semente; a terceira usa outra semente e uma gramática que não gera `try`.
+
+| Rodada | Critérios | Programas com omissão | Pares (critério, linha omitida) |
+| --- | ---: | ---: | ---: |
+| `1fe2675`, gramática padrão | 28.470 | 370 | 1.803 |
+| `adb72da`, gramática padrão | 29.688 | 82 | 340 |
+| `adb72da`, sem `try` | 23.981 | 0 | 0 |
+
+Do ciclo 3 para o 4, 1.468 pares foram resolvidos e nenhum par novo apareceu em critério que já era aceito. As omissões restantes somem quando a gramática não gera `try`; as assinaturas mais frequentes são definição no corpo do `try` lida em `except` ou `finally`, objeto do ciclo 5.
+
+## Hipóteses abertas e classes novas
+
+Confirmadas pelo fuzzer com construções extras, fora dos grupos da matriz:
+
+- **Walrus condicional tratado como definição certa** (defeito confirmado, omissão). Em `v = (x := f()) if c else 0`, `a and (x := f())` e em compreensões, o vínculo pode não acontecer, mas o percurso para na instrução. Frequência em 38.710 arquivos locais (biblioteca padrão e pacotes instalados): 915 de 2.827 usos de walrus são condicionais; em 120 o nome tem outro vínculo na mesma função, que é quando a omissão pode ocorrer.
+- **`with` que suprime exceções** (defeito confirmado, omissão). Depois de `with suppress(...)`, `pytest.raises(...)` e similares, o código seguinte pode ver o estado anterior a uma instrução do corpo. Frequência: 162 ocorrências com vínculo no corpo, vínculo anterior e leitura posterior, em 36.684 instruções `with`.
+
+As duas são raras e ficam depois de exceções (ciclo 5), guardas com salto (ciclo 6) e alvo de `for` (ciclo 7).
+
+Ainda não medidas, em `retrieval.py` (somente leitura até aqui): chamadas em decoradores, valores padrão e bases de definições aninhadas não entram nas relações; um nome de módulo revinculado por `global` dentro de função ainda conta como vínculo único; acerto léxico em linha de decorador não semeia a função.
+
+## Limitações conhecidas
+
+- Decorador continuado com `\` na linha do `@` e padrão de `case` entre parênteses começando em outra linha: a linha da palavra-chave pode ficar fora do trecho.
+- `nonlocal` escrito por função irmã e escritas feitas por outras funções não são acompanhados (o fatiador é intraprocedural).
+- Um nome local que alcança a entrada da função sem definição aparece em `unresolved_names`; isso inclui caminhos em que ele de fato estaria sem vínculo.
+- `_irrefutable` do fatiador repete em poucas linhas a regra de `complexity._irrefutable`; unificar pede um import no topo de `slicing.py`, fora da área desta branch.
+
+## Revisão independente das alterações do Codex
+
+Somente leitura. Os achados abaixo são propostas para revisão; nenhuma linha da branch do Codex foi editada.
+
+- **Tabelas publicadas**: reproduzidas em `be28d36`, `d0ca53b`, `3508bb2`, `c3db412` e `96d3fcd`. Em `fdacdaa` o medidor dá 127/127 exatos com os rótulos de `6fe300c`, que não foram alterados.
+- **Corpo de classe** (`_unbound_class_reads`): um fuzzer de corpos de classe com oráculo dinâmico (4.000 programas, nomes do módulo servidos por um `__builtins__` que registra cada leitura) mostra, dentro da gramática que a análise declara tratar, 462 programas com omissão na referência, 424 em `6fe300c` e 0 em `fdacdaa` e `751dca0`. Nenhuma revisão introduziu omissão que a anterior não tinha.
+- **Parâmetros de tipo** (`b8e0e2b`): 20 sondas PEP 695/696, 0 omissões antes e depois; sondas com nomes a mais caíram de 18 para 3.
+- **Achado 1 — defeito confirmado, avaliador**: `benchmarks/pytest_outcomes.py` chama `config.cwd_relative_nodeid` com `str`; com pytest 9.2.0 isso levanta `AttributeError` quando há item com falha, e `pyproject.toml` aceita `pytest<10`. Nove testes de `tests/test_benchmark_suite_comparison.py` falham nessa versão. Proposta: fixar o teto do pytest ou converter o identificador antes da chamada.
+- **Achado 2 — defeito confirmado, omissão em `contract_source`, anterior a esta rodada**: quando o corpo da classe sai da gramática tratada, o fallback `(_header_loads(node.body) - bound) | augmented_globals` perde leituras do módulo. Com construções fora da gramática, 723 programas com omissão em `fdacdaa` e 720 em `751dca0` (3 resolvidos, nenhum novo), todos por dois mecanismos: homônimo local da função envolvente subtraído, embora o corpo de classe não enxergue os locais da função; e alvo de atribuição aumentada no corpo da classe, que também é leitura. Exemplo mínimo: `def calcular():` / `class Livro:` / `taxa += 2` → a leitura de `taxa` no módulo não é relatada. Proposta: no fallback, contar alvos de `AugAssign` do corpo da classe como leitura e não subtrair nomes da função para leituras feitas em corpo de classe.
+- **Achado 3 — defeito confirmado, processo**: o comando documentado em `docs/experimentos.md` para gravar recibos dá `complete False` quando um diretório ancestral tem configuração do pytest; só a forma `--opção=valor` com `--rootdir=.` produz `complete True`. A falha é fechada (o recibo não é aceito), mas o comando publicado não reproduz o resultado nesse ambiente.
+- **Subtestes** (`d36c234`): revisão por leitura, sem defeito encontrado. Limite que permanece: quando o item pai já falhava por um subteste, uma falha nova no próprio corpo do pai continua indistinguível.
+
+## Reproduzir
+
+```shell
+python -m benchmarks.medir_fatias
+python -m pytest -q tests/test_slice_expression_scopes.py tests/test_slice_block_introducers.py tests/test_slice_enclosing_scopes.py tests/test_slice_match_cases.py
+```
+
+Para comparar duas revisões, exporte cada commit para um diretório próprio e use nos dois os mesmos `benchmarks/medir_fatias.py` e `benchmarks/casos_fatias.jsonl` do commit `90c431d`.
+
+## Checkpoints
+
+| Momento | Última revisão validada | Situação |
+| --- | --- | --- |
+| 2026-12-08 20:40 | `adb72da` | Ciclos 1 a 4 aceitos. Ciclo 5 (fluxo de exceções) em implementação. Recursos: uma execução completa da suíte por lado (≈ 14 min cada) e quatro execuções do subconjunto (≈ 2 min cada); menos de 1 GB de RAM livre, um processo pesado por vez. Continua porque restam três grupos da matriz com causa raiz conhecida e duas classes novas confirmadas. |
