@@ -135,6 +135,100 @@ def test_cli_plan_still_rejects_scope_outside_subdirectory(project, tmp_path, ca
     assert "escopo ultrapassa" in capsys.readouterr().err
 
 
+@pytest.fixture
+def paginated_selected_case(tmp_path):
+    from anaconda_harness import investigations, ledger
+
+    repo = tmp_path / "repo"
+    source = "".join(f"calculo_{i:03d} = {i}\n" for i in range(1, 126))
+    commit = fixture_repository(repo, {"src/long.py": source, "other/app.py": "valor = 1\n"}, "fixture")
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, repo, "src", authorized=True,
+                                 hypothesis="Hipótese", contract="Contrato")
+    audit = ledger.save(profile, {"repository": str(repo), "commit": commit, "scope": "src",
+                                  "model": "fixture-local", "findings": []})
+    session = Session(repo=repo, scope="src", data_dir=profile)
+    session.execute_command("/repo", str(repo))
+    session.execute_command("/caso", case["id"])
+    session.execute_command("/indexar", "")
+    session.execute_command("/ler", "src/long.py")
+    assert session.page and session.page["next_line"] == 61
+    session.audit_id = audit["audit_id"]
+    session.slice_line = 5
+    session.chat.history = [("Pergunta local", "Resposta local")]
+    session.chat.approved = True
+    return session, repo, case, audit["audit_id"], profile
+
+
+@pytest.mark.parametrize("reactivate", [False, True], ids=["sources-on", "reactivate-sources"])
+def test_same_scope_preserves_pagination_case_and_audit(paginated_selected_case, capsys, reactivate):
+    session, _, case, audit_id, _ = paginated_selected_case
+    if reactivate:
+        session.execute_command("/contexto", "off")
+        session.chat.history = [("Pergunta sem fontes", "Resposta local")]
+        session.chat.approved = True
+    page, paths, cache = session.page.copy(), session.paths, session.ast_cache
+    session.execute_command("/escopo", "src")
+    assert session.page == page and session.paths == paths and session.ast_cache is cache
+    assert session.investigation_id == case["id"] and session.audit_id == audit_id
+    assert session.slice_line == 5 and session.use_sources
+    if reactivate:
+        assert not session.chat.history and not session.chat.approved
+    else:
+        assert session.chat.history and session.chat.approved
+    capsys.readouterr()
+    session.execute_command("/mais", "")
+    output = capsys.readouterr().out
+    assert "calculo_061" in output and "calculo_001" not in output
+
+
+@pytest.mark.parametrize("change", ["scope", "repo"])
+def test_changed_scope_or_repository_clears_pagination(paginated_selected_case, tmp_path, capsys, change):
+    session, _, _, _, _ = paginated_selected_case
+    if change == "scope":
+        session.execute_command("/escopo", "src/long.py")
+    else:
+        other = tmp_path / "other-repo"
+        fixture_repository(other, {"src/other.py": "valor = 2\n"}, "outra fixture")
+        session.execute_command("/repo", str(other))
+    assert session.investigation_id is None and session.audit_id is None
+    assert session.page is None and not session.paths and session.slice_line is None
+    assert not session.chat.history and not session.chat.approved
+    capsys.readouterr()
+    session.execute_command("/mais", "")
+    assert "Nenhuma página seguinte" in capsys.readouterr().out
+
+
+def test_rejected_scope_preserves_real_page_and_audit(paginated_selected_case, capsys):
+    from anaconda_harness import investigations
+
+    session, repo, _, audit_id, profile = paginated_selected_case
+    case = investigations.create(profile, repo / "src", "src", authorized=True,
+                                 hypothesis="Hipótese", contract="Contrato")
+    session.execute_command("/repo", str(repo / "src"))
+    session.execute_command("/caso", case["id"])
+    session.execute_command("/indexar", "")
+    session.execute_command("/ler", "src/long.py")
+    session.audit_id = audit_id
+    before = scope_state(session)
+    with pytest.raises(ValueError, match="escopo ultrapassa"):
+        session.execute_command("/escopo", "other")
+    assert scope_state(session) == before
+    capsys.readouterr()
+    session.execute_command("/mais", "")
+    assert "calculo_061" in capsys.readouterr().out
+
+
+def test_same_repository_preserves_real_page_and_audit(paginated_selected_case, capsys):
+    session, repo, _, _, _ = paginated_selected_case
+    before = scope_state(session)
+    session.execute_command("/repo", str(repo))
+    assert scope_state(session) == before
+    capsys.readouterr()
+    session.execute_command("/mais", "")
+    assert "calculo_061" in capsys.readouterr().out
+
+
 def write_json(tmp_path, name, data):
     path = tmp_path / name
     path.write_text(json.dumps(data), encoding="utf-8")
