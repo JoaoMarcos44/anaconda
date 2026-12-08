@@ -112,9 +112,6 @@ def _unquoted_reference_words(question, start, end):
     for chunk in _REFERENCE_CHUNK.finditer(question, start, end):
         word = chunk.group()
         if "\\" in word:
-            terminal = word.rstrip(".,?:!")
-            if "," in terminal or terminal.endswith("'"):
-                raise ValueError("Referência ambígua: use aspas no caminho inteiro ou vírgula e espaço.")
             yield word, False, chunk.start()
         else:
             for token in _POSIX_WORD.finditer(word):
@@ -149,6 +146,7 @@ def _question_target(question):
     paths = set()
     for raw, quoted, start in _reference_words(question):
         name = raw.rstrip(".")
+        label = None
         windows = "\\" in name
         if windows:
             if not quoted:
@@ -160,8 +158,14 @@ def _question_target(question):
         name = name.replace("\\", "/")
         suffix = PurePosixPath(name).suffix.casefold()
         named_file = start > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, start - 20):start], re.I)
-        parts = re.split(r"[/?:*<>|]", name) if windows else ()
+        parts = re.split(r"[/?:*<>|,']", name) if windows else ()
         source_part = any(PurePosixPath(part).suffix.casefold() in _SOURCE_SUFFIXES for part in parts)
+        if windows and not quoted:
+            terminal = raw.rstrip(".,?:!")
+            if ("," in terminal or terminal.endswith("'")) and (
+                suffix in _SOURCE_SUFFIXES or source_part or named_file or label
+            ):
+                raise ValueError("Referência ambígua: use aspas no caminho inteiro ou vírgula e espaço.")
         if suffix in _SOURCE_SUFFIXES or source_part or (named_file and (suffix or name.startswith("."))):
             tail = name[2:] if re.match(r"^[A-Za-z]:", name) else name
             if windows and any(char in tail for char in "?*:<>|"):

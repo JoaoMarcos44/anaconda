@@ -621,3 +621,59 @@ def test_posix_comma_without_space_remains_supported(question_path_scope, codex)
                            confirm=confirm)
     assert confirm.call_args.args[0].paths == ("src/leste/total.py", "src/oeste/total.py")
     codex.assert_not_called()
+
+
+@pytest.fixture
+def accounting_path_scope(tmp_path):
+    repo = tmp_path / "accounting"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for name in ("abril.py", "maio.py", "total,abril.py"):
+        path = repo / "src" / "meses" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("parcelas = 1\n", encoding="utf-8")
+    commit(repo)
+    return GitScope(repo, "src", tmp_path / "profile")
+
+
+@pytest.mark.parametrize(("question", "selected"), [
+    (r"Explique a diferença dos conjuntos A\B,C.", {"src/meses/abril.py", "src/meses/maio.py", "src/meses/total,abril.py"}),
+    (r"Explique A\B,C usando src/meses/abril.py.", {"src/meses/abril.py"}),
+    (r"Qual é o sentido de \n,\t dentro de um texto?", {"src/meses/abril.py", "src/meses/maio.py", "src/meses/total,abril.py"}),
+])
+def test_plain_notation_keeps_selected_sources(accounting_path_scope, codex, question, selected):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask(question, ChatSettings(), accounting_path_scope, confirm=confirm)
+    confirm.assert_called_once()
+    assert set(confirm.call_args.args[0].paths) == selected
+    codex.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    r"Compare src\meses\abril.py,src\meses\maio.py.",
+    r"Explique A\B.py,C.",
+    r"Explique A\B,C.py.",
+    r"Leia arquivo A\B,C.",
+    r"Leia file:A\B,C.",
+])
+def test_file_like_ambiguous_notation_stops_before_confirmation(accounting_path_scope, codex, question):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask(question, ChatSettings(), accounting_path_scope, confirm=confirm)
+    codex.assert_not_called()
+    confirm.assert_not_called()
+
+
+def test_plain_notation_keeps_the_latest_explicit_context(accounting_path_scope, codex):
+    chat, settings = Conversation(), ChatSettings()
+    confirm = Mock(return_value=False)
+    questions = (r"Explique A\B,C.", r"Explique A\B,C usando src/meses/abril.py.", r"E quanto a A\B,C?")
+    expected = ({"src/meses/abril.py", "src/meses/maio.py", "src/meses/total,abril.py"},
+                {"src/meses/abril.py"}, {"src/meses/abril.py"})
+    for question, selected in zip(questions, expected):
+        with pytest.raises(ValueError, match="cancelado"):
+            chat.ask(question, settings, accounting_path_scope, confirm=confirm)
+        assert set(confirm.call_args.args[0].paths) == selected
+    assert confirm.call_count == 3 and (chat.builds, chat.hits) == (2, 1)
+    codex.assert_not_called()
