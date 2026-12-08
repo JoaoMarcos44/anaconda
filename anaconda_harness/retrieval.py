@@ -80,6 +80,7 @@ def _named_binding(node: ast.AST) -> str | None:
 def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     args = node.args
     names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    names.update(param.name for param in getattr(node, "type_params", ()))
     if args.vararg:
         names.add(args.vararg.arg)
     if args.kwarg:
