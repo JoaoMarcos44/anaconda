@@ -1,6 +1,7 @@
 """Focused local help and provider-correct welcome text without authentication."""
 import io
 import sys
+import unicodedata
 
 import pytest
 from prompt_toolkit.completion import CompleteEvent
@@ -63,11 +64,12 @@ def test_full_catalog_and_every_existing_command_topic_remain_available(capsys):
     session.execute("/ajuda")
     assert commands_in(capsys.readouterr().out) == set(COMMANDS)
     for name, (arguments, description) in COMMANDS.items():
-        session.execute(f"/ajuda {name}")
-        console = capsys.readouterr().out
-        assert f"{name} {arguments}".rstrip() in console and description in console
-        assert cli.main(["ajuda", name.lstrip("/")]) == 0
-        assert capsys.readouterr().out == console
+        for topic in (name, name.lstrip("/")):
+            session.execute(f"/ajuda {topic}")
+            console = capsys.readouterr().out
+            assert f"{name} {arguments}".rstrip() in console and description in console
+            assert cli.main(["ajuda", topic]) == 0
+            assert capsys.readouterr().out == console
 
 
 @pytest.mark.parametrize("prefix", ["/ajuda inv", "ajuda inv", "/ajuda investigac"])
@@ -132,3 +134,35 @@ def test_provider_command_remains_a_local_selection(capsys):
         assert session.provider == provider
         session.execute("/provedor")
     assert "Destino" in capsys.readouterr().out
+
+@pytest.mark.parametrize("title", COMMAND_GROUPS)
+@pytest.mark.parametrize("accentless", [False, True], ids=["title", "without-accents"])
+@pytest.mark.parametrize("entry", ["tui", "cli"])
+def test_every_published_group_title_opens_exact_individual_help(title, accentless, entry, capsys):
+    session = terminal.Session()
+    session.execute("/ajuda")
+    assert title in capsys.readouterr().out.splitlines()
+    expected = []
+    for name in COMMAND_GROUPS[title]:
+        session.execute(f"/ajuda {name}")
+        expected.append(capsys.readouterr().out)
+    topic = "".join(char for char in unicodedata.normalize("NFD", title) if not unicodedata.combining(char)) if accentless else title
+    if entry == "tui":
+        session.execute(f"/ajuda {topic}")
+    else:
+        assert cli.main(["ajuda", topic]) == 0
+    assert capsys.readouterr().out == "".join(expected)
+
+
+@pytest.mark.parametrize("title", COMMAND_GROUPS)
+def test_tab_suggests_one_natural_executable_topic_for_each_group(title, capsys):
+    prefix = "/ajuda " + title.casefold()[:3]
+    completer = console_ui._ConsoleCompleter({name: description for name, (_, description) in COMMANDS.items()})
+    completions = list(completer.get_completions(Document(prefix), CompleteEvent(completion_requested=True)))
+    choices = [item for item in completions if item.display_meta_text == title]
+    assert len(choices) == 1
+    natural = "investiga\u00e7\u00e3o" if title == "Investiga\u00e7\u00f5es" else title.casefold()
+    assert choices[0].text == natural
+    command = prefix[:len(prefix) + choices[0].start_position] + choices[0].text
+    terminal.Session().execute(command)
+    assert commands_in(capsys.readouterr().out) == set(COMMAND_GROUPS[title])
