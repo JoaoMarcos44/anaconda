@@ -724,6 +724,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.scope, state.use_sources = scope, True
     if case_id is not None:
         from .investigation_ui import select_case
+        if command and command[0] == "/caso-retomar" and command[1] and _argument(command[1]) != case_id:
+            raise ValueError("O ID de /caso-retomar difere de --case-id.")
         select_case(state, case_id, adopt_scope=scope is None)
     # Windows text pipelines can have a legacy encoding without box-drawing characters.
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():

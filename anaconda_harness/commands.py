@@ -25,7 +25,7 @@ COMMANDS = {
     "/caso": ("[ID|off]", "consultar, selecionar ou desvincular uma investigação"),
     "/caso-criar": ("ARQUIVO_JSON", "criar investigação local com hipótese, contrato e orçamento"),
     "/caso-evento": ("ARQUIVO_JSON", "registrar progresso, pausa ou revisão da investigação ativa"),
-    "/caso-retomar": ("", "retomar explicitamente a investigação ativa"),
+    "/caso-retomar": ("[ID]", "retomar explicitamente o caso selecionado ou o ID informado"),
     "/caso-vincular": ("AUDIT_ID", "associar uma auditoria local compatível ao caso ativo"),
     "/caso-exportar": ("[ARQUIVO]", "exportar progresso ou dossiê da investigação ativa"),
     "/vinculos": ("[AUDIT_ID]", "ver hipóteses, alternativas, evidências e decisões de uma auditoria"),
