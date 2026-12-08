@@ -78,13 +78,16 @@ def test_already_active_case_shows_context_without_extra_revision(paused_case, c
     assert investigations.get(profile, case_id)["revisions"] == before["revisions"]
 
 
-@pytest.mark.parametrize("form", ["case-id", "positional", "matching-ids"])
+@pytest.mark.parametrize("form", ["case-id", "positional", "matching-ids", "positional-inferred-scope"])
 def test_cli_resume_forms_preserve_one_action_and_context(paused_case, capsys, form):
     repo, profile, case_id, _ = paused_case
     before = investigations.get(profile, case_id)
     options = ["--repo", str(repo), "--ledger-dir", str(profile)]
     positional = [case_id] if form != "case-id" else []
-    options += ["--scope", "src"] if form == "positional" else ["--case-id", case_id]
+    if form == "positional":
+        options += ["--scope", "src"]
+    elif form != "positional-inferred-scope":
+        options += ["--case-id", case_id]
     assert cli.main(["caso-retomar", *positional, *options]) == 0
     assert_summary(capsys.readouterr().out, case_id)
     after = investigations.get(profile, case_id)
@@ -115,6 +118,34 @@ def test_cli_conflicting_case_ids_do_not_mutate_either_case(paused_case, capsys)
     assert "ID" in error and "--case-id" in error
     for iid in before:
         assert investigations.get(profile, iid) == before[iid]
+
+
+@pytest.mark.parametrize("form", ["case-id", "positional"])
+@pytest.mark.parametrize("boundary", ["other-scope", "root-scope", "sibling-directory"])
+def test_cli_resume_preserves_explicit_scope_and_directory(paused_case, capsys, form, boundary):
+    repo, profile, case_id, _ = paused_case
+    before = investigations.get(profile, case_id)
+    location = repo / "other" if boundary == "sibling-directory" else repo
+    options = ["--repo", str(location), "--ledger-dir", str(profile)]
+    if boundary != "sibling-directory":
+        options += ["--scope", "other" if boundary == "other-scope" else "."]
+    positional = [case_id] if form == "positional" else []
+    if form == "case-id":
+        options += ["--case-id", case_id]
+    assert cli.main(["caso-retomar", *positional, *options]) == 1
+    error = capsys.readouterr().err
+    assert ("authorized repository directory" if boundary == "sibling-directory" else "escopo") in error
+    assert investigations.get(profile, case_id) == before
+
+
+def test_open_console_does_not_adopt_scope_from_positional_resume_id(paused_case):
+    repo, profile, case_id, previous_id = paused_case
+    session = Session(repo=repo, scope=".", data_dir=profile, investigation_id=previous_id)
+    before = investigations.get(profile, case_id)
+    with pytest.raises(ValueError, match="escopo"):
+        session.execute(f"/caso-retomar {case_id}")
+    assert (session.repo, session.scope, session.investigation_id) == (repo, ".", previous_id)
+    assert investigations.get(profile, case_id) == before
 
 
 @pytest.mark.parametrize("problem, expected_error", [
