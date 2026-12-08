@@ -622,8 +622,15 @@ class Session:
             coverage = found["coverage"]
             print(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{coverage['eligible_files']} "
                   f"arquivos pesquisados · {coverage['returned_results']}/{coverage['candidate_results']} resultados")
+            shown = 0
             for hit in found["results"]:
                 print(f"{_path_label(hit['path'])}:{hit['start_line']}  {_safe(hit['snippet'])}")
+                for relation in hit["relations"][:2]:
+                    print(f"  chamada {_path_label(relation['source_path'])}:{relation['source_line']} -> "
+                          f"{_path_label(relation['target_path'])}:{relation['target_line']}")
+                    shown += 1
+            print(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
+                  f"Omitidas: {coverage['relations'] - shown} · Chamadas sem resolução: {coverage['unresolved_calls']}")
         elif command in {"/plano", "/auditar", "/comparar"}:
             self.audit(command, arg, authorized=authorized)
         elif command in {"/analisar", "/fatiar"}:

@@ -341,10 +341,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                 relation_count += 1
 
     rows = []
-    omitted_relations = 0
     for (path, line), value in candidates.items():
         relations = sorted(value["relations"])
-        omitted_relations += max(0, len(relations) - MAX_RELATIONS_PER_RESULT)
         relations = relations[:MAX_RELATIONS_PER_RESULT]
         lexical = value["lexical"]
         structural = len(value["relations"])
@@ -360,6 +358,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                           for src, src_line, dest, dest_line in relations],
         })
     rows.sort(key=lambda row: (-row["score"], row["path"], row["start_line"]))
+    returned = rows[:MAX_RESULTS]
+    omitted_relations = relation_count - sum(len(row["relations"]) for row in returned)
     coverage = {
         "eligible_files": len(index.entries), "read_files": len(batch.files),
         "searchable_files": len(files), "withheld_files": withheld,
@@ -371,13 +371,13 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         "unresolved_calls": unresolved, "relations": relation_count,
         "relations_limit_reached": relations_limited, "unexamined_functions": unexamined_functions,
         "omitted_relations": omitted_relations, "candidate_results": len(rows),
-        "returned_results": min(len(rows), MAX_RESULTS), "omitted_results": max(0, len(rows) - MAX_RESULTS),
+        "returned_results": len(returned), "omitted_results": max(0, len(rows) - MAX_RESULTS),
         "skipped": dict(sorted(batch.skipped.items())),
     }
     return {
         "mode": "offline_hybrid_search", "commit": index.commit,
         "scope": index.scope if _safe_path(index.scope) else "[caminho oculto]",
-        "results": rows[:MAX_RESULTS], "coverage": coverage,
+        "results": returned, "coverage": coverage,
         "limits": {"query_chars": MAX_QUERY_CHARS, "query_terms": MAX_QUERY_TERMS,
                    "path_chars": MAX_PATH_CHARS, "results": MAX_RESULTS, "snippet_chars": MAX_SNIPPET_CHARS,
                    "ast_nodes": MAX_AST_NODES, "relations": MAX_RELATIONS,
