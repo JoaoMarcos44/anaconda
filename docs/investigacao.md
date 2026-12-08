@@ -203,7 +203,9 @@ Após revisar conscientemente uma alteração de commit ou política, este event
 {"request_id": "rebase-1", "event": {"type": "rebase", "authorized": true}}
 ```
 
-O checkpoint também guarda o ID do caso selecionado. Ao abrir outra sessão com o mesmo repositório e perfil, `/retomar` recupera esse ID e mostra se o commit ou a política mudou. Para concluir a investigação, registre um evento `{"type":"complete","reason":"Motivo da conclusão"}` em `/caso-evento`. O dossiê permanece disponível para exportação.
+O checkpoint guarda o ID do caso selecionado. Na próxima sessão, abra o mesmo repositório e perfil e digite `/retomar`. Para um caso ativo ou pausado, o console mostra a hipótese e a próxima ação registrada. Para um caso concluído, mostra o motivo da conclusão. Se o commit ou a política mudou, consulte a divergência em `/caso` antes de continuar. A restauração preserva o estado do caso.
+
+Para concluir a investigação, registre um evento `{"type":"complete","reason":"Motivo da conclusão"}` em `/caso-evento`. O dossiê permanece disponível para exportação.
 
 Com um caso ativo, `/analisar` vincula a análise local ao caso. Use, por exemplo, `/analisar src/calculo.py` para examinar apenas esse arquivo ou `anaconda --repo . --case-id ID --analyze --authorized` para analisar o escopo do caso. As regras AST examinam arquivos Python e dão prioridade aos alvos Python registrados. O dossiê identifica os arquivos examinados e a revisão. O limite acumulado `analyzed_bytes` contabiliza os arquivos selecionados para as regras. O planejamento pode ler e preparar ASTs de outros candidatos. `read_count`, `ast_parses` e `ast_cache_hits` registram esse trabalho. A auditoria pelo provedor tem limites próprios de envio, tempo e tokens.
 
