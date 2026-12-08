@@ -1,0 +1,480 @@
+{
+  "baseline_commit": "202b99053fbc1d8e00cf0783e1704826bf8998e2",
+  "candidate_commit": "5ce379bf8587fdab3f124dc4a90d69a0ed032936",
+  "full_variant": "candidate terminal renderer without the two-origins-per-result slice",
+  "unit": "logical text lines and exact call relations; no provider timing or tokens",
+  "variants": {
+    "baseline": {
+      "provider_calls": 0,
+      "cases": [
+        {
+          "callers": 1,
+          "examined_calls": 2,
+          "confirmed_relations": 1,
+          "returned_relations": 1,
+          "reported_omitted_relations": 0,
+          "shown_origins": 0,
+          "unresolved_visible": false,
+          "logical_lines": 3,
+          "target_visible": true,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/wallet.py",
+              1
+            ]
+          ]
+        },
+        {
+          "callers": 4,
+          "examined_calls": 8,
+          "confirmed_relations": 4,
+          "returned_relations": 4,
+          "reported_omitted_relations": 0,
+          "shown_origins": 0,
+          "unresolved_visible": false,
+          "logical_lines": 6,
+          "target_visible": true,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/charge.py",
+              6
+            ],
+            [
+              "src/charge.py",
+              9
+            ],
+            [
+              "src/charge.py",
+              12
+            ],
+            [
+              "src/wallet.py",
+              1
+            ]
+          ]
+        },
+        {
+          "callers": 24,
+          "examined_calls": 48,
+          "confirmed_relations": 24,
+          "returned_relations": 0,
+          "reported_omitted_relations": 8,
+          "shown_origins": 0,
+          "unresolved_visible": false,
+          "logical_lines": 21,
+          "target_visible": false,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/charge.py",
+              6
+            ],
+            [
+              "src/charge.py",
+              9
+            ],
+            [
+              "src/charge.py",
+              12
+            ],
+            [
+              "src/charge.py",
+              15
+            ],
+            [
+              "src/charge.py",
+              18
+            ],
+            [
+              "src/charge.py",
+              21
+            ],
+            [
+              "src/charge.py",
+              24
+            ],
+            [
+              "src/charge.py",
+              27
+            ],
+            [
+              "src/charge.py",
+              30
+            ],
+            [
+              "src/charge.py",
+              33
+            ],
+            [
+              "src/charge.py",
+              36
+            ],
+            [
+              "src/charge.py",
+              39
+            ],
+            [
+              "src/charge.py",
+              42
+            ],
+            [
+              "src/charge.py",
+              45
+            ],
+            [
+              "src/charge.py",
+              48
+            ],
+            [
+              "src/charge.py",
+              51
+            ],
+            [
+              "src/charge.py",
+              54
+            ],
+            [
+              "src/charge.py",
+              57
+            ],
+            [
+              "src/charge.py",
+              60
+            ]
+          ]
+        }
+      ]
+    },
+    "all_returned_origins": {
+      "provider_calls": 0,
+      "cases": [
+        {
+          "callers": 1,
+          "examined_calls": 2,
+          "confirmed_relations": 1,
+          "returned_relations": 1,
+          "reported_omitted_relations": 0,
+          "shown_origins": 1,
+          "unresolved_visible": true,
+          "logical_lines": 5,
+          "target_visible": true,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/wallet.py",
+              1
+            ]
+          ]
+        },
+        {
+          "callers": 4,
+          "examined_calls": 8,
+          "confirmed_relations": 4,
+          "returned_relations": 4,
+          "reported_omitted_relations": 0,
+          "shown_origins": 4,
+          "unresolved_visible": true,
+          "logical_lines": 11,
+          "target_visible": true,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/charge.py",
+              6
+            ],
+            [
+              "src/charge.py",
+              9
+            ],
+            [
+              "src/charge.py",
+              12
+            ],
+            [
+              "src/wallet.py",
+              1
+            ]
+          ]
+        },
+        {
+          "callers": 24,
+          "examined_calls": 48,
+          "confirmed_relations": 24,
+          "returned_relations": 0,
+          "reported_omitted_relations": 24,
+          "shown_origins": 0,
+          "unresolved_visible": true,
+          "logical_lines": 22,
+          "target_visible": false,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/charge.py",
+              6
+            ],
+            [
+              "src/charge.py",
+              9
+            ],
+            [
+              "src/charge.py",
+              12
+            ],
+            [
+              "src/charge.py",
+              15
+            ],
+            [
+              "src/charge.py",
+              18
+            ],
+            [
+              "src/charge.py",
+              21
+            ],
+            [
+              "src/charge.py",
+              24
+            ],
+            [
+              "src/charge.py",
+              27
+            ],
+            [
+              "src/charge.py",
+              30
+            ],
+            [
+              "src/charge.py",
+              33
+            ],
+            [
+              "src/charge.py",
+              36
+            ],
+            [
+              "src/charge.py",
+              39
+            ],
+            [
+              "src/charge.py",
+              42
+            ],
+            [
+              "src/charge.py",
+              45
+            ],
+            [
+              "src/charge.py",
+              48
+            ],
+            [
+              "src/charge.py",
+              51
+            ],
+            [
+              "src/charge.py",
+              54
+            ],
+            [
+              "src/charge.py",
+              57
+            ],
+            [
+              "src/charge.py",
+              60
+            ]
+          ]
+        }
+      ]
+    },
+    "bounded": {
+      "provider_calls": 0,
+      "cases": [
+        {
+          "callers": 1,
+          "examined_calls": 2,
+          "confirmed_relations": 1,
+          "returned_relations": 1,
+          "reported_omitted_relations": 0,
+          "shown_origins": 1,
+          "unresolved_visible": true,
+          "logical_lines": 5,
+          "target_visible": true,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/wallet.py",
+              1
+            ]
+          ]
+        },
+        {
+          "callers": 4,
+          "examined_calls": 8,
+          "confirmed_relations": 4,
+          "returned_relations": 4,
+          "reported_omitted_relations": 0,
+          "shown_origins": 2,
+          "unresolved_visible": true,
+          "logical_lines": 9,
+          "target_visible": true,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/charge.py",
+              6
+            ],
+            [
+              "src/charge.py",
+              9
+            ],
+            [
+              "src/charge.py",
+              12
+            ],
+            [
+              "src/wallet.py",
+              1
+            ]
+          ]
+        },
+        {
+          "callers": 24,
+          "examined_calls": 48,
+          "confirmed_relations": 24,
+          "returned_relations": 0,
+          "reported_omitted_relations": 24,
+          "shown_origins": 0,
+          "unresolved_visible": true,
+          "logical_lines": 22,
+          "target_visible": false,
+          "outside_scope_visible": false,
+          "order": [
+            [
+              "src/charge.py",
+              3
+            ],
+            [
+              "src/charge.py",
+              6
+            ],
+            [
+              "src/charge.py",
+              9
+            ],
+            [
+              "src/charge.py",
+              12
+            ],
+            [
+              "src/charge.py",
+              15
+            ],
+            [
+              "src/charge.py",
+              18
+            ],
+            [
+              "src/charge.py",
+              21
+            ],
+            [
+              "src/charge.py",
+              24
+            ],
+            [
+              "src/charge.py",
+              27
+            ],
+            [
+              "src/charge.py",
+              30
+            ],
+            [
+              "src/charge.py",
+              33
+            ],
+            [
+              "src/charge.py",
+              36
+            ],
+            [
+              "src/charge.py",
+              39
+            ],
+            [
+              "src/charge.py",
+              42
+            ],
+            [
+              "src/charge.py",
+              45
+            ],
+            [
+              "src/charge.py",
+              48
+            ],
+            [
+              "src/charge.py",
+              51
+            ],
+            [
+              "src/charge.py",
+              54
+            ],
+            [
+              "src/charge.py",
+              57
+            ],
+            [
+              "src/charge.py",
+              60
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "checks": {
+    "orders_preserved": true,
+    "accounting_balanced": true,
+    "provider_calls_zero": true,
+    "scope_preserved": true
+  },
+  "sandbox_removed": true
+}

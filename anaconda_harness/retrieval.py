@@ -27,6 +27,7 @@ _WORDS = re.compile(r"[^\W_]+(?:_[^\W_]+)*", re.UNICODE)
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda)
+_COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _tokens(text: str) -> set[str]:
@@ -44,7 +45,7 @@ def _safe_path(path: str) -> bool:
     )
 
 
-def _nodes_without_nested_scope(node: ast.AST):
+def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_comprehension_targets=False):
     """Walk a scope while treating nested functions, classes and lambdas as opaque."""
     pending = [node]
     while pending:
@@ -52,15 +53,20 @@ def _nodes_without_nested_scope(node: ast.AST):
         yield current
         if current is not node and isinstance(current, _SCOPE):
             continue
-        pending.extend(reversed(list(ast.iter_child_nodes(current))))
+        children = list(ast.iter_child_nodes(current))
+        if isinstance(current, ast.comprehension) and (module_bindings or skip_comprehension_targets):
+            children.remove(current.target)
+        elif module_bindings and isinstance(current, ast.AnnAssign) and current.value is None:
+            children.remove(current.target)
+        pending.extend(reversed(children))
 
 
-def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef):
+def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_comprehension_targets=False):
     for statement in node.body:
         if isinstance(statement, _SCOPE):
             yield statement
         else:
-            yield from _nodes_without_nested_scope(statement)
+            yield from _nodes_without_nested_scope(statement, skip_comprehension_targets=skip_comprehension_targets)
 
 
 def _named_binding(node: ast.AST) -> str | None:
@@ -78,7 +84,7 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         names.add(args.vararg.arg)
     if args.kwarg:
         names.add(args.kwarg.arg)
-    for item in _function_body_nodes(node):
+    for item in _function_body_nodes(node, skip_comprehension_targets=True):
         if binding := _named_binding(item):
             names.add(binding)
         elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
@@ -92,6 +98,33 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         elif isinstance(item, ast.ImportFrom):
             names.update(alias.asname or alias.name for alias in item.names)
     return names
+
+
+def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str]):
+    """Yield calls with function and comprehension bindings that shadow module names."""
+    pending = [(statement, local) for statement in reversed(node.body)]
+    while pending:
+        current, shadowed = pending.pop()
+        if isinstance(current, _SCOPE):
+            continue
+        if isinstance(current, ast.Call):
+            yield current, shadowed
+        if isinstance(current, _COMPREHENSION):
+            inner = shadowed | {item.id for generator in current.generators
+                                for item in ast.walk(generator.target)
+                                if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
+            children = []
+            for child in ast.iter_child_nodes(current):
+                if isinstance(child, ast.comprehension):
+                    children.append((child.target, inner))
+                    # Only the first iterable runs outside the comprehension's scope.
+                    children.append((child.iter, shadowed if child is current.generators[0] else inner))
+                    children.extend((condition, inner) for condition in child.ifs)
+                else:
+                    children.append((child, inner))
+        else:
+            children = [(child, shadowed) for child in ast.iter_child_nodes(current)]
+        pending.extend(reversed(children))
 
 
 def _module_bindings(path, tree, definitions, targets):
@@ -134,7 +167,7 @@ def _module_bindings(path, tree, definitions, targets):
                         options.append(("module", child, ""))
                 add(bound, options[0] if len(options) == 1 else None)
         else:
-            for item in _nodes_without_nested_scope(statement):
+            for item in _nodes_without_nested_scope(statement, module_bindings=True):
                 if binding := _named_binding(item):
                     add(binding, None)
                 elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
@@ -279,10 +312,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         node = definitions.get((source, name))
         if node is None or node.lineno != lineno:
             continue
-        local = _function_locals(node)
-        for item in _function_body_nodes(node):
-            if not isinstance(item, ast.Call):
-                continue
+        for item, local in _function_calls(node, _function_locals(node)):
             if relation_count >= MAX_RELATIONS:
                 relations_limited = True
                 break
@@ -297,6 +327,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                 binding = bindings[source].get(item.func.value.id)
                 if binding and binding[0] == "module":
                     target = (binding[1], item.func.attr)
+            if target and bindings[target[0]].get(target[1]) != ("definition", *target):
+                target = None
             definition = definitions.get(target) if target else None
             if definition is None:
                 unresolved += 1
@@ -309,10 +341,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                 relation_count += 1
 
     rows = []
-    omitted_relations = 0
     for (path, line), value in candidates.items():
         relations = sorted(value["relations"])
-        omitted_relations += max(0, len(relations) - MAX_RELATIONS_PER_RESULT)
         relations = relations[:MAX_RELATIONS_PER_RESULT]
         lexical = value["lexical"]
         structural = len(value["relations"])
@@ -328,6 +358,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                           for src, src_line, dest, dest_line in relations],
         })
     rows.sort(key=lambda row: (-row["score"], row["path"], row["start_line"]))
+    returned = rows[:MAX_RESULTS]
+    omitted_relations = relation_count - sum(len(row["relations"]) for row in returned)
     coverage = {
         "eligible_files": len(index.entries), "read_files": len(batch.files),
         "searchable_files": len(files), "withheld_files": withheld,
@@ -339,13 +371,13 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         "unresolved_calls": unresolved, "relations": relation_count,
         "relations_limit_reached": relations_limited, "unexamined_functions": unexamined_functions,
         "omitted_relations": omitted_relations, "candidate_results": len(rows),
-        "returned_results": min(len(rows), MAX_RESULTS), "omitted_results": max(0, len(rows) - MAX_RESULTS),
+        "returned_results": len(returned), "omitted_results": max(0, len(rows) - MAX_RESULTS),
         "skipped": dict(sorted(batch.skipped.items())),
     }
     return {
         "mode": "offline_hybrid_search", "commit": index.commit,
         "scope": index.scope if _safe_path(index.scope) else "[caminho oculto]",
-        "results": rows[:MAX_RESULTS], "coverage": coverage,
+        "results": returned, "coverage": coverage,
         "limits": {"query_chars": MAX_QUERY_CHARS, "query_terms": MAX_QUERY_TERMS,
                    "path_chars": MAX_PATH_CHARS, "results": MAX_RESULTS, "snippet_chars": MAX_SNIPPET_CHARS,
                    "ast_nodes": MAX_AST_NODES, "relations": MAX_RELATIONS,

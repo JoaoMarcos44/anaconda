@@ -15,7 +15,7 @@ from . import claude_code, cli, codex
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import COMMAND_GROUPS, COMMANDS, START_ACTIONS, command_name, parse_command, unknown_command
+from .commands import COMMAND_GROUPS, COMMANDS, HELP_GROUPS, command_name, parse_command, start_actions, unknown_command
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import activity, print_answer, safe_text as _safe
@@ -154,6 +154,11 @@ def _show_policy(result: dict) -> None:
 
 
 def _help(topic: str | None = None) -> None:
+    group = HELP_GROUPS.get(topic.casefold()) if topic else None
+    if group:
+        for name in COMMAND_GROUPS[group]:
+            _help(name)
+        return
     if topic:
         name = command_name(topic)
         if name not in COMMANDS:
@@ -168,7 +173,7 @@ def _help(topic: str | None = None) -> None:
             param, description = COMMANDS[command]
             usage = f"{command} {param}".rstrip()
             print(f"  {usage:<29} {description}")
-    print("\nUse /ajuda COMANDO para consultar a sintaxe. Caminhos são relativos à raiz Git.")
+    print("\nUse /ajuda COMANDO para consultar a sintaxe ou /ajuda investigação para comandos de casos. Caminhos são relativos à raiz Git.")
 
 
 def _fields(value, indent="") -> None:
@@ -240,12 +245,19 @@ class Session:
         print_answer(result["answer"])
 
     def show_cache(self):
+        context_bytes = len(self.chat.context.text.encode("utf-8")) if self.chat.context else 0
+        history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
+        print(f"Limite local do prompt: {self.budget} bytes UTF-8")
+        print(f"Contexto Git em memória: {context_bytes} bytes UTF-8")
+        print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
         print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
         usage = self.chat.last_usage or {}
-        for key, label in (("cached_input_tokens", "Tokens lidos do cache"),
-                           ("cache_creation_input_tokens", "Tokens gravados no cache")):
-            print(f"{label} na última resposta: {usage.get(key, 'não informado')}")
+        for keys, label in ((("cached_input_tokens",), "Tokens lidos do cache"),
+                            (("cache_creation_input_tokens", "cache_write_input_tokens"), "Tokens gravados no cache")):
+            value = next((usage[key] for key in keys if type(usage.get(key)) is int and usage[key] >= 0),
+                         "não informado")
+            print(f"{label} na última resposta: {value}")
 
     def run_cli(self, args: list[str]) -> dict | None:
         return _run([*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"])
@@ -610,8 +622,15 @@ class Session:
             coverage = found["coverage"]
             print(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{coverage['eligible_files']} "
                   f"arquivos pesquisados · {coverage['returned_results']}/{coverage['candidate_results']} resultados")
+            shown = 0
             for hit in found["results"]:
                 print(f"{_path_label(hit['path'])}:{hit['start_line']}  {_safe(hit['snippet'])}")
+                for relation in hit["relations"][:2]:
+                    print(f"  chamada {_path_label(relation['source_path'])}:{relation['source_line']} -> "
+                          f"{_path_label(relation['target_path'])}:{relation['target_line']}")
+                    shown += 1
+            print(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
+                  f"Omitidas: {coverage['relations'] - shown} · Chamadas sem resolução: {coverage['unresolved_calls']}")
         elif command in {"/plano", "/auditar", "/comparar"}:
             self.audit(command, arg, authorized=authorized)
         elif command in {"/analisar", "/fatiar"}:
@@ -722,8 +741,13 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.select_repository(repo, scope)
     elif scope is not None:
         state.scope, state.use_sources = scope, True
+    if (repo is not None and scope is None and case_id is None and command
+            and command[0] == "/caso-retomar" and command[1]):
+        case_id = _argument(command[1])
     if case_id is not None:
         from .investigation_ui import select_case
+        if command and command[0] == "/caso-retomar" and command[1] and _argument(command[1]) != case_id:
+            raise ValueError("O ID de /caso-retomar difere de --case-id.")
         select_case(state, case_id, adopt_scope=scope is None)
     # Windows text pipelines can have a legacy encoding without box-drawing characters.
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():
@@ -740,10 +764,10 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     console = interactive_console({name: desc for name, (_, desc) in COMMANDS.items()})
     if console:
         state.clear_input_history = console.clear_history
-        console.welcome(state.repo, state.scope, state.model)
+        console.welcome(state.repo, state.scope, state.model, provider=state.provider)
     else:
         print("ANACONDA · Revisão defensiva")
-        for name, purpose in START_ACTIONS:
+        for name, purpose in start_actions(state.provider):
             print(f"  {name:<18} {purpose}")
         print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
     try:

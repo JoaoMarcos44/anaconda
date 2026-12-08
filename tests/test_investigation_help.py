@@ -1,0 +1,134 @@
+"""Focused local help and provider-correct welcome text without authentication."""
+import io
+import sys
+
+import pytest
+from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.document import Document
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.utils import get_cwidth
+
+from anaconda_harness import claude_code, cli, codex, console_ui, terminal
+from anaconda_harness.commands import COMMANDS, COMMAND_GROUPS
+
+
+NEEDED = {"/casos", "/caso", "/caso-retomar", "/caso-exportar"}
+
+
+@pytest.fixture(autouse=True)
+def local_only(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("help or welcome attempted a login, client or source operation")
+
+    monkeypatch.setattr(codex, "login_chatgpt", unexpected)
+    monkeypatch.setattr(codex, "logged_in", unexpected)
+    monkeypatch.setattr(codex, "complete", unexpected)
+    monkeypatch.setattr(claude_code, "authentication_status", unexpected)
+    monkeypatch.setattr(claude_code, "complete", unexpected)
+    monkeypatch.setattr(terminal.Session, "ask", unexpected)
+    monkeypatch.setattr(terminal.Session, "audit", unexpected)
+    monkeypatch.setattr(cli, "inventory", unexpected)
+    monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
+
+
+def commands_in(text):
+    return {line.split()[0] for line in text.splitlines() if line.strip().startswith("/")}
+
+
+@pytest.mark.parametrize("entry", ["tui", "cli"])
+@pytest.mark.parametrize("topic", ["investigação", "investigacao", "INVESTIGAÇÃO", "investigações", "investigacoes"])
+def test_group_help_finds_required_commands_with_fewer_lines(entry, topic, capsys):
+    session = terminal.Session()
+    if entry == "tui":
+        session.execute("/ajuda")
+    else:
+        assert cli.main(["ajuda"]) == 0
+    full = capsys.readouterr().out
+    if entry == "tui":
+        session.execute(f"/ajuda {topic}")
+    else:
+        assert cli.main(["ajuda", topic]) == 0
+    focused = capsys.readouterr().out
+    assert NEEDED <= commands_in(full)
+    assert commands_in(focused) == set(COMMAND_GROUPS["Investigações"])
+    assert NEEDED <= commands_in(focused)
+    assert len(focused.splitlines()) == 7
+    assert len(focused.splitlines()) < len(full.splitlines()) / 2
+
+
+def test_full_catalog_and_every_existing_command_topic_remain_available(capsys):
+    session = terminal.Session()
+    session.execute("/ajuda")
+    assert commands_in(capsys.readouterr().out) == set(COMMANDS)
+    for name, (arguments, description) in COMMANDS.items():
+        session.execute(f"/ajuda {name}")
+        console = capsys.readouterr().out
+        assert f"{name} {arguments}".rstrip() in console and description in console
+        assert cli.main(["ajuda", name.lstrip("/")]) == 0
+        assert capsys.readouterr().out == console
+
+
+@pytest.mark.parametrize("prefix", ["/ajuda inv", "ajuda inv", "/ajuda investigac"])
+def test_tab_completion_discovers_an_executable_group_topic(prefix, capsys):
+    completer = console_ui._ConsoleCompleter({name: description for name, (_, description) in COMMANDS.items()})
+    completions = list(completer.get_completions(Document(prefix), CompleteEvent(completion_requested=True)))
+    choices = [item for item in completions if item.text in {"investigação", "investigacao"}]
+    assert len(choices) == 1
+    chosen = choices[0]
+    command = prefix[:len(prefix) + chosen.start_position] + chosen.text
+    terminal.Session().execute(command)
+    assert NEEDED <= commands_in(capsys.readouterr().out)
+
+
+class WidthOutput(DummyOutput):
+    def __init__(self, width):
+        self.width = width
+
+    def get_size(self):
+        return Size(rows=24, columns=self.width)
+
+
+def welcome(provider, width, monkeypatch, capsys):
+    if width is None:
+        monkeypatch.setattr(sys, "stdin", io.StringIO("/sair\n"))
+        assert cli.main(["--console", "--provider", provider]) == 0
+        return capsys.readouterr().out
+    fragments = []
+    with create_pipe_input() as pipe:
+        console = console_ui._ConsoleUI({name: description for name, (_, description) in COMMANDS.items()},
+                                        input=pipe, output=WidthOutput(width))
+        monkeypatch.setattr(console, "_print", lambda value: fragments.extend(value))
+        monkeypatch.setattr(console, "read", lambda *args, **kwargs: "/sair")
+        monkeypatch.setattr(terminal, "interactive_console", lambda _: console)
+        assert cli.main(["--console", "--provider", provider]) == 0
+    capsys.readouterr()
+    return "".join(text for _, text in fragments)
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude-code"])
+@pytest.mark.parametrize("width", [None, 24, 60, 100], ids=["text", "24", "60", "100"])
+def test_welcome_login_matches_selected_provider_without_extra_actions(provider, width, monkeypatch, capsys):
+    text = welcome(provider, width, monkeypatch, capsys)
+    expected = "/login claude-code" if provider == "claude-code" else "/login entrar"
+    other = "/login entrar" if provider == "claude-code" else "/login claude-code"
+    assert expected in text and other not in text
+    assert len([line for line in text.splitlines() if line.lstrip().startswith("/")]) == 4
+    if width is not None:
+        assert all(get_cwidth(line) <= width for line in text.splitlines())
+
+
+@pytest.mark.parametrize("width", [None, 24, 60, 100], ids=["text", "24", "60", "100"])
+def test_welcome_exposes_the_case_help_journey(width, monkeypatch, capsys):
+    text = welcome("codex", width, monkeypatch, capsys)
+    assert "/ajuda investigação" in text
+
+
+def test_provider_command_remains_a_local_selection(capsys):
+    session = terminal.Session()
+    for provider in ("claude-code", "codex"):
+        session.execute(f"/provedor {provider}")
+        assert session.provider == provider
+        session.execute("/provedor")
+    assert "Destino" in capsys.readouterr().out

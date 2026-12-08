@@ -18,7 +18,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .display import safe_text as _safe
-from .commands import COMMANDS, START_ACTIONS, command_name
+from .commands import COMMANDS, HELP_GROUPS, command_name, start_actions
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -97,6 +97,11 @@ class _ConsoleCompleter(Completer):
                 candidate = name if argument.startswith("/") else name[1:]
                 if candidate.startswith(argument.casefold()):
                     yield Completion(candidate, start_position=-len(argument), display_meta=_safe(description))
+            groups = set()
+            for topic, group in HELP_GROUPS.items():
+                if topic.startswith(argument.casefold()) and group not in groups:
+                    yield Completion(topic, start_position=-len(argument), display_meta=_safe(group))
+                    groups.add(group)
             return
         if command == "login":
             codex_arg = re.fullmatch(r"codex\s+(\S*)", argument, flags=re.IGNORECASE)
@@ -220,14 +225,17 @@ class _ConsoleUI:
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
 
-    def welcome(self, repo, scope, model) -> None:
+    def welcome(self, repo, scope, model, *, provider: str = "codex") -> None:
         width = self._width()
+        actions = start_actions(provider)
+        column = max(18, max(get_cwidth(command) + 2 for command, _ in actions))
         banner = [("class:brand", _fit("ANACONDA · Revisão defensiva", width) + "\n")]
         for label, value in (("Repositório", display_path(str(repo))), ("Escopo", display_path(str(scope))), ("Modelo", model)):
             banner.append(("class:context", _fit(f"{label}: {_safe(value)}", width) + "\n"))
-        for command, purpose in START_ACTIONS:
+        for command, purpose in actions:
             if width >= 54:
-                banner.extend([("class:prompt", command.ljust(18)), ("class:hint", _fit(purpose, width - 18) + "\n")])
+                label = command + " " * (column - get_cwidth(command))
+                banner.extend([("class:prompt", label), ("class:hint", _fit(purpose, width - column) + "\n")])
             else:
                 banner.append(("class:prompt", _fit(command, width) + "\n"))
         self._print(FormattedText(banner))

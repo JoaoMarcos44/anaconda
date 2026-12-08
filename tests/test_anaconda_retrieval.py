@@ -32,6 +32,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory.mkdir()
     git(directory, "init", "-q")
     git(directory, "config", "core.autocrlf", "false")
+    git(directory, "config", "core.hooksPath", os.devnull)
+    git(directory, "config", "commit.gpgsign", "false")
     return directory
 
 
@@ -91,6 +93,167 @@ def test_local_and_module_alias_calls_resolve_but_shadowed_names_do_not(repo):
     shadowed = search(repo, "shadow_request", "src")
     assert any(r["path"] == "src/main.py" and r["start_line"] == 7 for r in shadowed["results"])
     assert all(rel["source_line"] != 8 for row in shadowed["results"] for rel in row["relations"])
+
+
+@pytest.mark.parametrize("import_line, call", [
+    ("from .helper import complete as invoke", "invoke()"),
+    ("from . import helper as mod", "mod.complete()"),
+], ids=["imported-function", "module-alias"])
+@pytest.mark.parametrize("additional_binding, unambiguous", [
+    ("other = None\n", True),
+    ("complete = None\n", False),
+    ("complete: object = None\n", False),
+    ("del complete\n", False),
+    ("class complete:\n    pass\n", False),
+    ("import unknown as complete\n", False),
+    ("from unknown import complete\n", False),
+    ("if enabled:\n    complete = None\n", False),
+    ("from unknown import *\n", False),
+    ("complete: object\n", True),
+    ("if enabled:\n    complete: object\n", True),
+    ("values = [complete for complete in ()]\n", True),
+    ("values = {complete for complete in ()}\n", True),
+    ("values = {complete: complete for complete in ()}\n", True),
+    ("values = (complete for complete in ())\n", True),
+    ("values = [(complete := None) for item in ()]\n", False),
+    ("values = {item for item in () if (complete := None)}\n", False),
+    ("values = {(complete := None) for item in ()}\n", False),
+    ("values = {item: (complete := None) for item in ()}\n", False),
+    ("values = ((complete := None) for item in ())\n", False),
+], ids=["control", "assignment", "annotation", "deletion", "class", "import",
+        "from-import", "conditional", "wildcard", "annotation-without-value",
+        "conditional-annotation", "list-comprehension", "set-comprehension",
+        "dict-comprehension", "generator-expression", "list-walrus", "filter-walrus",
+        "set-walrus", "dict-walrus", "generator-walrus"])
+def test_cross_module_call_requires_unambiguous_target_binding(
+    repo, import_line, call, additional_binding, unambiguous,
+):
+    write(repo, "src/main.py", f"{import_line}\n\ndef route_needle():\n    return {call}\n")
+    write(repo, "src/helper.py", "def complete():\n    return True\n" + additional_binding)
+    commit(repo)
+
+    result = search(repo, "route_needle", "src")
+    relations = [relation for row in result["results"] for relation in row["relations"]]
+    expected = [{
+        "kind": "calls", "source_path": "src/main.py", "source_line": 4,
+        "target_path": "src/helper.py", "target_line": 1,
+    }] if unambiguous else []
+    assert relations == expected
+    assert result["coverage"]["examined_calls"] == 1
+    assert result["coverage"]["unresolved_calls"] == int(not unambiguous)
+    targets = [row for row in result["results"] if row["path"] == "src/helper.py"]
+    assert len(targets) == int(unambiguous)
+    if targets:
+        target = targets[0]
+        assert (target["start_line"], target["end_line"]) == (1, 1)
+        assert target["snippet"] == "def complete():"
+        assert target["oid"] == git(repo, "rev-parse", "HEAD:src/helper.py")
+        assert target["signals"] == {"lexical": 0, "structural": 1}
+
+
+@pytest.mark.parametrize("import_line, call, bound", [
+    ("from .helper import complete as invoke", "invoke()", "invoke"),
+    ("from . import helper as mod", "mod.complete()", "mod"),
+], ids=["imported-function", "module-alias"])
+@pytest.mark.parametrize("value", ["", " = None"], ids=["annotation-only", "assigned-value"])
+def test_annotation_of_imported_alias_only_shadows_when_assigned(repo, import_line, call, bound, value):
+    write(repo, "src/main.py", f"{import_line}\n{bound}: object{value}\n\ndef route_needle():\n    return {call}\n")
+    write(repo, "src/helper.py", "def complete():\n    return True\n")
+    commit(repo)
+    result = search(repo, "route_needle", "src")
+    relations = [relation for row in result["results"] for relation in row["relations"]]
+    assert relations == ([] if value else [{
+        "kind": "calls", "source_path": "src/main.py", "source_line": 5,
+        "target_path": "src/helper.py", "target_line": 1,
+    }])
+    assert result["coverage"]["unresolved_calls"] == int(bool(value))
+    for target in (row for row in result["results"] if row["relations"]):
+        assert target["oid"] == git(repo, "rev-parse", "HEAD:src/helper.py")
+        assert target["snippet"] == "def complete():"
+
+
+def test_annotation_without_value_is_still_a_function_local_binding(repo):
+    write(repo, "src/main.py", (
+        "def complete():\n    return True\n"
+        "def route_needle():\n    complete: object\n    return complete()\n"
+    ))
+    commit(repo)
+    result = search(repo, "route_needle", "src")
+    assert not any(row["relations"] for row in result["results"])
+    assert result["coverage"]["examined_calls"] == result["coverage"]["unresolved_calls"] == 1
+
+
+@pytest.mark.parametrize("import_line, call, bound", [
+    ("from .helper import complete as invoke", "invoke()", "invoke"),
+    ("from . import helper as mod", "mod.complete()", "mod"),
+], ids=["imported-function", "module-alias"])
+@pytest.mark.parametrize("body, confirmed_lines, unresolved", [
+    ("return CALL", [1], 0),
+    ("values = [BOUND for BOUND in items]\nreturn CALL", [2], 0),
+    ("CALL\nvalues = [BOUND for BOUND in items]", [1], 0),
+    ("return [CALL for BOUND in items]", [], 1),
+    ("return [BOUND for BOUND in CALL]", [1], 0),
+    ("return [item for BOUND in items for item in CALL]", [], 1),
+    ("return [BOUND for BOUND in items if CALL]", [], 1),
+    ("return [item for item in items if CALL]", [1], 0),
+    ("return [item for other in items for item in CALL]", [1], 0),
+    ("values = {BOUND for BOUND in items}\nreturn CALL", [2], 0),
+    ("values = {BOUND: BOUND for BOUND in items}\nreturn CALL", [2], 0),
+    ("values = (BOUND for BOUND in items)\nreturn CALL", [2], 0),
+    ("return {CALL: item for BOUND in items}", [], 1),
+    ("return (BOUND for BOUND in CALL)", [1], 0),
+    ("BOUND = None\nreturn CALL", [], 1),
+    ("BOUND: object\nreturn CALL", [], 1),
+    ("for BOUND in items:\n    pass\nreturn CALL", [], 1),
+    ("values = [(BOUND := item) for item in items]\nreturn CALL", [], 1),
+    ("values = [item for item in items if (BOUND := item)]\nreturn CALL", [], 1),
+    ("CALL\nvalues = [(BOUND := item) for item in items]", [], 1),
+    ("values = [item for BOUND in items for item in other]\nreturn CALL", [2], 0),
+    ("values = [item for BOUND, item in items]\nreturn CALL", [2], 0),
+    ("values = [item for item, *BOUND in items]\nreturn CALL", [2], 0),
+    ("return [[CALL for item in other] for BOUND in items]", [], 1),
+    ("return [[item for item in CALL] for BOUND in items]", [], 1),
+    ("return [[BOUND for BOUND in CALL] for item in items]", [1], 0),
+    ("return [item for item in CALL for BOUND in other]", [1], 0),
+    ("return [item for item in items if CALL for BOUND in other]", [], 1),
+    ("values = [[BOUND for BOUND in items] for item in other]\nreturn CALL", [2], 0),
+    ("values = [lambda: CALL for BOUND in items]\nreturn CALL", [2], 0),
+    ("return [item for BOUND in [CALL for item in items] for item in other]", [1], 0),
+    ("return [item for BOUND in [CALL for BOUND in items] for item in other]", [], 1),
+], ids=[
+    "direct", "list-after", "call-before", "body-shadowed", "first-iterable",
+    "later-iterable-shadowed", "filter-shadowed", "filter-imported", "later-iterable-imported",
+    "set-after", "dict-after", "generator-after", "dict-key-shadowed", "generator-first-iterable",
+    "assignment", "local-annotation", "regular-loop", "walrus-body", "walrus-filter", "walrus-before",
+    "two-generators-after", "unpacking-after", "starred-after", "nested-shadowed",
+    "nested-first-iterable-shadowed", "nested-own-first-iterable", "future-target-first-iterable",
+    "future-target-filter-shadowed", "nested-after", "lambda-opaque", "nested-external-iterable",
+    "nested-external-iterable-shadowed",
+])
+def test_comprehension_targets_only_shadow_calls_in_their_own_scope(
+    repo, import_line, call, bound, body, confirmed_lines, unresolved,
+):
+    body = body.replace("BOUND", bound).replace("CALL", call)
+    source = f"{import_line}\n\ndef route_needle(items, other):\n"
+    source += "".join(f"    {line}\n" for line in body.splitlines())
+    write(repo, "src/main.py", source)
+    write(repo, "src/helper.py", "def complete():\n    return True\n")
+    revision = commit(repo)
+
+    result = search(repo, "route_needle", "src")
+    relations = [relation for row in result["results"] for relation in row["relations"]]
+    assert relations == [{
+        "kind": "calls", "source_path": "src/main.py", "source_line": 3 + number,
+        "target_path": "src/helper.py", "target_line": 1,
+    } for number in confirmed_lines]
+    assert result["coverage"]["examined_calls"] == len(confirmed_lines) + unresolved
+    assert result["coverage"]["unresolved_calls"] == unresolved
+    assert result["coverage"]["relations"] == len(confirmed_lines)
+    assert result["commit"] == revision
+    for row in result["results"]:
+        lines = source.splitlines() if row["path"] == "src/main.py" else ["def complete():", "    return True"]
+        assert row["snippet"] == lines[row["start_line"] - 1]
+        assert row["oid"] == git(repo, "rev-parse", f"HEAD:{row['path']}")
 
 
 def test_nested_functions_and_definition_time_calls_do_not_create_edges(repo):

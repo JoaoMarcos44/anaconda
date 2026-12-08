@@ -3,7 +3,7 @@ from difflib import get_close_matches
 
 
 COMMANDS = {
-    "/ajuda": ("[COMANDO]", "mostrar os comandos disponíveis ou o uso de um comando"),
+    "/ajuda": ("[COMANDO|GRUPO]", "mostrar os comandos disponíveis ou a ajuda de um comando ou grupo"),
     "/update": ("", "atualizar a instalação do ANACONDA neste ambiente Python"),
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
@@ -25,7 +25,7 @@ COMMANDS = {
     "/caso": ("[ID|off]", "consultar, selecionar ou desvincular uma investigação"),
     "/caso-criar": ("ARQUIVO_JSON", "criar investigação local com hipótese, contrato e orçamento"),
     "/caso-evento": ("ARQUIVO_JSON", "registrar progresso, pausa ou revisão da investigação ativa"),
-    "/caso-retomar": ("", "retomar explicitamente a investigação ativa"),
+    "/caso-retomar": ("[ID]", "retomar explicitamente o caso selecionado ou o ID informado"),
     "/caso-vincular": ("AUDIT_ID", "associar uma auditoria local compatível ao caso ativo"),
     "/caso-exportar": ("[ARQUIVO]", "exportar progresso ou dossiê da investigação ativa"),
     "/vinculos": ("[AUDIT_ID]", "ver hipóteses, alternativas, evidências e decisões de uma auditoria"),
@@ -76,12 +76,22 @@ COMMAND_GROUPS = {
 }
 
 
+HELP_GROUPS = {"investigação": "Investigações", "investigacao": "Investigações",
+               "investigações": "Investigações", "investigacoes": "Investigações"}
+
+
 START_ACTIONS = (
     ("/login entrar", "entrar no ChatGPT pelo Codex"),
     ("/analisar", "examinar o escopo local"),
     ("/perguntar TEXTO", "conversar com o modelo selecionado"),
-    ("/ajuda", "consultar os comandos"),
+    ("/ajuda investigação", "casos; /ajuda mostra todos os comandos"),
 )
+
+
+def start_actions(provider: str = "codex") -> tuple[tuple[str, str], ...]:
+    if provider == "claude-code":
+        return (("/login claude-code", "consultar login do Claude Code"), *START_ACTIONS[1:])
+    return START_ACTIONS
 
 
 _ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",

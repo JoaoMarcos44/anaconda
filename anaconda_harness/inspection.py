@@ -198,8 +198,9 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str, *, directory=
         usage = usage if isinstance(usage, dict) else {}
         values = {key: usage.get(key) if type(usage.get(key)) is int and usage[key] >= 0 else None
                   for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
-        if type(usage.get("cache_creation_input_tokens")) is int and usage["cache_creation_input_tokens"] >= 0:
-            values["cache_creation_input_tokens"] = usage["cache_creation_input_tokens"]
+        for key in ("cache_creation_input_tokens", "cache_write_input_tokens"):
+            if type(usage.get(key)) is int and usage[key] >= 0:
+                values[key] = usage[key]
         if "provider_execution" in report:
             result["provider_execution"] = report["provider_execution"]
         result.update(provider=report.get("provider"), model=report.get("model"),

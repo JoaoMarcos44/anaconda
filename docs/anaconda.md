@@ -21,7 +21,7 @@ Também é possível iniciá-la com `python harness.py` na raiz do checkout.
 /sair
 ```
 
-Use `/ajuda` para listar os comandos. `/plano` faz a seleção local. `/auditar`
+Use `/ajuda` para listar os comandos e `/ajuda investigação` para ver apenas os comandos de casos; a grafia `investigacao` também funciona. `/plano` faz a seleção local. `/auditar`
 mostra o destino e pede confirmação antes de enviar código ao modelo.
 `anaconda --help` lista as opções para uso em scripts.
 
@@ -40,7 +40,7 @@ completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índi
 percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
 entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
 
-Digite `/login entrar` nas boas-vindas para entrar com o ChatGPT. No shell, use
+As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
 No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
@@ -49,13 +49,13 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 
 | Comando | Ação |
 | --- | --- |
-| `/ajuda` e `/sair` | Mostrar ajuda ou encerrar a sessão. |
+| `/ajuda [COMANDO\|GRUPO]` e `/sair` | Mostrar ajuda ou encerrar a sessão. `/ajuda investigação` reúne os comandos de casos; `/ajuda` mantém o catálogo completo. |
 | `/update` | Atualizar o pacote no ambiente Python desta instalação. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. |
 | `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
-| `/cache` | Mostrar quantas vezes o contexto Git foi preparado e reutilizado e os tokens de cache informados pelo provedor na última resposta da conversa. |
+| `/cache` | Mostrar o limite e os bytes do contexto e histórico em memória, as reutilizações locais e os tokens de cache informados pelo provedor na última resposta. |
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
@@ -66,7 +66,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
-| `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado do commit. |
+| `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado; mostrar até duas origens por destino, relações omitidas e chamadas sem resolução. |
 | `/ler CAMINHO` e `/mais` | Ler uma página de um arquivo em `HEAD` e continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
@@ -110,18 +110,18 @@ Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 
 
 ```powershell
 python harness.py --help
-python harness.py --repo C:\lab\meu-projeto --scope src --plan --budget-tokens 32000 --authorized
+python harness.py --repo C:\lab\meu-projeto --scope src --plan --budget-bytes 32000 --authorized
 ```
 
 Substitua o caminho pelo de um repositório autorizado com pelo menos um commit. O escopo é um arquivo ou diretório relativo à raiz, com barras `/`. Use `.` para a raiz. O JSON do plano mostra o commit, os módulos, a prioridade, a seleção e as omissões. Essa operação pode ser feita sem conta de modelo.
 
 O índice enumera o escopo autorizado em um commit de `HEAD` e consulta caminho, identificador Git e tamanho dos candidatos. A enumeração é limitada a 50.000 entradas e 16 MiB de listagem. Exceder esses limites interrompe a operação. O índice pode ter mais de 32 entradas. A leitura posterior aceita até 32 arquivos, 48 KiB por arquivo e 96 KiB por lote. Edições sem commit ficam fora da revisão.
 
-A formação do lote prioriza objetos Git novos ou alterados em todo o índice. No lote, o planejamento tenta primeiro o conteúdo ainda não submetido ou alterado, em ordem de pontuação do diretório. Dentro de cada diretório, o número de importadores Python detectados no lote desempata a prioridade. O histórico de submissões é atualizado depois de uma auditoria válida. Para planejar, `--budget-tokens` reserva uma unidade por byte UTF-8 do prompt, incluindo o foco escolhido. O plano informa quantos arquivos eram elegíveis, quantos foram lidos e quais couberam no orçamento. [Simulador dos pesos](simulador-anaconda.html)
+A formação do lote prioriza objetos Git novos ou alterados em todo o índice. No lote, o planejamento tenta primeiro o conteúdo ainda não submetido ou alterado, em ordem de pontuação do diretório. Dentro de cada diretório, o número de importadores Python detectados no lote desempata a prioridade. O histórico de submissões é atualizado depois de uma auditoria válida. Para planejar, `--budget-bytes` (alias de `--budget-tokens`) reserva uma unidade por byte UTF-8 do prompt, incluindo o foco escolhido. O plano informa quantos arquivos eram elegíveis, quantos foram lidos e quais couberam no orçamento. [Simulador dos pesos](simulador-anaconda.html)
 
 ## Perguntas, contexto e cache
 
-Ao abrir `anaconda`, você pode conversar usando somente o que digitar. Para incluir código, selecione o repositório e o escopo ou use `/contexto on` no diretório atual. A confirmação vale para as perguntas seguintes com aquela seleção e configuração. Alterar o commit, escopo, política, modelo, provedor, foco, programa ou orçamento inicia uma nova conversa. Após `/retomar`, a próxima pergunta volta a mostrar as fontes para confirmação. Só as respostas de uma auditoria passam pela validação de citações e entram no Ledger.
+Ao abrir `anaconda`, você pode conversar usando somente o que digitar. Para incluir código, selecione o repositório e o escopo ou use `/contexto on` no diretório atual. A confirmação vale para as perguntas seguintes com aquela seleção e configuração. Alterar o commit, escopo, política, modelo, provedor, foco, programa ou orçamento, assim como trocar ou desvincular o caso, inicia uma nova conversa. Selecionar o mesmo caso mantém a conversa. Após `/retomar`, a próxima pergunta volta a mostrar as fontes para confirmação. Só as respostas de uma auditoria passam pela validação de citações e entram no Ledger.
 
 Para obter uma resposta em um script, use `anaconda perguntar "texto" --format json`, uma pergunta entre aspas ou a opção `--prompt`. A opção `--authorized` de um comando inicial autoriza somente aquela ação. O texto vai para a saída padrão. Com `--format json`, a saída inclui `answer`, `selected`, `commit`, `prompt_bytes` e `provider_usage`.
 
@@ -132,7 +132,9 @@ anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?
 
 O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. Um nome de função requer uma definição de módulo no lote autorizado. Para arquivos com espaços, use aspas ou selecione o caminho com `/escopo`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
 
-`/cache` mostra as reutilizações locais da seleção Git e os contadores retornados na última resposta. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a resposta omitiu o contador.
+`/cache` mostra o limite do prompt em bytes UTF-8, os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os contadores retornados na última resposta. As contagens de texto não incluem a serialização completa do prompt e não estimam tokens. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que o contador está ausente ou inválido.
+
+`/tokens` preserva separadamente os contadores opcionais `cache_creation_input_tokens` e `cache_write_input_tokens` registrados no relatório, quando inteiros não negativos.
 
 ## Configurações versionadas
 

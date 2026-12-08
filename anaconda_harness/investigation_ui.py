@@ -10,20 +10,27 @@ from .reporting import investigation_sections
 from .snapshot import repository_root
 
 
+def _set_case(session, case_id):
+    if session.investigation_id != case_id:
+        session.chat.clear()
+    session.investigation_id = case_id
+
+
 def select_case(session, case_id, *, adopt_scope=False):
     state = investigations.resume(session.data_dir, session.repo, case_id)
     if adopt_scope:
         session.select_repository(session.repo, state["scope"])
     if state["scope"] != session.scope:
         raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
-    session.investigation_id = case_id
+    _set_case(session, case_id)
     return state
 
 
-def _active(session):
-    if not session.investigation_id:
+def _active(session, case_id=None):
+    case_id = case_id or session.investigation_id
+    if not case_id:
         raise ValueError("Selecione primeiro um caso com /caso ID.")
-    state = investigations.resume(session.data_dir, session.repo, session.investigation_id)
+    state = investigations.resume(session.data_dir, session.repo, case_id)
     if state["scope"] != session.scope:
         raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
     return state
@@ -80,7 +87,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
 
     if command == "/caso":
         if arg and arg.casefold() == "off":
-            session.investigation_id = None
+            _set_case(session, None)
             print("Caso desvinculado da sessão.")
             return
         case_id = arg or session.investigation_id
@@ -97,11 +104,11 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             raise ValueError("Criação do caso cancelada.")
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
-        session.investigation_id = state["id"]
+        _set_case(session, state["id"])
         show(state)
         return
 
-    state = _active(session)
+    state = _active(session, arg if command == "/caso-retomar" else None)
     if command == "/caso-evento":
         data = _read_json(Path(arg))
         if not isinstance(data, dict) or set(data) != {"request_id", "event"}:
@@ -121,8 +128,12 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         if state["status"] == "active":
             print("O caso já está ativo.")
         else:
-            show(investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
-                                       request_id="console-" + uuid4().hex))
+            state = investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
+                                          request_id="console-" + uuid4().hex)
+        _set_case(session, state["id"])
+        show({"Caso": state["id"], "Status": state["status"], "Hipótese": state["hypothesis"],
+              "Próxima ação": state["next_action"] or "Não registrada."})
+        print("Detalhes do caso: /caso")
     elif command == "/caso-vincular":
         _preserve_pending_capacity(state, "link-" + arg, audit_id=arg)
         show(investigations.link_audit(session.data_dir, session.repo, state["id"], arg,

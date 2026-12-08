@@ -1,0 +1,1840 @@
+{
+  "baseline_source": "5905c32:anaconda_harness/conversation.py",
+  "candidate_commit": "8f27ffb794412bc8c8ae757f15b1f2b1e61795bb",
+  "shared_configuration_commit": "8f27ffb794412bc8c8ae757f15b1f2b1e61795bb",
+  "rounds_per_side": 5,
+  "ordering": "baseline,candidate repeated",
+  "unit": "milliseconds per call; run median of seven blocks of five calls",
+  "scope": "local ask with inert submit and domain assertions; no provider or Git context I/O",
+  "host_load": "not sampled; sides interleaved, ranges retained",
+  "summary": {
+    "all_fit": {
+      "baseline": {
+        "ask_ms_median": 5.2692,
+        "ask_ms_min": 4.98992,
+        "ask_ms_max": 6.42812,
+        "json_calls": 17,
+        "wire_bytes": 80523
+      },
+      "candidate": {
+        "ask_ms_median": 5.38054,
+        "ask_ms_min": 5.0087,
+        "ask_ms_max": 5.67262,
+        "json_calls": 17,
+        "wire_bytes": 80523
+      }
+    },
+    "empty": {
+      "baseline": {
+        "ask_ms_median": 0.01538,
+        "ask_ms_min": 0.01478,
+        "ask_ms_max": 0.01796,
+        "json_calls": 1,
+        "wire_bytes": 1843
+      },
+      "candidate": {
+        "ask_ms_median": 0.01572,
+        "ask_ms_min": 0.01508,
+        "ask_ms_max": 0.02134,
+        "json_calls": 1,
+        "wire_bytes": 1843
+      }
+    },
+    "evict_all": {
+      "baseline": {
+        "ask_ms_median": 2.48822,
+        "ask_ms_min": 2.3562,
+        "ask_ms_max": 2.90968,
+        "json_calls": 81,
+        "wire_bytes": 1843
+      },
+      "candidate": {
+        "ask_ms_median": 0.62716,
+        "ask_ms_min": 0.59942,
+        "ask_ms_max": 0.66304,
+        "json_calls": 17,
+        "wire_bytes": 1843
+      }
+    },
+    "evict_half": {
+      "baseline": {
+        "ask_ms_median": 3.77232,
+        "ask_ms_min": 3.47858,
+        "ask_ms_max": 3.82722,
+        "json_calls": 65,
+        "wire_bytes": 41183
+      },
+      "candidate": {
+        "ask_ms_median": 2.8405,
+        "ask_ms_min": 2.78532,
+        "ask_ms_max": 2.99944,
+        "json_calls": 17,
+        "wire_bytes": 41183
+      }
+    },
+    "evict_one": {
+      "baseline": {
+        "ask_ms_median": 4.73106,
+        "ask_ms_min": 4.63404,
+        "ask_ms_max": 5.62938,
+        "json_calls": 32,
+        "wire_bytes": 70688
+      },
+      "candidate": {
+        "ask_ms_median": 4.67758,
+        "ask_ms_min": 4.57426,
+        "ask_ms_max": 7.45318,
+        "json_calls": 17,
+        "wire_bytes": 70688
+      }
+    },
+    "short_fit": {
+      "baseline": {
+        "ask_ms_median": 0.10614,
+        "ask_ms_min": 0.1034,
+        "ask_ms_max": 0.10768,
+        "json_calls": 7,
+        "wire_bytes": 3034
+      },
+      "candidate": {
+        "ask_ms_median": 0.10424,
+        "ask_ms_min": 0.10298,
+        "ask_ms_max": 0.10652,
+        "json_calls": 7,
+        "wire_bytes": 3034
+      }
+    }
+  },
+  "runs": [
+    {
+      "round": 1,
+      "side": "baseline",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.11878,
+                "median_ms": 4.98992,
+                "min_ms": 4.95596
+              },
+              "baseline": {
+                "max_ms": 0.26604,
+                "median_ms": 0.2406,
+                "min_ms": 0.23966
+              },
+              "reuse_serialized": {
+                "max_ms": 0.2523,
+                "median_ms": 0.23956,
+                "min_ms": 0.23848
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.03036,
+                "median_ms": 0.0162,
+                "min_ms": 0.0147
+              },
+              "baseline": {
+                "max_ms": 0.00618,
+                "median_ms": 0.00422,
+                "min_ms": 0.00404
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00478,
+                "median_ms": 0.00428,
+                "min_ms": 0.0041
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 81,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 2.84976,
+                "median_ms": 2.49294,
+                "min_ms": 2.2574
+              },
+              "baseline": {
+                "max_ms": 3.68118,
+                "median_ms": 2.50728,
+                "min_ms": 2.21918
+              },
+              "reuse_serialized": {
+                "max_ms": 0.86002,
+                "median_ms": 0.59954,
+                "min_ms": 0.5873
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 65,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.30582,
+                "median_ms": 3.82722,
+                "min_ms": 3.59266
+              },
+              "baseline": {
+                "max_ms": 1.34638,
+                "median_ms": 1.15632,
+                "min_ms": 0.9502
+              },
+              "reuse_serialized": {
+                "max_ms": 0.4018,
+                "median_ms": 0.34686,
+                "min_ms": 0.28764
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 32,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 4.70846,
+                "median_ms": 4.63404,
+                "min_ms": 4.58082
+              },
+              "baseline": {
+                "max_ms": 0.47724,
+                "median_ms": 0.4521,
+                "min_ms": 0.44894
+              },
+              "reuse_serialized": {
+                "max_ms": 0.27644,
+                "median_ms": 0.27216,
+                "min_ms": 0.26334
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.11256,
+                "median_ms": 0.10768,
+                "min_ms": 0.10514
+              },
+              "baseline": {
+                "max_ms": 0.01912,
+                "median_ms": 0.019,
+                "min_ms": 0.018
+              },
+              "reuse_serialized": {
+                "max_ms": 0.02094,
+                "median_ms": 0.01876,
+                "min_ms": 0.01798
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 4.4433
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 3.9799000000000007
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 4.5796
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 5.089300000000001
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 4.3836
+          }
+        ]
+      }
+    },
+    {
+      "round": 1,
+      "side": "candidate",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.4117,
+                "median_ms": 5.0087,
+                "min_ms": 4.94248
+              },
+              "baseline": {
+                "max_ms": 0.24294,
+                "median_ms": 0.2378,
+                "min_ms": 0.23662
+              },
+              "reuse_serialized": {
+                "max_ms": 0.2427,
+                "median_ms": 0.23856,
+                "min_ms": 0.2367
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.02102,
+                "median_ms": 0.01572,
+                "min_ms": 0.0139
+              },
+              "baseline": {
+                "max_ms": 0.00512,
+                "median_ms": 0.00424,
+                "min_ms": 0.0041
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00454,
+                "median_ms": 0.00432,
+                "min_ms": 0.00412
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 17,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.6788,
+                "median_ms": 0.62716,
+                "min_ms": 0.5955
+              },
+              "baseline": {
+                "max_ms": 2.28646,
+                "median_ms": 2.22924,
+                "min_ms": 2.18584
+              },
+              "reuse_serialized": {
+                "max_ms": 0.67166,
+                "median_ms": 0.58684,
+                "min_ms": 0.5686
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 17,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 3.0397,
+                "median_ms": 2.78532,
+                "min_ms": 2.6683
+              },
+              "baseline": {
+                "max_ms": 0.99596,
+                "median_ms": 0.92372,
+                "min_ms": 0.90938
+              },
+              "reuse_serialized": {
+                "max_ms": 0.36236,
+                "median_ms": 0.28632,
+                "min_ms": 0.27806
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 17,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 11.73144,
+                "median_ms": 7.45318,
+                "min_ms": 4.52068
+              },
+              "baseline": {
+                "max_ms": 1.16652,
+                "median_ms": 0.50594,
+                "min_ms": 0.44686
+              },
+              "reuse_serialized": {
+                "max_ms": 0.86846,
+                "median_ms": 0.3658,
+                "min_ms": 0.275
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.10778,
+                "median_ms": 0.10424,
+                "min_ms": 0.10178
+              },
+              "baseline": {
+                "max_ms": 0.01956,
+                "median_ms": 0.01916,
+                "min_ms": 0.0179
+              },
+              "reuse_serialized": {
+                "max_ms": 0.01944,
+                "median_ms": 0.0185,
+                "min_ms": 0.01794
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.2336
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 1.9925
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.3144000000000005
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.5903
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.2015000000000002
+          }
+        ]
+      }
+    },
+    {
+      "round": 2,
+      "side": "baseline",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.57616,
+                "median_ms": 5.11844,
+                "min_ms": 4.98292
+              },
+              "baseline": {
+                "max_ms": 0.2674,
+                "median_ms": 0.25124,
+                "min_ms": 0.2359
+              },
+              "reuse_serialized": {
+                "max_ms": 0.29686,
+                "median_ms": 0.24266,
+                "min_ms": 0.23694
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.02144,
+                "median_ms": 0.01538,
+                "min_ms": 0.01498
+              },
+              "baseline": {
+                "max_ms": 0.0051,
+                "median_ms": 0.00434,
+                "min_ms": 0.00418
+              },
+              "reuse_serialized": {
+                "max_ms": 0.0048,
+                "median_ms": 0.00434,
+                "min_ms": 0.00428
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 81,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 2.81502,
+                "median_ms": 2.3562,
+                "min_ms": 2.22322
+              },
+              "baseline": {
+                "max_ms": 2.42246,
+                "median_ms": 2.2985,
+                "min_ms": 2.22848
+              },
+              "reuse_serialized": {
+                "max_ms": 0.71534,
+                "median_ms": 0.58782,
+                "min_ms": 0.57326
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 65,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 4.05592,
+                "median_ms": 3.47858,
+                "min_ms": 3.38712
+              },
+              "baseline": {
+                "max_ms": 1.19428,
+                "median_ms": 0.95626,
+                "min_ms": 0.89864
+              },
+              "reuse_serialized": {
+                "max_ms": 0.57096,
+                "median_ms": 0.31386,
+                "min_ms": 0.27474
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 32,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.61104,
+                "median_ms": 4.70922,
+                "min_ms": 4.58252
+              },
+              "baseline": {
+                "max_ms": 0.5188,
+                "median_ms": 0.45864,
+                "min_ms": 0.44488
+              },
+              "reuse_serialized": {
+                "max_ms": 0.29096,
+                "median_ms": 0.2761,
+                "min_ms": 0.26062
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.10796,
+                "median_ms": 0.1052,
+                "min_ms": 0.1033
+              },
+              "baseline": {
+                "max_ms": 0.02022,
+                "median_ms": 0.01894,
+                "min_ms": 0.0181
+              },
+              "reuse_serialized": {
+                "max_ms": 0.01956,
+                "median_ms": 0.01886,
+                "min_ms": 0.01806
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.2149
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 1.9503000000000001
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.2945
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.5558
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.1783
+          }
+        ]
+      }
+    },
+    {
+      "round": 2,
+      "side": "candidate",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.87412,
+                "median_ms": 5.2506,
+                "min_ms": 4.95804
+              },
+              "baseline": {
+                "max_ms": 0.33252,
+                "median_ms": 0.24518,
+                "min_ms": 0.23582
+              },
+              "reuse_serialized": {
+                "max_ms": 0.31366,
+                "median_ms": 0.27088,
+                "min_ms": 0.2399
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.022,
+                "median_ms": 0.01508,
+                "min_ms": 0.01406
+              },
+              "baseline": {
+                "max_ms": 0.00516,
+                "median_ms": 0.00426,
+                "min_ms": 0.00414
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00466,
+                "median_ms": 0.00436,
+                "min_ms": 0.00418
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 17,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.7906,
+                "median_ms": 0.66304,
+                "min_ms": 0.60916
+              },
+              "baseline": {
+                "max_ms": 2.71866,
+                "median_ms": 2.59064,
+                "min_ms": 2.21394
+              },
+              "reuse_serialized": {
+                "max_ms": 0.6339,
+                "median_ms": 0.58404,
+                "min_ms": 0.57758
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 17,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 3.08386,
+                "median_ms": 2.8315,
+                "min_ms": 2.72168
+              },
+              "baseline": {
+                "max_ms": 1.06684,
+                "median_ms": 0.95934,
+                "min_ms": 0.90222
+              },
+              "reuse_serialized": {
+                "max_ms": 0.35032,
+                "median_ms": 0.30258,
+                "min_ms": 0.27654
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 17,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.37372,
+                "median_ms": 4.66532,
+                "min_ms": 4.4423
+              },
+              "baseline": {
+                "max_ms": 0.68328,
+                "median_ms": 0.47534,
+                "min_ms": 0.44374
+              },
+              "reuse_serialized": {
+                "max_ms": 0.33682,
+                "median_ms": 0.27924,
+                "min_ms": 0.2637
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.11288,
+                "median_ms": 0.10334,
+                "min_ms": 0.10206
+              },
+              "baseline": {
+                "max_ms": 0.019,
+                "median_ms": 0.01854,
+                "min_ms": 0.01798
+              },
+              "reuse_serialized": {
+                "max_ms": 0.01876,
+                "median_ms": 0.01842,
+                "min_ms": 0.01804
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.059
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.1274
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.3643
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 1.8514
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.0309
+          }
+        ]
+      }
+    },
+    {
+      "round": 3,
+      "side": "baseline",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.78546,
+                "median_ms": 5.2692,
+                "min_ms": 5.07606
+              },
+              "baseline": {
+                "max_ms": 0.24362,
+                "median_ms": 0.24186,
+                "min_ms": 0.2369
+              },
+              "reuse_serialized": {
+                "max_ms": 0.26596,
+                "median_ms": 0.24204,
+                "min_ms": 0.2354
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.03108,
+                "median_ms": 0.01796,
+                "min_ms": 0.01518
+              },
+              "baseline": {
+                "max_ms": 0.00726,
+                "median_ms": 0.00504,
+                "min_ms": 0.0042
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00778,
+                "median_ms": 0.00448,
+                "min_ms": 0.0042
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 81,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 4.06622,
+                "median_ms": 2.48822,
+                "min_ms": 2.1804
+              },
+              "baseline": {
+                "max_ms": 3.09312,
+                "median_ms": 2.62586,
+                "min_ms": 2.25136
+              },
+              "reuse_serialized": {
+                "max_ms": 0.9038,
+                "median_ms": 0.71346,
+                "min_ms": 0.5742
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 65,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 6.38846,
+                "median_ms": 3.52822,
+                "min_ms": 3.29326
+              },
+              "baseline": {
+                "max_ms": 1.84224,
+                "median_ms": 1.07468,
+                "min_ms": 0.8957
+              },
+              "reuse_serialized": {
+                "max_ms": 0.42288,
+                "median_ms": 0.29012,
+                "min_ms": 0.2734
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 32,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.233,
+                "median_ms": 4.73106,
+                "min_ms": 4.65764
+              },
+              "baseline": {
+                "max_ms": 0.71198,
+                "median_ms": 0.46484,
+                "min_ms": 0.44028
+              },
+              "reuse_serialized": {
+                "max_ms": 0.44532,
+                "median_ms": 0.32376,
+                "min_ms": 0.2602
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.16198,
+                "median_ms": 0.10614,
+                "min_ms": 0.10344
+              },
+              "baseline": {
+                "max_ms": 0.0322,
+                "median_ms": 0.01846,
+                "min_ms": 0.01802
+              },
+              "reuse_serialized": {
+                "max_ms": 0.03184,
+                "median_ms": 0.01858,
+                "min_ms": 0.01784
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.6122
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 2.3362000000000003
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.6940000000000004
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.9815
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.5766
+          }
+        ]
+      }
+    },
+    {
+      "round": 3,
+      "side": "candidate",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.90456,
+                "median_ms": 5.38054,
+                "min_ms": 4.97208
+              },
+              "baseline": {
+                "max_ms": 0.49566,
+                "median_ms": 0.24578,
+                "min_ms": 0.24014
+              },
+              "reuse_serialized": {
+                "max_ms": 0.43326,
+                "median_ms": 0.23922,
+                "min_ms": 0.23678
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.02128,
+                "median_ms": 0.01532,
+                "min_ms": 0.01414
+              },
+              "baseline": {
+                "max_ms": 0.00502,
+                "median_ms": 0.00416,
+                "min_ms": 0.00404
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00474,
+                "median_ms": 0.00426,
+                "min_ms": 0.00414
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 17,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.66794,
+                "median_ms": 0.62132,
+                "min_ms": 0.59224
+              },
+              "baseline": {
+                "max_ms": 2.58262,
+                "median_ms": 2.24018,
+                "min_ms": 2.14388
+              },
+              "reuse_serialized": {
+                "max_ms": 0.62412,
+                "median_ms": 0.6066,
+                "min_ms": 0.57148
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 17,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 3.0286,
+                "median_ms": 2.87836,
+                "min_ms": 2.6785
+              },
+              "baseline": {
+                "max_ms": 1.12774,
+                "median_ms": 0.98442,
+                "min_ms": 0.91348
+              },
+              "reuse_serialized": {
+                "max_ms": 0.35318,
+                "median_ms": 0.28826,
+                "min_ms": 0.2757
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 17,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 7.2455,
+                "median_ms": 5.97884,
+                "min_ms": 4.43414
+              },
+              "baseline": {
+                "max_ms": 0.63724,
+                "median_ms": 0.56426,
+                "min_ms": 0.44188
+              },
+              "reuse_serialized": {
+                "max_ms": 0.47714,
+                "median_ms": 0.34862,
+                "min_ms": 0.26344
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.15636,
+                "median_ms": 0.10532,
+                "min_ms": 0.10416
+              },
+              "baseline": {
+                "max_ms": 0.02602,
+                "median_ms": 0.0187,
+                "min_ms": 0.0184
+              },
+              "reuse_serialized": {
+                "max_ms": 0.02302,
+                "median_ms": 0.01912,
+                "min_ms": 0.01818
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.6389
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 2.3279
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.7429000000000006
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 3.0766
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.595
+          }
+        ]
+      }
+    },
+    {
+      "round": 4,
+      "side": "baseline",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 6.14518,
+                "median_ms": 5.52248,
+                "min_ms": 5.02408
+              },
+              "baseline": {
+                "max_ms": 0.30458,
+                "median_ms": 0.24846,
+                "min_ms": 0.23734
+              },
+              "reuse_serialized": {
+                "max_ms": 0.3519,
+                "median_ms": 0.2492,
+                "min_ms": 0.23808
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.02078,
+                "median_ms": 0.01518,
+                "min_ms": 0.01422
+              },
+              "baseline": {
+                "max_ms": 0.0049,
+                "median_ms": 0.00422,
+                "min_ms": 0.004
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00468,
+                "median_ms": 0.00422,
+                "min_ms": 0.0041
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 81,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 2.53316,
+                "median_ms": 2.45008,
+                "min_ms": 2.31546
+              },
+              "baseline": {
+                "max_ms": 2.45462,
+                "median_ms": 2.31622,
+                "min_ms": 2.17166
+              },
+              "reuse_serialized": {
+                "max_ms": 0.6738,
+                "median_ms": 0.62052,
+                "min_ms": 0.58736
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 65,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 4.02882,
+                "median_ms": 3.77232,
+                "min_ms": 3.37108
+              },
+              "baseline": {
+                "max_ms": 1.28542,
+                "median_ms": 1.00724,
+                "min_ms": 0.91972
+              },
+              "reuse_serialized": {
+                "max_ms": 0.45658,
+                "median_ms": 0.31334,
+                "min_ms": 0.27786
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 32,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.27176,
+                "median_ms": 5.06168,
+                "min_ms": 4.65124
+              },
+              "baseline": {
+                "max_ms": 0.58526,
+                "median_ms": 0.5121,
+                "min_ms": 0.45922
+              },
+              "reuse_serialized": {
+                "max_ms": 0.42098,
+                "median_ms": 0.3579,
+                "min_ms": 0.27004
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.11288,
+                "median_ms": 0.10638,
+                "min_ms": 0.10212
+              },
+              "baseline": {
+                "max_ms": 0.02656,
+                "median_ms": 0.0193,
+                "min_ms": 0.01824
+              },
+              "reuse_serialized": {
+                "max_ms": 0.01978,
+                "median_ms": 0.01886,
+                "min_ms": 0.018
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.1417
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 1.9189
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.2139
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.4771000000000005
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.1115
+          }
+        ]
+      }
+    },
+    {
+      "round": 4,
+      "side": "candidate",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 7.49662,
+                "median_ms": 5.67262,
+                "min_ms": 5.13668
+              },
+              "baseline": {
+                "max_ms": 0.29822,
+                "median_ms": 0.25426,
+                "min_ms": 0.2413
+              },
+              "reuse_serialized": {
+                "max_ms": 0.31016,
+                "median_ms": 0.27106,
+                "min_ms": 0.241
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.02716,
+                "median_ms": 0.01644,
+                "min_ms": 0.01446
+              },
+              "baseline": {
+                "max_ms": 0.00562,
+                "median_ms": 0.00432,
+                "min_ms": 0.00422
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00654,
+                "median_ms": 0.00456,
+                "min_ms": 0.00442
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 17,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.87788,
+                "median_ms": 0.65762,
+                "min_ms": 0.59274
+              },
+              "baseline": {
+                "max_ms": 2.98314,
+                "median_ms": 2.30478,
+                "min_ms": 2.18248
+              },
+              "reuse_serialized": {
+                "max_ms": 0.85066,
+                "median_ms": 0.63822,
+                "min_ms": 0.57484
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 17,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 3.23268,
+                "median_ms": 2.8405,
+                "min_ms": 2.69558
+              },
+              "baseline": {
+                "max_ms": 1.26474,
+                "median_ms": 0.96504,
+                "min_ms": 0.90664
+              },
+              "reuse_serialized": {
+                "max_ms": 0.34254,
+                "median_ms": 0.30076,
+                "min_ms": 0.27938
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 17,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 4.94694,
+                "median_ms": 4.67758,
+                "min_ms": 4.45346
+              },
+              "baseline": {
+                "max_ms": 0.54602,
+                "median_ms": 0.45336,
+                "min_ms": 0.44268
+              },
+              "reuse_serialized": {
+                "max_ms": 0.39378,
+                "median_ms": 0.27728,
+                "min_ms": 0.26266
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.11486,
+                "median_ms": 0.10652,
+                "min_ms": 0.10228
+              },
+              "baseline": {
+                "max_ms": 0.02042,
+                "median_ms": 0.01856,
+                "min_ms": 0.01784
+              },
+              "reuse_serialized": {
+                "max_ms": 0.0199,
+                "median_ms": 0.01896,
+                "min_ms": 0.01838
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.4138
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 2.1244
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.5236
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.8158000000000003
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.3747
+          }
+        ]
+      }
+    },
+    {
+      "round": 5,
+      "side": "baseline",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 7.23432,
+                "median_ms": 6.42812,
+                "min_ms": 5.0802
+              },
+              "baseline": {
+                "max_ms": 0.51124,
+                "median_ms": 0.2773,
+                "min_ms": 0.23512
+              },
+              "reuse_serialized": {
+                "max_ms": 0.42462,
+                "median_ms": 0.26354,
+                "min_ms": 0.2361
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.02072,
+                "median_ms": 0.01478,
+                "min_ms": 0.0144
+              },
+              "baseline": {
+                "max_ms": 0.00518,
+                "median_ms": 0.00422,
+                "min_ms": 0.00408
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00456,
+                "median_ms": 0.00426,
+                "min_ms": 0.00414
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 81,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 3.78676,
+                "median_ms": 2.90968,
+                "min_ms": 2.48754
+              },
+              "baseline": {
+                "max_ms": 3.72376,
+                "median_ms": 2.51312,
+                "min_ms": 2.35542
+              },
+              "reuse_serialized": {
+                "max_ms": 1.3319,
+                "median_ms": 1.00842,
+                "min_ms": 0.70102
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 65,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 3.98692,
+                "median_ms": 3.80526,
+                "min_ms": 3.30366
+              },
+              "baseline": {
+                "max_ms": 1.5117,
+                "median_ms": 1.1379,
+                "min_ms": 0.90166
+              },
+              "reuse_serialized": {
+                "max_ms": 0.57116,
+                "median_ms": 0.3004,
+                "min_ms": 0.27598
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 32,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 9.0652,
+                "median_ms": 5.62938,
+                "min_ms": 4.9693
+              },
+              "baseline": {
+                "max_ms": 0.5693,
+                "median_ms": 0.49776,
+                "min_ms": 0.4464
+              },
+              "reuse_serialized": {
+                "max_ms": 0.39146,
+                "median_ms": 0.2972,
+                "min_ms": 0.27256
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.1348,
+                "median_ms": 0.1034,
+                "min_ms": 0.10248
+              },
+              "baseline": {
+                "max_ms": 0.02024,
+                "median_ms": 0.01838,
+                "min_ms": 0.01796
+              },
+              "reuse_serialized": {
+                "max_ms": 0.01886,
+                "median_ms": 0.01858,
+                "min_ms": 0.01774
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.099
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 1.8886
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.2088000000000005
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.4995
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.0709999999999997
+          }
+        ]
+      }
+    },
+    {
+      "round": 5,
+      "side": "candidate",
+      "measurement": {
+        "calls_per_round": 5,
+        "equivalent_utf8_boundaries": 480,
+        "errors": 0,
+        "fixtures": {
+          "all_fit": {
+            "ask_json_calls": 17,
+            "retained_pairs": 8,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 10.0549,
+                "median_ms": 5.589,
+                "min_ms": 4.94056
+              },
+              "baseline": {
+                "max_ms": 0.42076,
+                "median_ms": 0.24294,
+                "min_ms": 0.2354
+              },
+              "reuse_serialized": {
+                "max_ms": 0.40632,
+                "median_ms": 0.25182,
+                "min_ms": 0.23584
+              }
+            },
+            "wire_bytes": 80523
+          },
+          "empty": {
+            "ask_json_calls": 1,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.0229,
+                "median_ms": 0.02134,
+                "min_ms": 0.01438
+              },
+              "baseline": {
+                "max_ms": 0.00686,
+                "median_ms": 0.00522,
+                "min_ms": 0.00424
+              },
+              "reuse_serialized": {
+                "max_ms": 0.00678,
+                "median_ms": 0.00476,
+                "min_ms": 0.00448
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_all": {
+            "ask_json_calls": 17,
+            "retained_pairs": 0,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.66554,
+                "median_ms": 0.59942,
+                "min_ms": 0.58688
+              },
+              "baseline": {
+                "max_ms": 2.44936,
+                "median_ms": 2.17226,
+                "min_ms": 2.14644
+              },
+              "reuse_serialized": {
+                "max_ms": 0.57934,
+                "median_ms": 0.57456,
+                "min_ms": 0.56592
+              }
+            },
+            "wire_bytes": 1843
+          },
+          "evict_half": {
+            "ask_json_calls": 17,
+            "retained_pairs": 4,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 4.13226,
+                "median_ms": 2.99944,
+                "min_ms": 2.62628
+              },
+              "baseline": {
+                "max_ms": 1.29026,
+                "median_ms": 0.9327,
+                "min_ms": 0.89908
+              },
+              "reuse_serialized": {
+                "max_ms": 0.35516,
+                "median_ms": 0.33476,
+                "min_ms": 0.27374
+              }
+            },
+            "wire_bytes": 41183
+          },
+          "evict_one": {
+            "ask_json_calls": 17,
+            "retained_pairs": 7,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 5.41,
+                "median_ms": 4.57426,
+                "min_ms": 4.3576
+              },
+              "baseline": {
+                "max_ms": 0.50752,
+                "median_ms": 0.44964,
+                "min_ms": 0.4426
+              },
+              "reuse_serialized": {
+                "max_ms": 0.37104,
+                "median_ms": 0.2765,
+                "min_ms": 0.26598
+              }
+            },
+            "wire_bytes": 70688
+          },
+          "short_fit": {
+            "ask_json_calls": 7,
+            "retained_pairs": 3,
+            "timings": {
+              "ask_stub": {
+                "max_ms": 0.1041,
+                "median_ms": 0.10298,
+                "min_ms": 0.10194
+              },
+              "baseline": {
+                "max_ms": 0.0191,
+                "median_ms": 0.01858,
+                "min_ms": 0.01852
+              },
+              "reuse_serialized": {
+                "max_ms": 0.01888,
+                "median_ms": 0.01854,
+                "min_ms": 0.01826
+              }
+            },
+            "wire_bytes": 3034
+          }
+        },
+        "logical_cpus": 12,
+        "provider_calls": 0,
+        "rounds_per_shape": 7,
+        "untimed_profile_evict_all": [
+          {
+            "calls": 81,
+            "function": "_json",
+            "total_ms": 2.0437000000000003
+          },
+          {
+            "calls": 81,
+            "function": "iterencode",
+            "total_ms": 1.8369
+          },
+          {
+            "calls": 9,
+            "function": "text",
+            "total_ms": 2.1086
+          },
+          {
+            "calls": 9,
+            "function": "size",
+            "total_ms": 2.3387
+          },
+          {
+            "calls": 81,
+            "function": "dumps",
+            "total_ms": 2.016
+          }
+        ]
+      }
+    }
+  ]
+}
