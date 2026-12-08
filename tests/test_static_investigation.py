@@ -1,11 +1,12 @@
 from copy import deepcopy
 from itertools import combinations
+import importlib.util
 import io
 import json
 from pathlib import Path
-import runpy
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -310,10 +311,24 @@ def test_recorded_ddmin_preserves_signature_and_handles_unknown_and_conflict(tmp
         run([*rows, alt])
 
 
-def test_benchmark_reproducible_labels_and_offline_ablations(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sys_platform, system_name", [("win32", "Windows"), ("linux", "Linux"), ("darwin", "Darwin")])
+def test_benchmark_reproducible_labels_and_offline_ablations(tmp_path, monkeypatch, sys_platform, system_name):
     monkeypatch.setenv("GIT_AUTHOR_NAME", "ignored fixture override")
     script = Path(__file__).resolve().parents[1] / "benchmarks" / "medir_estatica.py"
-    result = runpy.run_path(str(script))["measure"](tmp_path)
+    spec = importlib.util.spec_from_file_location("static_measure_benchmark", script)
+    benchmark = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(benchmark)
+    system = Mock(return_value=system_name)
+    if sys_platform == "win32":
+        system.side_effect = AssertionError("Windows metadata must not query the system version")
+    monkeypatch.setattr(benchmark, "sys", SimpleNamespace(platform=sys_platform), raising=False)
+    monkeypatch.setattr(benchmark, "platform", SimpleNamespace(python_version=benchmark.platform.python_version, system=system))
+    result = benchmark.measure(tmp_path)
+    assert result["platform"] == system_name
+    if sys_platform == "win32":
+        system.assert_not_called()
+    else:
+        system.assert_called_once_with()
     assert result["commit"] == "f6569b0c32cec90511781915af09ab808d0a6939"
     cold, warm, limited = (result["runs"][key] for key in ("cold", "warm", "limited"))
     for entry in (cold, warm):
