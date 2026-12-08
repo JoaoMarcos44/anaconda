@@ -48,13 +48,13 @@ def compare(repo, profile, audit_id, capsys):
 
 
 @pytest.mark.parametrize("line,eol", [
-    ("texto='semana\fmensal'; assert 1", "\n"),
-    ("assert 1 # calendário\fmensal a", "\r\n"),
-    ("texto='semana\x85mensal'; assert 1", "\r"),
-    ("texto='semana\u2028mensal'; assert 1", "\n"),
-    ("assert 1 # calendário\u2029mensal a", "\r\n"),
-    ("assert 1 # calendário mensal a", "\n"),
-    ("assert 1 # calendário\f", "\n"),
+    ("texto='semana\fmensal'; assert saldo", "\n"),
+    ("assert saldo # calendário\fmensal a", "\r\n"),
+    ("texto='semana\x85mensal'; assert saldo", "\r"),
+    ("texto='semana\u2028mensal'; assert saldo", "\n"),
+    ("assert saldo # calendário\u2029mensal a", "\r\n"),
+    ("assert saldo # calendário mensal a", "\n"),
+    ("assert saldo # calendário\f", "\n"),
 ])
 def test_saved_ast_quote_compares_same_moved_and_changed(tmp_path, capsys, line, eol):
     repo, profile = tmp_path / "repo", tmp_path / "perfil"
@@ -70,7 +70,7 @@ def test_saved_ast_quote_compares_same_moved_and_changed(tmp_path, capsys, line,
     commit(repo, "Mover linha")
     result = compare(repo, profile, audit_id, capsys)
     assert (result["status"], result["matching_lines"], result["matching_occurrences"]) == ("moved_line", [2], 1)
-    (repo / PATH).write_bytes((eol + line.replace("assert 1", "assert 2") + eol).encode("utf-8"))
+    (repo / PATH).write_bytes((eol + line.replace("assert saldo", "assert total") + eol).encode("utf-8"))
     commit(repo, "Alterar cálculo")
     result = compare(repo, profile, audit_id, capsys)
     assert (result["status"], result["matching_lines"], result["matching_occurrences"]) == ("evidence_changed", [], 0)
@@ -79,7 +79,7 @@ def test_saved_ast_quote_compares_same_moved_and_changed(tmp_path, capsys, line,
 
 def test_local_quote_with_overlapping_occurrences_remains_ambiguous(tmp_path, capsys):
     repo, profile = tmp_path / "repo", tmp_path / "perfil"
-    line = "assert 1 # calendário\fmensal a"
+    line = "assert saldo # calendário\fmensal a"
     fixture_repository(repo, {PATH: line + "\r"}, "Cálculo sintético")
     report = analyze(repo, profile, capsys)
     assert line[0] == line[-1] == "a" and report["findings"][0]["quote"] == line
@@ -92,7 +92,7 @@ def test_local_quote_with_overlapping_occurrences_remains_ambiguous(tmp_path, ca
 
 def test_local_quote_output_remains_escaped_in_console_and_json(tmp_path, capsys):
     repo, profile = tmp_path / "repo", tmp_path / "perfil"
-    fixture_repository(repo, {PATH: "texto='semana\u2028mensal'; assert 1\n"}, "Cálculo sintético")
+    fixture_repository(repo, {PATH: "texto='semana\u2028mensal'; assert saldo\n"}, "Cálculo sintético")
     report = analyze(repo, profile, capsys)
     audit_id = report["audit_id"]
     args = ["--repo", str(repo), "--scope", PATH, "--authorized", "--compare", audit_id, "--ledger-dir", str(profile)]
@@ -164,7 +164,7 @@ def remove_seal(profile, audit_id):
 
 def test_unsealed_local_ast_report_is_still_rejected(tmp_path, capsys):
     repo, profile = tmp_path / "repo", tmp_path / "perfil"
-    fixture_repository(repo, {PATH: "assert 1 # calendário\fmensal\n"}, "Cálculo sintético")
+    fixture_repository(repo, {PATH: "assert saldo # calendário\fmensal\n"}, "Cálculo sintético")
     audit_id = analyze(repo, profile, capsys)["audit_id"]
     remove_seal(profile, audit_id)
     with pytest.raises(ValueError, match="Selo de integridade ausente"):
@@ -172,6 +172,26 @@ def test_unsealed_local_ast_report_is_still_rejected(tmp_path, capsys):
     args = ["--repo", str(repo), "--scope", PATH, "--authorized", "--compare", audit_id, "--ledger-dir", str(profile)]
     assert cli.main(args) == 1
     assert "Selo de integridade ausente" in capsys.readouterr().err
+
+
+def test_saved_trivial_assertion_still_compares_after_rule_change(tmp_path, capsys):
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    quote = "assert 1 # calendário\u2028mensal"
+    sha = fixture_repository(repo, {PATH: quote + "\n"}, "Asserção histórica")
+    historical = sample_report(repo, quote)
+    historical.update(commit=sha, scope=PATH, model="anaconda-ast/1")
+    historical["findings"][0].update(rule_id="ANA104", column=1, observation="Asserção removível.",
+                                     recommendation="Confira a condição.")
+    saved = save(profile, historical)
+    audit_id = saved["audit_id"]
+
+    assert analyze(repo, profile, capsys)["findings"] == []
+    assert compare(repo, profile, audit_id, capsys)["status"] == "same_line"
+    (repo / PATH).write_bytes(("\n" + quote + "\n").encode("utf-8"))
+    commit(repo, "Mover asserção histórica")
+    result = compare(repo, profile, audit_id, capsys)
+    assert (result["status"], result["matching_lines"]) == ("moved_line", [2])
+    assert load(profile, audit_id) == saved
 
 
 def test_legacy_external_report_still_compares_without_mutation(tmp_path, capsys):
