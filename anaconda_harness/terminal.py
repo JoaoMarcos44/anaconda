@@ -594,6 +594,14 @@ class Session:
             print(f"Repositório selecionado: {_path_label(self.repo)}")
         elif command == "/escopo":
             scope = _scope(arg.replace("\\", "/"))
+            try:
+                root = repository_root(self.repo)
+            except ValueError:
+                if self.investigation_id:
+                    raise ValueError("Não foi possível abrir o repositório Git indicado.") from None
+            else:
+                if not (root / scope).is_relative_to(self.repo.resolve()):
+                    raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
             if self.scope != scope or not self.use_sources:
                 self.chat.clear()
             if self.scope != scope:
