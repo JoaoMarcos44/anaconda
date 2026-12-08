@@ -166,7 +166,7 @@ Na qualificação de `999167f2`, o controlador havia indicado `7914ed48` como re
 | Desde o início do ensaio, `adbc736f` | 15 | 19 | 0 |
 | Desde a referência validada, `7914ed48` | 1 | 19 | 0 |
 
-Os hashes SHA-256 dos logs do checkout foram `7d2933cbc11ba14d5d25424be77916498b656cb44d47655b547cbc8f622aa932` na referência e `66d068fbe893f2bd734ba110b8547e06ab6160e2da7a21f3e734149582c6581d` no candidato. A reavaliação foi offline. Os controles também cobrem uma falha corrigida e reintroduzida, a escolha do SHA errado, um módulo omitido e um log parcial ou alterado.
+Os hashes SHA-256 dos logs do checkout foram `7d2933cbc11ba14d5d25424be77916498b656cb44d47655b547cbc8f622aa932` na referência e `66d068fbe893f2bd734ba110b8547e06ab6160e2da7a21f3e734149582c6581d` no candidato. A reavaliação foi offline. Os controles também cobrem uma falha corrigida e reintroduzida, a escolha do SHA errado, um módulo omitido e um log parcial ou alterado. Uma suíte com todos os testes falhos permite identificar as regressões pelos IDs. Se o pytest registrar testes desmarcados (`deselected`), a comparação da suíte fica inconclusiva.
 
 O resultado acompanha módulos selecionados e IDs de testes com falha. A identidade de cada teste aprovado ou ignorado dentro de um módulo exige um registro mais detalhado. A causa das falhas compartilhadas, a qualidade da investigação e o resultado da matriz de CI têm evidências próprias.
 

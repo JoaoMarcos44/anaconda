@@ -34,8 +34,9 @@ def verified(receipt: Path, expected_commit: str) -> dict:
     if not last or last != data["summary"] or any("stopping after" in line for line in lines):
         raise ValueError(f"O log de {receipt.name} está incompleto.")
     failed = sorted(line.removeprefix("FAILED ").partition(" - ")[0] for line in lines if line.startswith("FAILED "))
-    counts = {label: int(n) for n, label in re.findall(r"(\d+) (subtests passed|passed|failed|skipped|errors?)\b", last)}
-    if ("interrupted" in last or counts.get("error") or counts.get("errors") or not counts.get("passed")
+    counts = {label: int(n) for n, label in re.findall(r"(\d+) (subtests passed|passed|failed|skipped|deselected|errors?)\b", last)}
+    if ("interrupted" in last or counts.get("deselected") or counts.get("error") or counts.get("errors")
+            or not (counts.get("passed") or failed)
             or counts.get("failed", 0) != len(failed) or len(failed) != len(set(failed))
             or type(data["exit_code"]) is not int or data["exit_code"] != int(bool(failed))):
         raise ValueError(f"As contagens do pytest divergem da conclusão de {receipt.name}.")

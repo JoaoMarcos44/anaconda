@@ -14,8 +14,9 @@ NEW_TEST = "tests/test_historico.py"
 FAILED = BASE_TEST + "::test_selecao"
 
 
-def receipt(folder, name, commit, *, failed=False, tests=(BASE_TEST,), log=None):
-    summary = "1 failed, 2 passed in 0.42s" if failed else "3 passed in 0.42s"
+def receipt(folder, name, commit, *, failed=False, tests=(BASE_TEST,), log=None, summary=None):
+    if summary is None:
+        summary = "1 failed, 2 passed in 0.42s" if failed else "3 passed in 0.42s"
     if log is None:
         log = (f"FAILED {FAILED} - AssertionError\n" if failed else "") + summary + "\n"
     path = folder / (name + ".json")
@@ -70,3 +71,22 @@ def test_historical_windows_log_keeps_both_hashes(tmp_path, capsys):
     observed = json.loads(capsys.readouterr().out)["candidate"]
     assert observed["hash_representation"] == "before_windows_newline_translation"
     assert observed["stored_log_sha256"] != observed["declared_log_sha256"]
+
+
+def test_all_failures_are_compared_in_both_directions(tmp_path, capsys):
+    left = receipt(tmp_path, "base", REFERENCE, summary="1 passed in 0.42s")
+    right = receipt(tmp_path, "candidato", CANDIDATE, failed=True, summary="1 failed in 0.42s")
+    assert compare(left, REFERENCE, right, CANDIDATE) == 1
+    assert json.loads(capsys.readouterr().out)["new_failures"] == [FAILED]
+    assert compare(right, CANDIDATE, left, REFERENCE) == 0
+    assert json.loads(capsys.readouterr().out)["resolved_failures"] == [FAILED]
+
+
+@pytest.mark.parametrize("partial", ["base", "candidato"])
+def test_deselected_cases_make_either_run_inconclusive(tmp_path, capsys, partial):
+    summary = "2 passed, 1 deselected in 0.42s"
+    left = receipt(tmp_path, "base", REFERENCE, summary=summary if partial == "base" else None)
+    right = receipt(tmp_path, "candidato", CANDIDATE, summary=summary if partial == "candidato" else None)
+    assert compare(left, REFERENCE, right, CANDIDATE) == 2
+    output = capsys.readouterr()
+    assert output.out == "" and "inconclusiva" in output.err
