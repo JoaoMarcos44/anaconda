@@ -801,6 +801,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             raise ValueError("Entrada encerrada antes da confirmação. Envio cancelado.") from None
         if authorized:
             state.chat.approved = False
+        if not keep_open and command[0] == "/retomar" and state.page:
+            print("Acrescente --console ao comando retomar para manter a sessão aberta.")
         if finished or not keep_open:
             return 0
     console = interactive_console({name: desc for name, (_, desc) in COMMANDS.items()})
