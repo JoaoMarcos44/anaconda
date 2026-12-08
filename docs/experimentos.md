@@ -148,3 +148,24 @@ Para um subtotal de 100, o teste funcional retornou 110 na revisão defeituosa e
 Das cinco tentativas, três produziram relatório. Uma falhou na limpeza do diretório temporário. A primeira tentativa do controle foi interrompida no processo local e ficou em `started`, sem recibo que confirmasse o processamento remoto. O histórico do caso registra o aumento do limite de quatro para cinco tentativas e a conclusão da nova chamada do controle.
 
 Quatro recibos informaram, em conjunto, 342.264 ms, 12 tokens de entrada, 22.110 de saída, zero de leitura de cache e 82.886 de criação de cache. A tentativa sem recibo tem uso e tempo desconhecidos, por isso os totais completos permanecem `null`. A avaliação comparativa de qualidade continua em aberto.
+
+## Comparar duas revisões no ciclo RSI
+
+O operador escolhe a referência validada, congela os critérios e executa as variantes. O controlador local arquiva um recibo JSON e o log do pytest para cada revisão. O comparador confere o SHA solicitado, o hash do log, o resumo terminal e os módulos selecionados antes de calcular quais falhas surgiram ou foram resolvidas.
+
+```shell
+python benchmarks/compare_pytest.py --reference SHA_VALIDADO --candidate SHA_CANDIDATO referencia.json candidato.json
+```
+
+Use os SHAs Git completos. Cada JSON deve ter ao lado um arquivo de mesmo nome com extensão `.log` e conter `commit`, `tests` (módulos selecionados), `exit_code`, `elapsed_s`, `log_sha256` e `summary` (última linha do pytest). O código de saída 0 indica comparação completa sem novas falhas, 1 indica novas falhas, e 2 indica evidência inconclusiva. O operador pode congelar o script fora da árvore candidata e executar a mesma cópia sobre os dois recibos.
+
+Na qualificação de `999167f2`, o controlador havia indicado `7914ed48` como referência, mas o comparador consultou o recibo fixo de `adbc736f`. Reavaliamos os logs preservados. O único módulo acrescentado desde a referência escolhida foi `tests/test_history_selection_display.py`.
+
+| Comparação com o mesmo candidato | Módulos acrescentados | Falhas compartilhadas | Novas falhas |
+| --- | ---: | ---: | ---: |
+| Desde o início do ensaio, `adbc736f` | 15 | 19 | 0 |
+| Desde a referência validada, `7914ed48` | 1 | 19 | 0 |
+
+Os hashes SHA-256 dos logs do checkout foram `7d2933cbc11ba14d5d25424be77916498b656cb44d47655b547cbc8f622aa932` na referência e `66d068fbe893f2bd734ba110b8547e06ab6160e2da7a21f3e734149582c6581d` no candidato. A reavaliação foi offline. Os controles também cobrem uma falha corrigida e reintroduzida, a escolha do SHA errado, um módulo omitido e um log parcial ou alterado.
+
+O resultado acompanha módulos selecionados e IDs de testes com falha. A identidade de cada teste aprovado ou ignorado dentro de um módulo exige um registro mais detalhado. A causa das falhas compartilhadas, a qualidade da investigação e o resultado da matriz de CI têm evidências próprias.
