@@ -89,8 +89,10 @@ Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma r
 Ao abrir uma subpasta, o console limita o histórico, as decisões e a exportação às auditorias cujas fontes e vínculos cabem nesse diretório. Um caso iniciado em `src/` pode ser exportado a partir de `src/` ou da raiz Git. Se a auditoria abrange outra pasta, abra o diretório que contém as fontes autorizadas.
 
 O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orçamento, commit, caso selecionado e o último ID de auditoria,
-sem copiar o código-fonte. Ao retomar, o console verifica se o `HEAD` mudou e se o
-escopo ainda existe. A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
+sem copiar o código-fonte. Se houver uma página seguinte, registra também o caminho relativo
+e a posição de leitura. Ao retomar, o console verifica se o `HEAD` mudou e se o escopo
+ainda existe. Use `/mais` para continuar a leitura quando o arquivo ainda estiver autorizado.
+A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
 mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
 O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` ou pela CLI. Cada tentativa registra um ID, seleção por SHA-256, commit, provedor, modelo, horário e estado. Uma auditoria concluída referencia o relatório na mesma transação. Uma recusa aparece como `refused`, um cancelamento como `interrupted` e outra falha como `failed`. Se o processo terminar sem registrar o resultado, a linha fica em `started`. O recebimento do prompt e a cobrança dependem dos registros do provedor. Perguntas de conversa continuam em memória.

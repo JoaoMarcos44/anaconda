@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from anaconda_harness import cli, investigations
+from anaconda_harness import cli, investigations, terminal
 from anaconda_harness.ledger import _store
 from anaconda_harness.policy import set_policy
 from anaconda_harness.session_state import checkpoint, resume
@@ -35,6 +35,180 @@ def project(tmp_path):
 def case_for(project):
     repo, profile = project
     return investigations.create(profile, repo, "src", authorized=True, hypothesis="h", contract="c")
+
+
+@pytest.fixture
+def reading_project(project):
+    repo, profile = project
+    source = repo / "src" / "mensal" / "parcelas.py"
+    source.parent.mkdir()
+    source.write_text("".join(f"registro_{i:03} = {i}\n" for i in range(1, 246)), encoding="utf-8")
+    other = repo / "src" / "outro" / "externo.py"
+    other.parent.mkdir()
+    other.write_text("externo = 1\n", encoding="utf-8")
+    git(repo, "add", "src")
+    git(repo, "commit", "-qm", "fixture de leitura")
+    return repo, profile, "src/mensal/parcelas.py"
+
+
+def restore_without_reading(session, monkeypatch, capsys):
+    capsys.readouterr()
+    with monkeypatch.context() as context:
+        context.setattr(terminal, "read_source", lambda *a, **kw: pytest.fail("/retomar leu fonte"))
+        context.setattr(Session, "audit", lambda *a, **kw: pytest.fail("/retomar iniciou revisão"))
+        session.execute("/retomar")
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("pages,selected", [(1, False), (2, True), (3, False)])
+def test_checkpoint_restores_next_page_without_source_or_review(reading_project, capsys, monkeypatch, pages, selected):
+    repo, profile, path = reading_project
+    case = None
+    if selected:
+        case = investigations.create(profile, repo, "src", authorized=True, hypothesis="Hipótese", contract="Contrato")
+    first = Session(repo=repo, scope="src", data_dir=profile, model="fixture-model", budget=12345)
+    first.audit_id = "audit_fixture"
+    if case:
+        first.execute("/caso " + case["id"])
+    first.execute("/ler " + path)
+    for _ in range(1, pages):
+        first.execute("/mais")
+    first.execute("/checkpoint")
+    with _store(profile).connect() as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM anaconda_session_state").fetchone()
+        assert row["read_path"] == path and row["read_next_line"] == pages * 60 + 1
+        assert "registro_001" not in str(tuple(row))
+    if case:
+        before = investigations.get(profile, case["id"])
+    restored = Session(repo=repo, data_dir=profile, model="other-model")
+    output = restore_without_reading(restored, monkeypatch, capsys)
+    assert "registro_" not in output and path not in output
+    assert (restored.model, restored.budget, restored.audit_id) == ("fixture-model", 12345, "audit_fixture")
+    assert restored.investigation_id == (case["id"] if case else None)
+    restored.execute("/mais")
+    assert f"registro_{pages * 60 + 1:03} = {pages * 60 + 1}" in capsys.readouterr().out
+    if case:
+        assert investigations.get(profile, case["id"]) == before
+
+
+@pytest.mark.parametrize("pages", [0, 5])
+def test_checkpoint_does_not_resume_an_absent_or_finished_page(reading_project, capsys, monkeypatch, pages):
+    repo, profile, path = reading_project
+    first = Session(repo=repo, scope="src", data_dir=profile)
+    if pages:
+        first.execute("/ler " + path)
+        for _ in range(1, pages):
+            first.execute("/mais")
+    first.execute("/checkpoint")
+    restored = Session(repo=repo, data_dir=profile)
+    assert "registro_" not in restore_without_reading(restored, monkeypatch, capsys)
+    restored.execute("/mais")
+    assert "Nenhuma página seguinte" in capsys.readouterr().out
+
+
+def test_legacy_checkpoint_without_reading_columns_migrates_on_save(reading_project, capsys, monkeypatch):
+    repo, profile, path = reading_project
+    checkpoint(profile, repo, "src", "fixture-model", 100)
+    with _store(profile).connect() as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
+        for column in ("read_path", "read_next_line"):
+            if column in columns:
+                conn.execute(f"ALTER TABLE anaconda_session_state DROP COLUMN {column}")
+    session = Session(repo=repo, data_dir=profile)
+    restore_without_reading(session, monkeypatch, capsys)
+    assert session.model == "fixture-model" and session.page is None
+    session.execute("/ler " + path)
+    session.execute("/checkpoint")
+    with _store(profile).connect() as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
+        assert {"read_path", "read_next_line"} <= columns
+    restored = Session(repo=repo, data_dir=profile)
+    restore_without_reading(restored, monkeypatch, capsys)
+    restored.execute("/mais")
+    assert "registro_061 = 61" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("when", ["before_checkpoint", "after_checkpoint", "after_resume"])
+def test_changed_head_never_resumes_old_page(reading_project, capsys, monkeypatch, when):
+    repo, profile, path = reading_project
+    session = Session(repo=repo, scope="src", data_dir=profile, model="fixture-model", budget=12345)
+    session.execute("/ler " + path)
+
+    def change_head():
+        (repo / "src" / "a.py").write_text("value = 2\n", encoding="utf-8")
+        git(repo, "add", "src/a.py")
+        git(repo, "commit", "-qm", "novo commit")
+
+    if when == "before_checkpoint":
+        change_head()
+    session.execute("/checkpoint")
+    if when == "after_checkpoint":
+        change_head()
+    restored = Session(repo=repo, data_dir=profile)
+    restore_without_reading(restored, monkeypatch, capsys)
+    assert (restored.model, restored.budget) == ("fixture-model", 12345)
+    if when == "after_resume":
+        change_head()
+    restored.execute("/mais")
+    output = capsys.readouterr().out
+    assert "registro_" not in output
+    assert ("O commit mudou" if when == "after_resume" else "Nenhuma página seguinte") in output
+
+
+@pytest.mark.parametrize("when", ["before_checkpoint", "after_checkpoint", "after_resume"])
+def test_changed_file_policy_does_not_reveal_or_resume_the_page(reading_project, capsys, monkeypatch, when):
+    repo, profile, path = reading_project
+    session = Session(repo=repo, scope="src", data_dir=profile, model="fixture-model", budget=12345)
+    session.execute("/ler " + path)
+
+    def deny_file():
+        set_policy(profile, repo, ["src"], [path], False)
+
+    if when == "before_checkpoint":
+        deny_file()
+    session.execute("/checkpoint")
+    if when == "after_checkpoint":
+        deny_file()
+    restored = Session(repo=repo, data_dir=profile)
+    output = restore_without_reading(restored, monkeypatch, capsys)
+    assert path not in output and "registro_" not in output
+    assert (restored.model, restored.budget) == ("fixture-model", 12345)
+    if when == "after_resume":
+        deny_file()
+        with pytest.raises(ValueError, match="indisponível"):
+            restored.execute("/mais")
+    else:
+        restored.execute("/mais")
+        assert "Nenhuma página seguinte" in capsys.readouterr().out
+
+
+def test_nested_directory_and_invalid_page_state_do_not_expand_access(reading_project, capsys, monkeypatch):
+    repo, profile, path = reading_project
+    session = Session(repo=repo, scope="src/mensal", data_dir=profile, model="fixture-model", budget=12345)
+    session.execute("/ler " + path)
+    session.execute("/checkpoint")
+    nested = Session(repo=repo / "src" / "mensal", data_dir=profile)
+    restore_without_reading(nested, monkeypatch, capsys)
+    nested.execute("/mais")
+    assert "registro_061 = 61" in capsys.readouterr().out
+
+    invalid = [("src/outro/externo.py", 61), ("../externo.py", 61), ("C:123", 61),
+               (path, 0), (path, -1), (path, "invalid"), (path, None), (None, 61)]
+    for bad_path, bad_line in invalid:
+        with _store(profile).connect() as conn:
+            conn.execute("UPDATE anaconda_session_state SET read_path=?, read_next_line=?", (bad_path, bad_line))
+        restored = Session(repo=repo / "src" / "mensal", data_dir=profile)
+        output = restore_without_reading(restored, monkeypatch, capsys)
+        assert "registro_" not in output and "externo.py" not in output
+        assert (restored.scope, restored.model, restored.budget) == ("src/mensal", "fixture-model", 12345)
+        restored.execute("/mais")
+        assert "Nenhuma página seguinte" in capsys.readouterr().out
+
+    other = Session(repo=repo / "src" / "outro", data_dir=profile, model="other-model", budget=999)
+    with pytest.raises(ValueError, match="scope|escopo"):
+        other.execute("/retomar")
+    assert (other.model, other.budget, other.page) == ("other-model", 999, None)
 
 
 def test_checkpoint_round_trips_case_and_rejects_scope_expansion(project):
