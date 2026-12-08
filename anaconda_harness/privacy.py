@@ -112,17 +112,16 @@ def _config_flag(path, source):
         root = json.loads(source, object_pairs_hook=unique_object) if path.casefold().endswith(".json") else tomllib.loads(source)
     except (ValueError, RecursionError, OverflowError):
         return "invalid_configuration"
-    pending = [root]
+    pending = [(root, False)]
     while pending:
-        item = pending.pop()
+        item, sensitive = pending.pop()
         if isinstance(item, list):
-            pending.extend(item)
+            pending.extend((value, sensitive) for value in item)
         elif isinstance(item, dict):
             for name, value in item.items():
-                if isinstance(value, (dict, list)):
-                    pending.append(value)
-                elif isinstance(value, str) and _sensitive(name) and not _placeholder(value):
-                    return "sensitive_assignment"
+                pending.append((value, _sensitive(name)))
+        elif isinstance(item, str) and sensitive and not _placeholder(item):
+            return "sensitive_assignment"
     return None
 
 

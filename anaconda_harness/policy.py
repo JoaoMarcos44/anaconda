@@ -64,7 +64,7 @@ def _windows_tracked(repository: str, args: list[str], path: str, env: dict[str,
     """Bound a Git inventory and compare Unicode names using Windows case rules."""
     try:
         process = subprocess.Popen(
-            [_git_executable(), "--no-pager", "-C", repository, *args], stdin=subprocess.DEVNULL,
+            [_git_executable(repository), "--no-pager", "-C", repository, *args], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
         )
     except OSError:
@@ -143,7 +143,7 @@ def _ensure_untracked(store, repository: str) -> None:
     def git(*args: str) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(
-                [_git_executable(), "--no-pager", "-C", repository, *args],
+                [_git_executable(repository), "--no-pager", "-C", repository, *args],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=env, timeout=10, check=False,
             )

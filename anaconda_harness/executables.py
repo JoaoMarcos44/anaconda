@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+from os.path import abspath
 from pathlib import Path
 import re
 import shutil
@@ -12,7 +13,7 @@ import sys
 from .review import ProviderError
 
 
-def select(name: str, *, native_windows: bool = False) -> str | None:
+def select(name: str, *, native_windows: bool = False, excluded_roots: tuple[Path, ...] = ()) -> str | None:
     """Return a canonical executable outside the current checkout.
 
     The PATH entry and the selected command name must be absolute/literal, while
@@ -21,13 +22,22 @@ def select(name: str, *, native_windows: bool = False) -> str | None:
     """
     cwd = Path.cwd().resolve()
     checkout = next((root for root in (cwd, *cwd.parents) if (root / ".git").exists()), None)
+    excluded_text = tuple(Path(abspath(root)) for root in excluded_roots)
+    excluded = tuple(dict.fromkeys((*excluded_text, *(root.resolve() for root in excluded_text))))
     for entry in os.get_exec_path():
         directory = Path(entry)
         if not directory.is_absolute():
             continue
         try:
+            directory = Path(abspath(directory))
+            if any(directory.is_relative_to(root) for root in excluded):
+                continue
+            if excluded and any(any(parent.is_relative_to(root) for root in excluded)
+                                for parent in (item.resolve() for item in (directory, *directory.parents))):
+                continue
             directory = directory.resolve()
-            if directory == cwd or checkout is not None and directory.is_relative_to(checkout):
+            if (directory == cwd or checkout is not None and directory.is_relative_to(checkout)
+                    or any(directory.is_relative_to(root) for root in excluded)):
                 continue
             found = shutil.which(str(directory / name))
             if not found:
@@ -35,8 +45,11 @@ def select(name: str, *, native_windows: bool = False) -> str | None:
             candidate = Path(found)
             if not candidate.is_absolute() or candidate.name.casefold() != name.casefold():
                 continue
+            if any(Path(abspath(candidate)).is_relative_to(root) for root in excluded):
+                continue
             resolved = candidate.resolve(strict=True)
-            if resolved.parent == cwd or checkout is not None and resolved.is_relative_to(checkout):
+            if (resolved.parent == cwd or checkout is not None and resolved.is_relative_to(checkout)
+                    or any(resolved.is_relative_to(root) for root in excluded)):
                 continue
             if not resolved.is_file():
                 continue

@@ -227,18 +227,28 @@ def _failure_metrics(execution, exc, started, state):
 
 
 def _receipt_seal(receipt_id, data, binding):
+    version = data.get("receipt_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("Falha de integridade no recibo da execução do provedor.")
     subject = {key: binding.get(key) for key in ("provider", "model", "commit", "selection_id")}
+    if version == 2:
+        subject.update({key: binding.get(key) for key in ("state", "started_at", "finished_at", "audit_id")})
     contents = {key: value for key, value in data.items() if key != "receipt_seal"}
-    return merkle([{"kind": "provider-receipt-v1", "id": receipt_id, **subject}, contents])
+    return merkle([{"kind": f"provider-receipt-v{version}", "id": receipt_id, **subject}, contents])
 
 
 def _save_audit_metrics(conn, attempt_id, started_at, execution):
-    binding = conn.execute('SELECT provider, model, commit_oid AS "commit", selection_id FROM anaconda_attempts '
+    binding = conn.execute('SELECT provider, model, commit_oid AS "commit", selection_id, '
+                           'state, started_at, finished_at, audit_id FROM anaconda_attempts '
                            'WHERE attempt_id=?', (attempt_id,)).fetchone()
-    data = {"provider_execution": execution}
+    if binding is None or (started_at is not None and binding["started_at"] != started_at):
+        raise ValueError("A tentativa não corresponde ao recibo da execução do provedor.")
+    data = {"receipt_version": 2}
+    if execution is not None:
+        data["provider_execution"] = execution
     data["receipt_seal"] = _receipt_seal(attempt_id, data, dict(binding))
     conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, ?, ?, ?)",
-                 (attempt_id, attempt_id, started_at, _json(data)))
+                 (attempt_id, attempt_id, binding["started_at"], _json(data)))
 
 
 def _finish_open_attempt(store, attempt_id, started_at, execution, started, state, exc, *, unknown_elapsed=False):
@@ -253,10 +263,10 @@ def _finish_open_attempt(store, attempt_id, started_at, execution, started, stat
             if unknown_elapsed:
                 execution.setdefault("elapsed_ms", None)
             _failure_metrics(execution, exc, started, state)
-            _save_audit_metrics(conn, attempt_id, started_at, execution)
         conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
             WHERE attempt_id=? AND state='started'""",
             (state, datetime.now(timezone.utc).isoformat(), attempt_id))
+        _save_audit_metrics(conn, attempt_id, started_at, execution)
         return True
 
 
@@ -345,26 +355,56 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
             else:
                 rows = conn.execute(query + " ORDER BY rowid DESC LIMIT 100")
             attempts = [dict(row) for row in rows]
+            for attempt in attempts:
+                attempt["receipt_integrity"] = {"version": None, "status": "unsealed", "coverage": "none",
+                                                "authenticity": "not_established"}
             if _has_table(conn, "anaconda_provider_receipts"):
-                sql = "SELECT receipt_id, audit_attempt_id, data_json FROM anaconda_provider_receipts"
-                if attempt_id:
-                    receipts = conn.execute(sql + " WHERE receipt_id=?", (attempt_id,))
-                else:
-                    receipts = conn.execute(sql + " ORDER BY started_at DESC, rowid DESC LIMIT 100")
+                sql = "SELECT receipt_id, audit_attempt_id, started_at, data_json FROM anaconda_provider_receipts"
                 audits = {row["attempt_id"]: row for row in attempts}
+                if attempt_id:
+                    receipts = conn.execute(sql + " WHERE receipt_id=? OR audit_attempt_id=?",
+                                            (attempt_id, attempt_id)).fetchall()
+                else:
+                    receipts = conn.execute(sql + " WHERE audit_attempt_id IS NULL "
+                                            "ORDER BY started_at DESC, rowid DESC LIMIT 100").fetchall()
+                    if audits:
+                        placeholders = ",".join("?" for _ in audits)
+                        receipts.extend(conn.execute(sql + f" WHERE audit_attempt_id IN ({placeholders}) "
+                                                     f"OR receipt_id IN ({placeholders})",
+                                                     (*audits, *audits)).fetchall())
+                seen = set()
                 for receipt in receipts:
                     row = json.loads(receipt["data_json"])
                     key = receipt["receipt_id"]
-                    binding = audits.get(key) if receipt["audit_attempt_id"] is not None else row
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    linked = receipt["audit_attempt_id"]
+                    binding = (audits.get(linked) or audits.get(key)) if linked is not None else row
+                    if (linked is None and key in audits) or (binding is not None and linked is not None
+                                                              and (linked != key or binding["attempt_id"] != linked)):
+                        raise ValueError("Falha de integridade no recibo da execução do provedor.")
                     if binding is None:
                         continue
-                    if "receipt_seal" in row or "evaluation_status" in (row.get("provider_execution") or {}):
+                    sealed = ("receipt_version" in row or "receipt_seal" in row
+                              or "evaluation_status" in (row.get("provider_execution") or {}))
+                    if sealed:
                         if row.get("receipt_seal") != _receipt_seal(key, row, binding):
+                            raise ValueError("Falha de integridade no recibo da execução do provedor.")
+                        if (receipt["audit_attempt_id"] is not None and row.get("receipt_version", 1) == 2
+                                and (receipt["audit_attempt_id"] != key or receipt["started_at"] != binding["started_at"])):
                             raise ValueError("Falha de integridade no recibo da execução do provedor.")
                     if receipt["audit_attempt_id"] is None:
                         attempts.append(row)
                     else:
-                        binding.update(row)
+                        binding.update({name: value for name, value in row.items() if name not in binding})
+                        if sealed:
+                            version = row.get("receipt_version", 1)
+                            binding["receipt_integrity"] = {
+                                "version": version, "status": "verified",
+                                "coverage": "execution_and_attempt_metadata" if version == 2 else "execution_and_binding",
+                                "authenticity": "not_established",
+                            }
                 attempts.sort(key=lambda row: row["started_at"], reverse=True)
                 del attempts[100:]
             return attempts
@@ -444,8 +484,21 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
                 (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"]))
             if updated.rowcount != 1:
                 raise ValueError("A tentativa não corresponde à auditoria em andamento.")
-            if "provider_execution" in metadata:
-                _save_audit_metrics(conn, attempt_id, metadata["started_at"], metadata["provider_execution"])
+            _save_audit_metrics(conn, attempt_id, metadata.get("started_at"), metadata.get("provider_execution"))
+    return report
+
+
+def _verified_report(conn, audit_id, metadata):
+    """Assemble and verify a report against the same SQLite read transaction."""
+    report = {**metadata, "audit_id": audit_id, "findings": [json.loads(item[0]) for item in conn.execute(
+        "SELECT finding_json FROM anaconda_audit_findings WHERE audit_id = ? ORDER BY position", (audit_id,),
+    )]}
+    anchor = None
+    if _has_table(conn, "anaconda_audit_seals"):
+        anchor = conn.execute("SELECT root FROM anaconda_audit_seals WHERE audit_id=?", (audit_id,)).fetchone()
+    if anchor is not None and report.get("evidence_seal") is None:
+        raise ValueError("Selo de integridade ausente.")
+    verify_seal(report, anchor[0] if anchor is not None else None)
     return report
 
 
@@ -466,18 +519,6 @@ def load(data_dir: Path, audit_id: str) -> dict:
             ).fetchone() if tables else None
             if row is None:
                 raise ValueError(f"unknown audit ID: {audit_id}")
-            report = json.loads(row[0])
-            report["audit_id"] = audit_id
-            report["findings"] = [json.loads(item[0]) for item in conn.execute(
-                "SELECT finding_json FROM anaconda_audit_findings WHERE audit_id = ? ORDER BY position",
-                (audit_id,),
-            )]
-            anchor = None
-            if _has_table(conn, "anaconda_audit_seals"):
-                anchor = conn.execute("SELECT root FROM anaconda_audit_seals WHERE audit_id=?", (audit_id,)).fetchone()
-            if anchor is not None and report.get("evidence_seal") is None:
-                raise ValueError("Selo de integridade ausente.")
-            verify_seal(report, anchor[0] if anchor is not None else None)
-            return report
+            return _verified_report(conn, audit_id, json.loads(row[0]))
         finally:
             conn.rollback()

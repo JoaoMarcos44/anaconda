@@ -104,6 +104,59 @@ class PrivacyTests(unittest.TestCase):
         self.assertEqual(privacy_flags({"source.py": source}),
                          [flag("source.py", 1, "sensitive_assignment")])
 
+    def test_sensitive_configuration_lists_are_detected(self):
+        marker = "inert-marker-value"
+        sources = {
+            "direct.json": '{"api_key": ["inert-marker-value"]}',
+            "nested.json": '{"api_key": [[[false, 7, "inert-marker-value"]]]}',
+            "objects.json": '{"services": [{"api_key": [["inert-marker-value"]]}]}',
+            "mixed.json": '{"token": ["${API_KEY}", "inert-marker-value"]}',
+            "escaped.json": r'{"api_\u006bey": ["inert-marker-value"]}',
+            "direct.toml": 'api_key = ["inert-marker-value"]\n',
+            "nested.toml": 'api_key = [[["inert-marker-value"]]]\n',
+            "objects.toml": '[[services]]\napi_key = [["inert-marker-value"]]\n',
+        }
+        for path, source in sources.items():
+            with self.subTest(path=path):
+                flags = privacy_flags({path: source})
+                self.assertEqual(flags, [flag(path, None, "sensitive_assignment")])
+                self.assertNotIn(marker, json.dumps(flags))
+
+    def test_configuration_list_placeholders_and_object_fields_are_safe(self):
+        sources = {
+            "safe.json": (
+                '{"credentials": [[{"label": ["inert-marker-value"]}]], '
+                '"names": ["inert-marker-value", ["inert-marker-value"]], '
+                '"api_key": [["$API_KEY", "${API_KEY}", "{{ secrets.API_KEY }}", '
+                '"%API_KEY%", "<API_KEY>", "***", "xxxx", "example", null, false, 17], '
+                '{"description": "inert-marker-value"}]}'
+            ),
+            "safe.toml": (
+                'api_key = [["$API_KEY", "${API_KEY}", "{{ secrets.API_KEY }}", '
+                '"%API_KEY%", "<API_KEY>", "***", "xxxx", "example", false, 17], '
+                '{description = "inert-marker-value"}]\n'
+                'credentials = [[{label = ["inert-marker-value"]}]]\n'
+                'names = ["inert-marker-value", ["inert-marker-value"]]\n'
+            ),
+            "root.json": '["inert-marker-value", {"label": ["inert-marker-value"]}]',
+        }
+        for path, source in sources.items():
+            with self.subTest(path=path):
+                self.assertEqual(privacy_flags({path: source}), [])
+
+    def test_configuration_scalars_keep_existing_behavior(self):
+        sources = {
+            "scalar.json": (r'{"pass\u0077ord": "inert-marker-value"}',
+                            [flag("scalar.json", None, "sensitive_assignment")]),
+            "scalar.toml": ('password = "inert-marker-value"\n',
+                            [flag("scalar.toml", 1, "sensitive_assignment")]),
+            "nonstrings.json": ('{"password": 0, "token": false, "api_key": null}', []),
+            "nonstrings.toml": ('password = 0\ntoken = false\n', []),
+        }
+        for path, (source, expected) in sources.items():
+            with self.subTest(path=path):
+                self.assertEqual(privacy_flags({path: source}), expected)
+
     def test_output_never_contains_source_text_and_deduplicates_a_rule_per_line(self):
         synthetic = "SYNTHETIC0123456789abcdefghij"
         token = "gh" + "p_" + synthetic

@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from .claims import claim_graph
-from .ledger import _store, load
+from .ledger import _store, _verified_report, load
 from .reporting import markdown
 from .provenance import evidence_reference
 from .snapshot import _scope
@@ -145,19 +145,20 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None) -> list[di
             result = []
             rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits ORDER BY rowid DESC")
             for row in rows:
-                report = json.loads(row["report_json"])
-                if _repository_key(report["repository"]) != repository:
+                metadata = json.loads(row["report_json"])
+                if _repository_key(metadata["repository"]) != repository:
                     continue
+                report = _verified_report(conn, row["audit_id"], metadata)
                 if directory is not None and _directory(repo, directory) != ".":
                     try:
-                        repository_report(data_dir, repo, row["audit_id"], directory=directory)
+                        _report_in_directory(data_dir, repo, report, directory)
+                        finding_ids = [finding["finding_id"] for finding in report["findings"]]
+                        _related_reports_in_directory(data_dir, repo, finding_ids, directory)
                     except ValueError:
                         continue
-                count = conn.execute("SELECT COUNT(*) FROM anaconda_audit_findings WHERE audit_id = ?",
-                                     (row["audit_id"],)).fetchone()[0]
                 entry = {key: report.get(key) for key in (
                     "repository", "commit", "scope", "provider", "model", "started_at", "finished_at")}
-                result.append({"audit_id": row["audit_id"], **entry, "finding_count": count})
+                result.append({"audit_id": row["audit_id"], **entry, "finding_count": len(report["findings"])})
                 if len(result) == limit:
                     break
             return result

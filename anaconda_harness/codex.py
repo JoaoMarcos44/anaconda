@@ -14,7 +14,7 @@ import time
 from .bounded_io import read_limited
 from .circuit_breaker import CircuitBreaker
 from .executables import select as select_executable, verified
-from .processes import capture, temporary_workdir
+from .processes import capture, interactive_process, temporary_workdir
 from .provenance import Reply, begin, finish, session
 from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
 from .review import INSTRUCTIONS as INSTRUCTIONS
@@ -100,14 +100,18 @@ def login_chatgpt() -> None:
         try:
             # Let the CLI show its fallback link directly on a terminal. Keep OAuth
             # URLs out of redirected output, conversation history and the Ledger.
-            result = subprocess.run([*argv, *_CHATGPT_CONFIG, "login"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=None if sys.stdout.isatty() else subprocess.DEVNULL,
-                                    stderr=None if sys.stderr.isatty() else subprocess.DEVNULL, timeout=300)
+            with interactive_process([*argv, *_CHATGPT_CONFIG, "login"], cwd=cwd, env=env,
+                                     stdin=None if sys.stdin.isatty() else subprocess.DEVNULL,
+                                     stdout=None if sys.stdout.isatty() else subprocess.DEVNULL,
+                                     stderr=None if sys.stderr.isatty() else subprocess.DEVNULL) as process:
+                result = process.wait(timeout=300)
         except subprocess.TimeoutExpired:
             raise ProviderError("timeout", "O login no navegador expirou. Use /login entrar para tentar novamente.") from None
         except OSError:
             raise ProviderError("transport_error", "Não foi possível iniciar o login pelo cliente oficial Codex.") from None
-    if result.returncode or not _login_status(argv, env):
+    if os.name != "nt" and result in (-2, 130):
+        raise KeyboardInterrupt
+    if result or not _login_status(argv, env):
         raise ProviderError("authentication_rejected", "O Codex não confirmou o login pelo ChatGPT. Use /login entrar para tentar novamente.")
 
 
@@ -179,11 +183,18 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
 def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> Reply:
     validate_settings("codex", model, blue, None)
     data = input_bytes(prompt)
-    settings = {"protocol": "codex-exec-json-v1", "model": model, "access_program_requested": "daybreak_blue" if blue else "default",
-                "sandbox": "read-only", "approval": "never", "tools": [], "timeout": TIMEOUT_SECONDS}
+    options = ["--ask-for-approval", "never", "exec", *_CHATGPT_CONFIG,
+               "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
+               "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent_v2",
+               "-c", "agents.enabled=false", "-c", 'web_search="disabled"', "-c", "include_environment_context=false",
+               "--json", "--model", model]
+    if blue:
+        options.extend(["--cyber-access-program", "daybreak_blue"])
+    settings = {"protocol": "codex-exec-json-v1", "requested_options": options, "timeout": TIMEOUT_SECONDS}
     if schema is not None:
         settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()
     reply = Reply(execution=begin("codex-exec", model, settings))
+    reply.execution["configuration_scope"] = "requested_cli_options"
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
     reply.execution["provider_calls"] = 0
     started = time.monotonic()
@@ -200,15 +211,9 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
             workspace = scratch / "empty"
             workspace.mkdir()
             result = scratch / "response.txt"
-            args = [*argv, "--ask-for-approval", "never", "exec", *_CHATGPT_CONFIG,
-                    "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
-                    "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent_v2",
-                    "-c", "agents.enabled=false", "-c", 'web_search="disabled"', "-c", "include_environment_context=false",
-                    "--json", "--model", model, "-o", str(result)]
+            args = [*argv, *options, "-o", str(result)]
             if schema is not None:
                 args.extend(["--output-schema", str(schema)])
-            if blue:
-                args.extend(["--cyber-access-program", "daybreak_blue"])
             if time.monotonic() >= deadline:
                 raise ProviderError("timeout", "Codex excedeu o limite de execução.")
             with _BREAKER.call():

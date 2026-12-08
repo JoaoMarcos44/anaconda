@@ -1,5 +1,6 @@
 """Exercise the browser-login handoff without opening a browser or using an account."""
 from hashlib import sha256
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
@@ -12,6 +13,22 @@ from anaconda_harness import cli, codex, executables
 from anaconda_harness.review import ProviderError
 
 
+def test_receipt_changes_with_requested_codex_options(monkeypatch):
+    def stop_before_launch():
+        raise ProviderError("client_unavailable", "synthetic preflight")
+
+    monkeypatch.setattr(codex, "verified_binary", stop_before_launch)
+    def receipt():
+        with pytest.raises(ProviderError) as caught:
+            codex.native("synthetic fixture", cli.DEFAULT_MODEL, False)
+        assert caught.value.execution["provider_calls"] == 0
+        return caught.value.execution["configuration_sha256"]
+
+    original = receipt()
+    monkeypatch.setattr(codex, "_CHATGPT_CONFIG", (*codex._CHATGPT_CONFIG, "-c", "color=false"))
+    assert receipt() != original
+
+
 def test_browser_login_shares_the_official_profile_and_rechecks_the_result(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
@@ -19,16 +36,20 @@ def test_browser_login_shares_the_official_profile_and_rechecks_the_result(tmp_p
     monkeypatch.setattr(codex, "executable", lambda: ["verified-codex"])
     status = Mock(side_effect=[False, True])
     monkeypatch.setattr(codex, "_login_status", status)
-    run = Mock(return_value=subprocess.CompletedProcess([], 0))
-    monkeypatch.setattr(subprocess, "run", run)
+    calls = []
+    @contextmanager
+    def run(argv, **options):
+        calls.append((argv, options))
+        yield Mock(wait=Mock(return_value=0))
+    monkeypatch.setattr(codex, "interactive_process", run)
 
     codex.login_chatgpt()
 
-    run.assert_called_once()
-    (argv,), options = run.call_args
+    assert len(calls) == 1
+    argv, options = calls[0]
     assert argv == ["verified-codex", *codex._CHATGPT_CONFIG, "login"]
     assert 'forced_login_method="chatgpt"' in argv and 'model_provider="openai"' in argv
-    assert not Path(options["cwd"]).exists() and options["timeout"] > 0
+    assert not Path(options["cwd"]).exists()
     assert options["env"]["CODEX_HOME"] == str(tmp_path)
     assert not {"OPENAI_BASE_URL", "CODEX_ACCESS_TOKEN"}.intersection(options["env"])
     assert [call.args[:2] for call in status.call_args_list] == [(["verified-codex"], options["env"])] * 2
@@ -38,7 +59,7 @@ def test_browser_login_shares_the_official_profile_and_rechecks_the_result(tmp_p
 def test_active_chatgpt_session_is_reused_without_restarting_login(monkeypatch):
     monkeypatch.setattr(codex, "executable", lambda: ["verified-codex"])
     monkeypatch.setattr(codex, "_login_status", lambda *_: True)
-    monkeypatch.setattr(subprocess, "run", Mock(side_effect=AssertionError("unexpected browser login")))
+    monkeypatch.setattr(codex, "interactive_process", Mock(side_effect=AssertionError("unexpected browser login")))
     codex.login_chatgpt()
 
 
@@ -95,8 +116,11 @@ def test_first_login_then_conversation_share_the_native_profile(tmp_path, monkey
 def test_browser_exit_alone_never_confirms_login(monkeypatch, result, kind):
     monkeypatch.setattr(codex, "executable", lambda: ["verified-codex"])
     monkeypatch.setattr(codex, "_login_status", lambda *_: False)
-    run = Mock(side_effect=result) if isinstance(result, BaseException) else Mock(return_value=subprocess.CompletedProcess([], result))
-    monkeypatch.setattr(subprocess, "run", run)
+    @contextmanager
+    def run(*args, **kwargs):
+        wait = Mock(side_effect=result) if isinstance(result, BaseException) else Mock(return_value=result)
+        yield Mock(wait=wait)
+    monkeypatch.setattr(codex, "interactive_process", run)
     with pytest.raises(ProviderError) as caught:
         codex.login_chatgpt()
     assert caught.value.kind == kind

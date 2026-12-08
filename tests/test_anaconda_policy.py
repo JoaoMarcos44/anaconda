@@ -30,7 +30,7 @@ def test_policy_git_processes_use_the_selected_absolute_executable(
         calls.append(command)
         raise SeenCommand
 
-    monkeypatch.setattr(policy_module, "_git_executable", lambda: executable, raising=False)
+    monkeypatch.setattr(policy_module, "_git_executable", lambda repo: executable, raising=False)
     monkeypatch.setattr(subprocess, "run", process)
     monkeypatch.setattr(subprocess, "Popen", process)
 

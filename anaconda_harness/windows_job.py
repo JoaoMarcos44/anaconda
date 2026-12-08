@@ -125,12 +125,39 @@ def _job_for(pid):
 
 
 @contextmanager
-def job_process(argv, **options):
+def job_process(argv, *, interactive=False, **options):
     # The trusted launcher waits on the pipe. No provider code can run before assignment.
     base = getattr(sys, "_base_executable", None)
     if not isinstance(base, str) or not Path(base).is_absolute():
         raise OSError("Não foi possível localizar o interpretador Python base para o processo isolado.")
-    launcher = [str(Path(base).resolve(strict=True)), "-I", "-S", str(Path(__file__).resolve()), *argv]
+    launcher = [str(Path(base).resolve(strict=True)), "-I", "-S", str(Path(__file__).resolve())]
+    if interactive:
+        import msvcrt
+        read_fd, write_fd = os.pipe()
+        try:
+            os.set_inheritable(read_fd, True)
+            handle = msvcrt.get_osfhandle(read_fd)
+            startup = subprocess.STARTUPINFO()
+            startup.lpAttributeList = {"handle_list": [handle]}
+            options["startupinfo"] = startup
+            options["close_fds"] = True
+            for name in ("stdin", "stdout", "stderr"):
+                if options.get(name) is None:
+                    options[name] = getattr(sys, name)
+            launcher.extend(["--ready-handle", str(handle), *argv])
+            with subprocess.Popen(launcher, **options) as process:
+                try:
+                    with _job_for(process.pid):
+                        os.write(write_fd, b"\0")
+                        yield process
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+        return
+    launcher.extend(argv)
     options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
     with subprocess.Popen(launcher, **options) as process:
         try:
@@ -145,6 +172,15 @@ def job_process(argv, **options):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--ready-handle"]:
+        import msvcrt
+        ready = msvcrt.open_osfhandle(int(sys.argv[2]), os.O_RDONLY | os.O_BINARY)
+        try:
+            if os.read(ready, 1) != b"\0":
+                sys.exit(1)
+        finally:
+            os.close(ready)
+        sys.exit(subprocess.call(sys.argv[3:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr))
     if os.read(0, 1) != b"\0":
         sys.exit(1)
     sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,

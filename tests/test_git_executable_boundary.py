@@ -1,0 +1,228 @@
+"""Exercise Git selection with inert paths and mocked process starts."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from anaconda_harness import executables, policy, snapshot
+
+
+@pytest.fixture
+def target(tmp_path, monkeypatch):
+    checkout = tmp_path / "target"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "src").mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ".git").mkdir()
+    monkeypatch.chdir(elsewhere)
+    return checkout
+
+
+def test_executable_search_skips_target_path_entry(target, tmp_path, monkeypatch):
+    target_bin = target / "bin"
+    trusted = tmp_path / "trusted"
+    target_bin.mkdir()
+    trusted.mkdir()
+    checked = []
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(target_bin), str(trusted)])
+    monkeypatch.setattr(executables.shutil, "which", lambda path: checked.append(path) or None)
+
+    assert executables.select("git.exe", excluded_roots=(target,)) is None
+    assert checked == [str(trusted / "git.exe")]
+
+
+def test_repository_probe_does_not_start_target_git(target, tmp_path, monkeypatch):
+    trusted = tmp_path / "trusted" / "git.exe"
+    selections = []
+    launches = []
+    def select(name, **options):
+        selections.append((name, options))
+        return str(trusted)
+
+    def run(command, **options):
+        launches.append(command)
+        return SimpleNamespace(stdout=b"safe output")
+
+    monkeypatch.setattr(snapshot, "select_executable", select)
+    monkeypatch.setattr(snapshot.subprocess, "run", run)
+
+    assert snapshot._run(target / "src", ["rev-parse"], {}, float("inf")) == b"safe output"
+    assert launches[0][0] == str(trusted)
+    assert target in selections[0][1]["excluded_roots"]
+
+
+def test_repository_probe_fails_closed_without_external_git(target, monkeypatch):
+    monkeypatch.setattr(snapshot, "select_executable", lambda *args, **kwargs: None)
+    monkeypatch.setattr(snapshot.subprocess, "run", lambda *args, **kwargs: pytest.fail("unexpected process start"))
+
+    with pytest.raises(ValueError, match="Git"):
+        snapshot._run(target / "src", ["rev-parse"], {}, float("inf"))
+
+
+def test_tree_probe_uses_same_repository_boundary(target, tmp_path, monkeypatch):
+    trusted = tmp_path / "trusted" / "git.exe"
+    launches = []
+    selections = []
+    def select(name, **options):
+        selections.append(options)
+        return str(trusted)
+    monkeypatch.setattr(snapshot, "select_executable", select)
+
+    class StopBeforeStart(Exception):
+        pass
+
+    def popen(command, **options):
+        launches.append(command)
+        raise StopBeforeStart
+
+    monkeypatch.setattr(snapshot.subprocess, "Popen", popen)
+    with pytest.raises(StopBeforeStart):
+        list(snapshot._tree_records(target / "src", "a" * 40, ".", {}, float("inf")))
+    assert launches[0][0] == str(trusted)
+    assert target in selections[0]["excluded_roots"]
+
+
+@pytest.mark.parametrize("method", ["run", "popen"])
+def test_policy_uses_repository_exclusion_before_start(target, tmp_path, monkeypatch, method):
+    selected = []
+    trusted = tmp_path / "trusted" / "git.exe"
+
+    def select(name, **options):
+        selected.append(options)
+        return str(trusted)
+
+    class StopBeforeStart(Exception):
+        pass
+
+    def process(command, **options):
+        assert command[0] == str(trusted)
+        raise StopBeforeStart
+
+    monkeypatch.setattr(snapshot, "select_executable", select)
+    monkeypatch.setattr(policy.subprocess, "run" if method == "run" else "Popen", process)
+    with pytest.raises(StopBeforeStart):
+        if method == "run":
+            store = SimpleNamespace(path=target / "ledger" / "db.sqlite3")
+            policy._ensure_untracked(store, str(target))
+        else:
+            policy._windows_tracked(str(target), ["ls-files"], "ledger", {})
+    assert target in selected[0]["excluded_roots"]
+
+
+def test_path_entry_text_inside_checkout_is_rejected_before_resolving(target, tmp_path, monkeypatch):
+    alias, outside, trusted = target / "alias", tmp_path / "outside", tmp_path / "trusted"
+    outside.mkdir()
+    trusted.mkdir()
+    real_resolve = Path.resolve
+    checked = []
+
+    def resolve(path, *args, **kwargs):
+        if path == alias:
+            return outside
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(alias), str(trusted)])
+    monkeypatch.setattr(executables.shutil, "which", lambda path: checked.append(path) or None)
+    assert executables.select("git.exe", excluded_roots=(target,)) is None
+    assert checked == [str(trusted / "git.exe")]
+
+
+def test_aliased_checkout_text_is_not_lost_during_exclusion(target, tmp_path, monkeypatch):
+    alias, outside, trusted = tmp_path / "checkout-alias", tmp_path / "outside", tmp_path / "trusted"
+    outside.mkdir()
+    trusted.mkdir()
+    real_resolve = Path.resolve
+    checked = []
+
+    def resolve(path, *args, **kwargs):
+        if path == alias:
+            return target
+        if path == alias / "bin":
+            return outside
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(alias / "bin"), str(trusted)])
+    monkeypatch.setattr(executables.shutil, "which", lambda path: checked.append(path) or None)
+    assert executables.select("git.exe", excluded_roots=(alias,)) is None
+    assert checked == [str(trusted / "git.exe")]
+
+
+def test_alias_ancestor_of_path_entry_cannot_escape_resolved_checkout(target, tmp_path, monkeypatch):
+    alias, outside, trusted = tmp_path / "checkout-alias", tmp_path / "outside", tmp_path / "trusted"
+    outside.mkdir()
+    trusted.mkdir()
+    real_resolve = Path.resolve
+    checked = []
+
+    def resolve(path, *args, **kwargs):
+        if path == alias:
+            return target
+        if path == alias / "bin":
+            return outside
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(alias / "bin"), str(trusted)])
+    monkeypatch.setattr(executables.shutil, "which", lambda path: checked.append(path) or None)
+    assert executables.select("git.exe", excluded_roots=(target,)) is None
+    assert checked == [str(trusted / "git.exe")]
+
+
+def test_external_link_into_checkout_is_rejected(target, tmp_path, monkeypatch):
+    directory = tmp_path / "trusted"
+    directory.mkdir()
+    candidate = directory / "git.exe"
+    real_resolve = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        if path == candidate:
+            return target / "bin" / "git.exe"
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(directory)])
+    monkeypatch.setattr(executables.shutil, "which", lambda path: path)
+    assert executables.select("git.exe", excluded_roots=(target,)) is None
+
+
+def test_external_link_to_external_binary_is_allowed(target, tmp_path, monkeypatch):
+    directory, real_dir = tmp_path / "trusted", tmp_path / "installed"
+    directory.mkdir()
+    real_dir.mkdir()
+    candidate, real = directory / "git.exe", real_dir / "git-real.exe"
+    real_resolve, real_is_file = Path.resolve, Path.is_file
+
+    def resolve(path, *args, **kwargs):
+        if path == candidate:
+            return real
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "is_file", lambda path: True if path == real else real_is_file(path))
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(directory)])
+    monkeypatch.setattr(executables.shutil, "which", lambda path: path)
+    assert executables.select("git.exe", native_windows=True, excluded_roots=(target,)) == str(real)
+
+
+def test_external_directory_link_outside_checkout_is_allowed(target, tmp_path, monkeypatch):
+    alias, directory = tmp_path / "outside-alias", tmp_path / "trusted"
+    directory.mkdir()
+    candidate = directory / "git.exe"
+    real_resolve, real_is_file = Path.resolve, Path.is_file
+
+    def resolve(path, *args, **kwargs):
+        if path == alias:
+            return directory
+        if path == candidate:
+            return candidate
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "is_file", lambda path: True if path == candidate else real_is_file(path))
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(alias)])
+    monkeypatch.setattr(executables.shutil, "which", lambda path: path)
+    assert executables.select("git.exe", native_windows=True, excluded_roots=(target,)) == str(candidate)

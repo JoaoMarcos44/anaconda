@@ -56,6 +56,18 @@ def invoke(args, capsys, **kw):
     return json.loads(captured.out)
 
 
+def test_ast_audit_reads_utf8_bom_and_preserves_cited_line(project, capsys):
+    repo, profile, _ = project
+    target = "src/with_bom.py"
+    (repo / target).write_bytes(b"\xef\xbb\xbf# header\nassert 2 > 1\n")
+    commit(repo)
+    report = invoke(["--repo", repo, "--scope", target, "--authorized", "--ledger-dir", profile, "--analyze"], capsys)
+    assert report["coverage"]["scanned"] == [target]
+    finding, = report["findings"]
+    assert (finding["rule_id"], finding["line"], finding["quote"]) == ("ANA104", 2, "assert 2 > 1")
+    assert report["resource_usage"]["provider_calls"] == 0
+
+
 def test_complete_local_audit_scope_evidence_graph_and_sarif(project, tmp_path, monkeypatch, capsys):
     repo, profile, sha = project
     monkeypatch.setattr(codex, "complete", Mock(side_effect=AssertionError("provider invoked")))
