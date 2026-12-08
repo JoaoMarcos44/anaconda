@@ -252,8 +252,13 @@ class Session:
         print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
         print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
+        size = self.chat.last_prompt_bytes
+        latest = f"{size} bytes UTF-8" if size is not None else "não informado"
+        print(f"Último prompt: {latest}")
         usage = self.chat.last_usage or {}
-        for keys, label in ((("cached_input_tokens",), "Tokens lidos do cache"),
+        for keys, label in ((("input_tokens",), "Tokens de entrada"),
+                            (("output_tokens",), "Tokens de saída"),
+                            (("cached_input_tokens",), "Tokens lidos do cache"),
                             (("cache_creation_input_tokens", "cache_write_input_tokens"), "Tokens gravados no cache")):
             value = next((usage[key] for key in keys if type(usage.get(key)) is int and usage[key] >= 0),
                          "não informado")

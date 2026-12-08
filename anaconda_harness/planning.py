@@ -6,6 +6,7 @@ from collections.abc import Callable
 import hashlib
 
 from .architecture import analyze_imports
+from .slicing import physical_lines
 
 
 _CRITICAL = ("auth", "crypto", "security", "password", "permission", "token",
@@ -80,7 +81,7 @@ def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
         if not paths:
             continue
         source_bytes = sum(len(files[path].encode("utf-8")) for path in paths)
-        line_count = sum(len(files[path].splitlines()) for path in paths)
+        line_count = sum(len(physical_lines(files[path])) for path in paths)
         criticality = 1.0 if any(marker in path.casefold() for path in paths
                                  for marker in _CRITICAL) else 0.25
         complexity = min(line_count / 200, 1.0)

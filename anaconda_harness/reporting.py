@@ -9,6 +9,7 @@ import re
 import unicodedata
 
 from .snapshot import _scope
+from .slicing import physical_lines
 
 
 _MARKDOWN = re.compile(r"([\\`*_{}\[\]()#+.!|~=>:\-])")
@@ -431,8 +432,7 @@ def compare_evidence(report: dict, snapshot) -> dict:
         if not covered(path) or path not in files:
             status = "out_of_coverage"
         else:
-            for number, source_line in enumerate(files[path].split("\n"), 1):
-                source_line = source_line.removesuffix("\r")
+            for number, source_line in enumerate(physical_lines(files[path]), 1):
                 position = source_line.find(quote)
                 if position < 0:
                     continue

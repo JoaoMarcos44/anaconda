@@ -8,6 +8,7 @@ import unicodedata
 from . import snapshot
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
+from .slicing import physical_lines
 
 
 def _unavailable() -> ValueError:
@@ -89,7 +90,7 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
         raise _unavailable()
 
     source = captured.files[normalized_path]
-    lines = source.splitlines()
+    lines = physical_lines(source)
     flags = privacy_flags({normalized_path: source})
     result = {"path": display_path(normalized_path), "commit": commit, "start": start,
               "total_lines": len(lines), "lines": [], "next_line": None, "withheld": bool(flags)}
