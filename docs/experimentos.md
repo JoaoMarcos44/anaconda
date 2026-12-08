@@ -199,10 +199,14 @@ python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --reference SHA_
 | Saída | Interpretação |
 | --- | --- |
 | 0 | Os braços são comparáveis e nenhuma falha nova foi observada. Falhas compartilhadas continuam no relatório. |
-| 1 | Pelo menos um identificador passou a falhar ou apresentou erro. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
+| 1 | Um item ou subteste identificável passou a falhar. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
 | 2 | Comparação inconclusiva. Exemplos incluem item removido, renomeado ou desmarcado, aprovação substituída por skip, execução parcial e divergência no manifesto ou nos hashes. |
 
 Uma falha entra em `resolved_failures` quando o mesmo identificador passa, com coleção e evidências verificadas. O relatório registra itens acrescentados e removidos, mudanças de estado e subtestes ausentes quando o pytest informa suas identidades. No pytest 9, uma falha de subteste fica associada ao item que o contém. A remoção de uma etiqueta observada impede certificar a correção desse item. No pytest 8 a visibilidade dos subtestes depende dos relatórios emitidos pelos plugins ativos.
+
+O coletor grava `subtest_outcomes` na mesma ordem das etiquetas de `subtests` em cada item. O comparador associa cada etiqueta ao desfecho antes de comparar as revisões, aceitando reordenações. Se `frete` se recupera e `saldo` passa a falhar sob o mesmo teste pai, o retorno é 1 e `new_subtest_failures` identifica `saldo`. Etiquetas repetidas permitem comprovar um aumento na quantidade de falhas. Se os dados admitem que a falha tenha mudado de ocorrência, o resultado é inconclusivo. O JSON distingue subtestes ausentes, resultados sem confirmação e identidades ambíguas.
+
+Recibos v1 anteriores trazem apenas os nomes dos subtestes. Um pai inteiramente aprovado atesta as ocorrências registradas como aprovadas. Se o pai continuou falhando e os dados antigos impedem determinar qual subteste falhou, o retorno é 2. Os casos reais de troca de falha, reordenação, perda de cobertura e recuperação integral estão em `tests/test_benchmark_suite_comparison.py`.
 
 O operador precisa proteger a escrita nos critérios, no coletor, no comparador e nos recibos arquivados. Os hashes permitem conferir alterações de bytes entre as leituras. A execução usa o SHA de revisão informado pelo controlador. Código com permissão para substituir o avaliador ou forjar os dois registros está fora da garantia. Ao mudar uma asserção ou o avaliador, congele uma nova versão e reavalie ambos os commits. O retorno 0 mede ausência de regressão observada nessa suíte. A aceitação do candidato ainda requer evidência da melhoria proposta.
 

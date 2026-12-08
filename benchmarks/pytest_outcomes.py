@@ -183,7 +183,8 @@ class _OutcomesRecorder:
         payload = {"version": 1, "commit": self.revision, "oracle_sha256": self.oracle_hash,
                    "collector_sha256": collector, "files": files, "collected": self.collected,
                    "outcomes": outcomes, "complete": complete, "exit_code": exit_code,
-                   "subtests": {nodeid: [name for name, _ in rows] for nodeid, rows in self.subtests.items()}}
+                   "subtests": {nodeid: [name for name, _ in rows] for nodeid, rows in self.subtests.items()},
+                   "subtest_outcomes": {nodeid: [state for _, state in rows] for nodeid, rows in self.subtests.items()}}
         # The short terminal summary renders failed node IDs relative to the invocation directory.
         payload["terminal_ids"] = {nodeid: session.config.cwd_relative_nodeid(nodeid)
                                    for nodeid, state in outcomes.items() if state in ("failed", "error", "xpassed_strict")}

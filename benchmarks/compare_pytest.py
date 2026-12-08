@@ -12,6 +12,10 @@ import sys
 
 FAILURES = {"failed", "error", "xpassed_strict"}
 UNCONFIRMED = {"skipped", "xfailed", "xpassed"}
+# A subtest report can raise its parent's outcome according to the collector's precedence.
+OUTCOME_PRIORITY = {state: rank for rank, state in enumerate(
+    ("passed", "xpassed", "skipped", "xfailed", "xpassed_strict", "failed", "error")
+)}
 MARKER = "ANACONDA_RSI_OUTCOMES_SHA256 "
 COUNT = re.compile(r"(\d+) (subtests passed|passed|failed|skipped|deselected|errors?|xfailed|xpassed)\b")
 
@@ -89,6 +93,8 @@ def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
     observed = set()
     observed_errors = set()
     short_counts = Counter()
+    call_failures = Counter()
+    subtest_failures = Counter()
     for line in lines[:-1]:
         if line.startswith("FAILED "):
             category, body = "failed", line[7:]
@@ -107,6 +113,10 @@ def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
         nodeid = canonical[max(matches, key=len)]
         if category == "error":
             observed_errors.add(nodeid)
+        else:
+            call_failures[nodeid] += 1
+            if category == "subfailed":
+                subtest_failures[nodeid] += 1
         observed.add(nodeid)
         short_counts["error" if category == "error" else "failed"] += 1
     if (failing != observed or short_counts["error"] != counts.get("error", 0)
@@ -114,6 +124,11 @@ def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
             or observed_errors != {n for n, state in items.items() if state == "error"}
             or sum(state == "passed" for state in items.values()) > counts.get("passed", 0)):
         raise ValueError("As falhas identificadas divergem do resumo do pytest. Use -rfE.")
+    if "subtest_outcomes" in detail:
+        recorded = Counter({nodeid: sum(state in FAILURES for state in states)
+                            for nodeid, states in detail["subtest_outcomes"].items()})
+        if subtest_failures - recorded or recorded - call_failures:
+            raise ValueError("As falhas de subtestes divergem do resumo do pytest.")
 
 
 def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) -> dict:
@@ -163,9 +178,68 @@ def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) ->
     if (not isinstance(subtests, dict) or not subtests.keys() <= items.keys()
             or not all(isinstance(names, list) and all(isinstance(n, str) for n in names) for names in subtests.values())):
         raise ValueError(f"Registro de subtestes inconsistente em {receipt.name}.")
+    if "subtest_outcomes" in detail:
+        states = detail["subtest_outcomes"]
+        if (not isinstance(states, dict) or states.keys() != subtests.keys()
+                or not all(isinstance(row, list) and len(row) == len(subtests[nodeid]) and all(
+                    isinstance(state, str) and state in OUTCOME_PRIORITY and state != "error"
+                    and OUTCOME_PRIORITY[state] <= OUTCOME_PRIORITY[items[nodeid]] for state in row
+                ) for nodeid, row in states.items())):
+            raise ValueError(f"Desfechos de subtestes inconsistentes em {receipt.name}.")
+        run["subtest_outcomes"] = states
     check_terminal(lines, run["counts"], items, detail)
     return {**run, "outcomes_sha256": digest, "outcomes": items, "subtests": subtests,
             "failed": sorted(n for n, s in items.items() if s in FAILURES)}
+
+
+def subtest_counts(run: dict, nodeid: str) -> dict[str, Counter]:
+    names = run["subtests"].get(nodeid, [])
+    states = run.get("subtest_outcomes", {}).get(nodeid)
+    if states is None:
+        # A passing parent certifies that every observed subtest passed.
+        states = ["passed" if run["outcomes"].get(nodeid) == "passed" else None] * len(names)
+    counts = {}
+    for name, state in zip(names, states, strict=True):
+        counts.setdefault(name, Counter())[state] += 1
+    return counts
+
+
+def compare_subtests(reference: dict, candidate: dict) -> dict:
+    new_failures, missing, unconfirmed, ambiguous = {}, {}, {}, {}
+    for nodeid in sorted(reference["subtests"].keys() | candidate["subtests"].keys()):
+        before = subtest_counts(reference, nodeid)
+        after = subtest_counts(candidate, nodeid)
+        parent_failed = reference["outcomes"].get(nodeid) in FAILURES
+        for name in sorted(before.keys() | after.keys()):
+            old = before.get(name, Counter())
+            new = after.get(name, Counter())
+            old_count, new_count = old.total(), new.total()
+            if new_count < old_count:
+                missing.setdefault(nodeid, []).extend([name] * (old_count - new_count))
+
+            old_failed = sum(old[state] for state in FAILURES)
+            new_failed = sum(new[state] for state in FAILURES)
+            # An unknown result from a failing parent might account for the same failure.
+            newly_failed = new_failed - old_failed - (old[None] if parent_failed else 0)
+            if newly_failed > 0:
+                new_failures.setdefault(nodeid, []).extend([name] * newly_failed)
+
+            new_unconfirmed = sum(new[state] for state in UNCONFIRMED)
+            changes = new - old
+            lost = max(0, sum(changes[state] for state in UNCONFIRMED) - old[None])
+            kind_changed = new_failed <= old_failed and any(changes[state] for state in FAILURES)
+            if lost or kind_changed:
+                unconfirmed.setdefault(nodeid, []).extend([name] * max(lost, int(kind_changed)))
+
+            # Equal labels do not establish which occurrence in a mixed group failed or skipped.
+            unknown = new[None] or old[None] and (new_failed or new_unconfirmed)
+            mixed_failures = new_failed and old_failed and (old_failed < old_count or new_count > old_count)
+            old_unconfirmed = sum(old[state] for state in UNCONFIRMED)
+            mixed_coverage = new_unconfirmed and not lost and old_count > 1 and old_count > old_unconfirmed
+            if unknown or mixed_failures or mixed_coverage:
+                ambiguous.setdefault(nodeid, []).append(name)
+    return {"new_subtest_failures": new_failures, "missing_subtests": missing,
+            "unconfirmed_subtests": unconfirmed, "ambiguous_subtests": ambiguous}
 
 
 def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
@@ -182,23 +256,19 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     removed = sorted(before.keys() - after.keys())
     changes = {n: [before[n], after[n]] for n in sorted(before.keys() & after.keys()) if before[n] != after[n]}
     lost = [n for n, (old, new) in changes.items() if new in UNCONFIRMED or old in FAILURES and new in FAILURES]
-    missing_subtests = {}
-    for nodeid, names in reference["subtests"].items():
-        missing = Counter(names) - Counter(candidate["subtests"].get(nodeid, []))
-        if missing:
-            missing_subtests[nodeid] = sorted(missing.elements())
+    subtests = compare_subtests(reference, candidate)
     new_failures = sorted(current - previous)
     status = "comparable"
-    if new_failures:
+    if new_failures or subtests["new_subtest_failures"]:
         status = "regression"
-    elif (removed or lost or missing_subtests or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
+    elif (removed or lost or any(subtests.values()) or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
           or all(s in UNCONFIRMED for s in before.values()) or all(s in UNCONFIRMED for s in after.values())):
         status = "inconclusive"
     return {**result, "status": status, "oracle_sha256": oracle["sha256"],
             "new_failures": new_failures, "shared_failures": sorted(previous & current),
-            "resolved_failures": sorted(n for n in previous if after.get(n) == "passed" and n not in missing_subtests),
+             "resolved_failures": sorted(n for n in previous if after.get(n) == "passed" and n not in subtests["missing_subtests"]),
             "removed_tests": removed, "added_tests": sorted(after.keys() - before.keys()),
-            "outcome_changes": changes, "unconfirmed_changes": lost, "missing_subtests": missing_subtests,
+             "outcome_changes": changes, "unconfirmed_changes": lost, **subtests,
             "removed_test_modules": sorted(set(reference["tests"]) - set(candidate["tests"])),
             "added_test_modules": sorted(set(candidate["tests"]) - set(reference["tests"]))}
 

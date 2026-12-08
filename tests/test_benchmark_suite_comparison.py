@@ -563,9 +563,14 @@ def test_sentinela():
 class TestPai(unittest.TestCase):
     def test_unittest(self):
         subtest = state()["subtest"]
-        if subtest != "absent":
-            with self.subTest(label="etiqueta_estavel"):
-                self.assertEqual(subtest, "pass")
+        if isinstance(subtest, str):
+            subtest = {} if subtest == "absent" else {"etiqueta_estavel": subtest}
+        rows = subtest.items() if isinstance(subtest, dict) else subtest
+        for label, state_name in rows:
+            with self.subTest(label=label):
+                if state_name == "skip":
+                    self.skipTest("synthetic skipped subtest")
+                self.assertEqual(state_name, "pass")
 ''')
     ini = tmp_path / "pytest.ini"
     ini.write_bytes(b"[pytest]\n")
@@ -751,3 +756,69 @@ def test_real_pytest_labeled_unittest_subtest_must_reappear_to_resolve(real_pyte
             pass
         else:
             assert parent not in result.get("resolved_failures", [])
+
+
+@pytest.mark.parametrize(("before", "after", "expected", "new_label"), [
+    ({"frete": "fail", "saldo": "pass"}, {"frete": "pass", "saldo": "fail"}, 1, "saldo"),
+    ({"frete": "fail"}, {"frete": "fail", "saldo": "fail"}, 1, "saldo"),
+    ({"frete": "fail", "saldo": "pass"}, {"saldo": "pass", "frete": "fail"}, 0, None),
+    ({"frete": "fail", "saldo": "pass"}, {"frete": "pass", "saldo": "pass"}, 0, None),
+], ids=["failure-moved", "another-failure", "same-failure-reordered", "all-pass"])
+def test_real_pytest_compares_each_labeled_subtest(real_pytest_run, capsys, before, after, expected, new_label):
+    if int(pytest.__version__.split(".", 1)[0]) < 9:
+        pytest.skip("pytest 9 provides built-in unittest subtest reports")
+    run = real_pytest_run["run"]
+    left, _, left_code = run("base", REFERENCE, subtest=before)
+    right, _, right_code = run("candidato", CANDIDATE, subtest=after)
+    assert left_code == 1 and right_code == int("fail" in after.values())
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
+    result = output(capsys)
+    parent = real_pytest_run["module"].name + "::TestPai::test_unittest"
+    if new_label:
+        changed = result["new_subtest_failures"][parent]
+        assert len(changed) == 1 and new_label in changed[0]
+        assert parent not in result["resolved_failures"]
+    elif right_code:
+        assert parent in result["shared_failures"]
+    else:
+        assert parent in result["resolved_failures"]
+
+
+def test_legacy_shared_failure_with_subtest_names_only_is_inconclusive(tmp_path, oracle):
+    items = {FAILED: "failed", PASSED: "passed"}
+    names = {"subtests": {FAILED: ["frete", "saldo"]}}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes=items, sidecar_overrides=names)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, outcomes=items, sidecar_overrides=names)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ([["peso", "fail"], ["peso", "pass"]], [["peso", "pass"], ["peso", "fail"]], 2),
+    ([["peso", "fail"], ["peso", "pass"]], [["peso", "fail"], ["peso", "fail"]], 1),
+    ({"peso": "fail", "unidade": "pass"}, {"peso": "fail", "unidade": "skip"}, 2),
+], ids=["ambiguous-duplicates", "more-duplicate-failures", "lost-subtest-under-failing-parent"])
+def test_real_pytest_subtest_coverage_under_a_failing_parent(real_pytest_run, before, after, expected):
+    if int(pytest.__version__.split(".", 1)[0]) < 9:
+        pytest.skip("pytest 9 provides built-in unittest subtest reports")
+    run = real_pytest_run["run"]
+    left, _, left_code = run("base", REFERENCE, subtest=before)
+    right, _, right_code = run("candidato", CANDIDATE, subtest=after)
+    assert left_code == right_code == 1
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
+
+
+@pytest.mark.parametrize("states", [{FAILED: []}, {FAILED: ["unknown"]}, {PASSED: ["passed"]},
+                                    {FAILED: ["failed"]}, {FAILED: ["skipped"]}])
+def test_subtest_evidence_must_agree_with_labels_and_parent(tmp_path, oracle, states):
+    labels = {"subtests": {FAILED: ["valor"]}}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, sidecar_overrides=labels)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle,
+                    sidecar_overrides={**labels, "subtest_outcomes": states})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_historical_all_passed_subtests_remain_comparable(tmp_path, oracle):
+    labels = {"subtests": {FAILED: ["valor"]}}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, sidecar_overrides=labels)
+    right = receipt(tmp_path, "candidato", CANDIDATE, oracle, sidecar_overrides=labels)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 0
