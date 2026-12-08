@@ -1,5 +1,6 @@
 """Local commands shared by the console, completion and conversational help."""
 from difflib import get_close_matches
+import unicodedata
 
 
 COMMANDS = {
@@ -78,6 +79,11 @@ COMMAND_GROUPS = {
 
 HELP_GROUPS = {"investigação": "Investigações", "investigacao": "Investigações",
                "investigações": "Investigações", "investigacoes": "Investigações"}
+HELP_GROUPS.update({
+    topic: group for group in COMMAND_GROUPS
+    for topic in (group.casefold(), "".join(char for char in unicodedata.normalize("NFD", group.casefold())
+                                          if not unicodedata.combining(char)))
+})
 
 
 START_ACTIONS = (
