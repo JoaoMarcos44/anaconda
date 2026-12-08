@@ -2,6 +2,10 @@
 
 Ensaio local de 2026-12-08, sem rede, provedor ou execução do código pesquisado.
 
+Validação independente posterior encontrou perda de evidência em R1 fora desta
+matriz. R1 isoladamente não passou o gate; veja a correção e os controles em
+[R2 — anotações e escopos de compreensão](r2-retrieval-scopes.md).
+
 ## Hipótese e mudança
 
 Uma definição única na AST não garante que o nome continue apontando para essa
