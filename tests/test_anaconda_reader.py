@@ -3,12 +3,14 @@
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
+import sys
 
 import pytest
 
-from anaconda_harness import reader, snapshot
+from anaconda_harness import cli, investigations, reader, snapshot, terminal
 from anaconda_harness.policy import set_policy
 
 
@@ -191,3 +193,159 @@ def test_changed_head_between_preflight_and_inventory_is_rejected(repo, tmp_path
     monkeypatch.setattr(snapshot, "inventory", change_head)
     with pytest.raises(ValueError, match="HEAD"):
         reader.read_source(repo, ".", "a.py", tmp_path / "ledger")
+
+
+def test_search_citations_open_at_the_requested_line_in_console_and_cli(repo, tmp_path, capsys):
+    path = "src/total mensal.py"
+    write(repo, path, "".join(f"parcela{i:03} = {i}\n" for i in range(1, 246)))
+    commit(repo)
+    write(repo, path, "alteracao_nao_publicada = 0\n")
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, repo, "src", authorized=True,
+                                 hypothesis="O total considera as parcelas", contract="Somar parcelas")
+    options = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile)]
+
+    for number in (1, 60, 61, 120, 121, 241):
+        reference = f"{path}:{number}"
+        for selected in (False, True):
+            session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+            if selected:
+                session.execute(f"/caso {case['id']}")
+            capsys.readouterr()
+            session.execute(f"/buscar parcela{number:03}")
+            assert reference in capsys.readouterr().out
+            session.execute(f"/ler {reference}")
+            body = capsys.readouterr().out
+            first = re.search(r"(?m)^\s*(\d+)\s+│", body)
+            assert first and int(first[1]) == number
+            assert f"parcela{number:03} = {number}" in body
+            assert "alteracao_nao_publicada" not in body
+            assert session.investigation_id == (case["id"] if selected else None)
+            session.execute("/mais")
+            following = capsys.readouterr().out
+            if number + 60 <= 245:
+                assert f"parcela{number + 60:03} = {number + 60}" in following
+            else:
+                assert "Nenhuma página seguinte" in following
+            assert session.investigation_id == (case["id"] if selected else None)
+
+        assert cli.main(["ler", reference, *options]) == 0
+        body = capsys.readouterr().out
+        first = re.search(r"(?m)^\s*(\d+)\s+│", body)
+        assert first and int(first[1]) == number
+        assert f"parcela{number:03} = {number}" in body
+        assert "alteracao_nao_publicada" not in body
+
+    assert cli.main(["ler", f"{path}:1", *options, "--case-id", case["id"]]) == 1
+
+
+def test_line_references_accept_windows_separators_and_quoted_spaces(repo, tmp_path, capsys):
+    write(repo, "src/total mensal.py", "".join(f"linha_{i}\n" for i in range(1, 63)))
+    commit(repo)
+    profile = tmp_path / "profile"
+    session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    for command in (r"/ler src\total mensal.py:61", '/ler "src/total mensal.py:61"'):
+        session.execute(command)
+        assert "61 │ linha_61" in capsys.readouterr().out
+    assert cli.main(["ler", r"src\total mensal.py:61", "--repo", str(repo), "--scope", "src",
+                     "--ledger-dir", str(profile)]) == 0
+    assert "61 │ linha_61" in capsys.readouterr().out
+
+
+def test_literal_posix_colons_in_git_paths_survive_line_references(repo, tmp_path, capsys):
+    write(repo, "src/ordinary.py", "value = 1\n")
+    commit(repo)
+
+    def object_git(*args, data):
+        return subprocess.run(["git", "-C", str(repo), *args], input=data, check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.strip()
+
+    blob = object_git("hash-object", "-w", "--stdin", data=b"valor_posix = 7\n")
+    nested = object_git("mktree", "-z", data=b"100644 blob " + blob + b"\titem.py\0")
+    entries = object_git("ls-tree", "-z", "HEAD:src", data=b"")
+    entries += b"100644 blob " + blob + b"\tnome:2025.py\0"
+    entries += b"040000 tree " + nested + b"\tdir:2024\0"
+    tree = object_git("mktree", "-z", data=entries)
+    root = object_git("mktree", "-z", data=b"040000 tree " + tree + b"\tsrc\0")
+    old = git(repo, "rev-parse", "HEAD")
+    revision = object_git("-c", "user.name=Synthetic Test", "-c", "user.email=test@example.invalid",
+                          "-c", "commit.gpgsign=false", "commit-tree", root.decode(), "-p", old,
+                          data=b"fixture POSIX\n").decode()
+    git(repo, "update-ref", "HEAD", revision, old)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+    for path in ("src/nome:2025.py", "src/dir:2024/item.py"):
+        for reference in (path, path + ":1"):
+            session.execute("/ler " + reference)
+            assert "1 │ valor_posix = 7" in capsys.readouterr().out
+
+
+def test_drive_and_non_ascii_digits_are_kept_as_literal_paths(repo, tmp_path, monkeypatch):
+    write(repo, "src/ordinary.py", "value = 1\n")
+    commit(repo)
+    calls = []
+    original = terminal.read_source
+
+    def record(*args, **kwargs):
+        calls.append((args[2], kwargs["start"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(terminal, "read_source", record)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+    for path in ("C:123", "src/ordinary.py:١"):
+        with pytest.raises(ValueError):
+            session.execute("/ler " + path)
+        assert calls[-1] == (path, 1)
+
+
+@pytest.mark.parametrize("reference, error", [
+    ("src/ordinary.py:0", "Paginação inválida"),
+    ("src/ordinary.py:3", "fim do arquivo"),
+    ("src/empty.py:1", "fim do arquivo"),
+    (f"src/ordinary.py:{sys.maxsize + 1}", "linha inválido"),
+    ("src/ordinary.py:" + "9" * 5000, "linha inválido"),
+])
+def test_line_reference_bounds_are_reported_by_console_and_cli(repo, tmp_path, capsys, reference, error):
+    write(repo, "src/ordinary.py", "first\nsecond\n")
+    write(repo, "src/empty.py", "")
+    commit(repo)
+    profile = tmp_path / "profile"
+    session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    with pytest.raises(ValueError, match=error):
+        session.execute("/ler " + reference)
+    assert cli.main(["ler", reference, "--repo", str(repo), "--scope", "src",
+                     "--ledger-dir", str(profile)]) == 1
+    assert error in capsys.readouterr().err
+    assert reader.read_source(repo, "src", "src/ordinary.py", profile, start=3)["lines"] == []
+    session.execute("/ler src/empty.py")
+    assert "0 linhas" in capsys.readouterr().out
+
+
+def test_citations_keep_privacy_scope_policy_and_head_checks(repo, tmp_path, capsys):
+    write(repo, "src/long.py", "".join(f"linha_{i}\n" for i in range(1, 126)))
+    write(repo, "src/hidden.py", "password = 'synthetic-private-value'\n")
+    write(repo, "src/blocked.py", "value = 1\n")
+    write(repo, "other/outside.py", "value = 2\n")
+    commit(repo)
+    profile = tmp_path / "profile"
+    set_policy(profile, repo, ["src"], ["src/blocked.py"], False)
+    session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    options = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile)]
+
+    session.execute("/ler src/hidden.py:999")
+    hidden = capsys.readouterr().out
+    assert "Arquivo ocultado" in hidden and "synthetic-private-value" not in hidden
+    assert cli.main(["ler", "src/hidden.py:999", *options]) == 0
+    assert "Arquivo ocultado" in capsys.readouterr().out
+    for reference in ("src/blocked.py:1", "other/outside.py:1"):
+        with pytest.raises(ValueError, match="indisponível"):
+            session.execute("/ler " + reference)
+        assert cli.main(["ler", reference, *options]) == 1
+        assert "indisponível" in capsys.readouterr().err
+
+    session.execute("/ler src/long.py:61")
+    assert "61 │ linha_61" in capsys.readouterr().out
+    write(repo, "src/long.py", "alteracao_publicada = 1\n")
+    commit(repo)
+    session.execute("/mais")
+    changed = capsys.readouterr().out
+    assert "O commit mudou" in changed and "alteracao_publicada" not in changed

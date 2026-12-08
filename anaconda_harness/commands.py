@@ -15,7 +15,7 @@ COMMANDS = {
     "/escopo": ("CAMINHO", "selecionar uma pasta ou arquivo no repositório"),
     "/indexar": ("", "listar arquivos elegíveis e completar seus caminhos com Tab"),
     "/buscar": ("CONSULTA", "buscar texto e chamadas a funções no commit do escopo"),
-    "/ler": ("CAMINHO", "ler as linhas de um arquivo do commit HEAD"),
+    "/ler": ("CAMINHO", "ler um arquivo do commit HEAD; use CAMINHO:LINHA para começar em uma linha"),
     "/mais": ("", "ler a próxima página do arquivo"),
     "/regras": ("", "listar as regras AST locais"),
     "/analisar": ("[CAMINHO ou BYTES]", "analisar o código Python de um caminho ou aplicar um orçamento ao escopo atual"),

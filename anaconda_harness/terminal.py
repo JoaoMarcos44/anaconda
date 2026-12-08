@@ -45,6 +45,15 @@ def _argument(value: str) -> str | None:
     return value
 
 
+def _read_reference(value: str) -> tuple[str, int | None]:
+    path, separator, line = value.rpartition(":")
+    if separator and len(path) > 1 and line.isascii() and line.isdecimal():
+        if len(line) > len(str(sys.maxsize)) or int(line) > sys.maxsize:
+            raise ValueError("Número de linha inválido.")
+        return path, int(line)
+    return value, None
+
+
 def _run(args: list[str], *, ast_cache=None) -> dict | None:
     """Use the CLI's validation and services, formatting its JSON for people."""
     values, error = [], io.StringIO()
@@ -285,11 +294,18 @@ class Session:
 
     def read_page(self, path: str, previous=None):
         self.page = None
-        start = previous["next_line"] if previous else 1
+        requested_line = None
+        if previous:
+            start = previous["next_line"]
+        else:
+            path, requested_line = _read_reference(path)
+            start = requested_line if requested_line is not None else 1
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config)
         if previous and previous["commit"] != result["commit"]:
             print("O commit mudou. Use ler CAMINHO para recomeçar a leitura.")
             return
+        if requested_line is not None and not result["withheld"] and start > result["total_lines"]:
+            raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
         print(f"\n{_path_label(result['path'])}  ·  {result['commit'][:12]}  ·  {result['total_lines']} linhas")
         if result["withheld"]:
             print("Arquivo ocultado pela verificação de privacidade.")
