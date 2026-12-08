@@ -598,7 +598,7 @@ class TestPai(unittest.TestCase):
             ):
                 sys.modules.pop(name, None)
 
-    def run(name, commit, *, mode="pass", cases=("alvo", "outro"), subtest="absent", extra_args=()):
+    def run(name, commit, *, mode="pass", cases=("alvo", "outro"), subtest="absent", extra_args=(), plugins=()):
         state_file.write_bytes(json.dumps({
             "mode": mode, "cases": list(cases), "subtest": subtest,
         }).encode("utf-8"))
@@ -638,7 +638,7 @@ class TestPai(unittest.TestCase):
                     env.setenv("PYTEST_CURRENT_TEST", current_test)
                 env.setitem(sys.modules, spec.name, collector)
                 spec.loader.exec_module(collector)
-                code = int(pytest.main(args, plugins=[collector]))
+                code = int(pytest.main(args, plugins=[collector, *plugins]))
         finally:
             forget_test_module()
 
@@ -695,6 +695,49 @@ def test_real_pytest_outcomes_match_comparison_contract(real_pytest_run, capsys,
     assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
     if field is not None:
         assert target in output(capsys)[field]
+
+
+@pytest.mark.parametrize(("before", "after", "additional"), [
+    ("pass", "fail", "failed"),
+    ("pass", "setup_error", "error"),
+    ("fail", "fail", None),
+    ("fail", "pass", None),
+], ids=["new-assertion", "second-fixture-error", "same-two-reports", "assertion-recovered"])
+def test_real_pytest_counts_failures_under_a_persistent_teardown_error(real_pytest_run, capsys, before, after, additional):
+    class BrokenCleanup:
+        @pytest.fixture(autouse=True)
+        def cleanup(self, request):
+            yield
+            if request.node.name == "test_parametrizado[alvo]":
+                raise RuntimeError("persistent synthetic teardown error")
+
+    run = real_pytest_run["run"]
+    plugin = BrokenCleanup()
+    left, old, left_exit = run("base", REFERENCE, mode=before, plugins=[plugin])
+    right, new, right_exit = run("candidato", CANDIDATE, mode=after, plugins=[plugin])
+    target = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    assert left_exit == right_exit == 1
+    assert old["outcomes"][target] == new["outcomes"][target] == "error"
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == (1 if additional else 0)
+    result = output(capsys)
+    assert result.get("additional_failure_reports", {}) == ({target: {additional: 1}} if additional else {})
+    assert result["shared_failures"] == [target]
+    assert result["resolved_failures"] == []
+
+
+def test_moved_assertion_is_detected_with_unchanged_suite_totals(tmp_path, oracle, capsys):
+    def arm(name, commit, failing_call):
+        return receipt(tmp_path, name, commit, oracle, outcomes={FAILED: "error", PASSED: "error"},
+                       reported=[(failing_call, "failed"), (FAILED, "error"), (PASSED, "error")],
+                       summary="1 failed, 2 errors in 0.42s",
+                       sidecar_overrides={"terminal_counts": {"failed": 1, "error": 2}})
+
+    left = arm("base", REFERENCE, FAILED)
+    right = arm("candidato", CANDIDATE, PASSED)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 1
+    result = output(capsys)
+    assert result["additional_failure_reports"] == {PASSED: {"failed": 1}}
+    assert result["resolved_failures"] == []
 
 
 @pytest.mark.parametrize("before", ["fail", "pass"])

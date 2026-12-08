@@ -74,7 +74,7 @@ def verify_log(receipt: Path, data: dict) -> tuple[list[str], dict]:
                    "hash_representation": representation}
 
 
-def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
+def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict) -> dict[str, Counter]:
     # Multiple reports can belong to an item, e.g. a passed call followed by a teardown error.
     expected_counts = detail.get("terminal_counts")
     if expected_counts is None:
@@ -90,9 +90,7 @@ def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
             or len(set(display.values())) != len(failing)):
         raise ValueError("Identificadores inconsistentes no resumo do pytest.")
     canonical = {label: nodeid for nodeid, label in display.items()}
-    observed = set()
-    observed_errors = set()
-    short_counts = Counter()
+    error_reports = Counter()
     call_failures = Counter()
     subtest_failures = Counter()
     for line in lines[:-1]:
@@ -112,16 +110,14 @@ def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
             raise ValueError(f"Falha sem item correspondente no resumo do pytest: {body}")
         nodeid = canonical[max(matches, key=len)]
         if category == "error":
-            observed_errors.add(nodeid)
+            error_reports[nodeid] += 1
         else:
             call_failures[nodeid] += 1
             if category == "subfailed":
                 subtest_failures[nodeid] += 1
-        observed.add(nodeid)
-        short_counts["error" if category == "error" else "failed"] += 1
-    if (failing != observed or short_counts["error"] != counts.get("error", 0)
-            or short_counts["failed"] != counts.get("failed", 0)
-            or observed_errors != {n for n, state in items.items() if state == "error"}
+    if (failing != (call_failures.keys() | error_reports.keys()) or error_reports.total() != counts.get("error", 0)
+            or call_failures.total() != counts.get("failed", 0)
+            or set(error_reports) != {n for n, state in items.items() if state == "error"}
             or sum(state == "passed" for state in items.values()) > counts.get("passed", 0)):
         raise ValueError("As falhas identificadas divergem do resumo do pytest. Use -rfE.")
     if "subtest_outcomes" in detail:
@@ -129,6 +125,7 @@ def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict):
                             for nodeid, states in detail["subtest_outcomes"].items()})
         if subtest_failures - recorded or recorded - call_failures:
             raise ValueError("As falhas de subtestes divergem do resumo do pytest.")
+    return {nodeid: Counter(failed=call_failures[nodeid], error=error_reports[nodeid]) for nodeid in sorted(failing)}
 
 
 def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) -> dict:
@@ -187,7 +184,7 @@ def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) ->
                 ) for nodeid, row in states.items())):
             raise ValueError(f"Desfechos de subtestes inconsistentes em {receipt.name}.")
         run["subtest_outcomes"] = states
-    check_terminal(lines, run["counts"], items, detail)
+    run["failure_reports"] = check_terminal(lines, run["counts"], items, detail)
     return {**run, "outcomes_sha256": digest, "outcomes": items, "subtests": subtests,
             "failed": sorted(n for n, s in items.items() if s in FAILURES)}
 
@@ -258,14 +255,23 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     lost = [n for n, (old, new) in changes.items() if new in UNCONFIRMED or old in FAILURES and new in FAILURES]
     subtests = compare_subtests(reference, candidate)
     new_failures = sorted(current - previous)
+    shared_failures = sorted(previous & current)
+    additional_failure_reports = {}
+    for nodeid in shared_failures:
+        if before[nodeid] != after[nodeid]:
+            continue
+        increases = candidate["failure_reports"][nodeid] - reference["failure_reports"][nodeid]
+        if increases:
+            additional_failure_reports[nodeid] = increases
     status = "comparable"
-    if new_failures or subtests["new_subtest_failures"]:
+    if new_failures or additional_failure_reports or subtests["new_subtest_failures"]:
         status = "regression"
     elif (removed or lost or any(subtests.values()) or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
           or all(s in UNCONFIRMED for s in before.values()) or all(s in UNCONFIRMED for s in after.values())):
         status = "inconclusive"
     return {**result, "status": status, "oracle_sha256": oracle["sha256"],
-            "new_failures": new_failures, "shared_failures": sorted(previous & current),
+            "new_failures": new_failures, "shared_failures": shared_failures,
+            "additional_failure_reports": additional_failure_reports,
              "resolved_failures": sorted(n for n in previous if after.get(n) == "passed" and n not in subtests["missing_subtests"]),
             "removed_tests": removed, "added_tests": sorted(after.keys() - before.keys()),
              "outcome_changes": changes, "unconfirmed_changes": lost, **subtests,

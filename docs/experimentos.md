@@ -199,10 +199,12 @@ python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --reference SHA_
 | Saída | Interpretação |
 | --- | --- |
 | 0 | Os braços são comparáveis e nenhuma falha nova foi observada. Falhas compartilhadas continuam no relatório. |
-| 1 | Um item ou subteste identificável passou a falhar. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
+| 1 | Um item ou subteste passou a falhar, ou um item que já falhava acumulou novos relatos de falha. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
 | 2 | Comparação inconclusiva. Exemplos incluem item removido, renomeado ou desmarcado, aprovação substituída por skip, execução parcial e divergência no manifesto ou nos hashes. |
 
 Uma falha entra em `resolved_failures` quando o mesmo identificador passa, com coleção e evidências verificadas. O relatório registra itens acrescentados e removidos, mudanças de estado e subtestes ausentes quando o pytest informa suas identidades. No pytest 9, uma falha de subteste fica associada ao item que o contém. A remoção de uma etiqueta observada impede certificar a correção desse item. No pytest 8 a visibilidade dos subtestes depende dos relatórios emitidos pelos plugins ativos.
+
+Um item pode ter uma asserção falha e um erro na desmontagem da fixture na mesma execução. O pytest então registra `FAILED` e `ERROR` sob o mesmo identificador. Se o desfecho do item continuar sendo `error`, o comparador ainda verifica se aumentou o número de relatos em cada categoria. O campo `additional_failure_reports` mostra o incremento por item. A categoria `failed` inclui relatos de subteste. Quando o item continua com erro após a recuperação da asserção, ele permanece em `shared_failures`. A contagem identifica ocorrências adicionais e deixa a causa de cada falha para investigação.
 
 O coletor grava `subtest_outcomes` na mesma ordem das etiquetas de `subtests` em cada item. O comparador associa cada etiqueta ao desfecho antes de comparar as revisões, aceitando reordenações. Se `frete` se recupera e `saldo` passa a falhar sob o mesmo teste pai, o retorno é 1 e `new_subtest_failures` identifica `saldo`. Etiquetas repetidas permitem comprovar um aumento na quantidade de falhas. Se os dados admitem que a falha tenha mudado de ocorrência, o resultado é inconclusivo. O JSON distingue subtestes ausentes, resultados sem confirmação e identidades ambíguas.
 
