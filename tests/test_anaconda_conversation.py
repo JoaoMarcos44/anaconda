@@ -366,13 +366,16 @@ def question_path_scope(git_scope):
     ("Explique arquivo:src/oeste/total.py", ("src/oeste/total.py",)),
     ("Explique leste/total.py", ("src/leste/total.py",)),
     ('Explique "src/pasta com espaco/nota final.py"', ("src/pasta com espaco/nota final.py",)),
+    ("Explique arquivo:'src/pasta com espaco/nota final.py'.", ("src/pasta com espaco/nota final.py",)),
     ("Explique unico.py", ("src/unico.py",)),
     (r"Explique src\oeste\total.py", ("src/oeste/total.py",)),
     (r"Explique (src\oeste\total.py).", ("src/oeste/total.py",)),
     (r"Explique src\oeste\total.py?", ("src/oeste/total.py",)),
+    (r"Explique src\oeste\total.py!", ("src/oeste/total.py",)),
     (r"Explique src\oeste\total.py:", ("src/oeste/total.py",)),
     (r"Explique src\oeste\total.py:12.", ("src/oeste/total.py",)),
     (r"Explique arquivo:src\oeste\total.py.", ("src/oeste/total.py",)),
+    (r"Explique arquivo:'src\oeste\total.py'.", ("src/oeste/total.py",)),
     (r"Explique file:src\oeste\total.py.", ("src/oeste/total.py",)),
     (r"Explique caminho:src\oeste\total.py.", ("src/oeste/total.py",)),
     (r"Explique path:src\oeste\total.py.", ("src/oeste/total.py",)),
@@ -381,8 +384,9 @@ def question_path_scope(git_scope):
     (r"Explique src\\leste\\total.py", ("src/leste/total.py",)),
     (r"Compare src\leste\total.py e src\oeste\total.py", ("src/leste/total.py", "src/oeste/total.py")),
     (r"Compare (src\leste\total.py), src\oeste\total.py.", ("src/leste/total.py", "src/oeste/total.py")),
-    (r"Compare src\leste\total.py,src\oeste\total.py.", ("src/leste/total.py", "src/oeste/total.py")),
+    (r"Compare src\leste\total.py;src\oeste\total.py.", ("src/leste/total.py", "src/oeste/total.py")),
     (r'Explique "src\pasta com espaco\nota final.py"', ("src/pasta com espaco/nota final.py",)),
+    (r"Explique arquivo:'src\pasta com espaco\nota final.py'.", ("src/pasta com espaco/nota final.py",)),
     (r'Explique "src\pasta com espaco\nota final.py:12"', ("src/pasta com espaco/nota final.py",)),
     (r'Explique "src\pasta com espaco\nota (final), v1.py"', ("src/pasta com espaco/nota (final), v1.py",)),
     (r"Explique 'src\pasta com espaco\nota final.py'", ("src/pasta com espaco/nota final.py",)),
@@ -418,6 +422,9 @@ def test_question_explicit_paths_preview_exact_files_without_sending(question_pa
     r'Explique "ausente\bad:unico.py"',
     r'Explique "ausente\bad*unico.py"',
     r"Explique 'ausente\unico.py'",
+    r"Explique arquivo:'src\unico.py?'",
+    r'Explique arquivo:"src\unico.py?"',
+    r"Compare src\leste\total.py,src\oeste\total.py.",
     "Explique C:/projeto/unico.py",
 ])
 def test_question_invalid_explicit_paths_never_reach_confirmation_or_transport(question_path_scope, codex, question):
@@ -477,3 +484,140 @@ def test_question_invalid_windows_prefix_cannot_turn_into_an_existing_path(quest
         Conversation().ask(question, ChatSettings(), question_path_scope, confirm=confirm)
     codex.assert_not_called()
     confirm.assert_not_called()
+
+
+@pytest.fixture
+def punctuation_path_scope(git_scope):
+    folder = git_scope.location / "src" / "notas"
+    folder.mkdir()
+    (folder / "abril.py").write_text("value = 0\n", encoding="utf-8")
+    for mark in ("@", "&", "+", "~", "=", "%", "#", "$", "'"):
+        (folder / f"total{mark}abril.py").write_text("value = 1\n", encoding="utf-8")
+    commit(git_scope.location)
+    return git_scope
+
+
+@pytest.mark.parametrize("mark", ["@", "&", "+", "~", "=", "%", "#", "$", "'"])
+@pytest.mark.parametrize("quoted", [False, True])
+def test_windows_filename_punctuation_preserves_full_target(punctuation_path_scope, codex, mark, quoted):
+    literal = rf"src\notas\total{mark}abril.py"
+    question = f'Leia "{literal}".' if quoted else f"Leia {literal}."
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask(question, ChatSettings(), punctuation_path_scope, confirm=confirm)
+    confirm.assert_called_once()
+    assert confirm.call_args.args[0].paths == (f"src/notas/total{mark}abril.py",)
+    codex.assert_not_called()
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+def test_windows_missing_punctuation_filename_never_offers_basename(punctuation_path_scope, codex, quoted):
+    literal = r"src\notas\nao@abril.py"
+    question = f'Leia "{literal}".' if quoted else f"Leia {literal}."
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask(question, ChatSettings(), punctuation_path_scope, confirm=confirm)
+    codex.assert_not_called()
+    confirm.assert_not_called()
+
+
+@pytest.mark.parametrize("mark", ["@", "=", "&", "~"])
+def test_windows_directory_punctuation_preserves_full_target(punctuation_path_scope, codex, mark):
+    folder = punctuation_path_scope.location / "src" / f"caixa{mark}marco"
+    folder.mkdir()
+    (folder / "abril.py").write_text("value = 2\n", encoding="utf-8")
+    commit(punctuation_path_scope.location)
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask(rf"Leia src\caixa{mark}marco\abril.py.", ChatSettings(), punctuation_path_scope, confirm=confirm)
+    assert confirm.call_args.args[0].paths == (f"src/caixa{mark}marco/abril.py",)
+    codex.assert_not_called()
+
+
+@pytest.fixture
+def comma_path_scope(punctuation_path_scope):
+    target = punctuation_path_scope.location / "src" / "notas" / "total,abril.py"
+    target.write_text("value = 4\n", encoding="utf-8")
+    commit(punctuation_path_scope.location)
+    return punctuation_path_scope
+
+
+@pytest.mark.parametrize("question", [
+    r"Leia src\notas\total,abril.py.",
+    r"Leia src\notas\nao,abril.py.",
+    r"Compare src\notas\total@abril.py,src\notas\abril.py.",
+    r'Leia C:"src\notas\abril.py".',
+    r"Leia C:'src\notas\abril.py'.",
+    r'Leia C:"abril.py".',
+    r'Leia src\notas\total"abril.py".',
+    r"Leia src\notas\total'abril.py'.",
+])
+def test_ambiguous_windows_boundaries_stop_before_confirmation(comma_path_scope, codex, question):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask(question, ChatSettings(), comma_path_scope, confirm=confirm)
+    codex.assert_not_called()
+    confirm.assert_not_called()
+
+
+def test_ambiguous_windows_comma_stops_when_both_readings_exist(comma_path_scope, codex):
+    folder = comma_path_scope.location / "src" / "notas" / "total@abril.py,src" / "notas"
+    folder.mkdir(parents=True)
+    (folder / "abril.py").write_text("value = 5\n", encoding="utf-8")
+    commit(comma_path_scope.location)
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask(r"Leia src\notas\total@abril.py,src\notas\abril.py.", ChatSettings(), comma_path_scope,
+                           confirm=confirm)
+    codex.assert_not_called()
+    confirm.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    r'Leia C:"src\notas\abril.py',
+    r'Leia src\notas\total"abril.py',
+    r'Leia "src\notas\abril.py',
+    r"Leia `src\notas\abril.py",
+])
+def test_unclosed_windows_quotes_stop_before_confirmation(comma_path_scope, codex, question):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask(question, ChatSettings(), comma_path_scope, confirm=confirm)
+    codex.assert_not_called()
+    confirm.assert_not_called()
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    (r'Leia "src\notas\total,abril.py".', ("src/notas/total,abril.py",)),
+    (r'Compare "src\notas\total@abril.py","src\notas\abril.py".', ("src/notas/abril.py", "src/notas/total@abril.py")),
+    (r"Compare src\notas\total@abril.py, src\notas\abril.py.", ("src/notas/abril.py", "src/notas/total@abril.py")),
+    (r"Leia src\notas\abril.py,", ("src/notas/abril.py",)),
+    (r'Leia arquivo:"src\notas\abril.py".', ("src/notas/abril.py",)),
+    (r"Leia src\notas\total'abril.py.", ("src/notas/total'abril.py",)),
+])
+def test_windows_boundary_disambiguation_controls(comma_path_scope, codex, question, expected):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask(question, ChatSettings(), comma_path_scope, confirm=confirm)
+    assert confirm.call_args.args[0].paths == expected
+    codex.assert_not_called()
+
+
+def test_single_letter_label_needs_space_before_quoted_posix_path(comma_path_scope, codex):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask('Leia x:"src/notas/abril.py".', ChatSettings(), comma_path_scope, confirm=confirm)
+    confirm.assert_not_called()
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask('Leia x: "src/notas/abril.py".', ChatSettings(), comma_path_scope, confirm=confirm)
+    assert confirm.call_args.args[0].paths == ("src/notas/abril.py",)
+    codex.assert_not_called()
+
+
+def test_posix_comma_without_space_remains_supported(question_path_scope, codex):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask("Compare src/leste/total.py,src/oeste/total.py.", ChatSettings(), question_path_scope,
+                           confirm=confirm)
+    assert confirm.call_args.args[0].paths == ("src/leste/total.py", "src/oeste/total.py")
+    codex.assert_not_called()
