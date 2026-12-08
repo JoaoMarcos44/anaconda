@@ -362,14 +362,28 @@ def question_path_scope(git_scope):
 @pytest.mark.parametrize(("question", "selected"), [
     ("Explique src/oeste/total.py", ("src/oeste/total.py",)),
     ("Explique src/oeste/total.py:linha", ("src/oeste/total.py",)),
+    ("Explique src/oeste/total.py:12", ("src/oeste/total.py",)),
+    ("Explique arquivo:src/oeste/total.py", ("src/oeste/total.py",)),
     ("Explique leste/total.py", ("src/leste/total.py",)),
     ('Explique "src/pasta com espaco/nota final.py"', ("src/pasta com espaco/nota final.py",)),
     ("Explique unico.py", ("src/unico.py",)),
     (r"Explique src\oeste\total.py", ("src/oeste/total.py",)),
+    (r"Explique (src\oeste\total.py).", ("src/oeste/total.py",)),
+    (r"Explique src\oeste\total.py?", ("src/oeste/total.py",)),
+    (r"Explique src\oeste\total.py:", ("src/oeste/total.py",)),
+    (r"Explique src\oeste\total.py:12.", ("src/oeste/total.py",)),
+    (r"Explique arquivo:src\oeste\total.py.", ("src/oeste/total.py",)),
+    (r"Explique file:src\oeste\total.py.", ("src/oeste/total.py",)),
+    (r"Explique caminho:src\oeste\total.py.", ("src/oeste/total.py",)),
+    (r"Explique path:src\oeste\total.py.", ("src/oeste/total.py",)),
+    (r"Leia https://example.invalid/docs e src\oeste\total.py.", ("src/oeste/total.py",)),
     (r"Explique leste\total.py", ("src/leste/total.py",)),
     (r"Explique src\\leste\\total.py", ("src/leste/total.py",)),
     (r"Compare src\leste\total.py e src\oeste\total.py", ("src/leste/total.py", "src/oeste/total.py")),
+    (r"Compare (src\leste\total.py), src\oeste\total.py.", ("src/leste/total.py", "src/oeste/total.py")),
+    (r"Compare src\leste\total.py,src\oeste\total.py.", ("src/leste/total.py", "src/oeste/total.py")),
     (r'Explique "src\pasta com espaco\nota final.py"', ("src/pasta com espaco/nota final.py",)),
+    (r'Explique "src\pasta com espaco\nota final.py:12"', ("src/pasta com espaco/nota final.py",)),
     (r'Explique "src\pasta com espaco\nota (final), v1.py"', ("src/pasta com espaco/nota (final), v1.py",)),
     (r"Explique 'src\pasta com espaco\nota final.py'", ("src/pasta com espaco/nota final.py",)),
     (r"Explique `src\oeste\total.py`", ("src/oeste/total.py",)),
@@ -383,6 +397,7 @@ def test_question_explicit_paths_preview_exact_files_without_sending(question_pa
         Conversation().ask(question, ChatSettings(), question_path_scope, confirm=confirm)
     confirm.assert_called_once()
     assert confirm.call_args.args[0].paths == selected
+    assert confirm.call_args.args[0].lines == ()
     codex.assert_not_called()
 
 
@@ -424,3 +439,41 @@ def test_question_explicit_current_directory_does_not_fall_back_to_basename(ques
         Conversation().ask(r"Explique .\contador.py", ChatSettings(), root_scope, confirm=confirm)
     confirm.assert_not_called()
     codex.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    r"Explique ausente\bad?unico.py",
+    r"Explique ausente\bad:unico.py",
+    r"Explique ausente\bad*unico.py",
+    r"Explique src\unico.py\ausente",
+    r"Explique src\unico.py:extra",
+    r"Explique src\unico.py:12:extra",
+])
+def test_question_malformed_windows_path_stops_before_confirmation(question_path_scope, codex, question):
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError):
+        Conversation().ask(question, ChatSettings(), question_path_scope, confirm=confirm)
+    codex.assert_not_called()
+    confirm.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    r"Explique faltante?prefixo\unico.py",
+    r"Explique faltante*prefixo\unico.py",
+    r"Explique faltante:prefixo\unico.py",
+    r"Explique faltante\prefixo\unico.py",
+])
+def test_question_invalid_windows_prefix_cannot_turn_into_an_existing_path(question_path_scope, codex, question):
+    source = question_path_scope.location / "src" / "prefixo" / "unico.py"
+    source.parent.mkdir()
+    source.write_text("value = 3\n", encoding="utf-8")
+    commit(question_path_scope.location)
+    confirm = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask(r"Explique prefixo\unico.py", ChatSettings(), question_path_scope, confirm=confirm)
+    assert confirm.call_args.args[0].paths == ("src/prefixo/unico.py",)
+    confirm.reset_mock()
+    with pytest.raises(ValueError):
+        Conversation().ask(question, ChatSettings(), question_path_scope, confirm=confirm)
+    codex.assert_not_called()
+    confirm.assert_not_called()

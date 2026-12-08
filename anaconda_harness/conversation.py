@@ -99,7 +99,7 @@ class SourceContext:
     lines: tuple[int, ...] = ()
 
 
-_REFERENCE_WORD = re.compile(r'''`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'|((?:[A-Za-z]:)?[\w./\\-]+)''')
+_REFERENCE_WORD = re.compile(r'''`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'|((?<![\w./\\?*:<>|+-])(?:[A-Za-z]:)?[\w./?*:<>|+-]*\\[\w./\\?*:<>|+-]*|(?:[A-Za-z]:)?[\w./\\-]+)''')
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 
 
@@ -107,10 +107,25 @@ def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     paths = set()
     for match in _REFERENCE_WORD.finditer(question):
-        name = next(part for part in match.groups() if part).rstrip(".").replace("\\", "/")
+        raw = next(part for part in match.groups() if part)
+        name = raw.rstrip(".")
+        windows = "\\" in name
+        if windows:
+            if match.group(4) is not None:
+                label = re.match(r"^(?:arquivo|file|caminho|path):", name, re.I)
+                if label:
+                    name = name[label.end():]
+                name = name.rstrip("?:")
+            name = re.sub(r":\d+$", "", name)
+        name = name.replace("\\", "/")
         suffix = PurePosixPath(name).suffix.casefold()
         named_file = match.start() > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, match.start() - 20):match.start()], re.I)
-        if suffix in _SOURCE_SUFFIXES or (named_file and (suffix or name.startswith("."))):
+        parts = re.split(r"[/?:*<>|]", name) if windows else ()
+        source_part = any(PurePosixPath(part).suffix.casefold() in _SOURCE_SUFFIXES for part in parts)
+        if suffix in _SOURCE_SUFFIXES or source_part or (named_file and (suffix or name.startswith("."))):
+            tail = name[2:] if re.match(r"^[A-Za-z]:", name) else name
+            if windows and any(char in tail for char in "?*:<>|"):
+                raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
     functions = {a or b for a, b in re.findall(r"\b(?:função|funcao|function)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question)}
     if max(len(paths), len(functions)) > MAX_FILES:
