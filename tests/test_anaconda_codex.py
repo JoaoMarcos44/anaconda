@@ -21,7 +21,8 @@ def events(*items):
 class CodexTests(unittest.TestCase):
     def test_chatgpt_status_isolated_from_parent_keys_and_endpoints(self):
         overrides = {"OPENAI_API_KEY": "fixture", "OPENAI_BASE_URL": "https://example.invalid",
-                     "CODEX_ACCESS_TOKEN": "fixture", "CHATGPT_BASE_URL": "https://example.invalid"}
+                     "CODEX_ACCESS_TOKEN": "fixture", "CHATGPT_BASE_URL": "https://example.invalid",
+                     "ANACONDA_UNRELATED_FIXTURE_VALUE": "fixture"}
         child = ("import os, sys\n"
                  f"assert not set({list(overrides)!r}).intersection(os.environ)\n"
                  "assert sys.argv[-2:] == ['login', 'status']\n"

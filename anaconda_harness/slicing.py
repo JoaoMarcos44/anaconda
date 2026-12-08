@@ -15,7 +15,8 @@ def parse_source(source):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         warnings.simplefilter("ignore", DeprecationWarning)
-        return ast.parse(source)
+        # Python accepts a UTF-8 BOM on disk, but ast.parse rejects it in decoded text.
+        return ast.parse(source.removeprefix("\ufeff") if isinstance(source, str) else source)
 
 
 def physical_lines(source: str) -> list[str]:

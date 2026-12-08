@@ -99,7 +99,7 @@ def test_git_environment_overrides_repository_helpers(monkeypatch: pytest.Monkey
 def test_snapshot_git_processes_use_the_selected_absolute_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    executable = str(tmp_path / "trusted" / "git.exe")
+    executable = str(tmp_path.parent / "trusted" / "git.exe")
     calls = []
 
     class SeenCommand(Exception):
@@ -113,7 +113,7 @@ def test_snapshot_git_processes_use_the_selected_absolute_executable(
         calls.append(command)
         raise SeenCommand
 
-    monkeypatch.setattr(snapshot, "_git_executable", lambda: executable, raising=False)
+    monkeypatch.setattr(snapshot, "_git_executable", lambda repo: executable, raising=False)
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "Popen", popen)
 

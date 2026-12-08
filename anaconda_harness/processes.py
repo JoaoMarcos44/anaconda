@@ -8,6 +8,7 @@ import tempfile
 from threading import Thread
 import time
 import subprocess
+import sys
 
 from .review import ProviderError
 
@@ -42,27 +43,69 @@ def owned_process(argv, **options):
         try:
             yield process
         finally:
-            # A child may still own a pipe after its group leader exits.
+            _kill_process_group(process)
+
+
+def _kill_process_group(process):
+    # A child may still own a pipe after its group leader exits.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError as exc:
+        if exc.errno != errno.EPERM:
+            raise
+        try:
+            process.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            raise exc from None
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError as missing:
+            if missing.errno != errno.ESRCH:
+                raise
+        else:
+            raise
+
+
+def _foreground(fd, group):
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+    try:
+        os.tcsetpgrp(fd, group)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+@contextmanager
+def interactive_process(argv, **options):
+    """Own a login process tree while allowing its console to remain interactive."""
+    if os.name == "nt":
+        from .windows_job import job_process
+        with job_process(argv, interactive=True, **options) as process:
+            yield process
+        return
+    with subprocess.Popen(argv, process_group=0, **options) as process:
+        fd = None
+        foreground = None
+        try:
+            if options.get("stdin") is None and sys.stdin.isatty():
+                terminal = sys.stdin.fileno()
+                previous_group = os.tcgetpgrp(terminal)
+                if previous_group != os.getpgrp():
+                    raise OSError("O terminal não pertence ao processo em primeiro plano.")
+                _foreground(terminal, process.pid)
+                fd, foreground = terminal, previous_group
+                try:
+                    os.killpg(process.pid, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+            yield process
+        finally:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError as exc:
-                # macOS can report EPERM just before an exiting leader is waitable.
-                if exc.errno != errno.EPERM:
-                    raise
-                try:
-                    process.wait(timeout=0.25)
-                except subprocess.TimeoutExpired:
-                    raise exc from None
-                # The child has been reaped. Its group must also be gone.
-                try:
-                    os.killpg(process.pid, 0)
-                except ProcessLookupError as missing:
-                    if missing.errno != errno.ESRCH:
-                        raise
-                else:
-                    raise
+                if fd is not None and foreground is not None:
+                    _foreground(fd, foreground)
+            finally:
+                _kill_process_group(process)
 
 
 def _remaining(deadline):

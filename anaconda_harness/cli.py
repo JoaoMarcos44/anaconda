@@ -50,6 +50,17 @@ def _text(value, max_chars):
     return isinstance(value, str) and 0 < len(value) <= max_chars and bool(value.strip()) and "\0" not in value
 
 
+def _public_preview(value):
+    """Mask recognized tokens in display values throughout unsealed plan, index and policy JSON."""
+    if isinstance(value, str):
+        return display_path(value)
+    if isinstance(value, list):
+        return [_public_preview(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _public_preview(item) for key, item in value.items()}
+    return value
+
+
 def verify(answer: dict, files: dict[str, str]) -> None:
     """Only matching source references are verified. Observations remain hypotheses."""
     if not isinstance(answer, dict) or set(answer) != {"summary", "findings", "limitations"}:
@@ -526,6 +537,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         elif on_json is not None:
             on_json(result)
         else:
+            if args.index or args.plan or args.policy or args.set_policy:
+                result = _public_preview(result)
             print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:

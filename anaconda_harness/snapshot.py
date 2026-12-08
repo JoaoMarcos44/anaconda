@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 import ntpath
 import os
+from os.path import abspath
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
@@ -109,10 +110,18 @@ def _environment() -> dict[str, str]:
     return env
 
 
-def _git_executable() -> str:
+def _git_executable(repo: Path | str | None = None) -> str:
     """Select native Git from an absolute PATH entry, never the current directory."""
     name = "git.exe" if os.name == "nt" else "git"
-    if path := select_executable(name, native_windows=os.name == "nt"):
+    options = {}
+    if repo is not None:
+        location = Path(abspath(repo))
+        roots = (location, location.resolve())
+        options["excluded_roots"] = tuple(
+            next((root for root in (item, *item.parents) if (root / ".git").exists()), item)
+            for item in roots
+        )
+    if path := select_executable(name, native_windows=os.name == "nt", **options):
         return path
     raise ValueError("Git executable not found in absolute PATH entries")
 
@@ -127,7 +136,7 @@ def _remaining(deadline: float) -> float:
 def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data: bytes | None = None) -> bytes:
     try:
         result = subprocess.run(
-            [_git_executable(), "--no-pager", "-C", str(repo), *args],
+            [_git_executable(repo), "--no-pager", "-C", str(repo), *args],
             input=data,
             stdin=subprocess.DEVNULL if data is None else None,
             stdout=subprocess.PIPE,
@@ -144,7 +153,7 @@ def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data
 
 
 def _tree_records(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float):
-    command = [_git_executable(), "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", "-r", "-t", "-z", "--full-tree", commit]
+    command = [_git_executable(repo), "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", "-r", "-t", "-z", "--full-tree", commit]
     if scope != ".":
         command.extend(["--", scope])
     try:
