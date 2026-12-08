@@ -32,6 +32,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory.mkdir()
     git(directory, "init", "-q")
     git(directory, "config", "core.autocrlf", "false")
+    git(directory, "config", "core.hooksPath", os.devnull)
+    git(directory, "config", "commit.gpgsign", "false")
     return directory
 
 
@@ -91,6 +93,48 @@ def test_local_and_module_alias_calls_resolve_but_shadowed_names_do_not(repo):
     shadowed = search(repo, "shadow_request", "src")
     assert any(r["path"] == "src/main.py" and r["start_line"] == 7 for r in shadowed["results"])
     assert all(rel["source_line"] != 8 for row in shadowed["results"] for rel in row["relations"])
+
+
+@pytest.mark.parametrize("import_line, call", [
+    ("from .helper import complete as invoke", "invoke()"),
+    ("from . import helper as mod", "mod.complete()"),
+], ids=["imported-function", "module-alias"])
+@pytest.mark.parametrize("additional_binding, unambiguous", [
+    ("other = None\n", True),
+    ("complete = None\n", False),
+    ("complete: object = None\n", False),
+    ("del complete\n", False),
+    ("class complete:\n    pass\n", False),
+    ("import unknown as complete\n", False),
+    ("from unknown import complete\n", False),
+    ("if enabled:\n    complete = None\n", False),
+    ("from unknown import *\n", False),
+], ids=["control", "assignment", "annotation", "deletion", "class", "import",
+        "from-import", "conditional", "wildcard"])
+def test_cross_module_call_requires_unambiguous_target_binding(
+    repo, import_line, call, additional_binding, unambiguous,
+):
+    write(repo, "src/main.py", f"{import_line}\n\ndef route_needle():\n    return {call}\n")
+    write(repo, "src/helper.py", "def complete():\n    return True\n" + additional_binding)
+    commit(repo)
+
+    result = search(repo, "route_needle", "src")
+    relations = [relation for row in result["results"] for relation in row["relations"]]
+    expected = [{
+        "kind": "calls", "source_path": "src/main.py", "source_line": 4,
+        "target_path": "src/helper.py", "target_line": 1,
+    }] if unambiguous else []
+    assert relations == expected
+    assert result["coverage"]["examined_calls"] == 1
+    assert result["coverage"]["unresolved_calls"] == int(not unambiguous)
+    targets = [row for row in result["results"] if row["path"] == "src/helper.py"]
+    assert len(targets) == int(unambiguous)
+    if targets:
+        target = targets[0]
+        assert (target["start_line"], target["end_line"]) == (1, 1)
+        assert target["snippet"] == "def complete():"
+        assert target["oid"] == git(repo, "rev-parse", "HEAD:src/helper.py")
+        assert target["signals"] == {"lexical": 0, "structural": 1}
 
 
 def test_nested_functions_and_definition_time_calls_do_not_create_edges(repo):
