@@ -55,7 +55,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. |
 | `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
-| `/cache` | Mostrar quantas vezes o contexto Git foi preparado e reutilizado e os tokens de cache informados pelo provedor na última resposta da conversa. |
+| `/cache` | Mostrar o limite e os bytes do contexto e histórico em memória, as reutilizações locais e os tokens de cache informados pelo provedor na última resposta. |
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
@@ -110,14 +110,14 @@ Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 
 
 ```powershell
 python harness.py --help
-python harness.py --repo C:\lab\meu-projeto --scope src --plan --budget-tokens 32000 --authorized
+python harness.py --repo C:\lab\meu-projeto --scope src --plan --budget-bytes 32000 --authorized
 ```
 
 Substitua o caminho pelo de um repositório autorizado com pelo menos um commit. O escopo é um arquivo ou diretório relativo à raiz, com barras `/`. Use `.` para a raiz. O JSON do plano mostra o commit, os módulos, a prioridade, a seleção e as omissões. Essa operação pode ser feita sem conta de modelo.
 
 O índice enumera o escopo autorizado em um commit de `HEAD` e consulta caminho, identificador Git e tamanho dos candidatos. A enumeração é limitada a 50.000 entradas e 16 MiB de listagem. Exceder esses limites interrompe a operação. O índice pode ter mais de 32 entradas. A leitura posterior aceita até 32 arquivos, 48 KiB por arquivo e 96 KiB por lote. Edições sem commit ficam fora da revisão.
 
-A formação do lote prioriza objetos Git novos ou alterados em todo o índice. No lote, o planejamento tenta primeiro o conteúdo ainda não submetido ou alterado, em ordem de pontuação do diretório. Dentro de cada diretório, o número de importadores Python detectados no lote desempata a prioridade. O histórico de submissões é atualizado depois de uma auditoria válida. Para planejar, `--budget-tokens` reserva uma unidade por byte UTF-8 do prompt, incluindo o foco escolhido. O plano informa quantos arquivos eram elegíveis, quantos foram lidos e quais couberam no orçamento. [Simulador dos pesos](simulador-anaconda.html)
+A formação do lote prioriza objetos Git novos ou alterados em todo o índice. No lote, o planejamento tenta primeiro o conteúdo ainda não submetido ou alterado, em ordem de pontuação do diretório. Dentro de cada diretório, o número de importadores Python detectados no lote desempata a prioridade. O histórico de submissões é atualizado depois de uma auditoria válida. Para planejar, `--budget-bytes` (alias de `--budget-tokens`) reserva uma unidade por byte UTF-8 do prompt, incluindo o foco escolhido. O plano informa quantos arquivos eram elegíveis, quantos foram lidos e quais couberam no orçamento. [Simulador dos pesos](simulador-anaconda.html)
 
 ## Perguntas, contexto e cache
 
@@ -132,7 +132,9 @@ anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?
 
 O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. Um nome de função requer uma definição de módulo no lote autorizado. Para arquivos com espaços, use aspas ou selecione o caminho com `/escopo`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
 
-`/cache` mostra as reutilizações locais da seleção Git e os contadores retornados na última resposta. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a resposta omitiu o contador.
+`/cache` mostra o limite do prompt em bytes UTF-8, os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os contadores retornados na última resposta. As contagens de texto não incluem a serialização completa do prompt e não estimam tokens. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que o contador está ausente ou inválido.
+
+`/tokens` preserva separadamente os contadores opcionais `cache_creation_input_tokens` e `cache_write_input_tokens` registrados no relatório, quando inteiros não negativos.
 
 ## Configurações versionadas
 

@@ -245,12 +245,19 @@ class Session:
         print_answer(result["answer"])
 
     def show_cache(self):
+        context_bytes = len(self.chat.context.text.encode("utf-8")) if self.chat.context else 0
+        history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
+        print(f"Limite local do prompt: {self.budget} bytes UTF-8")
+        print(f"Contexto Git em memória: {context_bytes} bytes UTF-8")
+        print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
         print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
         usage = self.chat.last_usage or {}
-        for key, label in (("cached_input_tokens", "Tokens lidos do cache"),
-                           ("cache_creation_input_tokens", "Tokens gravados no cache")):
-            print(f"{label} na última resposta: {usage.get(key, 'não informado')}")
+        for keys, label in ((("cached_input_tokens",), "Tokens lidos do cache"),
+                            (("cache_creation_input_tokens", "cache_write_input_tokens"), "Tokens gravados no cache")):
+            value = next((usage[key] for key in keys if type(usage.get(key)) is int and usage[key] >= 0),
+                         "não informado")
+            print(f"{label} na última resposta: {value}")
 
     def run_cli(self, args: list[str]) -> dict | None:
         return _run([*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"])
