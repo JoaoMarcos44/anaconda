@@ -65,6 +65,8 @@ inclui caminhos locais e sua extensão pode variar com o diretório da cópia.
   GREEN `ed34d10febfb02ea8c971ac59e488da537c8283c`, 28 testes passando em
   50,18 s. São três linhas na inicialização da CLI, reutilizando `select_case`;
   a TUI aberta, escopos explícitos, diretórios e conflitos continuam cobertos.
+  A repetição independente de dez jornadas em `ed34d10f` confirmou as duas
+  grafias sem escopo, os controles de escopo/diretório e a retomada do caso raiz.
 
 Os testes públicos exercitam TUI e CLI, seleção anterior, IDs inválidos ou
 excessivamente longos, conflito de IDs, repositório/escopo/diretório, drift de

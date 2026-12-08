@@ -121,7 +121,7 @@ A formação do lote prioriza objetos Git novos ou alterados em todo o índice. 
 
 ## Perguntas, contexto e cache
 
-Ao abrir `anaconda`, você pode conversar usando somente o que digitar. Para incluir código, selecione o repositório e o escopo ou use `/contexto on` no diretório atual. A confirmação vale para as perguntas seguintes com aquela seleção e configuração. Alterar o commit, escopo, política, modelo, provedor, foco, programa ou orçamento inicia uma nova conversa. Após `/retomar`, a próxima pergunta volta a mostrar as fontes para confirmação. Só as respostas de uma auditoria passam pela validação de citações e entram no Ledger.
+Ao abrir `anaconda`, você pode conversar usando somente o que digitar. Para incluir código, selecione o repositório e o escopo ou use `/contexto on` no diretório atual. A confirmação vale para as perguntas seguintes com aquela seleção e configuração. Alterar o commit, escopo, política, modelo, provedor, foco, programa ou orçamento, assim como trocar ou desvincular o caso, inicia uma nova conversa. Selecionar o mesmo caso mantém a conversa. Após `/retomar`, a próxima pergunta volta a mostrar as fontes para confirmação. Só as respostas de uma auditoria passam pela validação de citações e entram no Ledger.
 
 Para obter uma resposta em um script, use `anaconda perguntar "texto" --format json`, uma pergunta entre aspas ou a opção `--prompt`. A opção `--authorized` de um comando inicial autoriza somente aquela ação. O texto vai para a saída padrão. Com `--format json`, a saída inclui `answer`, `selected`, `commit`, `prompt_bytes` e `provider_usage`.
 
