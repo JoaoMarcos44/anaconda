@@ -421,10 +421,13 @@ def compare_evidence(report: dict, snapshot) -> dict:
     def covered(path):
         return _within_scope(path, current_scope) or path in configs
 
-    def compare_quote(evidence):
+    # The local AST records physical source lines; extra references keep their existing rules.
+    local_ast = report.get("provider") == "local" and report.get("method") == "static_ast"
+
+    def compare_quote(evidence, *, local_primary=False):
         path, line, quote = evidence.get("path"), evidence.get("line"), evidence.get("quote")
         if (not _valid_path(path) or type(line) is not int or line < 1 or not isinstance(quote, str)
-                or not quote.strip() or "\0" in quote or len(quote.splitlines()) != 1
+                or not quote.strip() or "\0" in quote or (not local_primary and len(quote.splitlines()) != 1)
                 or "\n" in quote or "\r" in quote):
             raise ValueError("invalid finding evidence")
         matching_lines = []
@@ -455,7 +458,7 @@ def compare_evidence(report: dict, snapshot) -> dict:
     for finding in findings:
         if not isinstance(finding, dict):
             raise ValueError("each finding must be an object")
-        item = {"finding_id": finding.get("finding_id"), **compare_quote(finding)}
+        item = {"finding_id": finding.get("finding_id"), **compare_quote(finding, local_primary=local_ast)}
         if "references" in finding:
             references = finding["references"]
             if not isinstance(references, list) or len(references) > 8:
