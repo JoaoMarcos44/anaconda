@@ -1,4 +1,5 @@
 """The published UX1 measurement owns its sandbox and fails honestly."""
+import importlib.util
 import json
 from pathlib import Path
 import runpy
@@ -8,8 +9,15 @@ import sys
 
 import pytest
 
-from benchmarks import ux1_case_resume
 from anaconda_harness.snapshot import _environment
+
+
+_benchmark_spec = importlib.util.spec_from_file_location(
+    "ux1_case_resume_benchmark",
+    Path(__file__).resolve().parents[1] / "benchmarks" / "ux1_case_resume.py",
+)
+ux1_case_resume = importlib.util.module_from_spec(_benchmark_spec)
+_benchmark_spec.loader.exec_module(ux1_case_resume)
 
 
 def test_published_module_runs_from_root_and_preserves_neighbors(tmp_path):
