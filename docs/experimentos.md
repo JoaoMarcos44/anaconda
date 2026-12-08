@@ -75,6 +75,10 @@ O ensaio de captura manteve 32 arquivos, 48 KiB por arquivo e 96 KiB por lote. D
 
 O benchmark das quatro regras estáticas da 1.2 também foi repetido no pacote 1.3. Nos mesmos oito arquivos, houve quatro TP, um FP e um FN, com precisão, recall e F1 de 0,80. As cinco citações conferiram. O planejado para os modelos continua sem medições de precisão, F1 ou tokens. Ainda não há evidência para afirmar superioridade do ANACONDA sobre a revisão convencional com Astra ou com outro modelo. [Medição das regras estáticas](../benchmarks/resultados-1.3/regras.json)
 
+## Regras estáticas na 1.4
+
+Execute `python -m benchmarks.medir_estatica` para repetir a medição nos mesmos oito arquivos. Com a regra ANA104 atualizada, os passes frio e quente identificaram quatro dos cinco defeitos rotulados e emitiram zero falsos positivos. A asserção de depuração intencional deixou de gerar um aviso. O erro de limite final continua fora do catálogo. A precisão foi 1,00, o recall foi 0,80 e o F1 foi 0,89. As quatro citações conferiram com o commit da fixture. Esses arquivos de desenvolvimento já eram conhecidos antes da mudança. [Benchmark e rótulos](../benchmarks/medir_estatica.py)
+
 ## Avaliação do caminho normal de auditoria
 
 `audit-fixture` cria um repositório Git sintético, sem executar ou importar seus arquivos. O manifesto impresso tem três commits reproduzíveis com escopo `src`, cada um com `discount.py` e `total.py`. O contrato é calcular o total com 10% de desconto: para um subtotal de 100, o resultado deve ser 90. Em `discount_bug`, o valor do desconto é somado; em `discount_fixed`, ele é subtraído; em `discount_control`, a expressão equivalente é um controle negativo. Os critérios e os nomes dos casos ficam fora do conteúdo selecionado para o prompt. O último commit fica em HEAD; selecione o commit do caso desejado pelo manifesto.

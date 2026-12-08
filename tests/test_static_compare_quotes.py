@@ -179,7 +179,7 @@ def test_saved_trivial_assertion_still_compares_after_rule_change(tmp_path, caps
     quote = "assert 1 # calendário\u2028mensal"
     sha = fixture_repository(repo, {PATH: quote + "\n"}, "Asserção histórica")
     historical = sample_report(repo, quote)
-    historical.update(commit=sha, scope=PATH, model="local-ast")
+    historical.update(commit=sha, scope=PATH, model="anaconda-ast/1")
     historical["findings"][0].update(rule_id="ANA104", column=1, observation="Asserção removível.",
                                      recommendation="Confira a condição.")
     saved = save(profile, historical)
