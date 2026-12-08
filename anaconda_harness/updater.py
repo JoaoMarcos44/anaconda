@@ -276,6 +276,13 @@ def _import_official_commit(git: str, checkout: Path, scratch: Path,
     _git(git, checkout, env, "bundle", "unbundle", str(bundle))
 
 
+def _print_revision(commit: str, *, head: str | None = None, dirty: bool = False) -> None:
+    print(f"Revisão oficial verificada: {commit}")
+    if head is not None:
+        suffix = " (com alterações locais não commitadas)" if dirty else ""
+        print(f"Revisão do checkout: {head}{suffix}")
+
+
 def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
                      git: str, scratch: Path, env: dict[str, str]) -> int:
     root = _git(git, checkout, env, "rev-parse", "--show-toplevel").stdout.strip()
@@ -291,19 +298,23 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
             if not _scripts_present(dist):
                 raise UpdateError("A instalação está incompleta e o checkout tem alterações locais; preserve-as antes de reparar.")
             print("Nenhuma nova revisão oficial; o checkout contém alterações locais.")
+            _print_revision(commit, head=head, dirty=True)
             return 0
         project = _checkout_project(git, checkout, env, head)
         if _metadata_matches(dist, project, scratch, env) and _scripts_present(dist):
             print("ANACONDA já está atualizado na revisão oficial.")
+            _print_revision(commit)
             return 0
         _install(str(checkout), scratch, env, editable=True)
         _verify_editable(checkout, project, scratch, env)
         print("ANACONDA já estava na revisão oficial; metadados e comandos foram atualizados.")
+        _print_revision(commit)
         return 0
     if _git(git, checkout, env, "merge-base", "--is-ancestor", commit, head, allow_failure=True).returncode == 0:
         if not _scripts_present(dist):
             raise UpdateError("A instalação está incompleta e o checkout contém commits locais; preserve-os antes de reparar.")
         print("A instalação editável está à frente da revisão publicada. Os commits locais foram preservados.")
+        _print_revision(commit, head=head, dirty=dirty)
         return 0
     if dirty:
         raise UpdateError("O checkout tem alterações locais; preserve-as antes de atualizar.")
@@ -321,6 +332,7 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
     except UpdateError as exc:
         raise UpdateError("O checkout avançou, mas a atualização dos metadados falhou; execute update novamente. " + str(exc), exc.returncode) from None
     print("ANACONDA atualizado; instalação editável e comandos foram preservados.")
+    _print_revision(commit)
     return 0
 
 
@@ -338,6 +350,7 @@ def update_package() -> int:
             return _update_editable(dist, checkout, commit, git, scratch, env)
         if _same_commit(direct, commit) and _scripts_present(dist):
             print("ANACONDA já está atualizado na revisão oficial.")
+            _print_revision(commit)
             return 0
         _install(f"git+{OFFICIAL_REPOSITORY}@{commit}", scratch, env, editable=False)
         installed = _distribution()
@@ -352,4 +365,5 @@ def update_package() -> int:
         if not _same_commit(_direct_url(installed), commit) or not _scripts_present(installed):
             raise UpdateError("A instalação está incompleta; não foi possível confirmar a revisão oficial e os comandos.")
         print("ANACONDA atualizado a partir da revisão oficial.")
+        _print_revision(commit)
         return 0

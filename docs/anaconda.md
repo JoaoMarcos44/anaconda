@@ -27,7 +27,7 @@ mostra o destino e pede confirmação antes de enviar código ao modelo.
 
 ## Atualizar a instalação
 
-`anaconda update` consulta a revisão atual de `main` em `github.com/JoaoMarcos44/anaconda` e usa o Python que instalou o comando. Você pode executá-lo a partir de outro projeto. Instalações comuns recebem o pacote da revisão oficial. Instalações editáveis avançam a `main` do checkout de origem quando o histórico permite. Se o checkout já contém a revisão pública e tem commits locais à frente, o comando informa essa condição. Se as histórias divergiram ou há edições que impedem a atualização, ele preserva o checkout e devolve um erro.
+`anaconda update` consulta a revisão atual de `main` em `github.com/JoaoMarcos44/anaconda` e usa o Python que instalou o comando. Você pode executá-lo a partir de outro projeto. Instalações comuns recebem o pacote da revisão oficial. Instalações editáveis avançam a `main` do checkout de origem quando o histórico permite. Se o checkout já contém a revisão pública e tem commits locais à frente, o comando informa essa condição. Se as histórias divergiram ou há edições que impedem a atualização, ele preserva o checkout e devolve um erro. Em caso de sucesso, a saída mostra o SHA completo da revisão oficial verificada. Quando há commits locais à frente ou alterações não commitadas, ela também identifica separadamente a revisão do checkout.
 
 No PowerShell, com a venv desativada, use `.\.venv\Scripts\anaconda.exe update` a partir da raiz desta instalação. A partir de uma sessão interativa, `/update` encerra a sessão quando a operação termina com sucesso. Abra `anaconda` novamente para usar o código atualizado.
 
