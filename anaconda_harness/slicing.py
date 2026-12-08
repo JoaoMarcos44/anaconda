@@ -243,6 +243,35 @@ _TRY = (ast.Try, ast.TryStar)
 _BLOCKS = {"body", "orelse", "handlers", "finalbody", "cases"}
 
 
+def _header_bindings(expressions):
+    """Find names bound by a statement, skipping lambda- and comprehension-local targets."""
+    result = set()
+    # Each item carries whether it is inside a lambda and whether it is inside a comprehension.
+    pending = [(expression, False, False) for expression in expressions]
+    while pending:
+        node, in_lambda, in_comprehension = pending.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if not (in_lambda or in_comprehension):
+                result.add(node.id)
+        elif isinstance(node, ast.NamedExpr):
+            # PEP 572: assignment expressions in comprehensions bind in the enclosing scope.
+            if not in_lambda and isinstance(node.target, ast.Name):
+                result.add(node.target.id)
+            pending.append((node.value, in_lambda, in_comprehension))
+        elif isinstance(node, ast.Lambda):
+            args = node.args
+            pending.extend((default, in_lambda, in_comprehension) for default in (*args.defaults, *args.kw_defaults) if default is not None)
+            pending.append((node.body, True, in_comprehension))
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            first, *_ = node.generators
+            pending.append((first.iter, in_lambda, in_comprehension))
+            pending.extend((child, in_lambda, True) for child in ast.iter_child_nodes(node) if child is not first)
+            pending.extend((child, in_lambda, True) for child in ast.iter_child_nodes(first) if child is not first.iter)
+        else:
+            pending.extend((child, in_lambda, in_comprehension) for child in ast.iter_child_nodes(node))
+    return result
+
+
 class StatementGraph:
     def __init__(self, tree):
         items = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.stmt, ast.ExceptHandler))),
@@ -264,15 +293,17 @@ class StatementGraph:
             if name in _BLOCKS:
                 continue
             fields.extend(value if isinstance(value, list) else [value])
-        expressions = [n for f in fields if isinstance(f, ast.AST) for n in ast.walk(f)]
-        self.reads[i] = {n.id for n in expressions if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-        self.defs[i] = {n.id for n in expressions if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))}
+        roots = [f for f in fields if isinstance(f, ast.AST)]
+        expressions = [n for f in roots for n in ast.walk(f)]
+        self.reads[i] = _header_loads(roots)
+        self.defs[i] = _header_bindings(roots)
         if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             self.reads[i].add(node.target.id)
         if isinstance(node, _SCOPES):
             self.defs[i].add(node.name)
             args = getattr(node, "args", None)
-            self.parameters[i] = {n.arg for n in ast.walk(args) if isinstance(n, ast.arg)} if args else set()
+            self.parameters[i] = ({n.arg for n in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if n}
+                                  if args else set())
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             self.defs[i].update(a.asname or a.name.split(".")[0] for a in node.names)
         if isinstance(node, ast.ExceptHandler) and node.name:
