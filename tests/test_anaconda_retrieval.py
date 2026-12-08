@@ -109,8 +109,22 @@ def test_local_and_module_alias_calls_resolve_but_shadowed_names_do_not(repo):
     ("from unknown import complete\n", False),
     ("if enabled:\n    complete = None\n", False),
     ("from unknown import *\n", False),
+    ("complete: object\n", True),
+    ("if enabled:\n    complete: object\n", True),
+    ("values = [complete for complete in ()]\n", True),
+    ("values = {complete for complete in ()}\n", True),
+    ("values = {complete: complete for complete in ()}\n", True),
+    ("values = (complete for complete in ())\n", True),
+    ("values = [(complete := None) for item in ()]\n", False),
+    ("values = {item for item in () if (complete := None)}\n", False),
+    ("values = {(complete := None) for item in ()}\n", False),
+    ("values = {item: (complete := None) for item in ()}\n", False),
+    ("values = ((complete := None) for item in ())\n", False),
 ], ids=["control", "assignment", "annotation", "deletion", "class", "import",
-        "from-import", "conditional", "wildcard"])
+        "from-import", "conditional", "wildcard", "annotation-without-value",
+        "conditional-annotation", "list-comprehension", "set-comprehension",
+        "dict-comprehension", "generator-expression", "list-walrus", "filter-walrus",
+        "set-walrus", "dict-walrus", "generator-walrus"])
 def test_cross_module_call_requires_unambiguous_target_binding(
     repo, import_line, call, additional_binding, unambiguous,
 ):
@@ -135,6 +149,38 @@ def test_cross_module_call_requires_unambiguous_target_binding(
         assert target["snippet"] == "def complete():"
         assert target["oid"] == git(repo, "rev-parse", "HEAD:src/helper.py")
         assert target["signals"] == {"lexical": 0, "structural": 1}
+
+
+@pytest.mark.parametrize("import_line, call, bound", [
+    ("from .helper import complete as invoke", "invoke()", "invoke"),
+    ("from . import helper as mod", "mod.complete()", "mod"),
+], ids=["imported-function", "module-alias"])
+@pytest.mark.parametrize("value", ["", " = None"], ids=["annotation-only", "assigned-value"])
+def test_annotation_of_imported_alias_only_shadows_when_assigned(repo, import_line, call, bound, value):
+    write(repo, "src/main.py", f"{import_line}\n{bound}: object{value}\n\ndef route_needle():\n    return {call}\n")
+    write(repo, "src/helper.py", "def complete():\n    return True\n")
+    commit(repo)
+    result = search(repo, "route_needle", "src")
+    relations = [relation for row in result["results"] for relation in row["relations"]]
+    assert relations == ([] if value else [{
+        "kind": "calls", "source_path": "src/main.py", "source_line": 5,
+        "target_path": "src/helper.py", "target_line": 1,
+    }])
+    assert result["coverage"]["unresolved_calls"] == int(bool(value))
+    for target in (row for row in result["results"] if row["relations"]):
+        assert target["oid"] == git(repo, "rev-parse", "HEAD:src/helper.py")
+        assert target["snippet"] == "def complete():"
+
+
+def test_annotation_without_value_is_still_a_function_local_binding(repo):
+    write(repo, "src/main.py", (
+        "def complete():\n    return True\n"
+        "def route_needle():\n    complete: object\n    return complete()\n"
+    ))
+    commit(repo)
+    result = search(repo, "route_needle", "src")
+    assert not any(row["relations"] for row in result["results"])
+    assert result["coverage"]["examined_calls"] == result["coverage"]["unresolved_calls"] == 1
 
 
 def test_nested_functions_and_definition_time_calls_do_not_create_edges(repo):
