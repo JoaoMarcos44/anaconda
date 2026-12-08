@@ -501,12 +501,14 @@ class Session:
             _fields(decision)
             print("Próximos estados: " + ", ".join(next_states(decision["state"])))
         elif command == "/historico":
-            rows = history(self.data_dir, root, directory=self.repo)
+            rows = history(self.data_dir, root, directory=self.repo, include_selection=True)
             if not rows:
                 print("Nenhuma auditoria encontrada para este repositório.")
             for row in rows:
+                selection = {"partial": "parcial", "selected_scope": "escopo selecionado"}.get(
+                    row["selection_status"], "não informada")
                 print(f"{_safe(row['audit_id'])}  {_safe(row['started_at'])}  "
-                      f"{_path_label(row['scope'])}  {_safe(row['model'])}")
+                      f"{_path_label(row['scope'])}  {_safe(row['model'])}  seleção: {selection}")
         elif command == "/exportar":
             # Validate the ID before using it in a filename.
             parts = arg.split(maxsplit=1)

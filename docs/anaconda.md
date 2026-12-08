@@ -86,6 +86,8 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
 
+Cada linha de `/historico` mostra o estado de seleção registrado: parcial, escopo selecionado ou não informado. Escopo selecionado não garante uma revisão integral. O estado não informado inclui auditorias antigas e valores ausentes ou inválidos; ele não permite concluir qual foi a cobertura.
+
 Ao abrir uma subpasta, o console limita o histórico, as decisões e a exportação às auditorias cujas fontes e vínculos cabem nesse diretório. Um caso iniciado em `src/` pode ser exportado a partir de `src/` ou da raiz Git. Se a auditoria abrange outra pasta, abra o diretório que contém as fontes autorizadas.
 
 O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orçamento, commit, caso selecionado e o último ID de auditoria,
