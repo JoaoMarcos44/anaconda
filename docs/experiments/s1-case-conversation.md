@@ -40,6 +40,11 @@ criação autorizada, retomada de outro caso, caso já ativo e já desvinculado.
 IDs inexistentes, escopo incompatível, criação recusada e limite de revisões
 preservam ID, contexto, histórico, aprovação e o objeto do último uso.
 
+A repetição independente em `5802c6f5` confirmou a tabela: outro caso e
+desvinculação pedem duas confirmações e exibem uma mensagem no segundo prompt;
+mesmo caso e ID inválido mantêm uma confirmação e três mensagens. A mensagem
+anterior ficou fora do prompt em cada troca efetiva.
+
 Nos casos de mudança, duas perguntas provocam duas montagens de contexto;
 nos controles sem mudança, provocam uma montagem e uma reutilização. Os testes
 exigem a mesma seleção de `src/app.py` e envio autorizado. A seleção não

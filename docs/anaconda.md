@@ -21,7 +21,7 @@ Também é possível iniciá-la com `python harness.py` na raiz do checkout.
 /sair
 ```
 
-Use `/ajuda` para listar os comandos. `/plano` faz a seleção local. `/auditar`
+Use `/ajuda` para listar os comandos e `/ajuda investigação` para ver apenas os comandos de casos; a grafia `investigacao` também funciona. `/plano` faz a seleção local. `/auditar`
 mostra o destino e pede confirmação antes de enviar código ao modelo.
 `anaconda --help` lista as opções para uso em scripts.
 
@@ -40,7 +40,7 @@ completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índi
 percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
 entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
 
-Digite `/login entrar` nas boas-vindas para entrar com o ChatGPT. No shell, use
+As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
 No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
@@ -49,7 +49,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 
 | Comando | Ação |
 | --- | --- |
-| `/ajuda` e `/sair` | Mostrar ajuda ou encerrar a sessão. |
+| `/ajuda [COMANDO\|GRUPO]` e `/sair` | Mostrar ajuda ou encerrar a sessão. `/ajuda investigação` reúne os comandos de casos; `/ajuda` mantém o catálogo completo. |
 | `/update` | Atualizar o pacote no ambiente Python desta instalação. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
