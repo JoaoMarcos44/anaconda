@@ -67,7 +67,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
 | `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado; mostrar até duas origens por destino, relações omitidas e chamadas sem resolução. |
-| `/ler CAMINHO` e `/mais` | Ler uma página de um arquivo em `HEAD` e continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
+| `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
 | `/tentativas [ID]` | Ver as últimas 100 tentativas de auditoria do perfil ou consultar um ID. Na CLI, use `--attempts [ID]`. |
@@ -98,6 +98,9 @@ O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` o
 A leitura respeita a política e o escopo ativos. Arquivos com sinais de privacidade
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
+Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser usada
+diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
+A linha deve ser positiva e existir no arquivo; sem sufixo, a leitura começa na linha 1.
 O mapa de `/arquitetura` é parcial: apenas um lote de Python é analisado, e imports
 dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
 não uma garantia de que todos os problemas foram encontrados.
