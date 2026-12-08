@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import builtins
 import re
+import symtable
 from collections import defaultdict
 import warnings
 
@@ -88,7 +89,16 @@ def _function_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[s
     return names - globals_declared, augmented & globals_declared
 
 
-def _header_loads(expressions: list[ast.AST | None]) -> set[str]:
+def _function_header(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST | None]:
+    args = node.args
+    return [*node.decorator_list, *args.defaults, *args.kw_defaults, node.returns,
+            *(arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)),
+            args.vararg.annotation if args.vararg else None,
+            args.kwarg.annotation if args.kwarg else None,
+            *getattr(node, "type_params", ())]
+
+
+def _header_loads(expressions: list[ast.AST | None], *, include_nested_bodies=True) -> set[str]:
     """Find names evaluated outside lambda/comprehension-local scopes."""
     result = set()
     pending = [(expression, frozenset()) for expression in expressions if expression is not None]
@@ -97,14 +107,22 @@ def _header_loads(expressions: list[ast.AST | None]) -> set[str]:
         if isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Load) and node.id not in bound:
                 result.add(node.id)
+        elif not include_nested_bodies and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pending.extend((expression, bound) for expression in _function_header(node) if expression is not None)
+        elif not include_nested_bodies and isinstance(node, ast.ClassDef):
+            pending.extend((expression, bound) for expression in (*node.decorator_list, *node.bases, *node.keywords))
+        elif not include_nested_bodies and isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            result.add(node.target.id)
+            pending.append((node.value, bound))
         elif isinstance(node, ast.Lambda):
             args = node.args
-            names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-            if args.vararg:
-                names.add(args.vararg.arg)
-            if args.kwarg:
-                names.add(args.kwarg.arg)
-            pending.append((node.body, bound | names))
+            if include_nested_bodies:
+                names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+                if args.vararg:
+                    names.add(args.vararg.arg)
+                if args.kwarg:
+                    names.add(args.kwarg.arg)
+                pending.append((node.body, bound | names))
             pending.extend((default, bound) for default in (*args.defaults, *args.kw_defaults) if default is not None)
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             generators = node.generators
@@ -124,6 +142,68 @@ def _header_loads(expressions: list[ast.AST | None]) -> set[str]:
     return result
 
 
+def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str] | None:
+    nodes = list(ast.walk(node))
+    if not any(item is not node and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) for item in nodes):
+        return None
+    # Type parameters and class-private names require separate name resolution.
+    if any(getattr(item, "type_params", ()) for item in nodes):
+        return None
+    if any(isinstance(item, ast.ClassDef) for item in nodes) and any(
+        isinstance(item, ast.Name) and item.id.startswith("__") and not item.id.endswith("__") for item in nodes
+    ):
+        return None
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            module = symtable.symtable(source.removeprefix("\ufeff"), "<contract>", "exec")
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return None
+
+    pending = [(scope, set()) for scope in module.get_children()
+               if scope.get_name() == node.name and scope.get_lineno() == node.lineno]
+    if len(pending) != 1:
+        return None
+
+    definitions = {("class" if isinstance(item, ast.ClassDef) else "function", item.name, item.lineno): item
+                   for item in nodes if isinstance(item, _SCOPES)}
+    matched = set()
+    result = set()
+    while pending:
+        scope, enclosing = pending.pop()
+        kind = scope.get_type()
+        symbols = scope.get_symbols()
+        local = {symbol.get_name() for symbol in symbols if symbol.is_local()}
+        free = {symbol.get_name() for symbol in symbols if symbol.is_free()}
+        global_symbols = {symbol.get_name(): symbol for symbol in symbols if symbol.is_global()}
+        visible = (enclosing | local | free) - global_symbols.keys()
+        key = (kind, scope.get_name(), scope.get_lineno())
+        if key in definitions:
+            if key in matched:
+                return None
+            matched.add(key)
+            owned = _header_loads(definitions[key].body, include_nested_bodies=False)
+            if kind == "class" and owned & local:
+                # Class locals can still read the module before their first binding.
+                return None
+            # Inlined comprehensions, structural annotations and augmented targets
+            # can have real source reads without a corresponding reference flag.
+            result.update(owned - visible)
+        result.update(name for name, symbol in global_symbols.items() if symbol.is_referenced())
+        pending.extend((child, enclosing if kind == "class" else visible) for child in scope.get_children())
+
+    if matched != definitions.keys():
+        return None
+    # Python also records an implicit __class__ reference for uses of super.
+    if "__class__" in result and any(isinstance(item, ast.Name) and item.id == "super" for item in nodes):
+        if any(isinstance(item, ast.Name) and item.id == "__class__" for item in nodes):
+            return None
+        result.discard("__class__")
+    return result
+
+
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
     lines = physical_lines(source)
@@ -136,17 +216,15 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     node, = definitions
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
-    used = _header_loads(node.body)
-    args = node.args
-    header = [*node.decorator_list, *args.defaults, *args.kw_defaults, node.returns,
-              *(arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)),
-              args.vararg.annotation if args.vararg else None,
-              args.kwarg.annotation if args.kwarg else None,
-              *getattr(node, "type_params", ())]
-    header_used = _header_loads(header)
+    header_used = _header_loads(_function_header(node))
     bound, augmented_globals = _function_names(node)
+    used = _nested_body_loads(source, node)
+    if used is None:
+        used = (_header_loads(node.body) - bound) | augmented_globals
+    elif node.name in bound:
+        used.discard(node.name)
     builtin_names = set(vars(builtins)) - _module_bindings(tree)
-    external = sorted(((used - bound) | header_used | augmented_globals) - builtin_names)
+    external = sorted((used | header_used) - builtin_names)
     whole_size = len(source.encode("utf-8"))
     # Include module-level context for free names when it fits. A function is never cut mid-body.
     if (not slicing or (external and include_module)) and whole_size <= budget:

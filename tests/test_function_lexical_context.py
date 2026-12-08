@@ -6,6 +6,8 @@ import subprocess
 import pytest
 
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
+from anaconda_harness.experiment_context import context, prepare
+from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.slicing import contract_source
 
 
@@ -57,6 +59,57 @@ def test_augmented_assignment_reports_direct_module_reads(body, expected):
     rows, _, external = contract_source(source, "calcular", 1000, include_module=False)
     assert external == expected
     assert list(rows.values()) == ["def calcular(parcela):", *body.splitlines()]
+
+
+@pytest.mark.parametrize(("inner", "expected"), [
+    ("    def aplicar(valor):\n        return valor", []),
+    ("    def aplicar(valor):\n        global taxa\n        return valor + taxa", ["taxa"]),
+    ("    def aplicar(valor):\n        global taxa\n        taxa += valor", ["taxa"]),
+    ("    def aplicar(valor):\n        nonlocal taxa\n        taxa += valor", []),
+])
+def test_nested_function_owns_its_parameters_and_global_reads(inner, expected):
+    source = f"taxa = 10\n\ndef calcular(total):\n    taxa = total\n{inner}\n    return aplicar(total)\n"
+    rows, _, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(rows.values()) == source.splitlines()[2:]
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ("    def aplicar(item: Moeda) -> Moeda:\n        return item", ["Moeda"]),
+    ("    def aplicar(item):\n        montante: Moeda = item\n        return montante", ["Moeda"]),
+    ("    Moeda = type(lote)\n    def aplicar(item: Moeda) -> Moeda:\n        return item", []),
+    ("    def aplicar(item):\n        global taxa\n        return [taxa for taxa in item]", []),
+])
+def test_nested_annotations_and_comprehensions_keep_the_owning_scope(body, expected):
+    source = ("from __future__ import annotations\nclass Moeda: pass\ntaxa = 5\n\n"
+              f"def calcular(lote):\n{body}\n    return aplicar(lote)\n")
+    rows, _, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(rows.values()) == source.splitlines()[4:]
+
+
+def test_nested_operation_uses_the_available_budget_for_the_imported_rule(tmp_path):
+    target = (
+        "# " + "n" * 512 + "\n\n"
+        "def calcular(lotes):\n"
+        "    from .regras import arredondar\n"
+        "    def parcela(item):\n"
+        "        return arredondar(item)\n"
+        "    return [parcela(v) for v in lotes]\n"
+    )
+    rule = "def arredondar(valor):\n    return max(0, valor)\n"
+    files = {"calculo.py": target, "regras.py": rule}
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {f"contas/{p}": src for p, src in files.items()}, "contas")
+    (repo / "contas/regras.py").write_text("# rascunho\n", encoding="utf-8")
+    budget = len(target.encode("utf-8"))
+    case = prepare(repo, "contas", {"files": files, "function": "calcular",
+                                   "contract": "Conferir o piso de cada parcela."}, tmp_path / "perfil", budget)
+    result = context(case, planning=True, slicing=True)
+    assert result["coverage"]["target_complete"]
+    assert result["selected"] == ["calculo.py", "regras.py"]
+    assert result["lines"]["regras.py"][2] == "    return max(0, valor)"
+    assert result["source_bytes"] <= budget
 
 
 @pytest.mark.parametrize("whole_file", [False, True])
