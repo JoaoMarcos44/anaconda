@@ -272,8 +272,29 @@ def _header_bindings(expressions):
     return result
 
 
+def _introducer_lines(tree, lines):
+    """Map each statement of an else/finally block to the physical line of that block's keyword."""
+    result = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.If, *_LOOPS, *_TRY)):
+            continue
+        handlers = getattr(node, "handlers", [])
+        blocks = [("else", node.orelse, (handlers or node.body)[-1])]
+        if isinstance(node, _TRY):
+            blocks.append(("finally", node.finalbody, (node.orelse or handlers or node.body)[-1]))
+        for keyword, block, previous in blocks:
+            if not block:
+                continue
+            # After the full extent of the previous block only blank lines, comments and the keyword line come
+            # before the first statement. An elif line does not match: its nested If already carries that line.
+            gap = range(previous.end_lineno + 1, block[0].lineno + 1)
+            found = [n for n in gap if re.match(rf"[ \t\f]*{keyword}\b", lines[n - 1])]
+            result.update(dict.fromkeys(block, found[0]) if found else {})
+    return result
+
+
 class StatementGraph:
-    def __init__(self, tree):
+    def __init__(self, tree, lines=()):
         items = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.stmt, ast.ExceptHandler))),
                        key=lambda n: (n.lineno, n.col_offset, n.end_lineno, n.end_col_offset))
         if len(items) > 2048:
@@ -286,6 +307,10 @@ class StatementGraph:
         self.approximate = set()
         self.entries = set()
         self.entries.update(self._suite(tree.body, (), None, None, None))
+        self.introducers = {self.ids[n]: line for n, line in (_introducer_lines(tree, lines) if lines else {}).items()}
+        # Decorators belong to the definition: its excerpt and its criterion range start at the first one.
+        self.start = {i: n.decorator_list[0].lineno if getattr(n, "decorator_list", None) else n.lineno
+                      for i, n in enumerate(items)}
 
     def _header(self, node, i):
         fields = []
@@ -351,7 +376,7 @@ class StatementGraph:
         return following
 
     def slice(self, line):
-        criteria = [i for i, n in enumerate(self.nodes) if n.lineno <= line <= self.end[i]]
+        criteria = [i for i in range(len(self.nodes)) if self.start[i] <= line <= self.end[i]]
         if not criteria:
             raise ValueError("Escolha uma linha que contenha uma instrução Python.")
         selected, edges, unresolved = set(), set(), set()
@@ -405,7 +430,8 @@ class StatementGraph:
                     pending.append(origin)
         for target in selected:
             edges.update((p, target, "flow") for p in self.pred[target] if p in selected)
-        numbers = sorted({n for i in selected for n in range(self.nodes[i].lineno, self.end[i] + 1)})
+        numbers = {n for i in selected for n in range(self.start[i], self.end[i] + 1)}
+        numbers = sorted(numbers | {self.introducers[i] for i in selected if i in self.introducers})
         return numbers, {"nodes": [{"id": i, "type": type(self.nodes[i]).__name__, "line": self.nodes[i].lineno,
                                      "end_line": self.end[i]} for i in sorted(selected)],
                          "edges": [{"from": a, "to": b, "kind": k} for a, b, k in sorted(edges)],
@@ -417,7 +443,7 @@ def slice_text(source, line):
     if type(line) is not int or not 1 <= line <= len(lines):
         raise ValueError("Linha de fatiamento fora do arquivo.")
     try:
-        numbers, graph = StatementGraph(parse_source(source)).slice(line)
+        numbers, graph = StatementGraph(parse_source(source), lines).slice(line)
     except (SyntaxError, RecursionError):
         raise ValueError("O arquivo não pôde ser analisado como Python.") from None
     selected = [{"line": n, "text": lines[n-1]} for n in numbers]
