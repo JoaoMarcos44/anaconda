@@ -34,14 +34,20 @@ def _path_label(path) -> str:
     return _safe(display_path(str(path)))
 
 
-def _argument(value: str) -> str | None:
+def _argument(value: str, *, with_line: bool = False) -> str | None:
     value = value.strip()
     if not value:
         return None
     if value[0] in "\"'":
+        suffix = ""
+        if with_line:
+            path, colon, line = value.rpartition(":")
+            if colon and path.endswith(value[0]) and line.isascii() and line.isdecimal():
+                value, suffix = path, colon + line
         if len(value) < 2 or value[-1] != value[0]:
             raise ValueError("Feche as aspas do argumento e tente novamente.")
-        return value[1:-1].strip() or None
+        unquoted = value[1:-1].strip()
+        return unquoted + suffix if unquoted else None
     return value
 
 
@@ -539,7 +545,7 @@ class Session:
         if command == "/perguntar" and value:
             self.ask(value, authorized=authorized)
             return
-        arg = _argument(value)
+        arg = _argument(value, with_line=command == "/ler")
         if not arg and param and (value or not param.startswith("[")):
             raise ValueError(f"Use {command} {param}.")
         if param.startswith("[AUDIT_ID") and not arg:
