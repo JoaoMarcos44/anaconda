@@ -142,8 +142,8 @@ def test_history_keeps_newest_turn_after_multiple_source_fallbacks(monkeypatch, 
     assert serialized.call_count == 5
 
 
-@pytest.mark.parametrize("approved", [True, False], ids=["approved", "denied"])
-def test_packed_python_preview_warns_before_unicode_followup(tmp_path, monkeypatch, capsys, approved):
+@pytest.fixture
+def packed_contexts(tmp_path):
     body = ["def calcular(valor):", *(["    valor += 1"] * 24), "    return helper(math.ceil(valor))"]
     lines = ["def helper(valor):", "    return valor", "import math", *body]
     source = "\n".join([*lines, "# " + "x" * 3000, ""])
@@ -160,6 +160,12 @@ def test_packed_python_preview_warns_before_unicode_followup(tmp_path, monkeypat
                              tuple(number for number, _ in rows))
 
     choices = {"body": context(4), "module": context(3), "helper": context(1)}
+    return scope, choices
+
+
+@pytest.mark.parametrize("approved", [True, False], ids=["approved", "denied"])
+def test_packed_python_preview_warns_before_unicode_followup(packed_contexts, monkeypatch, capsys, approved):
+    scope, choices = packed_contexts
     assert (choices["body"].size_bytes, choices["module"].size_bytes, choices["helper"].size_bytes) == (756, 708, 747)
     settings = ChatSettings(budget=wire_size(choices["body"]))
     parsed = Mock(wraps=slicing.parse_source)
@@ -180,7 +186,6 @@ def test_packed_python_preview_warns_before_unicode_followup(tmp_path, monkeypat
     preview = capsys.readouterr().out
     assert "O orçamento pode limitar o envio a parte destas linhas." in preview
     assert chat.context.text == choices["helper"].text
-    assert chat.context.base_context is None
     assert parsed.call_count == 1 and numbered.call_count == 2 and answer.call_count == 1
     if not approved:
         assert not transport.called and not chat.history and not scope.profile.exists()
@@ -195,3 +200,27 @@ def test_packed_python_preview_warns_before_unicode_followup(tmp_path, monkeypat
     for result, selected in ((first, "helper"), (follow, "module")):
         receipt, = recent_attempts(scope.profile, result["attempt_id"])
         assert receipt["selection_id"] == sha256(choices[selected].text.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize(("boundary", "offset", "expected"), [
+    ("helper", 0, "helper"), ("module", 0, "module"), ("module", -1, None),
+])
+def test_packed_python_uses_smaller_serialized_expansions(packed_contexts, monkeypatch, boundary, offset, expected):
+    scope, choices = packed_contexts
+    settings = ChatSettings(budget=wire_size(choices[boundary]) + offset)
+    sent = []
+
+    def submit(prompt, settings, *, authorized, data_dir):
+        sent.append((prompt.text, prompt.sources))
+        return "Resposta local.", None, {}
+
+    monkeypatch.setattr(Prompt, "submit", submit)
+    chat = Conversation()
+    if expected is None:
+        with pytest.raises(ValueError, match="orçamento"):
+            chat.ask(QUESTION, settings, scope, confirm=lambda _: True)
+        assert not sent and not chat.history
+        return
+    result = chat.ask(QUESTION, settings, scope, confirm=lambda _: True)
+    assert sent[0][1].text == choices[expected].text
+    assert result["prompt_bytes"] == len(sent[0][0].encode("utf-8")) <= settings.budget

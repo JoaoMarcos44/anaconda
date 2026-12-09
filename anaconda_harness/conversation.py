@@ -128,9 +128,16 @@ class SourceContext:
     base_context: SourceContext | None = None
     fallback_factory: Callable[[], SourceContext | None] | None = field(default=None, repr=False, compare=False)
 
+    @property
+    def may_reduce(self) -> bool:
+        return self.fallback_factory is not None or (
+            self.base_context is not None and self.base_context.size_bytes < self.size_bytes
+        )
+
     @cached_property
     def fallback_context(self) -> SourceContext | None:
-        return self.fallback_factory() if self.fallback_factory else self.base_context
+        candidate = self.fallback_factory() if self.fallback_factory else self.base_context
+        return candidate if candidate is not None and candidate.size_bytes < self.size_bytes else None
 
     @cached_property
     def selection_id(self) -> str:
@@ -413,6 +420,35 @@ def _target_context_variants(revision, path, rows, expansions, budget, header):
     return None
 
 
+def _python_target_context(revision, path, source, name, budget):
+    rows, with_module, with_helper, external = _conversation_source_variants(source, name, budget)
+    if not rows:
+        return None
+
+    def render(lines):
+        return _numbered_source("Função do commit", {"path": path, "lines": list(lines.items()),
+                                "external_names": external, "omitted": "restante do arquivo"})
+
+    base = SourceContext(revision, (path,), render(rows), tuple(rows))
+    if rows == with_helper:
+        return base if base.size_bytes <= budget else None
+
+    fallback_factory = None
+    if with_module != rows and with_module != with_helper:
+        def fallback_factory():
+            module = SourceContext(revision, (path,), render(with_module), tuple(with_module), base)
+            return module if module.size_bytes < expanded_size else base
+
+    expanded = SourceContext(revision, (path,), render(with_helper), tuple(with_helper), base, fallback_factory)
+    expanded_size = expanded.size_bytes
+    if expanded_size <= budget:
+        return expanded
+    fallback = expanded.fallback_context
+    if fallback and fallback.size_bytes <= budget:
+        return fallback
+    return base if base.size_bytes <= budget else None
+
+
 def _typescript_target_context(revision, path, source, name, budget):
     rows, relevant, with_imports = typescript_excerpt_variants(source, path, name, revision.root, relevant=True)
     return _target_context_variants(revision, path, rows, (with_imports, relevant), budget,
@@ -519,38 +555,9 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False):
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
         if path.casefold().endswith(".py"):
-            rows, with_module, with_helper, external = _conversation_source_variants(source, functions[0], budget)
-
-            def render_python(lines):
-                return _numbered_source("Função do commit", {"path": path, "lines": list(lines.items()),
-                                        "external_names": external, "omitted": "restante do arquivo"})
-
-            text = render_python(rows)
-            if rows and len(text.encode("utf-8")) <= budget:
-                base = SourceContext(revision, (path,), text, tuple(rows))
-                if rows == with_helper:
-                    return base
-                expanded_text = render_python(with_helper)
-                expanded_size = len(expanded_text.encode("utf-8"))
-                base_context = base if base.size_bytes < expanded_size else None
-                fallback_factory = None
-                if with_module != rows and with_module != with_helper:
-                    def fallback_factory():
-                        module_text = render_python(with_module)
-                        module_size = len(module_text.encode("utf-8"))
-                        if module_size >= expanded_size:
-                            return base_context
-                        return SourceContext(revision, (path,), module_text, tuple(with_module),
-                                             base if base.size_bytes < module_size else None)
-
-                expanded = SourceContext(revision, (path,), expanded_text, tuple(with_helper),
-                                         base_context, fallback_factory)
-                if expanded.size_bytes <= budget:
-                    return expanded
-                fallback = expanded.fallback_context
-                if fallback and fallback.size_bytes <= budget:
-                    return fallback
-                return base
+            context = _python_target_context(revision, path, source, functions[0], budget)
+            if context is not None:
+                return context
         else:
             suffix = PurePosixPath(path).suffix.casefold()
             file_context = _FILE_TARGET_CONTEXT.get(suffix)
