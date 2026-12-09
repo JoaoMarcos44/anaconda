@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 import hashlib
+from itertools import groupby
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -14,6 +15,7 @@ import re
 from . import claude_code, codex
 from .commands import COMMANDS
 from .display import activity
+from .java_context import find_methods, is_java_identifier_part, is_java_identifier_start
 from .ledger import conversation_receipt
 from .locking import audit_lock
 from .planning import inventory_order, plan
@@ -21,7 +23,7 @@ from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
-from .slicing import committed_slice, contract_source, parse_source
+from .slicing import committed_slice, contract_source, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 
 
@@ -41,6 +43,30 @@ Comandos da sessão (consulte /ajuda COMANDO para detalhes):
 
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _numbered_source(title, payload):
+    rows = payload["lines"]
+    plain = title + " em JSON [número,texto] da linha original\n"
+    if len(rows) < 12:
+        return plain + _json(payload)
+    grouped = title + " em JSON [número,texto] ou [início,[textos]]. Deslocamento começa em zero.\n"
+    packed = []
+    saved = 0
+    for _, run in groupby(enumerate(rows), key=lambda row: row[1][0] - row[0]):
+        consecutive = [row for _, row in run]
+        for start in range(0, len(consecutive), 8):
+            block = consecutive[start:start + 8]
+            if len(block) >= 3:
+                packed.append((block[0][0], [line for _, line in block]))
+                # Compact JSON preserves the quoted text. Only line numbers and punctuation change.
+                saved += sum(len(str(number)) for number, _ in block[1:]) + 3 * len(block) - 5
+            else:
+                packed.extend(block)
+    overhead = len(grouped.encode("utf-8")) - len(plain.encode("utf-8"))
+    if saved - overhead < 64:
+        return plain + _json(payload)
+    return grouped + _json({**payload, "lines": packed})
 
 
 @dataclass(frozen=True)
@@ -103,6 +129,7 @@ _QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'"""
 _REFERENCE_CHUNK = re.compile(r'''[^\s`"()\[\]{};]+''')
 _POSIX_WORD = re.compile(r"(?:[A-Za-z]:)?[\w./-]+")
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
+_NAMED_DEFINITION = re.compile(r"\b(?:função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 
 
 def _unquoted_reference_words(question, start, end):
@@ -141,6 +168,21 @@ def _reference_words(question):
     yield from _unquoted_reference_words(question, start, len(question))
 
 
+def _symbol_targets(question):
+    names = _NAMED_DEFINITION.findall(question)
+    for call in re.finditer(r"\(\)", question):
+        start = end = call.start()
+        while start:
+            char = question[start - 1]
+            if not (is_java_identifier_part(char) or ("a" + char).isidentifier()):
+                break
+            start -= 1
+        if start < end:
+            names.append(question[start:end])
+    return {name for name in names if name.isidentifier()
+            or (is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))}
+
+
 def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     paths = set()
@@ -171,10 +213,65 @@ def _question_target(question):
             if windows and any(char in tail for char in "?*:<>|"):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
-    functions = {a or b for a, b in re.findall(r"\b(?:função|funcao|function)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question)}
+    functions = _symbol_targets(question)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
+
+
+def _source_json(files, header):
+    if files and all(path.casefold().endswith(".java") for path in files):
+        header += " Use Java nas propostas de código."
+    elif any(PurePosixPath(path).suffix.casefold() in SOURCE_EXTENSIONS - {".py"} for path in files):
+        header += " Use a linguagem do arquivo alvo ao propor código."
+    return header + "\n" + _json(files)
+
+
+def _java_excerpt(files, path, methods, name):
+    spans = [*methods.get("-", ()), *methods.get(name, ())]
+    if not methods.get(name):
+        return {}
+    original = physical_lines(files[path])
+    if any(last > len(original) for _, last in spans):
+        return {}
+    return {line: original[line - 1] for line in sorted({line for first, last in spans for line in range(first, last + 1)})}
+
+
+def _resolve_named_targets(files, root, functions, requested):
+    """Add files containing the requested definitions and return Java spans."""
+    resolved = {name: set() for name in functions}
+    java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
+    java_methods = find_methods(java_sources, functions, root) if java_sources else {}
+    if java_methods:
+        if any(methods is None for methods in java_methods.values()):
+            raise ValueError("Um arquivo Java do lote contém erro de sintaxe. Cite um arquivo válido, "
+                             "corrija o commit ou ajuste /escopo.")
+        for path, methods in java_methods.items():
+            for name in resolved.keys() & methods.keys():
+                resolved[name].add(path)
+    for path, source in files.items():
+        if not path.casefold().endswith(".py"):
+            continue
+        try:
+            tree = parse_source(source)
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            continue
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
+                resolved[node.name].add(path)
+    named_files = bool(requested)
+    # Explicit files can still supply full source when Java methods could not be indexed.
+    if named_files and not java_methods and not any(path.casefold().endswith(".py") for path in requested):
+        return java_methods
+    for paths in resolved.values():
+        if not paths or (not named_files and len(paths) != 1):
+            if java_methods is None:
+                raise ValueError("O JDK 17 ou superior é necessário para localizar um método Java. Cite o arquivo para usar a fonte completa.")
+            if named_files and java_methods:
+                raise ValueError("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
+            raise ValueError("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
+        requested.update(paths)
+    return java_methods
 
 
 def _targeted_context(index, revision, budget, target):
@@ -189,38 +286,35 @@ def _targeted_context(index, revision, budget, target):
         if len(matches) != 1:
             raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
         requested.update(matches)
-    paths = sorted(requested) if requested else [p for p in inventory_order(available, {}) if p.casefold().endswith(".py")]
+    paths = sorted(requested) if requested else [
+        p for p in inventory_order(available, {}) if p.casefold().endswith((".py", ".java"))
+    ]
     snapshot = read_inventory(index, paths)
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
-    resolved = {name: set() for name in functions}
-    for path, source in snapshot.files.items():
-        if not functions or not path.casefold().endswith(".py"):
-            continue
-        try:
-            tree = parse_source(source)
-        except (SyntaxError, ValueError, RecursionError, OverflowError):
-            continue
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
-                resolved[node.name].add(path)
-    for paths in resolved.values():
-        if not paths or (not filenames and len(paths) != 1):
-            raise ValueError("Função ausente ou ambígua no lote permitido. Selecione o arquivo com /escopo.")
-        requested.update(paths)
+    java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested) if functions else {}
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
-    text = "Fontes Git selecionadas em JSON (demais módulos omitidos)\n" + _json(files)
+    text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
     if len(text.encode("utf-8")) <= budget:
         return SourceContext(revision, tuple(files), text)
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
-        rows, _, external = contract_source(source, functions[0], budget, include_module=False)
-        text = "Função do commit com números de linha em JSON\n" + _json(
-            {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
+        if path.casefold().endswith(".py"):
+            rows, _, external = contract_source(source, functions[0], budget, include_module=False)
+            text = _numbered_source("Função do commit",
+                {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
+        else:
+            rows = _java_excerpt(files, path, (java_methods or {}).get(path, {}), functions[0])
+            text = _numbered_source("Método Java do commit. Use Java nas propostas de código.",
+                {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
         if rows and len(text.encode("utf-8")) <= budget:
             return SourceContext(revision, (path,), text, tuple(rows))
+    if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
+        raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
+                         "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
+                         "Você também pode aumentar /orcamento.")
     raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
 
 
@@ -228,7 +322,7 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
     if revision.line is not None:
         excerpt = committed_slice(revision, revision.line)
         lines = [(row["line"], row["text"]) for row in excerpt["lines"]]
-        text = "Fatia do commit em JSON [número,texto] da linha original\n" + _json(
+        text = _numbered_source("Fatia do commit",
             {"path": revision.scope, "lines": lines,
              "unresolved_names": excerpt["graph"]["unresolved_names"], "approximations": excerpt["graph"]["approximations"]})
         if len(text.encode("utf-8")) > budget:
@@ -243,7 +337,7 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
     snapshot = read_inventory(index, order)
 
     def render(files: dict[str, str]) -> str:
-        return "Fontes Git em JSON\n" + _json(files)
+        return _source_json(files, "Fontes Git em JSON")
 
     if budget < len(render({}).encode("utf-8")):
         raise ValueError("O orçamento é insuficiente para incluir fontes. Consulte /orcamento.")

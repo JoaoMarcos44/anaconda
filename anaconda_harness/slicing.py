@@ -5,7 +5,8 @@ import ast
 import builtins
 import re
 import symtable
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 import warnings
 
 from .privacy import privacy_flags
@@ -26,29 +27,42 @@ def physical_lines(source: str) -> list[str]:
     return normalized.removesuffix("\n").split("\n") if normalized else []
 
 
-def _module_bindings(tree: ast.Module) -> set[str]:
-    """Collect bindings visible at module level, including conditional bindings."""
-    names = set()
+def _module_bindings(tree: ast.Module) -> Counter[str]:
+    """Count bindings visible at module level, including conditional bindings."""
+    names = Counter()
     pending = list(tree.body)
     while pending:
         node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+        if isinstance(node, _SCOPES):
+            names[node.name] += 1
+            outer, _, _ = _definition_header(node)
+            pending.extend(expression for expression in outer if expression is not None)
             continue
-        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        if isinstance(node, ast.Lambda):
+            pending.extend(default for default in (*node.args.defaults, *node.args.kw_defaults) if default is not None)
+            continue
+        if isinstance(node, ast.comprehension):
+            # Iteration targets stay local. Assignment expressions can bind in the enclosing scope.
+            pending.extend((node.iter, *node.ifs))
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None and isinstance(node.target, ast.Name):
+            # Keep the declared name for builtin filtering without counting a runtime binding.
+            names.setdefault(node.target.id, 0)
+            pending.append(node.annotation)
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.add(node.id)
+            names[node.id] += 1
         elif isinstance(node, ast.Import):
             names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if any(alias.name == "*" for alias in node.names):
-                names.update(vars(builtins))
+                names.update(vars(builtins).keys())
+                names["*"] += 1
             names.update(alias.asname or alias.name for alias in node.names if alias.name != "*")
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-            names.add(node.name)
+            names[node.name] += 1
         elif isinstance(node, ast.MatchMapping) and node.rest:
-            names.add(node.rest)
+            names[node.rest] += 1
         pending.extend(ast.iter_child_nodes(node))
     return names
 
@@ -288,6 +302,10 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets):
                 reads = (stmt.value,)
                 writes = tuple(target.id for target in stmt.targets)
+            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                # An import can raise before binding any of its names.
+                raised = common_bindings(raised, bound)
+                writes = tuple(alias.asname or alias.name.partition(".")[0] for alias in stmt.names)
             elif isinstance(stmt, ast.Delete) and all(isinstance(t, ast.Name) for t in stmt.targets):
                 for target in stmt.targets:
                     if target.id not in bound:
@@ -416,6 +434,30 @@ def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef
     return result
 
 
+def _unambiguous_import_spans(
+    tree: ast.Module, module_bindings: Counter[str], external: list[str]
+) -> Iterator[range]:
+    """Yield spans that support external names without exposing a competing import."""
+    if not external or "*" in module_bindings:
+        return
+    needed = set(external)
+    candidates = []
+    ambiguous_lines = set()
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
+        bindings = needed.intersection(alias.asname or alias.name.partition(".")[0] for alias in statement.names)
+        if not bindings:
+            continue
+        span = range(statement.lineno, statement.end_lineno + 1)
+        if any(module_bindings[name] != 1 for name in bindings):
+            ambiguous_lines.update(span)
+        else:
+            candidates.append(span)
+    # A shared physical line can expose a competing import even when this one is unique.
+    yield from (span for span in candidates if ambiguous_lines.isdisjoint(span))
+
+
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
     lines = physical_lines(source)
@@ -436,7 +478,8 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
         used = (_header_loads(node.body) - bound) | augmented_globals
     elif node.name in bound:
         used.discard(node.name)
-    builtin_names = set(vars(builtins)) - _module_bindings(tree)
+    module_bindings = _module_bindings(tree)
+    builtin_names = set(vars(builtins)) - module_bindings.keys()
     external = sorted((used | header_used) - builtin_names)
     whole_size = len(source.encode("utf-8"))
     # Include module-level context for free names when it fits. A function is never cut mid-body.
@@ -445,9 +488,19 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     # Only CR, LF and CRLF advance Python source line numbers. Other Unicode separators are literal text.
     original_lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n|$)", source)
     body_size = sum(len(line.encode("utf-8")) for line in original_lines[start - 1:node.end_lineno])
-    if slicing and body_size <= budget:
-        return body, body_size, external
-    return {}, 0, external
+    if not (slicing and body_size <= budget):
+        return {}, 0, external
+    if include_module:
+        imports = {}
+        for span in _unambiguous_import_spans(tree, module_bindings, external):
+            added = [line for line in span if line not in imports]
+            evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
+            if body_size + evidence_size <= budget:
+                imports.update((line, full[line]) for line in added)
+                body_size += evidence_size
+        if imports:
+            body = dict(sorted({**imports, **body}.items()))
+    return body, body_size, external
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

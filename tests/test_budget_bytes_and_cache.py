@@ -125,6 +125,41 @@ def test_conversation_sends_compact_slice_with_original_line_numbers(project, mo
     assert result["prompt_bytes"] == len(prompt.text.encode("utf-8"))
 
 
+def test_dense_source_preview_packs_line_blocks_without_breaking_citations(project, monkeypatch):
+    repo, profile, _ = project
+    scope = conversation.GitScope(repo, "src/price.py", profile, line=140)
+    snippets = ["", "    ação = '🌱'", "    nota = 'e\u0301'", '    texto = "aspas"', "    valor += 2"]
+    original = {n: snippets[n % len(snippets)] for n in [*range(105, 140), *range(160, 175)]}
+    excerpt = {"lines": [{"line": number, "text": text} for number, text in original.items()],
+               "graph": {"unresolved_names": ["valor"], "approximations": ["controle"]}}
+    monkeypatch.setattr(conversation, "committed_slice", lambda *_: excerpt)
+
+    source = conversation._build_context(scope.revision(), 10_000)
+    header, raw = source.text.split("\n", 1)
+    data = json.loads(raw)
+    recovered = {}
+    for start, block in data["lines"]:
+        if isinstance(block, list):
+            assert 3 <= len(block) <= 8
+            recovered.update((start + offset, value) for offset, value in enumerate(block))
+        else:
+            recovered[start] = block
+    assert any(isinstance(block, list) for _, block in data["lines"])
+    assert list(recovered.items()) == list(original.items())
+    assert "[início,[textos]]" in header
+    assert data["unresolved_names"] == ["valor"] and data["approximations"] == ["controle"]
+    assert source.lines == tuple(original)
+
+    old_data = {**data, "lines": list(original.items())}
+    old_wire = "Fatia do commit em JSON [número,texto] da linha original\n" + json.dumps(
+        old_data, ensure_ascii=False, separators=(",", ":"))
+    size = len(source.text.encode("utf-8"))
+    assert size < len(old_wire.encode("utf-8"))
+    assert conversation._build_context(scope.revision(), size).text == source.text
+    with pytest.raises(ValueError, match="orçamento"):
+        conversation._build_context(scope.revision(), size - 1)
+
+
 @pytest.mark.parametrize("provider", ["codex", "claude-code"])
 @pytest.mark.parametrize("usage, incoming, outgoing", [
     ({"input_tokens": 91, "output_tokens": 14, "cached_input_tokens": 53}, "91", "14"),

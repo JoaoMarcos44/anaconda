@@ -11,6 +11,80 @@ from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.slicing import contract_source
 
 
+def test_function_preview_includes_relevant_module_import_when_it_fits():
+    dependency = "from importlib.resources import (\n    files as recursos,\n)\n"
+    padding = "from math import sqrt\n" + "# contexto pouco relevante\n" * 140
+    body = "def calcular():\n    return recursos(__package__).joinpath('ação.txt')\n"
+    source = (dependency + padding + body).replace("\n", "\r\n")
+    budget = len((dependency + body).replace("\n", "\r\n").encode("utf-8"))
+    lines, size, names = contract_source(source, "calcular", budget)
+    final = len(source.splitlines())
+    assert names == ["recursos"]
+    assert size == budget
+    assert list(lines) == [1, 2, 3, final - 1, final]
+    assert list(lines.values()) == dependency.splitlines() + body.splitlines()
+
+    for limit, options in [(budget - 1, {}), (budget, {"include_module": False})]:
+        rows, _, external = contract_source(source, "calcular", limit, **options)
+        assert external == names
+        assert list(rows.values()) == body.splitlines()
+
+
+def test_function_preview_charges_module_imports_on_the_same_line_once():
+    imports = "import os; import sys\n"
+    body = "def calcular():\n    return os.name, sys.version\n"
+    source = imports + "# detalhe\n" * 140 + body
+    budget = len((imports + body).encode("utf-8")) + 5
+    lines, size, names = contract_source(source, "calcular", budget)
+    assert list(lines.values()) == (imports + body).splitlines()
+    assert size == budget - 5
+    assert names == ["os", "sys"]
+
+
+@pytest.mark.parametrize(("module", "body_start", "expected_imports"), [
+    ("import math as valor\nvalor = 7\nimport sys\n", "", (3,)),
+    ("valor = 7\nimport math as valor\nimport sys\n", "", (3,)),
+    ("import math as valor\nif condicao:\n    valor = 7\nimport sys\n", "", (4,)),
+    ("import math as valor\nif condicao:\n    import cmath as valor\nimport sys\n", "", (4,)),
+    ("import math as valor; import sys\nvalor = 7\n", "", ()),
+    ("import math as valor, sys\nvalor = 7\n", "", ()),
+    ("import math as valor\nimport sys\n", "    def auxiliar(valor):\n        return valor\n", (1, 2)),
+    ("import math as valor\nvalor: object\nimport sys\n", "", (1, 3)),
+    ("import math as valor\nfrom .padrao import *\nimport sys\n", "", ()),
+    ("import math as valor\n[(valor := x) for x in (1,)]\nimport sys\n", "", (3,)),
+    ("import math as valor\n[[(valor := x) for x in linhas] for linhas in ((1,),)]\nimport sys\n", "", (3,)),
+    ("import math as valor\ng = (x for x in (1,) if (valor := x))\nimport sys\n", "", (3,)),
+    ("import math as valor\n[valor for valor in (1,)]\nimport sys\n", "", (1, 3)),
+    ("import math as valor\n[(lambda: (valor := x))() for x in (1,)]\nimport sys\n", "", (1, 3)),
+    ("import math as valor\ndef auxiliar():\n    [(valor := x) for x in (1,)]\nimport sys\n", "", (1, 4)),
+    ("import math as valor\n(lambda k=(valor := 7): k)\nimport sys\n", "", (3,)),
+    ("import math as valor\ndef auxiliar(k=(valor := 7)):\n    return k\nimport sys\n", "", (4,)),
+    ("import math as valor\ndef identidade(f):\n    return f\n@(valor := identidade)\n"
+     "def auxiliar():\n    pass\nimport sys\n", "", (7,)),
+    ("import math as valor\ndef identidade(f):\n    return f\n@(valor := identidade)\n"
+     "class Auxiliar:\n    pass\nimport sys\n", "", (7,)),
+], ids=["overwritten", "previous-assignment", "conditional-assignment", "conditional-import",
+        "shared-line", "shared-statement", "local-only", "annotation-only", "wildcard",
+        "walrus-list", "walrus-nested-list", "walrus-generator-filter", "walrus-iteration-target-control",
+        "walrus-lambda-body", "walrus-function-body", "walrus-lambda-default", "walrus-function-default",
+        "walrus-function-decorator", "walrus-class-decorator"])
+def test_function_preview_includes_only_imports_with_unambiguous_module_bindings(module, body_start, expected_imports):
+    body = "def calcular():\n" + body_start + "    return valor, sys\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    original = source.splitlines(keepends=True)
+    body_lines = range(len(module.splitlines()) + 2, len(original) + 1)
+    expected_lines = (*expected_imports, *body_lines)
+    expected_size = sum(len(original[line - 1].encode("utf-8")) for line in expected_lines)
+    names_expected = ["sys", "valor"]
+    rows, size, names = contract_source(source, "calcular", 1000)
+    assert (rows, size, names) == (
+        {line: original[line - 1].rstrip("\n") for line in expected_lines}, expected_size, names_expected,
+    )
+    whole = dict(enumerate(source.splitlines(), start=1))
+    whole_size = len(source.encode("utf-8"))
+    assert contract_source(source, "calcular", whole_size) == (whole, whole_size, names_expected)
+
+
 @pytest.mark.parametrize(("source", "expected"), [
     ('aliquota = 2\n\ndef calcular(lancamentos):\n    return [linha * aliquota for linha in lancamentos if linha > 0]\n', ['aliquota']),
     ('sum = lambda valores: 0\naliquota = 2\n\ndef calcular(lancamentos):\n    return sum(linha * aliquota for linha in lancamentos)\n', ['aliquota', 'sum']),
