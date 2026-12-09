@@ -681,12 +681,28 @@ def _direct_helper_spans(tree, node, module_bindings, bound, external):
     if "*" in module_bindings:
         return
     candidates = {}
+    definitions = defaultdict(list)
+    overload_imports = {}
+    needed = set(external)
     for index, statement in enumerate(tree.body):
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            overload_imports.update((name, index) for name in _member_imports(statement, module_bindings,
+                                                                              "typing", "overload"))
         if (isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement is not node
-                and statement.name in external and module_bindings[statement.name] == 1
-                and not statement.decorator_list):
-            if (span := _standalone_span(tree.body, index)) is not None:
-                candidates[statement.name] = span
+                and statement.name in needed):
+            definitions[statement.name].append((index, statement))
+    for name, entries in definitions.items():
+        if module_bindings[name] != len(entries):
+            continue
+        first = entries[0][0]
+        proven = {reference for _, definition in entries for decorator in definition.decorator_list
+                  if (reference := _reference_name(decorator)) is not None
+                  and overload_imports.get(reference, len(tree.body)) < first}
+        implementation = _concrete_definition(tree, [definition for _, definition in entries], module_bindings,
+                                              first=first, proven=proven)
+        if implementation is not None and not implementation.decorator_list:
+            if (span := _standalone_span(tree.body, entries[-1][0])) is not None:
+                candidates[name] = span
     if not candidates:
         return
 
@@ -718,17 +734,19 @@ def _is_placeholder(node):
     ) for stmt in body)
 
 
-def _concrete_definition(tree, definitions, bindings):
+def _concrete_definition(tree, definitions, bindings, *, first=None, proven=None):
     if not definitions:
         return None
     *signatures, implementation = definitions
     if not signatures and not implementation.decorator_list:
         return implementation
-    first = tree.body.index(definitions[0])
-    proven = set()
-    if "*" not in bindings:
-        for statement in tree.body[:first]:
-            proven.update(_member_imports(statement, bindings, "typing", "overload"))
+    if first is None:
+        first = tree.body.index(definitions[0])
+    if proven is None:
+        proven = set()
+        if "*" not in bindings:
+            for statement in tree.body[:first]:
+                proven.update(_member_imports(statement, bindings, "typing", "overload"))
 
     if not signatures:
         has_overload = any(_reference_name(decorator) in proven for decorator in implementation.decorator_list)
