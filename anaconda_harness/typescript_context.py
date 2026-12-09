@@ -36,7 +36,16 @@ def _selected_go_lines(source, symbol):
     starts = _line_starts(source)
     lines = list(_lines_for_node(node, starts))
     after_line = starts[lines[-1]] if lines[-1] < len(starts) else len(source)
-    if source[starts[lines[0] - 1]:node.start_byte].strip() or source[node.end_byte:after_line].strip():
+    if source[starts[lines[0] - 1]:node.start_byte].strip():
+        return [], []
+
+    end, sibling = node.end_byte, node.next_sibling
+    while sibling is not None and sibling.start_byte < after_line:
+        if (sibling.type not in {"comment", ";"} or sibling.end_byte > after_line
+                or source[end:sibling.start_byte].strip()):
+            return [], []
+        end, sibling = sibling.end_byte, sibling.next_sibling
+    if source[end:after_line].strip():
         return [], []
     return lines, lines
 

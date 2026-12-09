@@ -195,8 +195,13 @@ def _symbol_targets(question, path_spans, names, qualified, *, go_file=False):
                 break
             start -= 1
         if start < end:
-            if go_file and question[:start].rstrip().endswith("."):
-                return set()
+            if go_file:
+                prefix = question[:start].rstrip()
+                # Unquoted path spans include trailing periods, while quoted spans end at the quote.
+                if prefix.endswith(".") and (len(prefix) == start or not any(
+                    len(prefix) in (path_end, path_end + 1) for _, path_end in path_spans
+                )):
+                    return set()
             names.append((question[start:end], start, call.end()))
     targets = set()
     for name, start, end in names:
