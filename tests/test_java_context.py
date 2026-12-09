@@ -631,6 +631,121 @@ def test_cli_proposes_new_java_method_in_explicit_file(java_repo, monkeypatch, r
     assert receipt["commit"] == result["commit"] and receipt["selection_id"]
 
 
+@pytest.mark.parametrize("reference", [
+    "novo método normalizar()", "novo metodo normalizar()", "new method normalizar()",
+    "novo método `normalizar`", "novo método `normalizar()`", "new method `normalizar()`",
+])
+def test_cli_proposes_new_java_method_in_preselected_file(java_repo, monkeypatch, reference):
+    repo, profile = java_repo
+    sent, results = [], []
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+    args = ["--repo", str(repo), "--scope", PATH, "--ledger-dir", str(profile),
+            "--format", "json", "--prompt", f"Implemente um {reference}."]
+
+    assert cli.main(args) == 1
+    assert not sent
+    assert cli.main([*args, "--authorized"], on_json=results.append) == 0
+    assert results[0]["selected"] == [PATH] and len(sent) == 1
+    assert "return BigDecimal.ONE;" in sent[0] and "convertido" not in sent[0]
+    assert len(sent[0].encode("utf-8")) <= 32000
+    receipt, = recent_attempts(profile, results[0]["attempt_id"])
+    assert receipt["commit"] == results[0]["commit"] and receipt["selection_id"]
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_preselected_java_proposal_keeps_exact_scope_and_existing_symbol_checks(tmp_path, monkeypatch, capsys):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    directory = "src/Falso.java"
+    untracked = "src/NaoRastreado.java"
+    fixture_repository(repo, {
+        PATH: SOURCE,
+        f"{directory}/Unico.java": "class Unico { int normalizar() { return 1; } }\n",
+        "src/Outro.py": "def calcular():\n    return 1\n",
+        "src/privado/Segredo.java": "class Segredo {}\n",
+    }, "Preselected Java method boundaries")
+    (repo / untracked).write_text("class NaoRastreado {}\n", encoding="utf-8")
+    set_policy(profile, repo, ["src"], ["src/privado"], True)
+    sent = []
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+
+    def run(scope, question):
+        return cli.main(["--repo", str(repo), "--scope", scope, "--ledger-dir", str(profile),
+                         "--authorized", "--format", "json", "--prompt", question])
+
+    proposal = "Implemente um novo método normalizar()"
+    assert run(PATH, proposal + " usando calcular().") == 0
+    assert run(PATH, proposal + " usando o método `Total.calcular`.") == 0
+    assert len(sent) == 2 and all("return BigDecimal.ONE;" in prompt for prompt in sent)
+    for scope, question in (
+        (PATH, proposal + " usando ausente()."),
+        (PATH, proposal + " e confira normalizar()."),
+        (PATH, "Implemente normalizar()."),
+        (PATH, proposal + " e um novo método revisar()."),
+        (PATH, proposal + " em um novo arquivo."),
+        (PATH, proposal + " para uma classe nova."),
+        (PATH, "Implement a new method normalizar() in a new Java file."),
+        (PATH, "Implemente um novo método `Total.normalizar`."),
+        (PATH, "Proponha um novo arquivo src/Novo.java."),
+        (directory, proposal),
+        (untracked, proposal),
+        ("src/privado/Segredo.java", proposal),
+        ("src/Outro.py", proposal),
+        ("src/contas", proposal),
+    ):
+        assert run(scope, question) == 1, (scope, question)
+        assert capsys.readouterr().err
+    assert len(sent) == 2
+
+
+def test_preselected_java_proposal_requires_jdk_to_verify_other_methods(java_repo, monkeypatch, capsys):
+    repo, profile = java_repo
+    sent = []
+    monkeypatch.setattr(conversation, "find_methods", lambda *_args: None)
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+    args = ["--repo", str(repo), "--scope", PATH, "--ledger-dir", str(profile), "--authorized",
+            "--format", "json", "--prompt", "Implemente um novo método normalizar() usando ausente()."]
+    assert cli.main(args) == 1
+    assert "JDK" in capsys.readouterr().err and not sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_preselected_java_proposal_does_not_authorize_later_missing_method(java_repo, monkeypatch):
+    repo, profile = java_repo
+    sent, confirmations = [], []
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+    chat = conversation.Conversation()
+    scope = conversation.GitScope(repo, PATH, profile)
+
+    def confirm(context):
+        confirmations.append(context.paths)
+        return True
+
+    chat.ask("Implemente um novo método normalizar().", conversation.ChatSettings(), scope, confirm=confirm)
+    with pytest.raises(ValueError, match="ausente"):
+        chat.ask("Explique normalizar().", conversation.ChatSettings(), scope, confirm=confirm)
+    assert confirmations == [(PATH,)] and len(sent) == 1
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_preselected_java_proposal_does_not_enable_large_file_exception(tmp_path, monkeypatch, capsys):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    path = "src/Grande.java"
+    source = "class Grande { int base() { return 8; } }\n" + "// preenchimento\n" * 4000
+    fixture_repository(repo, {path: source}, "Explicit large Java file")
+    sent = []
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+    args = ["--repo", str(repo), "--scope", path, "--ledger-dir", str(profile), "--authorized", "--format", "json"]
+    assert cli.main([*args, "--prompt", "Implemente um novo método normalizar() usando o método `Grande.base`."]) == 1
+    assert capsys.readouterr().err and not sent
+    assert cli.main([*args, "--prompt", f"Confira o método `Grande.base` em {path}."]) == 0
+    assert len(sent) == 1 and "base()" in sent[0]
+
+
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
 def test_console_new_java_method_requires_confirmation(java_repo, monkeypatch, capsys):
     repo, profile = java_repo
