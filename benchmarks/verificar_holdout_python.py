@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 MANIFEST = Path(__file__).with_name("holdout_python.json")
@@ -108,18 +109,20 @@ def observe(case, source, body, module):
     def examine(result, required, optional):
         names = result.get("names")
         rows = result.get("lines", [])
+        numbers = [number for number, _ in rows]
+        ordered = all(left < right for left, right in zip(numbers, numbers[1:]))
         regular = [row for row in rows if row[0] not in optional]
         optional_rows = [row for row in rows if row[0] in optional]
-        valid_numbers = all(type(number) is int and 1 <= number <= len(physical) for number, _ in rows)
+        valid_numbers = all(type(number) is int and 1 <= number <= len(physical) for number in numbers)
         size = result.get("bytes")
         return {
             "names_exact": names is not None and sorted(names) == sorted(case["external"])
                            and not set(names) & set(case.get("exclude", ())),
-            "lines_exact": regular == expected(required),
+            "lines_exact": ordered and regular == expected(required),
             "bytes_exact": valid_numbers and type(size) is int and size <= case["budget"]
                            and size == sum(len(physical[n - 1].encode("utf-8")) for n, _ in rows),
-            "type_checking_exact": optional_rows == expected(optional) if optional else None,
-            "observed_names": names, "observed_lines": [n for n, _ in rows], "observed_bytes": size,
+            "type_checking_exact": ordered and optional_rows == expected(optional) if optional else None,
+            "observed_names": names, "observed_lines": numbers, "observed_bytes": size,
             "error": result.get("error"),
         }
 
@@ -146,9 +149,11 @@ def evaluate(manifest, package_root, clones):
         jobs.append((*params, False))
         if "unconditional_import_spans" in case:
             jobs.append((*params, True))
-    raw = command([sys.executable, "-I", "-B", "-c", CANDIDATE, str(root)], platform,
-                  "Pacote ANACONDA indisponível ou interrompido no subprocesso.",
-                  data=json.dumps(jobs).encode("ascii"), timeout=30)
+    with TemporaryDirectory(prefix="anaconda-holdout-") as scratch:
+        cache = Path(scratch) / "pycache"
+        raw = command([sys.executable, "-I", "-B", "-X", f"pycache_prefix={cache}", "-c", CANDIDATE, str(root)],
+                      platform, "Pacote ANACONDA indisponível ou interrompido no subprocesso.",
+                      data=json.dumps(jobs).encode("ascii"), timeout=30)
     results = json.loads(raw)
     if not isinstance(results, list) or len(results) != len(jobs):
         raise Unavailable("Quantidade de observações do pacote divergente.")
