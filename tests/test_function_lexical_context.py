@@ -44,6 +44,107 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     assert names == ["os", "sys"]
 
 
+@pytest.mark.parametrize("binding", [
+    "LIMITE = 3\n",
+    'LIMITE = (\n    "valor", b"unidade", None,\n)\n',
+    "LIMITE = object()\n",
+], ids=["scalar", "tuple", "sentinel"])
+def test_function_preview_includes_simple_module_binding_when_it_fits(binding):
+    body = "def calcular(valor=LIMITE):\n    return valor is LIMITE\n"
+    source = binding + "# " + "z" * 1500 + "\n" + body
+    module_rows = dict(enumerate(binding.splitlines(), 1))
+    body_rows = dict(enumerate(body.splitlines(), len(module_rows) + 2))
+    budget = len((binding + body).encode("utf-8"))
+
+    assert contract_source(source, "calcular", budget, include_module=False) == (
+        body_rows, len(body.encode("utf-8")), ["LIMITE"],
+    )
+    assert contract_source(source, "calcular", budget) == (
+        {**module_rows, **body_rows}, budget, ["LIMITE"],
+    )
+    assert slicing.contract_source_variants(source, "calcular", budget - 1) == (
+        body_rows, body_rows, ["LIMITE"],
+    )
+
+
+@pytest.mark.parametrize("module", [
+    "LIMITE = 1\nLIMITE = 2\n",
+    "if ativo:\n    LIMITE = 1\n",
+    "LIMITE = OUTRO = 1\n",
+    "LIMITE, OUTRO = (1, 2)\n",
+    "LIMITE = 1; OUTRO = 2\n",
+    "OUTRO = 2; LIMITE = 1\n",
+    "LIMITE = (\n    1,\n); OUTRO = 2\n",
+    "LIMITE = (1, outro)\n",
+    "LIMITE = [1, 2]\n",
+    "LIMITE = object(1)\n",
+    "LIMITE = object(valor=1)\n",
+    "LIMITE = object()\nobject = outra_coisa\n",
+    "from pacote import *\nLIMITE = object()\n",
+], ids=["rebound", "conditional", "multiple-targets", "unpacked-target", "shared-start", "shared-end",
+        "shared-multiline-end", "dynamic-tuple", "mutable-list", "positional-argument", "keyword-argument",
+        "shadowed-object", "unknown-object"])
+def test_function_preview_omits_other_module_assignments(module):
+    body = "def calcular(valor=LIMITE):\n    return valor is LIMITE\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+
+    assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), ["LIMITE"])
+
+
+@pytest.mark.parametrize(("overload_import", "decorator"), [
+    ("import typing", "typing.overload"),
+    ("import typing as t", "t.overload"),
+    ("from typing import overload", "overload"),
+    ("from typing import overload as signature", "signature"),
+])
+def test_function_preview_selects_the_overload_implementation(overload_import, decorator):
+    module = f"{overload_import}\nfrom decimal import Decimal\n# " + "z" * 1500 + "\n"
+    signatures = (f"@{decorator}\ndef calcular(x: int) -> int: ...\n\n"
+                  f"@{decorator}\ndef calcular(x: str) -> str: ...\n\n")
+    body = "def calcular(x):\n    return Decimal(x)\n"
+    source = module + signatures + body
+    budget = len(body.encode("utf-8"))
+    expected_body = {10: "def calcular(x):", 11: "    return Decimal(x)"}
+    assert contract_source(source, "calcular", budget, include_module=False) == (
+        expected_body, budget, ["Decimal"],
+    )
+    assert contract_source(source, "calcular", budget - 1) == ({}, 0, ["Decimal"])
+    base, expanded, names = slicing.contract_source_variants(source, "calcular", 1000)
+    assert (base, expanded, names) == (
+        expected_body, {2: "from decimal import Decimal", **expected_body}, ["Decimal"],
+    )
+
+
+@pytest.mark.parametrize(("prefix", "signatures", "implementation", "suffix"), [
+    ("", "def calcular(x): return x\n", "def calcular(x): return x\n", ""),
+    ("", "@decorate\ndef calcular(x): ...\n", "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\n@decorate\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\nflag = True\n",
+     "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x: int): ...\n",
+     "@overload\ndef calcular(x: str): ...\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x: int): ...\n", "", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): ...\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n",
+     "@decorate\ndef calcular(x): return x\n", ""),
+    ("from typing import overload\noverload = decorate\n", "@overload\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+    ("", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n", "from typing import overload\n"),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n",
+     "calcular = substitute\n"),
+    ("from .typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n", ""),
+    ("import typing as t\nt.overload = decorate\n", "@t.overload\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+], ids=["redefinition", "unproven-decorator", "stacked-decorators", "noncontiguous", "only-overloads",
+        "single-overload", "empty-implementation", "decorated-implementation", "rebound-decorator", "late-import",
+        "rebound-target", "relative-import", "rebound-attribute"])
+def test_function_preview_rejects_ambiguous_overload_implementation(prefix, signatures, implementation, suffix):
+    with pytest.raises(ValueError, match="definição única"):
+        contract_source(prefix + signatures + implementation + suffix, "calcular", 1000)
+
+
 @pytest.mark.parametrize(("guarded", "tight", "annotation", "keep"), [
     ("from typing import TYPE_CHECKING, NamedTuple\nif TYPE_CHECKING:\n"
      "    from .models import (\n        Model,\n    )\n    from .other import Other\n", False, ": Model", True),
@@ -360,9 +461,12 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
         assert payload == {"src/contas.py": source} and context.lines == ()
     else:
         assert payload["external_names"] == ["cadastro", "coluna", "planilha", "taxa"]
-        assert payload["lines"] == [[6, "def calcular(valores):"],
-                                    [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
-        assert context.lines == (6, 7)
+        body = [[6, "def calcular(valores):"],
+                [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
+        assert payload["lines"] == [[1, "cadastro = None"], [3, "coluna = 'total'"], [4, "taxa = 2"], *body]
+        assert context.lines == (1, 3, 4, 6, 7)
+        assert context.base_context.lines == (6, 7)
+        assert json.loads(context.base_context.text.split("\n", 1)[1])["lines"] == body
 
 
 def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp_path, monkeypatch):

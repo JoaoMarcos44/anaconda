@@ -69,7 +69,7 @@ def find_methods(sources, names, repo):
             ambiguous_owner = first == last == 0 and "." in symbol and symbol in original_names
             if not ambiguous_owner and not 1 <= first <= last <= len(sources[path]) + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
-            if symbol != "-" and symbol not in original_names and not (include_helpers and symbol == "+"):
+            if symbol != "-" and symbol not in original_names and not (include_helpers and symbol in {"+", "="}):
                 raise ValueError("A análise Java retornou um símbolo inesperado.")
             for name in original_names.get(symbol, (symbol,)):
                 matches[path].setdefault(name, []).append((first, last))
