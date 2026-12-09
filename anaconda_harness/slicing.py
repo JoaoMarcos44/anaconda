@@ -29,7 +29,7 @@ def physical_lines(source: str) -> list[str]:
 
 
 def _module_bindings(tree: ast.Module) -> Counter[str]:
-    """Count bindings visible at module level, including conditional bindings."""
+    """Count module-level bindings and direct attribute writes, including conditional ones."""
     names = Counter()
     pending = list(tree.body)
     while pending:
@@ -53,6 +53,9 @@ def _module_bindings(tree: ast.Module) -> Counter[str]:
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             names[node.id] += 1
+        elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+              and isinstance(node.ctx, (ast.Store, ast.Del))):
+            names[f"{node.value.id}.{node.attr}"] += 1
         elif isinstance(node, ast.Import):
             names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -491,6 +494,79 @@ def _type_checking_import_groups(
                 yield chain(guard_import, range(statement.lineno, statement.end_lineno + 1))
 
 
+def _module_constant_spans(
+    tree: ast.Module, module_bindings: Counter[str], external: list[str]
+) -> Iterator[range]:
+    """Yield safe, stand-alone assignments that explain an external name."""
+    needed = {name for name in external if module_bindings[name] == 1}
+    if not needed or "*" in module_bindings:
+        return
+    for index, statement in enumerate(tree.body):
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if name in needed:
+                pass
+            case _:
+                continue
+        if statement.col_offset or any(node.lineno == statement.end_lineno for node in tree.body[index + 1:index + 2]):
+            continue
+        match value:
+            case ast.Constant():
+                pass
+            case ast.Tuple(elts=items) if all(isinstance(item, ast.Constant) for item in items):
+                pass
+            case ast.Call(func=ast.Name(id="object"), args=[], keywords=[]) if not module_bindings["object"]:
+                pass
+            case _:
+                continue
+        yield range(statement.lineno, statement.end_lineno + 1)
+
+
+def _is_placeholder(node):
+    """Recognize a function body containing only a docstring, pass or ellipsis."""
+    body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+    return all(isinstance(stmt, ast.Pass) or (
+        isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis
+    ) for stmt in body)
+
+
+def _concrete_definition(tree, definitions, bindings):
+    if not definitions:
+        return None
+    *signatures, implementation = definitions
+    if not signatures and not implementation.decorator_list:
+        return implementation
+    first = tree.body.index(definitions[0])
+    proven = set()
+    if "*" not in bindings:
+        for statement in tree.body[:first]:
+            if isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    name = alias.asname or alias.name
+                    if alias.name == "typing" and bindings[name] == 1 and not bindings[f"{name}.overload"]:
+                        proven.add(f"{name}.overload")
+            elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == "typing":
+                for alias in statement.names:
+                    name = alias.asname or alias.name
+                    if alias.name == "overload" and bindings[name] == 1:
+                        proven.add(name)
+
+    def is_overload(decorator):
+        if isinstance(decorator, ast.Name):
+            return decorator.id in proven
+        return (isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name)
+                and f"{decorator.value.id}.{decorator.attr}" in proven)
+
+    if not signatures:
+        return None if any(map(is_overload, implementation.decorator_list)) else implementation
+    if (tree.body[first:first + len(definitions)] != definitions or implementation.decorator_list
+            or bindings[implementation.name] != len(definitions) or _is_placeholder(implementation)):
+        return None
+    if all(len(node.decorator_list) == 1 and is_overload(node.decorator_list[0]) and _is_placeholder(node)
+           for node in signatures):
+        return implementation
+    return None
+
+
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
     rows, size, external, _ = _contract_source(source, name, budget, slicing, include_module=include_module)
@@ -509,9 +585,10 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     tree = parse_source(source)
     definitions = [n for n in tree.body
                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
-    if len(definitions) != 1:
+    module_bindings = _module_bindings(tree)
+    node = _concrete_definition(tree, definitions, module_bindings)
+    if node is None:
         raise ValueError("Informe uma função Python de módulo com definição única.")
-    node, = definitions
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
     outer, inner, type_names = _definition_header(node)
@@ -523,7 +600,6 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
         used = (_header_loads(node.body) - bound) | augmented_globals
     elif node.name in bound:
         used.discard(node.name)
-    module_bindings = _module_bindings(tree)
     builtin_names = set(vars(builtins)) - module_bindings.keys()
     external = sorted((used | header_used) - builtin_names)
     whole_size = len(source.encode("utf-8"))
@@ -538,7 +614,8 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     if include_module:
         imports = {}
         spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
-                      _type_checking_import_groups(tree, module_bindings, annotation_names))
+                      _type_checking_import_groups(tree, module_bindings, annotation_names),
+                      _module_constant_spans(tree, module_bindings, external))
         for span in spans:
             added = [line for line in span if line not in imports]
             evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)

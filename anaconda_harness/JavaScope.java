@@ -3,9 +3,12 @@ import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.LambdaExpressionTree;
+import com.sun.source.tree.LiteralTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.ReturnTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreeScanner;
@@ -145,6 +148,12 @@ class JavaScope {
             if (target.getBody() == null || !target.getModifiers().getFlags().contains(Modifier.STATIC)) {
                 return;
             }
+            var statements = target.getBody().getStatements();
+            if (statements.size() == 1 && statements.get(0) instanceof ReturnTree result
+                    && result.getExpression() instanceof IdentifierTree identifier) {
+                addLiteralField(unit, source, type, target, identifier, positions, spans);
+                return;
+            }
             var called = new LinkedHashSet<MethodTree>();
             new TreeScanner<Void, Void>() {
                 @Override
@@ -177,13 +186,42 @@ class JavaScope {
             for (var helper : called) {
                 long begin = positions.getStartPosition(unit, helper);
                 long end = positions.getEndPosition(unit, helper);
-                if (begin >= 0 && end > begin && end <= source.length()
-                        && blankLineEdge(source, (int) begin - 1, -1) && blankLineEdge(source, (int) end, 1)) {
+                if (isolatedLineEdges(source, begin, end)) {
                     add(unit, helper, "+", positions, spans);
                 }
             }
             return;
         }
+    }
+
+    private static void addLiteralField(CompilationUnitTree unit, String source, ClassTree type, MethodTree target,
+                                        IdentifierTree identifier, SourcePositions positions, List<Span> spans) {
+        var name = identifier.getName();
+        if (target.getParameters().stream().anyMatch(parameter -> parameter.getName().equals(name))) {
+            return;
+        }
+        var fields = type.getMembers().stream().filter(VariableTree.class::isInstance)
+                .map(VariableTree.class::cast).toList();
+        var matches = fields.stream().filter(field -> field.getName().equals(name)).toList();
+        if (matches.size() != 1) {
+            return;
+        }
+        var field = matches.get(0);
+        long begin = positions.getStartPosition(unit, field);
+        long end = positions.getEndPosition(unit, field);
+        if (field.getModifiers().getFlags().containsAll(Set.of(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL))
+                && field.getInitializer() instanceof LiteralTree
+                && isolatedLineEdges(source, begin, end)
+                && unit.getLineMap().getLineNumber(begin) == unit.getLineMap().getLineNumber(end - 1)
+                && source.charAt((int) end - 1) == ';'
+                && fields.stream().noneMatch(other -> other != field && positions.getStartPosition(unit, other) == begin)) {
+            add(unit, field, "=", positions, spans);
+        }
+    }
+
+    private static boolean isolatedLineEdges(String source, long begin, long end) {
+        return begin >= 0 && end > begin && end <= source.length()
+                && blankLineEdge(source, (int) begin - 1, -1) && blankLineEdge(source, (int) end, 1);
     }
 
     private static boolean blankLineEdge(String source, int index, int step) {
