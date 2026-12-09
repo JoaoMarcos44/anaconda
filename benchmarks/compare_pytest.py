@@ -267,18 +267,25 @@ def compare_subtests(reference: dict, candidate: dict) -> dict:
             "unconfirmed_subtests": unconfirmed, "ambiguous_subtests": ambiguous}
 
 
-def unconfirmed_phase_changes(before: dict, after: dict) -> list[str]:
+def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]], list[str], set[str]]:
+    regressions = {}
     unconfirmed = []
+    moved_failures = set()
     for nodeid in sorted(before.keys() & after.keys()):
         old, new = before[nodeid], after[nodeid]
         old_failures = {phase for phase, status in old.items() if status in FAILURES}
         new_failures = {phase for phase, status in new.items() if status in FAILURES}
+        added_failures = new_failures - old_failures
         lost_phase = any(status != new.get(phase) and new.get(phase) in UNCONFIRMED for phase, status in old.items())
         lost_call = "call" in old and "call" not in new
-        moved_failure = bool(old_failures - new_failures and new_failures - old_failures)
-        if lost_phase or lost_call or moved_failure:
+        if added_failures:
+            if old_failures - new_failures:
+                moved_failures.add(nodeid)
+            else:
+                regressions[nodeid] = {phase: new[phase] for phase in sorted(added_failures)}
+        if lost_phase or lost_call or nodeid in moved_failures:
             unconfirmed.append(nodeid)
-    return unconfirmed
+    return regressions, unconfirmed, moved_failures
 
 
 def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
@@ -292,9 +299,11 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
         return {**result, "reason": "Recibos agregados sem manifesto independente e resultados por teste."}
 
     phase_arms = ["phase_outcomes" in arm for arm in (reference, candidate)]
-    phase_changes = []
+    phase_failures, phase_changes, moved_phase_failures = {}, [], set()
     if all(phase_arms):
-        phase_changes = unconfirmed_phase_changes(reference["phase_outcomes"], candidate["phase_outcomes"])
+        phase_failures, phase_changes, moved_phase_failures = compare_phases(
+            reference["phase_outcomes"], candidate["phase_outcomes"],
+        )
     elif require_phase_evidence or any(phase_arms):
         raise ValueError("A comparação exige os desfechos por fase nos dois recibos.")
     before, after = reference["outcomes"], candidate["outcomes"]
@@ -309,7 +318,7 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     for nodeid in shared_failures:
         previous_reports = reference["failure_reports"][nodeid]
         current_reports = candidate["failure_reports"][nodeid]
-        if before[nodeid] != after[nodeid] and previous_reports - current_reports:
+        if nodeid in moved_phase_failures or before[nodeid] != after[nodeid] and previous_reports - current_reports:
             continue
         increases = current_reports - previous_reports
         if increases:
@@ -318,7 +327,7 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     resolved = sorted(n for n in previous if after.get(n) == "passed" and n not in unverified)
     unmet = sorted(set(required_resolutions) - set(resolved))
     status = "comparable"
-    if new_failures or additional_failure_reports or subtests["new_subtest_failures"]:
+    if new_failures or phase_failures or additional_failure_reports or subtests["new_subtest_failures"]:
         status = "regression"
     elif (removed or lost or phase_changes or unmet or any(subtests.values())
           or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
@@ -326,6 +335,7 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
         status = "inconclusive"
     return {**result, "status": status, "oracle_sha256": oracle["sha256"],
             "new_failures": new_failures, "shared_failures": shared_failures,
+            "new_phase_failures": phase_failures,
             "additional_failure_reports": additional_failure_reports,
             "resolved_failures": resolved, "unmet_required_resolutions": unmet,
             "removed_tests": removed, "added_tests": sorted(after.keys() - before.keys()),

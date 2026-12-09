@@ -589,6 +589,7 @@ class TestPai(unittest.TestCase):
                 if state_name == "skip":
                     self.skipTest("synthetic skipped subtest")
                 self.assertEqual(state_name, "pass")
+        self.assertNotEqual(data["mode"], "unittest_call_failure")
 ''')
     ini = tmp_path / "pytest.ini"
     ini.write_bytes(b"[pytest]\n")
@@ -825,6 +826,43 @@ def test_moved_assertion_is_detected_with_unchanged_suite_totals(tmp_path, oracl
     result = output(capsys)
     assert result["additional_failure_reports"] == {PASSED: {"failed": 1}}
     assert result["resolved_failures"] == []
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("unittest_call_failure", 1), ("pass", 0)])
+def test_real_pytest_detects_new_call_failure_when_subtest_recovers(real_pytest_run, capsys, mode, expected):
+    if int(pytest.__version__.split(".", 1)[0]) < 9:
+        pytest.skip("pytest 9 provides built-in unittest subtest reports")
+
+    class BrokenCleanup:
+        @pytest.fixture(autouse=True)
+        def cleanup(self, request):
+            yield
+            if request.node.name == "test_unittest":
+                raise RuntimeError("persistent synthetic teardown error")
+
+    run = real_pytest_run["run"]
+    cleanup = BrokenCleanup()
+    left, before, left_exit = run("reference", REFERENCE, subtest="fail", plugins=[cleanup])
+    right, after, right_exit = run("candidate", CANDIDATE, mode=mode, subtest="pass", plugins=[cleanup])
+    target = real_pytest_run["module"].name + "::TestPai::test_unittest"
+    assert left_exit == right_exit == 1
+    assert before["outcomes"][target] == after["outcomes"][target] == "error"
+    assert before["phase_outcomes"][target] == {"setup": "passed", "call": "passed", "teardown": "failed"}
+    assert after["phase_outcomes"][target] == {
+        "setup": "passed", "call": "failed" if expected else "passed", "teardown": "failed",
+    }
+    assert before["subtest_outcomes"][target] == ["failed"]
+    assert after["subtest_outcomes"][target] == ["passed"]
+    assert before["terminal_counts"]["failed"] == 1
+    assert after["terminal_counts"].get("failed", 0) == expected
+
+    args = ["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(real_pytest_run["oracle"]),
+            "--require-phase-evidence", str(left), str(right)]
+    assert main(args) == expected
+    result = output(capsys)
+    assert result["new_phase_failures"] == ({target: {"call": "failed"}} if expected else {})
+    assert result["additional_failure_reports"] == {}
+    assert result["unconfirmed_phase_changes"] == []
 
 
 @pytest.mark.parametrize("before", ["fail", "pass"])
