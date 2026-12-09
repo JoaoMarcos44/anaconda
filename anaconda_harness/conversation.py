@@ -543,9 +543,12 @@ class Conversation:
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
         target = _question_target(question) if revision and revision.line is None else ((), ())
-        if self.binding != (settings, revision) or (any(target) and target != self.target):
+        binding = (settings, revision)
+        paths, symbols = target
+        repeats_approved_symbols = self.approved and not paths and bool(symbols) and symbols == self.target[1]
+        if self.binding != binding or (any(target) and target != self.target and not repeats_approved_symbols):
             self.clear()
-            self.binding = (settings, revision)
+            self.binding = binding
         else:
             target = self.target
         if revision is None:
