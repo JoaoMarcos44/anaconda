@@ -278,9 +278,10 @@ def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]]
         lost_phase = any(status != new.get(phase) and new.get(phase) in UNCONFIRMED for phase, status in old.items())
         lost_call = "call" in old and "call" not in new
         moved_failure = bool(added_failures and old_failures - new_failures)
+        changed_failure = any(old[phase] != new[phase] for phase in old_failures & new_failures)
         if added_failures and not moved_failure:
             regressions[nodeid] = {phase: new[phase] for phase in sorted(added_failures)}
-        if lost_phase or lost_call or moved_failure:
+        if lost_phase or lost_call or moved_failure or changed_failure:
             unconfirmed.append(nodeid)
     return regressions, unconfirmed
 
