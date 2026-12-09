@@ -329,7 +329,7 @@ def _targeted_context(index, revision, budget, target):
         raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
     available = index.entries
     if (not filenames and not qualified and len(functions) == 1 and index.scope in available
-            and index.scope.casefold().endswith((".ts", ".tsx"))):
+            and PurePosixPath(index.scope).suffix.casefold() in SOURCE_EXTENSIONS - {".py", ".java"}):
         filenames = (index.scope,)
     requested = set()
     for filename in filenames:
