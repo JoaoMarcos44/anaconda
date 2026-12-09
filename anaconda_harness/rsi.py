@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import statistics
 import sys
 import time
 from typing import Callable, Sequence
@@ -33,17 +34,26 @@ GENESE = "0" * 64
 PRAZO_SUITE_S = 600.0
 PRAZO_AVALIADOR_S = 1800.0
 USD_POR_MILHAO_TOKENS = 15.0  # estimativa conservadora; ajuste com --usd-por-mtok
+MAX_SAIDA_TOKENS = 32_000  # saída máxima prevista por ciclo na reserva; ajuste com --max-saida
 CONFIRMACAO = "RSI"
 LIMITACOES = (
     "sem isolamento de rede: testes e avaliador executam código do candidato localmente, só com ambiente "
     "mínimo (sandbox_git.ambiente_minimo), cwd no worktree descartável e prazo",
-    "orçamento de tokens/custo é conferido entre ciclos com reserva do maior ciclo visto; uma única resposta "
-    "ainda pode ultrapassá-lo",
+    "orçamento de tokens/custo é conferido entre ciclos com reserva (entrada estimada + saída máxima "
+    "configurada no 1º ciclo, depois o maior ciclo visto); a saída máxima não é imposta ao provedor, então "
+    "uma única resposta ainda pode ultrapassá-lo",
     "o código do candidato roda no MESMO processo do avaliador, que já carregou o gabarito; a barreira contra "
-    "introspecção/oráculo é só heurística (validar_patch); revisão humana é obrigatória antes de /aplicar",
+    "introspecção/oráculo é só heurística (validar_patch); o RSI recomputa os agregados a partir dos casos e "
+    "confere faixas, mas um candidato que forje casos E agregados coerentes ainda passa por essa conferência; "
+    "revisão humana é obrigatória antes de /aplicar",
 )
 CODIGO_FORA_DO_WORKTREE = 97
+# Motivos de rejeição voltam ao pedido do ciclo seguinte: texto FIXO, nunca números/saída do candidato.
 REGUA_ALTERADA = "régua do avaliador alterada pelo candidato (braços de referência divergiram)"
+AVALIADOR_FALHOU = "avaliador falhou no candidato"
+METRICAS_INCOERENTES = "métricas do candidato incoerentes com os casos (agregados ou faixas)"
+FORA_DO_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
+SUITE_REPROVADA = "suíte reprovada no worktree descartável"
 # -P tira o cwd de sys.path[0]; o worktree entra depois da stdlib e antes de site-packages, e o
 # anaconda_harness importado tem de ser o do worktree.
 _CODIGO_AVALIADOR = (
@@ -62,6 +72,42 @@ _CODIGO_AVALIADOR = (
 
 class IntegridadeViolada(ValueError):
     """Selo do conjunto, hash do avaliador congelado ou cadeia do diário divergiu: o RSI aborta."""
+
+
+class ForaDoWorktree(IntegridadeViolada):
+    """Código 97 do avaliador; o candidato pode emiti-lo, então no candidato só ele é rejeitado."""
+
+
+class MetricasIncoerentes(ValueError):
+    """Agregados do JSON do avaliador não batem com os casos ou saem das faixas plausíveis."""
+
+
+def _inteiro(valor) -> bool:
+    return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
+
+
+def _fracao(valor) -> bool:
+    return (isinstance(valor, (int, float)) and not isinstance(valor, bool) and math.isfinite(valor)
+            and 0 <= valor <= 1)
+
+
+def _caso_valido(linha) -> bool:
+    return (isinstance(linha, dict) and _fracao(linha.get("recall_essenciais"))
+            and _fracao(linha.get("precisao_relevantes")) and _inteiro(linha.get("bytes"))
+            and linha.get("completo") is (linha["recall_essenciais"] == 1))
+
+
+def _coerente(geral: dict, linhas: list) -> bool:
+    """Recomputa os agregados do braço a partir dos casos e confere somas e faixas."""
+    if not linhas or not all(_caso_valido(linha) for linha in linhas):
+        return False
+    inteiros = {"casos": len(linhas), "completos": sum(linha["completo"] for linha in linhas),
+                "falhas": sum("erro" in linha for linha in linhas),
+                "bytes_total": sum(linha["bytes"] for linha in linhas)}
+    medias = {"recall_essenciais_medio": "recall_essenciais", "precisao_relevantes_media": "precisao_relevantes"}
+    return (all(_inteiro(geral.get(k)) and geral[k] == v for k, v in inteiros.items())
+            and all(_fracao(geral.get(k)) and math.isclose(geral[k], statistics.fmean(l[c] for l in linhas),
+                                                           abs_tol=1e-9) for k, c in medias.items()))
 
 
 @dataclass(frozen=True)
@@ -89,11 +135,15 @@ class Metricas:
     def de_ab(cls, dados: dict, braco: str = BRACO) -> "Metricas":
         try:
             geral = dados["agregados"]["geral"][braco]
-            return cls(int(geral["completos"]), float(geral["recall_essenciais_medio"]),
-                       float(geral["precisao_relevantes_media"]), int(geral["bytes_total"]),
-                       int(geral["falhas"]), int(geral["casos"]))
+            metricas = cls(int(geral["completos"]), float(geral["recall_essenciais_medio"]),
+                           float(geral["precisao_relevantes_media"]), int(geral["bytes_total"]),
+                           int(geral["falhas"]), int(geral["casos"]))
+            linhas = [caso["bracos"][braco] for caso in dados["casos"]]
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"JSON do avaliador sem as métricas agregadas do braço {braco}.") from exc
+        if not _coerente(geral, linhas):
+            raise MetricasIncoerentes("JSON do avaliador incoerente: agregados não batem com os casos.")
+        return metricas
 
     def chave(self) -> tuple:
         return self.completos, round(self.recall_essencial, 9), round(self.precisao, 9), -self.bytes
@@ -101,18 +151,21 @@ class Metricas:
 
 @dataclass(frozen=True)
 class Guarda:
-    """Aceite lexicográfico: nunca piora completos nem recall essencial; depois exige melhora estrita."""
+    """Aceite lexicográfico: nunca piora completos nem recall essencial; depois exige melhora estrita.
+
+    Motivos têm texto fixo: voltam ao pedido do ciclo seguinte e não podem carregar números do candidato.
+    """
 
     def decidir(self, base: Metricas, candidato: Metricas) -> tuple[bool, str]:
         if candidato.casos != base.casos:
-            return False, f"número de casos mudou: {candidato.casos} != {base.casos}"
+            return False, "número de casos mudou"
         if candidato.falhas > base.falhas:
-            return False, f"falhas do braço aumentaram: {candidato.falhas} > {base.falhas}"
+            return False, "falhas do braço aumentaram"
         b, c = base.chave(), candidato.chave()
         if c[0] < b[0]:
-            return False, f"completos piorou: {candidato.completos} < {base.completos}"
+            return False, "completos piorou"
         if c[1] < b[1]:
-            return False, f"recall essencial piorou: {candidato.recall_essencial:.4f} < {base.recall_essencial:.4f}"
+            return False, "recall essencial piorou"
         if c > b:
             return True, "melhora lexicográfica estrita (completos, recall essencial, precisão, -bytes)"
         return False, "sem melhora estrita em (completos, recall essencial, precisão, -bytes)"
@@ -262,7 +315,7 @@ def avaliar_com_ab(avaliador: Path, worktree: Path, dev_set: Path) -> dict:
     feito = executar([sys.executable, "-P", "-c", _CODIGO_AVALIADOR, str(avaliador), str(dev_set), str(saida)],
                      worktree, PRAZO_AVALIADOR_S)
     if feito.codigo == CODIGO_FORA_DO_WORKTREE and not feito.estourou_prazo:
-        raise IntegridadeViolada("avaliador importaria anaconda_harness de fora do worktree")
+        raise ForaDoWorktree("avaliador importaria anaconda_harness de fora do worktree")
     if feito.codigo != 0 or feito.estourou_prazo:
         # Sem feito.saida: o candidato roda no processo que leu o gabarito.
         raise ValueError(f"O avaliador falhou (código {feito.codigo}, prazo estourado: {feito.estourou_prazo})")
@@ -332,9 +385,11 @@ def _conferir_manifesto(ctx: _Contexto) -> None:
 def _medir(ctx: _Contexto, worktree: Path) -> tuple[dict, Metricas]:
     _conferir_manifesto(ctx)
     _conferir_avaliador(ctx.avaliador, ctx.avaliador_sha)
-    dados = ctx.avaliar(ctx.avaliador, worktree, ctx.dev_set)
-    _conferir_avaliador(ctx.avaliador, ctx.avaliador_sha)
-    _conferir_manifesto(ctx)
+    try:
+        dados = ctx.avaliar(ctx.avaliador, worktree, ctx.dev_set)
+    finally:  # também quando o candidato faz o avaliador falhar: adulteração aborta, não vira rejeição
+        _conferir_avaliador(ctx.avaliador, ctx.avaliador_sha)
+        _conferir_manifesto(ctx)
     return dados, Metricas.de_ab(dados)
 
 
@@ -352,16 +407,20 @@ def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[st
             return ["git apply --check falhou no worktree descartável"], None
         suite = executar(list(ctx.comando_suite), worktree, PRAZO_SUITE_S)
         if suite.codigo != 0 or suite.estourou_prazo:
-            return [f"suíte reprovada (código {suite.codigo}, prazo estourado: {suite.estourou_prazo})"], None
+            return [SUITE_REPROVADA], None
         try:
             dados, metricas = _medir(ctx, worktree)
             if any(dados["agregados"]["geral"].get(b) != a for b, a in ctx.referencias.items()):
                 return [REGUA_ALTERADA], None
             return [], metricas
+        except ForaDoWorktree:  # o candidato pode sair com 97: rejeita só ele
+            return [FORA_DO_WORKTREE], None
         except IntegridadeViolada:
             raise
-        except Exception as exc:  # avaliador quebrado pelo candidato = rejeição, não aborto; texto fixo, sem saída
-            return [f"avaliador falhou no candidato ({type(exc).__name__})"], None
+        except MetricasIncoerentes:
+            return [METRICAS_INCOERENTES], None
+        except Exception:  # avaliador quebrado pelo candidato = rejeição, não aborto; texto fixo, sem saída
+            return [AVALIADOR_FALHOU], None
 
 
 def _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica, diario_hash):
@@ -398,14 +457,15 @@ def _preparar(repo: Path, dev_set: Path, data_dir: Path, avaliar, comando_suite)
 
 def executar_ciclo(repo: Path, dev_set: Path, *, gerar_patch: Callable[[str], Proposta], avaliar: Callable,
                    orcamento: Orcamento, data_dir: Path, comando_suite: Sequence[str] | None = None,
-                   relogio: Callable[[], float] = time.monotonic, reserva_tokens: int = 0) -> Relatorio:
+                   relogio: Callable[[], float] = time.monotonic, reserva_tokens: int = 0,
+                   reserva_custo: float = 0.0) -> Relatorio:
     """Ciclos a partir do HEAD até bater o orçamento; aceito fica VALIDADO, nunca aplicado, commitado nem enviado."""
     inicio = relogio()
     data_dir = Path(data_dir)
     with audit_lock(data_dir):
         diario_hash = registrar(data_dir, "inicio", {"orcamento": asdict(orcamento), "limitacoes": list(LIMITACOES)})
         ciclos, tokens, custo, anteriores = [], 0, 0.0, []
-        reserva, reserva_custo = reserva_tokens, 0.0
+        reserva = reserva_tokens
         try:
             ctx = _preparar(repo, dev_set, data_dir, avaliar, comando_suite)
             with com_worktree(ctx.raiz, ctx.commit) as worktree:
@@ -495,11 +555,17 @@ def _ciclo(args) -> int:
         return 2
     orcamento = Orcamento(args.max_ciclos, args.max_tokens, args.max_custo, args.prazo)
     verificar_selo(args.dev_set)
+    if args.max_saida < 1 or args.usd_por_mtok <= 0:
+        print("--max-saida e --usd-por-mtok devem ser positivos. Nada foi enviado.", file=sys.stderr)
+        return 2
     estimado = implementation.preparar(args.repo, args.scope, args.ledger_dir, "estimativa").tokens_estimados
+    reserva = estimado + args.max_saida  # entrada estimada + saída máxima configurada
+    reserva_custo = reserva * args.usd_por_mtok / 1_000_000
     print(f"Orçamento: até {orcamento.max_ciclos} ciclos, {orcamento.max_tokens} tokens, "
           f"US$ {orcamento.max_custo_usd:.2f}, prazo {orcamento.prazo_s:.0f} s.")
-    print(f"Estimativa: ~{estimado} tokens de entrada por ciclo (~US$ {estimado * args.usd_por_mtok / 1e6:.2f}); "
-          f"até ~{estimado * orcamento.max_ciclos} tokens em {orcamento.max_ciclos} ciclos. Provedor: {args.provider}.")
+    print(f"Estimativa: ~{estimado} tokens de entrada + até {args.max_saida} de saída por ciclo "
+          f"(~US$ {reserva_custo:.2f}); até ~{reserva * orcamento.max_ciclos} tokens em {orcamento.max_ciclos} "
+          f"ciclos. Provedor: {args.provider}.")
     print("Limitação: " + LIMITACOES[0] + ".")
     try:
         resposta = input(f"Digite {CONFIRMACAO} para iniciar: ")
@@ -512,7 +578,8 @@ def _ciclo(args) -> int:
                                       model=args.model or implementation_default(args.provider),
                                       blue=args.blue, usd_por_mtok=args.usd_por_mtok)
     relatorio = executar_ciclo(args.repo, args.dev_set, gerar_patch=gerar, avaliar=avaliar_com_ab,
-                               orcamento=orcamento, data_dir=args.ledger_dir, reserva_tokens=estimado)
+                               orcamento=orcamento, data_dir=args.ledger_dir, reserva_tokens=reserva,
+                               reserva_custo=reserva_custo)
     print(f"Parada: {relatorio.parada}; base {asdict(relatorio.base)}; tokens {relatorio.tokens}; "
           f"custo US$ {relatorio.custo_usd:.2f}.")
     for c in relatorio.ciclos:
@@ -541,6 +608,8 @@ def main_cli(argv: Sequence[str]) -> int:
     ciclo.add_argument("--max-custo", type=float, default=5.0)
     ciclo.add_argument("--prazo", type=float, default=7200.0)
     ciclo.add_argument("--usd-por-mtok", type=float, default=USD_POR_MILHAO_TOKENS)
+    ciclo.add_argument("--max-saida", type=int, default=MAX_SAIDA_TOKENS,
+                       help="limite de tokens de saída por ciclo usado na reserva de orçamento")
     ciclo.add_argument("--provider", choices=("claude-code", "codex"), default="claude-code")
     ciclo.add_argument("--model")
     ciclo.add_argument("--blue", action="store_true")
