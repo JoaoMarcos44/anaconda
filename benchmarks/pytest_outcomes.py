@@ -4,6 +4,7 @@ from __future__ import annotations
 from fnmatch import fnmatch
 import hashlib
 import json
+from os.path import relpath
 from pathlib import Path, PurePosixPath
 import re
 
@@ -25,6 +26,18 @@ def _relative_file(name: str) -> bool:
 
 def _valid_hash(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _terminal_id(nodeid: str, root: Path, invocation: Path) -> str:
+    if invocation == root:
+        return nodeid
+    module, separator, item = nodeid.partition("::")
+    path = root / module
+    try:
+        label = relpath(path, invocation)
+    except ValueError:
+        label = str(path)
+    return label + separator + item
 
 
 def _read_oracle(path: Path) -> tuple[str, str, dict[str, str]]:
@@ -182,11 +195,12 @@ class _OutcomesRecorder:
                     and files == self.expected_files)
         payload = {"version": 1, "commit": self.revision, "oracle_sha256": self.oracle_hash,
                    "collector_sha256": collector, "files": files, "collected": self.collected,
-                   "outcomes": outcomes, "complete": complete, "exit_code": exit_code,
+                   "outcomes": outcomes, "phase_outcomes": self.phases,
+                   "complete": complete, "exit_code": exit_code,
                    "subtests": {nodeid: [name for name, _ in rows] for nodeid, rows in self.subtests.items()},
                    "subtest_outcomes": {nodeid: [state for _, state in rows] for nodeid, rows in self.subtests.items()}}
         # The short terminal summary renders failed node IDs relative to the invocation directory.
-        payload["terminal_ids"] = {nodeid: session.config.cwd_relative_nodeid(nodeid)
+        payload["terminal_ids"] = {nodeid: _terminal_id(nodeid, self.root, session.config.invocation_params.dir)
                                    for nodeid, state in outcomes.items() if state in ("failed", "error", "xpassed_strict")}
         if terminal is not None:
             # The terminal counts reports. A passed call with a teardown error contributes to both totals.

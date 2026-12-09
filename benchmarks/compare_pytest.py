@@ -128,6 +128,30 @@ def check_terminal(lines: list[str], counts: dict, items: dict, detail: dict) ->
     return {nodeid: Counter(failed=call_failures[nodeid], error=error_reports[nodeid]) for nodeid in sorted(failing)}
 
 
+def check_phases(detail: dict, items: dict, failure_reports: dict) -> dict:
+    phases = detail["phase_outcomes"]
+    if not isinstance(phases, dict) or phases.keys() != items.keys():
+        raise ValueError("Identificadores inconsistentes no registro por fase.")
+    for nodeid, row in phases.items():
+        if not isinstance(row, dict):
+            raise ValueError(f"Registro por fase inválido: {nodeid}.")
+        expected = {"setup", "teardown"}
+        if row.get("setup") == "passed":
+            expected.add("call")
+        if row.keys() != expected or any(
+            not isinstance(value, str) or value not in OUTCOME_PRIORITY or value == "error"
+            or (phase != "call" and value == "xpassed_strict")
+            for phase, value in row.items()
+        ):
+            raise ValueError(f"Fases incompletas ou inválidas: {nodeid}.")
+        errors = sum(row[phase] == "failed" for phase in ("setup", "teardown"))
+        subtests = detail.get("subtest_outcomes", {}).get(nodeid, [])
+        aggregate = "error" if errors else max([*row.values(), *subtests], key=OUTCOME_PRIORITY.__getitem__)
+        if aggregate != items[nodeid] or errors != failure_reports.get(nodeid, {}).get("error", 0):
+            raise ValueError(f"Desfecho incompatível com as fases registradas: {nodeid}.")
+    return phases
+
+
 def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) -> dict:
     data = read_object(receipt.read_bytes())
     if not re.fullmatch(r"[0-9a-f]{40}", expected_commit) or data["commit"] != expected_commit:
@@ -185,6 +209,8 @@ def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) ->
             raise ValueError(f"Desfechos de subtestes inconsistentes em {receipt.name}.")
         run["subtest_outcomes"] = states
     run["failure_reports"] = check_terminal(lines, run["counts"], items, detail)
+    if "phase_outcomes" in detail:
+        run["phase_outcomes"] = check_phases(detail, items, run["failure_reports"])
     return {**run, "outcomes_sha256": digest, "outcomes": items, "subtests": subtests,
             "failed": sorted(n for n, s in items.items() if s in FAILURES)}
 
@@ -239,8 +265,23 @@ def compare_subtests(reference: dict, candidate: dict) -> dict:
             "unconfirmed_subtests": unconfirmed, "ambiguous_subtests": ambiguous}
 
 
+def unconfirmed_phase_changes(before: dict, after: dict) -> list[str]:
+    unconfirmed = []
+    for nodeid in sorted(before.keys() & after.keys()):
+        old, new = before[nodeid], after[nodeid]
+        old_failures = {phase for phase, status in old.items() if status in FAILURES}
+        new_failures = {phase for phase, status in new.items() if status in FAILURES}
+        lost_phase = any(status != new.get(phase) and new.get(phase) in UNCONFIRMED for phase, status in old.items())
+        lost_call = "call" in old and "call" not in new
+        moved_failure = bool(old_failures - new_failures and new_failures - old_failures)
+        if lost_phase or lost_call or moved_failure:
+            unconfirmed.append(nodeid)
+    return unconfirmed
+
+
 def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
-            oracle_path: Path | None = None) -> dict:
+            oracle_path: Path | None = None, *, require_phase_evidence: bool = False,
+            required_resolutions: tuple[str, ...] = ()) -> dict:
     oracle = read_oracle(oracle_path) if oracle_path is not None else None
     reference = verified(reference_receipt, reference_sha, oracle)
     candidate = verified(candidate_receipt, candidate_sha, oracle)
@@ -248,6 +289,12 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     if oracle is None:
         return {**result, "reason": "Recibos agregados sem manifesto independente e resultados por teste."}
 
+    phase_arms = ["phase_outcomes" in arm for arm in (reference, candidate)]
+    phase_changes = []
+    if all(phase_arms):
+        phase_changes = unconfirmed_phase_changes(reference["phase_outcomes"], candidate["phase_outcomes"])
+    elif require_phase_evidence or any(phase_arms):
+        raise ValueError("A comparação exige os desfechos por fase nos dois recibos.")
     before, after = reference["outcomes"], candidate["outcomes"]
     previous, current = set(reference["failed"]), set(candidate["failed"])
     removed = sorted(before.keys() - after.keys())
@@ -265,18 +312,21 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
         increases = current_reports - previous_reports
         if increases:
             additional_failure_reports[nodeid] = increases
+    resolved = sorted(n for n in previous if after.get(n) == "passed" and n not in subtests["missing_subtests"])
+    unmet = sorted(set(required_resolutions) - set(resolved))
     status = "comparable"
     if new_failures or additional_failure_reports or subtests["new_subtest_failures"]:
         status = "regression"
-    elif (removed or lost or any(subtests.values()) or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
+    elif (removed or lost or phase_changes or unmet or any(subtests.values())
+          or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
           or all(s in UNCONFIRMED for s in before.values()) or all(s in UNCONFIRMED for s in after.values())):
         status = "inconclusive"
     return {**result, "status": status, "oracle_sha256": oracle["sha256"],
             "new_failures": new_failures, "shared_failures": shared_failures,
             "additional_failure_reports": additional_failure_reports,
-             "resolved_failures": sorted(n for n in previous if after.get(n) == "passed" and n not in subtests["missing_subtests"]),
+            "resolved_failures": resolved, "unmet_required_resolutions": unmet,
             "removed_tests": removed, "added_tests": sorted(after.keys() - before.keys()),
-             "outcome_changes": changes, "unconfirmed_changes": lost, **subtests,
+             "outcome_changes": changes, "unconfirmed_changes": lost, "unconfirmed_phase_changes": phase_changes, **subtests,
             "removed_test_modules": sorted(set(reference["tests"]) - set(candidate["tests"])),
             "added_test_modules": sorted(set(candidate["tests"]) - set(reference["tests"]))}
 
@@ -286,11 +336,16 @@ def main(argv=None) -> int:
     parser.add_argument("--reference", required=True, help="SHA completo da referência selecionada")
     parser.add_argument("--candidate", required=True, help="SHA completo da revisão candidata")
     parser.add_argument("--oracle", type=Path, help="Manifesto de validação congelado pelo operador")
+    parser.add_argument("--require-phase-evidence", action="store_true", help="Exigir recibos com desfechos por fase")
+    parser.add_argument("--require-resolved", metavar="NODEID", action="append", default=[],
+                        help="Exigir que este teste falho passe no candidato (repetível)")
     parser.add_argument("reference_receipt", type=Path)
     parser.add_argument("candidate_receipt", type=Path)
     args = parser.parse_args(argv)
     try:
-        result = compare(args.reference_receipt, args.reference, args.candidate_receipt, args.candidate, args.oracle)
+        result = compare(args.reference_receipt, args.reference, args.candidate_receipt, args.candidate, args.oracle,
+                         require_phase_evidence=args.require_phase_evidence,
+                         required_resolutions=tuple(args.require_resolved))
     except (KeyError, OSError, TypeError, ValueError) as error:
         print(f"Comparação inconclusiva. {error}", file=sys.stderr)
         return 2

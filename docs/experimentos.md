@@ -168,7 +168,7 @@ Quatro recibos informaram, em conjunto, 342.264 ms, 12 tokens de entrada, 22.110
 
 ## Comparar duas revisões no ciclo RSI
 
-O operador escolhe o último commit validado e congela a suíte, os resultados esperados, o coletor e o comparador em uma área sob seu controle. Calcula SHA-256 sobre os **bytes que serão usados**. O manifesto `oracle.json` tem esta estrutura, substituindo os valores entre sinais de menor e maior por hashes hexadecimais de 64 caracteres.
+O operador escolhe o último commit validado e congela a suíte, a lista de testes obrigatórios, os resultados esperados, o coletor e o comparador em uma área sob seu controle. Registra também o SHA atual da `main` e o resultado necessário para aprovar a hipótese. Calcula SHA-256 sobre os **bytes que serão usados**. O manifesto `oracle.json` tem esta estrutura, substituindo os valores entre sinais de menor e maior por hashes hexadecimais de 64 caracteres.
 
 ```json
 {
@@ -193,16 +193,22 @@ python -P -m pytest -q -rfE --color=no --confcutdir=. --import-mode=importlib -p
 Repita com `SHA_CANDIDATO` e `candidato.outcomes.json`. O controlador guarda para cada braço os três arquivos de mesmo prefixo: `.outcomes.json` com os identificadores e desfechos, `.log` com o marcador do coletor e o resumo final, e `.json` com `commit`, `tests` (lista dos módulos selecionados), `exit_code`, `elapsed_s`, `log_sha256` e `summary` (última linha não vazia). Em seguida, use a cópia congelada do comparador.
 
 ```shell
-python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --reference SHA_VALIDADO --candidate SHA_CANDIDATO SAIDA/referencia.json SAIDA/candidato.json
+python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --require-phase-evidence --reference SHA_VALIDADO --candidate SHA_CANDIDATO SAIDA/referencia.json SAIDA/candidato.json
 ```
 
 | Saída | Interpretação |
 | --- | --- |
 | 0 | Os braços são comparáveis e nenhuma falha nova foi observada. Falhas compartilhadas continuam no relatório. |
 | 1 | Um item ou subteste passou a falhar, ou um item que já falhava acumulou novos relatos de falha. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
-| 2 | Comparação inconclusiva. Exemplos incluem item removido, renomeado ou desmarcado, aprovação substituída por skip, execução parcial e divergência no manifesto ou nos hashes. |
+| 2 | Comparação inconclusiva. Exemplos incluem item removido, renomeado ou desmarcado, perda de execução do corpo do teste, falha que muda de fase, execução parcial e divergência no manifesto ou nos hashes. |
 
 Uma falha entra em `resolved_failures` quando o mesmo identificador passa, com coleção e evidências verificadas. O relatório registra itens acrescentados e removidos, mudanças de estado e subtestes ausentes quando o pytest informa suas identidades. No pytest 9, uma falha de subteste fica associada ao item que o contém. A remoção de uma etiqueta observada impede certificar a correção desse item. No pytest 8 a visibilidade dos subtestes depende dos relatórios emitidos pelos plugins ativos.
+
+O coletor registra separadamente `setup`, `call` e `teardown`. O modo estrito exige essa evidência nos dois braços. Para releitura histórica, dois recibos antigos podem ser comparados sem a opção, com a granularidade dos dados registrados.
+
+Antes de decidir, o operador confere os hashes da suíte, do coletor e do comparador, a revisão importada em cada braço e a presença dos testes obrigatórios. Em duas worktrees sob o mesmo usuário, esses hashes permitem verificar os arquivos, enquanto permissões distintas são necessárias para impedir que o candidato escreva na área de controle. Use o comparador congelado mesmo quando a hipótese altera o avaliador. Nesse caso, compare o avaliador de referência e o candidato sobre os mesmos recibos congelados e julgue os códigos de saída com um critério externo.
+
+O código `0` estabelece que nenhuma regressão foi observada pelos critérios do comparador. Se a hipótese exige corrigir uma falha específica, inclua `--require-resolved NODEID` para cada teste definido antes do ensaio. Outra falha continua levando ao código `1` quando é uma regressão. Sem regressão observada, a falta de uma correção obrigatória produz código `2` e consta em `unmet_required_resolutions`. Registre o SHA aprovado e submeta-o por PR para revisão. Se a `main` mudar, repita a comparação com a referência atualizada.
 
 Um item pode ter uma asserção falha e um erro na desmontagem da fixture na mesma execução. O pytest então registra `FAILED` e `ERROR` sob o mesmo identificador. Se o desfecho do item continuar sendo `error`, o comparador ainda verifica se aumentou o número de relatos em cada categoria. O campo `additional_failure_reports` mostra o incremento por item. A categoria `failed` inclui relatos de subteste. Quando o item continua com erro após a recuperação da asserção, ele permanece em `shared_failures`. A contagem identifica ocorrências adicionais e deixa a causa de cada falha para investigação.
 

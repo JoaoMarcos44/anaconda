@@ -541,9 +541,17 @@ def lifecycle(request):
     mode = state()["mode"] if request.node.callspec.params["case"] == "alvo" else "pass"
     if mode == "setup_error":
         raise RuntimeError("synthetic setup error")
+    if mode == "setup_skip":
+        pytest.skip("synthetic setup skip")
+    if mode == "setup_xfail":
+        pytest.xfail("synthetic setup limitation")
     yield
-    if mode in ("teardown_error", "fail_teardown_error"):
+    if mode in ("teardown_error", "fail_teardown_error", "skip_teardown_error"):
         raise RuntimeError("synthetic teardown error")
+    if mode == "teardown_skip":
+        pytest.skip("synthetic teardown skip")
+    if mode == "teardown_xfail":
+        pytest.xfail("synthetic teardown limitation")
 
 
 @pytest.mark.parametrize("case", state()["cases"])
@@ -551,7 +559,7 @@ def test_parametrizado(case, lifecycle):
     if case != "alvo":
         return
     mode = state()["mode"]
-    if mode == "skip":
+    if mode in ("skip", "skip_teardown_error"):
         pytest.skip("synthetic skip")
     assert mode != "fail" and mode != "fail_teardown_error", "synthetic failure"
 
@@ -715,6 +723,53 @@ def test_real_pytest_failure_report_transitions(real_pytest_run, capsys, before,
     assert right_sidecar["outcomes"][target] == states[after]
     assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
     assert output(capsys)["additional_failure_reports"] == ({target: additional} if additional else {})
+
+
+@pytest.mark.parametrize(("before", "after", "status", "exit_code", "expected"), [
+    ("teardown_skip", "setup_skip", "skipped", 0, 2),
+    ("teardown_xfail", "setup_xfail", "xfailed", 0, 2),
+    ("setup_error", "teardown_error", "error", 1, 2),
+    ("teardown_error", "skip_teardown_error", "error", 1, 2),
+    ("setup_skip", "setup_skip", "skipped", 0, 0),
+    ("teardown_error", "teardown_error", "error", 1, 0),
+    ("setup_skip", "pass", "skipped", 0, 0),
+])
+def test_real_pytest_discloses_lost_call_coverage_or_changed_failure_phase(
+    real_pytest_run, capsys, before, after, status, exit_code, expected,
+):
+    run = real_pytest_run["run"]
+    left, before_details, left_exit = run("base", REFERENCE, mode=before)
+    right, after_details, right_exit = run("candidate", CANDIDATE, mode=after)
+    target = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    assert left_exit == right_exit == exit_code
+    assert before_details["outcomes"][target] == status
+    assert after_details["outcomes"][target] == ("passed" if after == "pass" else status)
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
+    verdict = output(capsys)
+    assert verdict["unconfirmed_phase_changes"] == ([target] if expected == 2 else [])
+
+
+def test_strict_comparison_requires_phase_evidence_for_both_arms(tmp_path, oracle, capsys):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle)
+    assert main(["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(oracle),
+                 "--require-phase-evidence", str(left), str(right)]) == 2
+    assert "fase" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ("failed", "passed", 0),
+    ("failed", "failed", 2),
+    ("passed", "passed", 2),
+    ("passed", "failed", 1),
+])
+def test_operator_can_require_resolution_of_a_frozen_test_id(tmp_path, oracle, capsys, before, after, expected):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: before, PASSED: "passed"})
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle, outcomes={FAILED: after, PASSED: "passed"})
+    args = ["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(oracle),
+            "--require-resolved", FAILED, str(left), str(right)]
+    assert main(args) == expected
+    assert output(capsys)["unmet_required_resolutions"] == ([] if expected == 0 else [FAILED])
 
 
 @pytest.mark.parametrize(("before", "after", "additional"), [
