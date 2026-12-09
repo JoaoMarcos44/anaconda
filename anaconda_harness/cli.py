@@ -377,6 +377,10 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         from .terminal import session
         return session()
 
+    if argv[0] == "rsi":
+        from .rsi import main_cli
+        return main_cli(argv[1:])
+
     parser = _Parser(
         prog="anaconda", allow_abbrev=False,
         description="Abra o console com anaconda ou execute um comando diretamente, como anaconda /ajuda.",
