@@ -570,7 +570,15 @@ def test_sentinela():
 
 class TestPai(unittest.TestCase):
     def test_unittest(self):
-        subtest = state()["subtest"]
+        data = state()
+        if data["prices"] is not None:
+            expected = {"freight": 15, "discount": 4, "tax": 6}
+            for name, amount in data["prices"]:
+                label = name if data["distinct_prices"] else "price in cents"
+                with self.subTest(label=label):
+                    self.assertEqual(amount, expected[name])
+            return
+        subtest = data["subtest"]
         if isinstance(subtest, str):
             subtest = {} if subtest == "absent" else {"etiqueta_estavel": subtest}
         rows = subtest.items() if isinstance(subtest, dict) else subtest
@@ -606,9 +614,11 @@ class TestPai(unittest.TestCase):
             ):
                 sys.modules.pop(name, None)
 
-    def run(name, commit, *, mode="pass", cases=("alvo", "outro"), subtest="absent", extra_args=(), plugins=()):
+    def run(name, commit, *, mode="pass", cases=("alvo", "outro"), subtest="absent", prices=None,
+            distinct_prices=False, extra_args=(), plugins=()):
         state_file.write_bytes(json.dumps({
             "mode": mode, "cases": list(cases), "subtest": subtest,
+            "prices": prices, "distinct_prices": distinct_prices,
         }).encode("utf-8"))
         spec = importlib.util.spec_from_file_location("_rsi_live_collector", collector_path)
         assert spec is not None and spec.loader is not None
@@ -923,6 +933,37 @@ def test_real_pytest_subtest_coverage_under_a_failing_parent(real_pytest_run, be
     right, _, right_code = run("candidato", CANDIDATE, subtest=after)
     assert left_code == right_code == 1
     assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
+
+
+@pytest.mark.parametrize(("before", "after", "distinct", "required", "expected"), [
+    ([('freight', 12), ('tax', 6)], [('discount', 4), ('tax', 6)], False, True, 2),
+    ([('freight', 12), ('tax', 6)], [('freight', 15), ('tax', 6)], True, True, 0),
+    ([('freight', 15), ('tax', 6)], [('freight', 15), ('tax', 6)], False, False, 0),
+], ids=["substituted-case", "distinct-cases-fixed", "stable-duplicate-labels"])
+def test_real_pytest_required_recovery_of_dynamic_subtests(real_pytest_run, capsys, before, after, distinct,
+                                                           required, expected):
+    if int(pytest.__version__.split(".", 1)[0]) < 9:
+        pytest.skip("pytest 9 provides built-in unittest subtest reports")
+    run = real_pytest_run["run"]
+    left, before_detail, left_code = run("base", REFERENCE, prices=before, distinct_prices=distinct)
+    right, after_detail, right_code = run("candidato", CANDIDATE, prices=after, distinct_prices=distinct)
+    parent = real_pytest_run["module"].name + "::TestPai::test_unittest"
+    assert left_code == int(required) and right_code == 0
+    assert before_detail["complete"] and after_detail["complete"]
+    labels = before_detail["subtests"][parent]
+    assert labels == after_detail["subtests"][parent]
+    assert len(labels) == 2 and len(set(labels)) == (2 if distinct else 1)
+
+    args = ["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(real_pytest_run["oracle"]),
+            "--require-phase-evidence", str(left), str(right)]
+    if required:
+        args.extend(["--require-resolved", parent])
+    assert main(args) == expected
+    result = output(capsys)
+    assert result["ambiguous_subtests"] == ({parent: labels[:1]} if expected == 2 else {})
+    assert result["unmet_required_resolutions"] == ([parent] if expected == 2 else [])
+    assert result["resolved_failures"] == ([parent] if required and expected == 0 else [])
+    assert result["missing_subtests"] == {}
 
 
 @pytest.mark.parametrize("states", [{FAILED: []}, {FAILED: ["unknown"]}, {PASSED: ["passed"]},

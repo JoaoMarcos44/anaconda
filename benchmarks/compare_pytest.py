@@ -257,9 +257,11 @@ def compare_subtests(reference: dict, candidate: dict) -> dict:
             # Equal labels do not establish which occurrence in a mixed group failed or skipped.
             unknown = new[None] or old[None] and (new_failed or new_unconfirmed)
             mixed_failures = new_failed and old_failed and (old_failed < old_count or new_count > old_count)
+            # A passing occurrence can replace a failed one while preserving a repeated label.
+            ambiguous_recovery = old_failed and old["passed"] and new_count >= old_count and new["passed"] == new_count
             old_unconfirmed = sum(old[state] for state in UNCONFIRMED)
             mixed_coverage = new_unconfirmed and not lost and old_count > 1 and old_count > old_unconfirmed
-            if unknown or mixed_failures or mixed_coverage:
+            if unknown or mixed_failures or mixed_coverage or ambiguous_recovery:
                 ambiguous.setdefault(nodeid, []).append(name)
     return {"new_subtest_failures": new_failures, "missing_subtests": missing,
             "unconfirmed_subtests": unconfirmed, "ambiguous_subtests": ambiguous}
@@ -312,7 +314,8 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
         increases = current_reports - previous_reports
         if increases:
             additional_failure_reports[nodeid] = increases
-    resolved = sorted(n for n in previous if after.get(n) == "passed" and n not in subtests["missing_subtests"])
+    unverified = subtests["missing_subtests"].keys() | subtests["ambiguous_subtests"].keys()
+    resolved = sorted(n for n in previous if after.get(n) == "passed" and n not in unverified)
     unmet = sorted(set(required_resolutions) - set(resolved))
     status = "comparable"
     if new_failures or additional_failure_reports or subtests["new_subtest_failures"]:
