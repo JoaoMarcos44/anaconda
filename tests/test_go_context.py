@@ -52,3 +52,63 @@ def test_go_recovers_only_a_complete_function_from_one_explicit_file(tmp_path, t
 def test_go_rejects_unsafe_excerpt_boundaries_or_receiver(tmp_path, declarations):
     pytest.importorskip("tree_sitter_go")
     assert go_excerpt("package contas\n" + declarations, "grupos", tmp_path) == {}
+
+
+def test_go_only_attaches_imports_proven_in_the_target(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    repo, path = tmp_path / "repo", "src/context.go"
+    source = """package samples
+import (
+    "net/http"
+    ext "example.com/dependency/client"
+    "example.com/unproven"
+    local "bytes"
+    _ "embed"
+    unused "strings"; other "strconv"
+)
+
+type Local struct{}
+func (Local) Open() {}
+var unproven Local
+
+func Target(local Local, req *http.Request) {
+    local.Open()
+    unproven.Open()
+    ext.Open(req)
+    _ = unused.TrimSpace(" x ")
+}
+""" + "// omitted\n" * 500
+    commit = fixture_repository(repo, {path: source}, "Go import evidence")
+    revision = conversation.Revision(repo, repo, commit, path, tmp_path / "profile", ScopePolicy())
+    target = conversation._question_target(f"Explique Target() em `{path}`.")
+    context = conversation._build_context(revision, 1500, target)
+    core = tuple(range(15, 21))
+    assert context.lines == (3, 4, *core)
+    assert context.base_context.lines == core
+    assert context.base_context.text == conversation._build_context(revision, 400, target).text
+
+
+def test_go_does_not_treat_locally_bound_selectors_as_import_use(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    repo, path = tmp_path / "repo", "src/shadow.go"
+    source = """package examples
+import (
+    a "bytes"
+    b "strings"
+    c "strconv"
+    d "fmt"
+)
+
+func Target() {
+    for a := range records { a.Read() }
+    switch b := value.(type) { case record: b.Read() }
+    select { case c := <-records: c.Read() }
+    func(d record) { d.Read() }(entry)
+}
+""" + "// omitted\n" * 500
+    commit = fixture_repository(repo, {path: source}, "Go import shadowing")
+    revision = conversation.Revision(repo, repo, commit, path, tmp_path / "profile", ScopePolicy())
+    target = conversation._question_target(f"Explique Target() em `{path}`.")
+    context = conversation._build_context(revision, 1500, target)
+    assert context.lines == tuple(range(9, 15))
+    assert context.base_context is None
