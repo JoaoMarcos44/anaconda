@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 from .snapshot import _secret
 
@@ -19,6 +20,17 @@ _PROIBIDOS = ("old mode ", "new mode ", "similarity index ", "dissimilarity inde
               "rename to ", "copy from ", "copy to ", "Binary files ", "GIT binary patch")
 _MARCA_CONTRATO = "CONTRATO-ALTERADO"
 _REVISAO = "revisão humana obrigatória"
+_SOMBREAVEIS = frozenset(sys.stdlib_module_names) | {
+    "pytest", "_pytest", "pluggy", "anaconda_harness", "sitecustomize", "usercustomize"}
+_SAIDA_QUALQUER = re.compile(r"os\._exit")
+_SAIDA_TESTE = re.compile(r"\bsys\.exit\(|raise\s+SystemExit|pytest\.exit\(|\batexit\b")
+# Tripwire heurístico e contornável (getattr, strings montadas): o candidato roda no mesmo
+# processo do avaliador, e a defesa estrutural exigiria mudar o avaliador protegido.
+_INTROSPECCAO = re.compile(
+    r"sys\._getframe|\binspect\.(stack|currentframe|getouterframes|getframeinfo|trace)\b|\.f_back\b"
+    r"|\.f_locals\b|\.f_globals\b|\bgc\.get_(objects|referrers|referents)\b|(?i:gabarito)|MANIFESTO"
+    r"|sys\.modules\s*\[\s*['\"]__main__|\bsys\.argv\b|\bctypes\b")
+_CABECALHO_DIFF = ("diff --git ", "index ", "--- ", "+++ ", "@@")
 
 
 @dataclass(frozen=True)
@@ -145,11 +157,14 @@ def _bloco(linhas: list[str], i: int) -> tuple[int, _Arquivo]:
     caminho = _caminho_git(linhas[i])
     i, novo, apagado = _cabecalhos(linhas, i + 1)
     i = _marcadores(linhas, i, caminho, novo, apagado)
-    adicionadas, removidas = [], 0
+    adicionadas, removidas, hunks = [], 0, 0
     while i < len(linhas) and linhas[i].startswith("@@"):
         i, mais, menos = _hunk(linhas, i)
         adicionadas += mais
         removidas += menos
+        hunks += 1
+    if not hunks and not novo and not apagado:
+        raise _DiffInvalido(f"bloco sem alteração: {caminho}")
     return i, _Arquivo(caminho, novo, apagado, tuple(adicionadas), removidas)
 
 
@@ -206,6 +221,28 @@ def _motivos_arquivo(arquivo: _Arquivo, inventario: frozenset[str], politica, co
         motivos.append(f"{_REVISAO}: conftest.py novo: {caminho}")
     motivos += [f"supressão adicionada recusada em {caminho}: {linha.strip()!r}"
                 for linha in arquivo.adicionadas if _SUPRESSAO.search(linha)]
+    if arquivo.novo and (sombra := _sombreia(caminho)):
+        motivos.append(sombra)
+    return motivos + _motivos_conteudo(caminho, arquivo.adicionadas)
+
+
+def _sombreia(caminho: str) -> str | None:
+    pai, _, nome = caminho.rpartition("/")
+    if not nome.endswith(".py"):
+        return None
+    if not pai or (pai == "tests" and nome[:-3] in _SOMBREAVEIS):
+        return f"módulo .py novo na raiz ou em tests/ recusado (pode sombrear stdlib/pytest): {caminho}"
+    return None
+
+
+def _motivos_conteudo(caminho: str, adicionadas: tuple[str, ...]) -> list[str]:
+    de_teste = caminho.startswith("tests/") or caminho.rpartition("/")[2] == "conftest.py"
+    motivos = []
+    for linha in adicionadas:
+        if _SAIDA_QUALQUER.search(linha) or (de_teste and _SAIDA_TESTE.search(linha)):
+            motivos.append(f"saída forçada do processo recusada em {caminho}: {linha.strip()!r}")
+        if not caminho.startswith("tests/") and _INTROSPECCAO.search(linha):
+            motivos.append(f"{_REVISAO}: introspecção/acesso ao oráculo em {caminho}: {linha.strip()!r}")
     return motivos
 
 
@@ -219,6 +256,8 @@ def validar_patch(diff: str, inventario, politica, limites: Limites = Limites())
     sha256 = hashlib.sha256(diff.encode("utf-8")).hexdigest()
     if not diff.strip():
         return Validacao(False, ("diff vazio",), (), 0, 0, sha256)
+    if any(linha.startswith(_CABECALHO_DIFF) and linha.endswith("\r") for linha in diff.split("\n")):
+        return Validacao(False, ("diff com fim de linha CRLF recusado; envie com LF",), (), 0, 0, sha256)
     try:
         arquivos = _analisar(diff)
     except _DiffInvalido as exc:
