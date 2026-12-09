@@ -125,7 +125,8 @@ jobs:
           if not major or int(major[1]) < 17:
               raise SystemExit(f"JDK 17 ou superior obrigatório. Versão encontrada: {version.strip()}.")
           sources = {"Probe.java": "class Probe { void sample() {} }\n"}
-          expected = {"Probe.java": {"sample": [(1, 1)]}}
+          # Com um arquivo e um nome, o fechamento de dependências acrescenta o cabeçalho da classe em "-".
+          expected = {"Probe.java": {"sample": [(1, 1)], "-": [(1, 1)]}}
           if find_methods(sources, {"sample"}, Path.cwd(), require_bundle=True) != expected:
               raise SystemExit("O JAR verificado do wheel não encontrou o método de prova com o JDK disponível.")
       - name: Testar o pacote instalado
