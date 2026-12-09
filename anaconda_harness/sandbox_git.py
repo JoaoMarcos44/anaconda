@@ -22,8 +22,18 @@ from .snapshot import _environment, _git_executable
 
 TETO_SAIDA = 64_000
 PRAZO_GIT_S = 60.0
+# Tetos padrão do Job Object (Windows); `executar` aceita outros por parâmetro.
+# Medido (Windows, Python 3.14, 2026-12-09) com `python -m pytest -q -p no:cacheprovider
+# tests/test_sandbox_git.py` via `executar`: passa com 128 MiB e falha com 96 MiB; passa com
+# 7 processos e falha com 6. Os padrões abaixo dão folga de ~16x (RAM) e ~4x (processos)
+# para suítes maiores; a suíte inteira não foi medida, por isso os tetos são parâmetros.
+# RAM: soma da memória comprometida de todos os processos do job.
 TETO_RAM_SANDBOX = 2 * 2**30
-MAX_PROCESSOS_SANDBOX = 32  # O launcher `python -I -S windows_job.py` conta no limite.
+# Processos: 1 vaga para o launcher `python -I -S windows_job.py`; cada python do .venv no
+# Windows é um redirecionador que abre o interpretador base, então ocupa 2 vagas.
+VAGAS_POR_PYTHON_VENV = 2
+PYTHONS_SIMULTANEOS = 15
+MAX_PROCESSOS_SANDBOX = 1 + VAGAS_POR_PYTHON_VENV * PYTHONS_SIMULTANEOS
 _PREFIXO_WORKTREE = "anaconda-worktree-"
 _ORFAO = re.compile(r"anaconda-worktree-(\d+)-")
 _MARCA_TRUNCADA = "\n[saída truncada]\n"
@@ -189,12 +199,13 @@ def _ler_limitado(fluxo, partes: list[bytes]) -> None:
         partes.append(_MARCA_TRUNCADA.encode())
 
 
-def executar(cmd: list[str], cwd: Path, prazo_s: float) -> Desfecho:
+def executar(cmd: list[str], cwd: Path, prazo_s: float, *, teto_ram: int = TETO_RAM_SANDBOX,
+             max_processos: int = MAX_PROCESSOS_SANDBOX) -> Desfecho:
     inicio = time.monotonic()
     partes: list[bytes] = []
     with temporary_workdir(prefix="anaconda-sandbox-tmp-") as temporario:
         ambiente = ambiente_minimo(os.environ, temporario)
-        limites = LimitesProcesso(TETO_RAM_SANDBOX, MAX_PROCESSOS_SANDBOX)
+        limites = LimitesProcesso(teto_ram, max_processos)
         with owned_process(list(cmd), cwd=str(cwd), env=ambiente, stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, limites=limites) as processo:
             processo.stdin.close()

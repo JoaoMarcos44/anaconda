@@ -126,19 +126,34 @@ def test_ambiente_minimo_filtra_por_nome_mesmo_na_lista():
 so_windows = pytest.mark.skipif(os.name != "nt", reason="Teto de recursos via Job Object do Windows.")
 
 
-@so_windows
-def test_teto_de_memoria_encerra_o_comando(tmp_path, monkeypatch):
-    monkeypatch.setattr(sandbox_git, "TETO_RAM_SANDBOX", 64 * 2**20, raising=False)
-    desfecho = executar([sys.executable, "-c", "b = bytearray(256 * 2**20)"], tmp_path, 30)
-    assert desfecho.codigo != 0 and not desfecho.estourou_prazo
+# O python do .venv no Windows é um redirecionador (2 processos); o base é 1 processo só.
+PYTHON_BASE = getattr(sys, "_base_executable", None) or sys.executable
 
 
 @so_windows
-def test_teto_de_processos_recusa_neto(tmp_path, monkeypatch):
-    monkeypatch.setattr(sandbox_git, "MAX_PROCESSOS_SANDBOX", 2, raising=False)
+def test_teto_de_memoria_encerra_o_comando(tmp_path):
+    teto = 128 * 2**20
+    abaixo = executar([PYTHON_BASE, "-c", "b = bytearray(16 * 2**20)"], tmp_path, 30, teto_ram=teto)
+    assert abaixo.codigo == 0 and not abaixo.estourou_prazo, abaixo.saida
+    acima = executar([PYTHON_BASE, "-c", "b = bytearray(512 * 2**20)"], tmp_path, 30, teto_ram=teto)
+    assert acima.codigo != 0 and not acima.estourou_prazo
+
+
+@so_windows
+def test_teto_de_processos_recusa_neto(tmp_path):
+    # Vagas: launcher + comando = 2; o neto seria a 3ª.
+    sem_neto = executar([PYTHON_BASE, "-c", "pass"], tmp_path, 30, max_processos=2)
+    assert sem_neto.codigo == 0 and not sem_neto.estourou_prazo, sem_neto.saida
     filho = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)"
-    desfecho = executar([sys.executable, "-c", filho], tmp_path, 30)
-    assert desfecho.codigo != 0 and not desfecho.estourou_prazo
+    com_neto = executar([PYTHON_BASE, "-c", filho], tmp_path, 30, max_processos=2)
+    assert com_neto.codigo != 0 and not com_neto.estourou_prazo
+    folga = executar([PYTHON_BASE, "-c", filho], tmp_path, 30, max_processos=3)
+    assert folga.codigo == 0, folga.saida
+
+
+def test_teto_de_processos_padrao_reserva_vagas_de_redirecionador():
+    assert sandbox_git.VAGAS_POR_PYTHON_VENV == 2
+    assert sandbox_git.MAX_PROCESSOS_SANDBOX == 1 + 2 * sandbox_git.PYTHONS_SIMULTANEOS
 
 
 def test_ambiente_minimo_deterministico_e_sem_home_do_usuario():
