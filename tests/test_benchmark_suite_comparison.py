@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import re
 import runpy
+import stat
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -1070,14 +1072,14 @@ def test_assertion_site_fingerprint_rejects_ambiguous_or_unavailable_source(tmp_
     outside = tmp_path / "outside.py"
     outside.write_text("assert value\n", encoding="utf-8")
     cache = {}
-    original_open = Path.open
+    original_open = os.open
 
     def confined_open(path, *args, **kwargs):
-        assert path.resolve().is_relative_to(root)
+        assert Path(path).resolve().is_relative_to(root)
         return original_open(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "open", confined_open)
+        patch.setattr(os, "open", confined_open)
         assert fingerprint(root, str(outside), 1, cache) is None
         assert fingerprint(root, "../outside.py", 1, cache) is None
         assert fingerprint(root, "<string>", 1, cache) is None
@@ -1096,6 +1098,90 @@ def test_assertion_site_fingerprint_rejects_ambiguous_or_unavailable_source(tmp_
         assert fingerprint(root, str(source), 1, cache) is None
         source.write_bytes(b" " * (256 * 1024 + 1))
         assert fingerprint(root, str(source), 1, cache) is None
+
+
+@pytest.mark.parametrize(("file_mode", "size"), [(stat.S_IFIFO, 1), (stat.S_IFREG, 256 * 1024 + 1)])
+def test_assertion_site_rejects_special_or_oversized_file_before_open(tmp_path, monkeypatch, file_mode, size):
+    fingerprint = runpy.run_path(str(Path(__file__).resolve().parents[1] / "benchmarks/pytest_outcomes.py"))[
+        "_assertion_site"]
+    root = tmp_path.resolve()
+    source = root / "example.py"
+    source.write_text("assert value\n", encoding="utf-8")
+    original_stat = Path.stat
+
+    def simulated_stat(path, *args, **kwargs):
+        if path == source:
+            return SimpleNamespace(st_mode=file_mode, st_size=size)
+        return original_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", simulated_stat)
+        patch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("unexpected special-file open"))
+        assert fingerprint(root, str(source), 1, {}) is None
+
+
+@pytest.mark.parametrize("case", ["regular", "not_regular", "too_large", "fstat_error", "fdopen_error", "read_error"])
+def test_assertion_site_uses_safe_flags_and_closes_descriptor(tmp_path, monkeypatch, case):
+    fingerprint = runpy.run_path(str(Path(__file__).resolve().parents[1] / "benchmarks/pytest_outcomes.py"))[
+        "_assertion_site"]
+    root = tmp_path.resolve()
+    source = root / "example.py"
+    source.write_text("assert value\n", encoding="utf-8")
+    original_open, original_fstat, original_fdopen = os.open, os.fstat, os.fdopen
+    opened = []
+    simulated_nonblock = not hasattr(os, "O_NONBLOCK")
+    nonblock_flag = getattr(os, "O_NONBLOCK", 1 << 29)
+
+    def tracked_open(path, flags, *args, **kwargs):
+        actual_flags = flags & ~nonblock_flag if simulated_nonblock else flags
+        fd = original_open(path, actual_flags, *args, **kwargs)
+        opened.append((fd, flags))
+        return fd
+
+    def simulated_fstat(fd):
+        if opened and fd == opened[-1][0]:
+            if case == "not_regular":
+                return SimpleNamespace(st_mode=stat.S_IFIFO, st_size=0)
+            if case == "too_large":
+                return SimpleNamespace(st_mode=stat.S_IFREG, st_size=256 * 1024 + 1)
+            if case == "fstat_error":
+                raise OSError("synthetic fstat error")
+        return original_fstat(fd)
+
+    class FailedRead:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.stream.close()
+
+        def read(self, size):
+            raise OSError("synthetic read error")
+
+    def simulated_fdopen(fd, *args, **kwargs):
+        if case == "fdopen_error":
+            raise OSError("synthetic fdopen error")
+        stream = original_fdopen(fd, *args, **kwargs)
+        return FailedRead(stream) if case == "read_error" else stream
+
+    with monkeypatch.context() as patch:
+        if simulated_nonblock:
+            patch.setattr(os, "O_NONBLOCK", nonblock_flag, raising=False)
+        patch.setattr(os, "open", tracked_open)
+        patch.setattr(os, "fstat", simulated_fstat)
+        patch.setattr(os, "fdopen", simulated_fdopen)
+        result = fingerprint(root, str(source), 1, {})
+    assert (result is not None) == (case == "regular")
+    assert len(opened) == 1
+    fd, flags = opened[0]
+    assert flags & nonblock_flag == nonblock_flag
+    assert flags & getattr(os, "O_BINARY", 0) == getattr(os, "O_BINARY", 0)
+    assert flags & getattr(os, "O_NOFOLLOW", 0) == getattr(os, "O_NOFOLLOW", 0)
+    with pytest.raises(OSError):
+        original_fstat(fd)
 
 
 @pytest.mark.parametrize(("before", "after", "old_kind", "new_kind", "expected"), [

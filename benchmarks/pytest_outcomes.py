@@ -177,13 +177,21 @@ def _assertion_site(root: Path, name: str, line: int, cache: dict) -> str | None
         path = path.resolve(strict=True)
         if not path.is_relative_to(root):
             return None
-        with path.open("rb") as stream:
-            before = os.fstat(stream.fileno())
-            limit = 256 * 1024
+        limit = 256 * 1024
+        initial = path.stat()
+        if not stat.S_ISREG(initial.st_mode) or initial.st_size > limit:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        try:
+            before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
                 return None
-            raw = stream.read(limit + 1)
-            after = os.fstat(stream.fileno())
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(limit + 1)
+            after = os.fstat(fd)
+        finally:
+            os.close(fd)
         if len(raw) != before.st_size or any(getattr(before, attr) != getattr(after, attr) for attr in
                                             ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")):
             return None
