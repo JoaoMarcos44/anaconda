@@ -489,6 +489,8 @@ class Session:
         if result is not None:
             self.audit_id = result["audit_id"]
             print(f"{result['summary']} ID {self.audit_id}")
+            print("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com /escopo "
+                  "e faça a pergunta com /perguntar.")
             if result.get("selection_status") == "partial":
                 print("Seleção parcial. Consulte as omissões na cobertura do relatório.")
             if result.get("omitted_findings"):
