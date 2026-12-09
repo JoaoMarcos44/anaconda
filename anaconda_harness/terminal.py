@@ -463,7 +463,7 @@ class Session:
                 print("Fatiamento desativado.")
                 return
             if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
-                raise ValueError("Use /fatiar LINHA ou /fatiar off em um arquivo Python.")
+                raise ValueError("Use /fatiar LINHA ou /fatiar off em um arquivo Python ou Java.")
             result = _run([*args, f"--scope={self.scope}", f"--slice={arg}"])
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True

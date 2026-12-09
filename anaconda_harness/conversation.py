@@ -650,16 +650,23 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
     raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
 
 
+def _slice_context(revision: Revision, budget: int) -> SourceContext:
+    excerpt = committed_slice(revision, revision.line)
+    lines = [(row["line"], row["text"]) for row in excerpt["lines"]]
+    title = "Fatia do commit"
+    if revision.scope.casefold().endswith(".java"):
+        title += ". Use Java nas propostas de código."
+    text = _numbered_source(title,
+        {"path": revision.scope, "lines": lines,
+         "unresolved_names": excerpt["graph"]["unresolved_names"], "approximations": excerpt["graph"]["approximations"]})
+    if len(text.encode("utf-8")) > budget:
+        raise ValueError("A fatia excede o orçamento de contexto. Ajuste /orcamento.")
+    return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
+
+
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False) -> SourceContext:
     if revision.line is not None:
-        excerpt = committed_slice(revision, revision.line)
-        lines = [(row["line"], row["text"]) for row in excerpt["lines"]]
-        text = _numbered_source("Fatia do commit",
-            {"path": revision.scope, "lines": lines,
-             "unresolved_names": excerpt["graph"]["unresolved_names"], "approximations": excerpt["graph"]["approximations"]})
-        if len(text.encode("utf-8")) > budget:
-            raise ValueError("A fatia excede o orçamento de contexto. Ajuste /orcamento.")
-        return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
+        return _slice_context(revision, budget)
     filenames, functions = target
     exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
                     and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
