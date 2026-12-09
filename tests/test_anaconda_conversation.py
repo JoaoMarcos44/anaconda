@@ -121,7 +121,8 @@ def test_head_changed_during_confirmation_retains_last_response(git_scope, monke
     commit(repo)
     usage = {"input_tokens": 11, "output_tokens": 3, "cached_input_tokens": 7,
              "cache_creation_input_tokens": 13}
-    submit = Mock(return_value=("Resposta anterior.", usage, {"provider_execution": {"usage_source": "result"}}))
+    submit = Mock(return_value=("Resposta anterior.", usage,
+                                {"provider_execution": {"usage_source": "result", "elapsed_ms": 43}}))
     monkeypatch.setattr(conversation.Prompt, "submit", submit)
     session = terminal.Session(repo=repo, scope="src", data_dir=git_scope.profile, use_sources=True,
                                provider="claude-code", model=conversation.DEFAULT_MODELS["claude-code"])
@@ -139,13 +140,14 @@ def test_head_changed_during_confirmation_retains_last_response(git_scope, monke
     def reported_cache():
         capsys.readouterr()
         session.execute("/cache")
-        fields = ("Último prompt:", "Tokens ", "A entrada do Codex", "Uso parcial")
+        fields = ("Último prompt:", "Duração local em ms", "Tokens ", "A entrada do Codex", "Uso parcial")
         return [line for line in capsys.readouterr().out.splitlines() if line.startswith(fields)]
 
     session.ask("Explique src/contador.py.")
     before = reported_cache()
     size = session.chat.last_prompt_bytes
     assert "Tokens de entrada total na última resposta: 31" in before
+    assert "Duração local em ms na última resposta: 43" in before
     with pytest.raises(ValueError, match="O contexto mudou"):
         session.ask("Explique src/outro.py.")
 
