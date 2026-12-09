@@ -390,6 +390,10 @@ def _repository_location(repo: Path) -> Path:
 
 def _repository(repo: Path, env: dict[str, str], deadline: float) -> tuple[Path, Path]:
     location = _repository_location(repo)
+    return location, _repository_at_location(location, env, deadline)
+
+
+def _repository_at_location(location: Path, env: dict[str, str], deadline: float) -> Path:
     root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
     try:
         root = Path(root_bytes.decode("utf-8").rstrip("\n")).resolve(strict=True)
@@ -397,7 +401,7 @@ def _repository(repo: Path, env: dict[str, str], deadline: float) -> tuple[Path,
         raise ValueError("invalid repository root") from None
     if not location.is_relative_to(root):
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
-    return location, root
+    return root
 
 
 def repository_root(repo: Path) -> Path:
@@ -413,10 +417,7 @@ def _head(root: Path, env: dict[str, str], deadline: float) -> str:
     return commit_bytes.decode("ascii")
 
 
-def repository_revision(repo: Path) -> tuple[Path, str]:
-    """Resolve the current Git root and commit without opening any blobs."""
-    env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
-    location = _repository_location(repo)
+def _probe_root_commit(location: Path, env: dict[str, str], deadline: float) -> tuple[Path, str] | None:
     marker = location / ".git"
     try:
         if marker.is_dir() or marker.is_file():
@@ -429,6 +430,15 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
                     return location, oid.decode("ascii")
     except (OSError, RuntimeError, ValueError):
         pass
+    return None
+
+
+def repository_revision(repo: Path) -> tuple[Path, str]:
+    """Resolve the current Git root and commit without opening any blobs."""
+    env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
+    location = _repository_location(repo)
+    if revision := _probe_root_commit(location, env, deadline):
+        return revision
     _, root = _repository(location, env, deadline)
     return root, _head(root, env, deadline)
 
@@ -439,10 +449,16 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
     normalized = _scope(scope)
     if permits is not None and not callable(permits):
         raise TypeError("permits must be callable")
-    location, root = _repository(repo, env, deadline)
+    location = _repository_location(repo)
+    direct = _probe_root_commit(location, env, deadline)
+    if direct is None:
+        root = _repository_at_location(location, env, deadline)
+    else:
+        root, commit = direct
     if not (root / normalized).is_relative_to(location):
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
-    commit = _head(root, env, deadline)
+    if direct is None:
+        commit = _head(root, env, deadline)
     candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config)
     entries = _metadata(root, candidates, skipped, env, deadline, normalized if exact_python else None)
     return Inventory(root, commit, normalized, entries, dict(skipped))
