@@ -320,6 +320,9 @@ def _targeted_context(index, revision, budget, target):
     if qualified and (len(functions) != 1 or len(filenames) > 1):
         raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
     available = index.entries
+    if (not filenames and not qualified and len(functions) == 1 and index.scope in available
+            and index.scope.casefold().endswith((".ts", ".tsx"))):
+        filenames = (index.scope,)
     requested = set()
     for filename in filenames:
         literal = _scope(filename)
