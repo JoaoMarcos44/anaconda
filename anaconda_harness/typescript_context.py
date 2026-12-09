@@ -1,0 +1,106 @@
+"""Select top-level TypeScript declarations using an optional syntax parser."""
+from bisect import bisect_right
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import sysconfig
+import time
+
+
+def _selected_lines(source, symbol, tsx):
+    from tree_sitter import Language, Parser
+    from tree_sitter_typescript import language_tsx, language_typescript
+
+    grammar = language_tsx() if tsx else language_typescript()
+    root = Parser(Language(grammar)).parse(source).root_node
+    if root.has_error:
+        return []
+    imports, declarations = [], []
+    implementations = 0
+    for statement in root.named_children:
+        node = statement
+        if node.type == "export_statement":
+            node = node.child_by_field_name("declaration")
+            if node is None:
+                continue
+        if node.type == "import_statement":
+            imports.append(statement)
+        elif node.type in {"function_signature", "function_declaration"}:
+            name = node.child_by_field_name("name")
+            if name is not None and name.text == symbol:
+                declarations.append(statement)
+                implementations += node.type == "function_declaration"
+        elif node.type == "lexical_declaration" and node.children[0].type == "const":
+            bindings = [child for child in node.named_children if child.type == "variable_declarator"]
+            if len(bindings) != 1:
+                continue
+            name, value = (bindings[0].child_by_field_name(field) for field in ("name", "value"))
+            if name is not None and name.text == symbol and value is not None and value.type in {
+                "arrow_function", "function_expression"
+            }:
+                declarations.append(statement)
+                implementations += 1
+    if implementations != 1:
+        return []
+    # Tree-sitter byte offsets and these starts both index the original UTF-8 blob.
+    starts = [0, *(match.end() for match in re.finditer(rb"\r\n|[\r\n]", source))]
+    return sorted({line for node in [*imports, *declarations] for line in range(
+        bisect_right(starts, node.start_byte), bisect_right(starts, node.end_byte - 1) + 1
+    )})
+
+
+def _parser_path(repo):
+    """Use wheel locations in the running interpreter, with no CWD or .pth lookup."""
+    roots = {Path(sysconfig.get_path(kind)).resolve() for kind in ("purelib", "platlib")}
+    for root in sorted(roots):
+        if root.is_relative_to(repo):
+            continue
+        for module in ("tree_sitter", "tree_sitter_typescript"):
+            package = root / module
+            if not (package / "__init__.py").is_file() or package.resolve() != package or any(
+                entry.resolve() != entry for entry in package.iterdir()
+            ):
+                break
+        else:
+            return str(root)
+
+
+def typescript_excerpt(source, path, symbol, repo):
+    from .processes import capture, temporary_workdir
+    from .review import ProviderError
+    from .slicing import physical_lines
+    from .snapshot import MAX_FILE_BYTES
+
+    data = source.encode("utf-8")
+    if len(data) > MAX_FILE_BYTES:
+        return {}
+    lines = physical_lines(source)
+
+    def read(stream):
+        # Even a one-byte physical line needs at most six bytes in the JSON list.
+        limit = 6 * MAX_FILE_BYTES
+        raw = stream.read(limit + 1)
+        numbers = json.loads(raw) if len(raw) <= limit else None
+        if not isinstance(numbers, list) or any(type(line) is not int or not 1 <= line <= len(lines) for line in numbers):
+            raise ValueError("Linhas TypeScript inválidas.")
+        return {line: lines[line - 1] for line in sorted(set(numbers))}
+
+    try:
+        parser_path = _parser_path(repo)
+        if not parser_path:
+            return {}
+        env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
+        argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()),
+                Path(path).suffix.casefold(), symbol, parser_path]
+        with temporary_workdir(prefix="anaconda-typescript-") as work:
+            return capture(argv, work, data, read, time.monotonic() + 5, label="TypeScript", env=env)
+    except (OSError, ProviderError, ValueError, RecursionError):
+        return {}
+
+
+if __name__ == "__main__":
+    suffix, symbol, parser_path = sys.argv[1:]
+    sys.path.append(parser_path)
+    print(json.dumps(_selected_lines(sys.stdin.buffer.read(), symbol.encode("utf-8"), suffix == ".tsx")))

@@ -25,6 +25,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
+from .typescript_context import typescript_excerpt
 
 
 MAX_PAIRS = 8
@@ -307,6 +308,10 @@ def _targeted_context(index, revision, budget, target):
             rows, _, external = contract_source(source, functions[0], budget, include_module=False)
             text = _numbered_source("Função do commit",
                 {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
+        elif len(filenames) == 1 and path.casefold().endswith((".ts", ".tsx")):
+            rows = typescript_excerpt(source, path, functions[0], revision.root)
+            text = _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
+                {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
         else:
             def render(lines):
                 return _numbered_source("Método Java do commit. Use Java nas propostas de código.",
