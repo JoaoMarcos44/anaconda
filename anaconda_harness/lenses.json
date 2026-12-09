@@ -1,0 +1,745 @@
+{
+ "versao": 1,
+ "lentes": [
+  {
+   "id": "injecao",
+   "titulo": "Injeção em comandos, consultas e expressões",
+   "resumo": "dado externo compondo SQL, comando de shell ou expressão avaliada sem parametrização.",
+   "prioridade": 1,
+   "cwes": [
+    77,
+    78,
+    89,
+    90,
+    91,
+    94,
+    95,
+    917,
+    943
+   ],
+   "checklist": [
+    {
+     "papel": "source",
+     "texto": "Identifique o dado controlado externamente (parâmetro, corpo, argumento ou arquivo) e cite a linha onde ele entra."
+    },
+    {
+     "papel": "sink",
+     "texto": "Cite o ponto onde o dado compõe comando de sistema, consulta SQL/LDAP/XPath/NoSQL ou expressão avaliada por concatenação, interpolação ou formatação."
+    },
+    {
+     "papel": "guard",
+     "texto": "Procure parametrização, lista fixa de argumentos sem interpretador, lista de valores permitidos ou escape específico do destino entre a origem e o destino; cite-a ou registre a ausência."
+    },
+    {
+     "papel": "impact",
+     "texto": "Descreva o efeito apenas se sustentado pelo texto: leitura ou alteração de dados, ou comando com os privilégios do processo."
+    },
+    {
+     "papel": "preconditions",
+     "texto": "Liste quem controla a origem, a autenticação exigida e a configuração necessária para o caminho ser alcançado."
+    }
+   ],
+   "controles": [
+    "consulta parametrizada ou ORM com bind de valores",
+    "argumentos em lista sem interpretador de shell",
+    "lista de valores permitidos para identificadores dinâmicos",
+    "ausência de avaliação dinâmica de texto externo"
+   ],
+   "hipoteses_humanas": [
+    "Se a consulta ou o comando depender de configuração do ambiente, a alcançabilidade fica como hipótese para um revisor humano confirmar em ambiente autorizado."
+   ],
+   "sinais": {
+    "python": {
+     "fontes": [
+      "\\brequest\\.(args|form|json|values|data|files|GET|POST|FILES)\\b",
+      "\\bsys\\.argv\\b",
+      "\\binput\\("
+     ],
+     "sinks": [
+      "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\+|%|\\.format\\()",
+      "\\+\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "=\\s*\\'\"\\s*\\+",
+      "'(?=[^']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^']*'\\s*(?:\\+|%|\\.format\\()",
+      "\\+\\s*'(?=[^']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "\\.execute(?:many)?\\(\\s*f[\"\\']",
+      "\\.raw\\(\\s*f[\"\\']",
+      "\\b[fF][rR]?([\"\\'])(?=[^\"\\']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"\\']*\\{",
+      "\\.(?:execute|executemany|executescript)\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])[a-z_]\\w*\\s*\\)",
+      "\\bsubprocess\\.\\w+\\([^)]*shell\\s*=\\s*True",
+      "\\bsubprocess\\.\\w+\\(\\s*(?:[fF][\"\\']|[\"\\'][^\"\\']*[\"\\']\\s*(?:%|\\+|\\.format)|\\w+\\s*\\+)",
+      "\\bos\\.(?:system|popen|exec\\w*|spawn\\w*)\\(",
+      "(?<![\\w.])(?:eval|exec)\\(",
+      "(?<![\\w.])(?:compile|__import__)\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bimportlib\\.import_module\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\brender_template_string\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+     ]
+    },
+    "java": {
+     "fontes": [
+      "\\.getParameter\\(",
+      "@(RequestParam|PathVariable|RequestBody)\\b",
+      "\\.getHeader\\("
+     ],
+     "sinks": [
+      "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\+|%|\\.format\\()",
+      "\\+\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "=\\s*\\'\"\\s*\\+",
+      "\\.(?:executeQuery|executeUpdate|execute|prepareStatement|createQuery|createNativeQuery|search)\\(\\s*\"[^\"]*\"\\s*\\+",
+      "\\.(?:executeQuery|executeUpdate|executeLargeUpdate|addBatch|prepareStatement|prepareCall|createQuery|createNativeQuery)\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\b\\w*(?i:stmt|statement)\\w*\\.execute\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\.createStatement\\(",
+      "\\bString\\.format\\(\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "\\.append\\(\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "\\bRuntime\\.getRuntime\\(\\)\\s*\\.exec\\(",
+      "\\b(?:runtime|rt)\\.exec\\(",
+      "\\bnew\\s+ProcessBuilder\\(",
+      "\\.parseExpression\\(",
+      "\\bScriptEngine\\b[^;]*\\.eval\\(",
+      "\\.getEngineByName\\(",
+      "\\b\\w*(?i:engine)\\w*\\.eval\\(",
+      "\\bOgnl\\.getValue\\(",
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+     ]
+    },
+    "typescript": {
+     "fontes": [
+      "\\breq\\.(query|body|params|headers)\\b",
+      "\\bprocess\\.argv\\b"
+     ],
+     "sinks": [
+      "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\+|%|\\.format\\()",
+      "\\+\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "=\\s*\\'\"\\s*\\+",
+      "'(?=[^']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^']*'\\s*(?:\\+|%|\\.format\\()",
+      "\\+\\s*'(?=[^']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "`(?=[^`]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^`]*\\$\\{",
+      "\\.(?:query|raw|execute)\\(\\s*`[^`]*\\$\\{",
+      "\\.(?:query|raw|execute)\\(\\s*[\"\\'][^\"\\']*[\"\\']\\s*\\+",
+      "\\.(?:query|raw|execute|\\$queryRawUnsafe|\\$executeRawUnsafe|queryRawUnsafe)\\(\\s*(?![\\s\"\\'`)])[a-z_$][\\w$]*\\s*\\)",
+      "\\bexec(?:Sync)?\\(\\s*(?:`[^`]*\\$\\{|[\"\\'][^\"\\']*[\"\\']\\s*\\+)",
+      "(?<![\\w$.])exec(?:Sync)?\\(\\s*(?![\\s\"\\')])",
+      "\\b(?:cp|child_process|childProcess)\\.\\w+\\(",
+      "from\\s+[\"\\'](?:node:)?child_process[\"\\']",
+      "require\\(\\s*[\"\\'](?:node:)?child_process[\"\\']\\s*\\)",
+      "(?<![\\w.])eval\\(",
+      "\\bnew\\s+Function\\(",
+      "shell\\s*:\\s*true",
+      "\\bvm\\.(?:runIn\\w*|compileFunction|Script)\\b",
+      "(?<![\\w.])runIn(?:New|This)?Context\\(",
+      "\\$where\\b",
+      "\\.find(?:One)?\\(\\s*req\\.(?:body|query)",
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+     ]
+    },
+    "rust": {
+     "fontes": [
+      "\\bstd::env::args\\(",
+      "\\bweb::(Query|Path|Json|Form)<",
+      "\\bextract::(Query|Path|Json)\\b"
+     ],
+     "sinks": [
+      "Command::new\\(\\s*\"(?:sh|bash|cmd|cmd\\.exe|powershell)\"",
+      "\\.arg\\(\\s*\"(?:-c|/C)\"",
+      "\\bCommand::new\\(",
+      "\\b(?:sqlx::)?query(?:_as)?\\(\\s*&?format!\\(",
+      "\\.(?:execute|query)\\(\\s*&?format!\\(",
+      "format!\\(\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\.to_(?:string|owned)\\(\\))?\\s*\\+"
+     ]
+    },
+    "go": {
+     "fontes": [
+      "\\br\\.URL\\.Query\\(\\)",
+      "\\br\\.(FormValue|PostFormValue)\\(",
+      "\\bos\\.Args\\b",
+      "\\bc\\.(Query|Param|PostForm)\\("
+     ],
+     "sinks": [
+      "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\+|%|\\.format\\()",
+      "\\+\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "=\\s*\\'\"\\s*\\+",
+      "\\.(?:Query|QueryRow|Exec|QueryContext|QueryRowContext|ExecContext)\\([^)]*fmt\\.Sprintf",
+      "\\.(?:Query|QueryRow|Exec)\\(\\s*\"[^\"]*\"\\s*\\+",
+      "\\.(?:Query|QueryRow|Exec|Prepare)(?:Context)?\\(\\s*(?:\\w+\\s*,\\s*)?[a-z]\\w*\\s*\\)",
+      "\\bfmt\\.Sprintf\\(\\s*[\"`](?=[^\"`]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
+      "\\bexec\\.Command(?:Context)?\\(",
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+     ]
+    }
+   }
+  },
+  {
+   "id": "caminho",
+   "titulo": "Caminhos, links e envio de arquivos",
+   "resumo": "nome externo em abrir, gravar, servir ou extrair arquivo sem prefixo canônico verificado.",
+   "prioridade": 2,
+   "cwes": [
+    22,
+    23,
+    36,
+    59,
+    73,
+    434
+   ],
+   "checklist": [
+    {
+     "papel": "source",
+     "texto": "Identifique o nome, caminho, entrada de arquivo compactado ou arquivo enviado que vem de fora e cite onde entra."
+    },
+    {
+     "papel": "sink",
+     "texto": "Cite a operação final de abrir, gravar, remover, servir ou extrair arquivo que usa esse valor."
+    },
+    {
+     "papel": "guard",
+     "texto": "Confira se a decisão usa a mesma representação da operação final: normalização, resolução de links, prefixo do diretório permitido e validação de tipo e nome do envio."
+    },
+    {
+     "papel": "impact",
+     "texto": "Descreva leitura, sobrescrita ou criação fora do diretório permitido somente se o texto sustentar."
+    },
+    {
+     "papel": "preconditions",
+     "texto": "Registre plataforma, separadores, links existentes, permissões do processo e autenticação exigida."
+    }
+   ],
+   "controles": [
+    "resolução canônica seguida de verificação de prefixo no diretório permitido",
+    "rejeição de componentes absolutos e de retorno ao diretório pai",
+    "nome gerado pelo servidor para arquivos enviados",
+    "verificação de cada entrada antes de extrair arquivos compactados"
+   ],
+   "hipoteses_humanas": [
+    "Efeitos que dependem de links simbólicos ou de diferenças de sistema de arquivos ficam como hipótese para verificação humana."
+   ],
+   "sinais": {
+    "python": {
+     "fontes": [
+      "\\brequest\\.(args|form|json|values|data|files|GET|POST|FILES)\\b",
+      "\\bsys\\.argv\\b",
+      "\\binput\\("
+     ],
+     "sinks": [
+      "(?:(?<![\\w.])|\\b(?:io|codecs|os|gzip|bz2|lzma)\\.)open\\(\\s*(?![\\s)]|[rRbBuU]{0,2}[\"\\']|[A-Z_][A-Z0-9_]*\\s*[,)]|__file__|sys\\.std)",
+      "\\b(?:Path|PurePath|PosixPath)\\(\\s*(?![\\s)]|[rRbBuU]{0,2}[\"\\']|[A-Z_][A-Z0-9_]*\\s*[,)]|__file__)",
+      "(?:\\bPath\\([^)]*\\)|\\b\\w*(?i:dir|path|root|base|folder|pasta|raiz)\\w*)\\s*/\\s*(?![\\s\"\\'\\d(])[A-Za-z_]",
+      "\\bos\\.path\\.join\\([^)]*,\\s*(?![\\s\"\\']|[A-Z_][A-Z0-9_]*\\s*[,)])[A-Za-z_]",
+      "\\b(?:send_file|send_from_directory|FileResponse|static_file)\\(",
+      "\\b(?:zipfile\\.ZipFile|tarfile\\.open|tarfile\\.TarFile|shutil\\.unpack_archive)\\(",
+      "\\.(?:extractall|extract)\\(",
+      "\\b(?:os\\.(?:remove|unlink|rename|replace|makedirs|mkdir|rmdir|listdir|scandir|chmod|symlink|link)|shutil\\.(?:copy\\w*|move|rmtree))\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\.save\\([^)]*\\.filename\\b"
+     ]
+    },
+    "java": {
+     "fontes": [
+      "\\.getParameter\\(",
+      "@(RequestParam|PathVariable|RequestBody)\\b",
+      "\\.getHeader\\("
+     ],
+     "sinks": [
+      "\\bnew\\s+(?:File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|ZipFile|JarFile)\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\b(?:Paths\\.get|Path\\.of)\\(\\s*(?![\\s\")]|\"[^\"]*\"\\s*\\)|[A-Z_][A-Z0-9_]*\\s*\\))",
+      "\\.resolve\\(\\s*(?![\\s\")]|\"[^\"]*\"\\s*\\)|[A-Z_][A-Z0-9_]*\\s*\\))",
+      "\\bFiles\\.(?:newInputStream|newOutputStream|newBufferedReader|newBufferedWriter|readAllBytes|readAllLines|readString|lines|write|writeString|copy|move|delete|deleteIfExists|createFile|createDirectories|list|walk)\\(\\s*(?![\\s\")]|(?:Path\\.of|Paths\\.get)\\(\\s*\"[^\"]*\"\\s*\\)|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bnew\\s+Zip(?:Input|Output)Stream\\(",
+      "\\.getNextEntry\\(",
+      "\\bZipEntry\\b",
+      "\\.getRealPath\\(",
+      "\\.getResource(?:AsStream)?\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\.getOriginalFilename\\(",
+      "\\.getSubmittedFileName\\("
+     ]
+    },
+    "typescript": {
+     "fontes": [
+      "\\breq\\.(query|body|params|headers)\\b",
+      "\\bprocess\\.argv\\b"
+     ],
+     "sinks": [
+      "\\bfs\\.\\w+(?:Sync)?\\(\\s*(?:`[^`]*\\$\\{|[\\w.]+\\s*\\+)",
+      "\\b(?:fs|fsp|fsPromises|promises|fse)\\.\\w+\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)]|__dirname\\s*[,)])",
+      "(?<![\\w$.])(?:readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|unlink|unlinkSync|readdir|readdirSync|rmSync|mkdirSync|copyFile|copyFileSync|renameSync|symlink|symlinkSync)\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bpath\\.(?:join|resolve|normalize)\\((?:[^)]*,)?\\s*(?!__dirname\\b|__filename\\b|process\\.|[\"\\'`\\s]|[A-Z_][A-Z0-9_]*\\s*[,)])[A-Za-z_$]",
+      "\\bres\\.(?:sendFile|download)\\(",
+      "\\.originalname\\b"
+     ]
+    },
+    "rust": {
+     "fontes": [
+      "\\bstd::env::args\\(",
+      "\\bweb::(Query|Path|Json|Form)<",
+      "\\bextract::(Query|Path|Json)\\b"
+     ],
+     "sinks": [
+      "(?:File::(?:open|create)|fs::\\w+)\\(\\s*&?(?:format!|[\\w.]+\\.join\\()",
+      "\\b(?:File::(?:open|create)|fs::(?:read|read_to_string|read_dir|write|remove_file|remove_dir|remove_dir_all|create_dir|create_dir_all|copy|rename|metadata|canonicalize|read_link|symlink_metadata|hard_link))\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bOpenOptions::new\\(\\)",
+      "\\b(?:Path::new|PathBuf::from)\\(\\s*&?(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*\\))[a-z_]",
+      "\\.join\\(\\s*&?(?:[a-z_][\\w.]*\\s*\\)|format!)",
+      "\\.unpack(?:_in)?\\(",
+      "\\bZipArchive::new\\(",
+      "\\btar::Archive::new\\(",
+      "\\.by_index\\("
+     ]
+    },
+    "go": {
+     "fontes": [
+      "\\br\\.URL\\.Query\\(\\)",
+      "\\br\\.(FormValue|PostFormValue)\\(",
+      "\\bos\\.Args\\b",
+      "\\bc\\.(Query|Param|PostForm)\\("
+     ],
+     "sinks": [
+      "\\b(?:os\\.(?:Open|OpenFile|Create|ReadFile|WriteFile|Remove|RemoveAll|Mkdir|MkdirAll|Rename|Stat|Lstat|ReadDir|Symlink|Link|Chmod|DirFS)|ioutil\\.(?:ReadFile|WriteFile|ReadDir))\\(\\s*(?![\\s\"`)]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bos\\.(?:Open|OpenFile|Create|ReadFile|WriteFile|Remove|RemoveAll)\\(\\s*(?:filepath\\.Join|path\\.Join|[^)\"]*\\+)",
+      "\\b(?:filepath|path)\\.Join\\([^)]*,\\s*(?![\\s\"`])[A-Za-z_]",
+      "\\bhttp\\.(?:ServeFile|ServeContent|FileServer)\\(",
+      "\\bhttp\\.Dir\\(\\s*(?![\\s\"`)]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bzip\\.(?:OpenReader|NewReader)\\(",
+      "\\btar\\.NewReader\\(",
+      "\\.FormFile\\(",
+      "\\.Filename\\b"
+     ]
+    }
+   }
+  },
+  {
+   "id": "desserializacao",
+   "titulo": "Desserialização e atribuição em massa",
+   "resumo": "bytes externos em desserializador com tipos ou cópia integral de campos para o modelo.",
+   "prioridade": 3,
+   "cwes": [
+    502,
+    915
+   ],
+   "checklist": [
+    {
+     "papel": "source",
+     "texto": "Identifique os bytes ou o objeto estruturado vindos de fora (corpo, fila, cache, arquivo) e cite onde entram."
+    },
+    {
+     "papel": "sink",
+     "texto": "Cite o desserializador capaz de instanciar tipos arbitrários ou a cópia de campos externos para um modelo interno."
+    },
+    {
+     "papel": "guard",
+     "texto": "Procure formato sem tipos (JSON simples), lista de classes permitidas, assinatura verificada antes de decodificar ou lista explícita de campos atribuíveis."
+    },
+    {
+     "papel": "impact",
+     "texto": "Descreva criação de objetos inesperados ou alteração de campos protegidos (papel, dono, saldo) apenas se o texto sustentar."
+    },
+    {
+     "papel": "preconditions",
+     "texto": "Registre quem escreve na origem, bibliotecas e classes presentes no classpath ou ambiente, e autenticação exigida."
+    }
+   ],
+   "controles": [
+    "formato de dados sem tipos executáveis",
+    "filtro de classes permitidas no desserializador",
+    "integridade verificada antes da decodificação",
+    "DTO com campos explícitos em vez de cópia integral"
+   ],
+   "hipoteses_humanas": [
+    "Cadeias que dependem de classes disponíveis apenas no ambiente implantado ficam como hipótese para verificação humana."
+   ],
+   "sinais": {
+    "python": {
+     "fontes": [
+      "\\brequest\\.(args|form|json|values|data|files|GET|POST|FILES)\\b",
+      "\\bsys\\.argv\\b",
+      "\\binput\\("
+     ],
+     "sinks": [
+      "\\b(?:pickle|cPickle|_pickle|marshal|dill|jsonpickle|shelve)\\.(?:loads?|decode|open|Unpickler)\\(",
+      "\\bfrom\\s+(?:pickle|cPickle|_pickle|marshal|shelve|dill|jsonpickle)\\s+import\\b",
+      "\\bUnpickler\\(",
+      "\\byaml\\.(?:load|load_all)\\((?![^)]*Safe)",
+      "\\byaml\\.(?:unsafe_load|full_load|unsafe_load_all)\\(",
+      "__dict__\\.update\\(",
+      "\\bvars\\(\\s*\\w+\\s*\\)\\.update\\(",
+      "\\bsetattr\\(\\s*[\\w.]+\\s*,\\s*(?![\\s\"\\'])[a-z_]\\w*\\s*,",
+      "\\(\\s*\\*\\*\\s*(?:request\\.|json\\.loads\\()"
+     ]
+    },
+    "java": {
+     "fontes": [
+      "\\.getParameter\\(",
+      "@(RequestParam|PathVariable|RequestBody)\\b",
+      "\\.getHeader\\("
+     ],
+     "sinks": [
+      "\\bnew\\s+ObjectInputStream\\(",
+      "\\.readObject\\(\\s*\\)",
+      "\\.readUnshared\\(",
+      "\\bXMLDecoder\\b",
+      "\\b(?:enable|activate)DefaultTyping\\(",
+      "\\bnew\\s+XStream\\(",
+      "\\.fromXML\\(",
+      "@JsonTypeInfo\\([^)]*Id\\.CLASS",
+      "\\bSerializationUtils\\.deserialize\\(",
+      "\\bBeanUtils\\.(?:populate|copyProperties)\\(",
+      "\\bgetDeclaredField\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\.getWriteMethod\\(\\)",
+      "\\bnew\\s+Yaml\\("
+     ]
+    },
+    "typescript": {
+     "fontes": [
+      "\\breq\\.(query|body|params|headers)\\b",
+      "\\bprocess\\.argv\\b"
+     ],
+     "sinks": [
+      "\\bObject\\.assign\\(\\s*[\\w.]+\\s*,\\s*req\\.(?:body|query)",
+      "\\.\\.\\.\\s*req\\.(?:body|query)\\b",
+      "(?<![\\w.])unserialize\\(",
+      "__proto__",
+      "\\b_\\.(?:merge|defaultsDeep)\\([^)]*\\breq\\.",
+      "\\bObject\\.assign\\(\\s*(?!\\{)[\\w$.]+\\s*,\\s*(?![\\s{\"\\'\\[])",
+      "\\b[\\w$]+\\[\\s*([\\w$]+)\\s*\\]\\s*=\\s*[\\w$.]+\\[\\s*\\1\\s*\\]",
+      "\\bv8\\.deserialize\\(",
+      "[\"\\']node-serialize[\"\\']"
+     ]
+    },
+    "rust": {
+     "fontes": [
+      "\\bstd::env::args\\(",
+      "\\bweb::(Query|Path|Json|Form)<",
+      "\\bextract::(Query|Path|Json)\\b"
+     ],
+     "sinks": [
+      "\\bbincode::(?:deserialize|decode_from_slice|serde::decode_from_slice)",
+      "\\bserde_pickle::from_",
+      "\\brmp_serde::from_",
+      "\\bserde_(?:yaml|cbor)::from_",
+      "\\bpostcard::from_",
+      "\\bciborium::",
+      "(?<![\\w])transmute(?:::<[^>]*>)?\\(",
+      "\\bas\\s+\\*(?:const|mut)\\s+[A-Z]\\w*",
+      "\\bptr::read(?:_unaligned|_volatile)?\\(",
+      "\\bslice::from_raw_parts(?:_mut)?\\("
+     ]
+    },
+    "go": {
+     "fontes": [
+      "\\br\\.URL\\.Query\\(\\)",
+      "\\br\\.(FormValue|PostFormValue)\\(",
+      "\\bos\\.Args\\b",
+      "\\bc\\.(Query|Param|PostForm)\\("
+     ],
+     "sinks": [
+      "\\bgob\\.NewDecoder\\(",
+      "\"encoding/gob\"",
+      "\\.(?:Bind|BindJSON|ShouldBind|ShouldBindJSON)\\(\\s*&",
+      "\\breflect\\.ValueOf\\([^)]*\\)\\.Elem\\(\\)",
+      "\\.FieldByName\\(\\s*(?![\\s\"`)]|[A-Z_][A-Z0-9_]*\\s*[,)])"
+     ]
+    }
+   }
+  },
+  {
+   "id": "ssrf_xxe_redirect",
+   "titulo": "Requisição forjada no servidor, entidades XML externas e redirecionamento aberto",
+   "resumo": "URL externa em cliente HTTP, XML com entidades ou destino de redirecionamento.",
+   "prioridade": 4,
+   "cwes": [
+    601,
+    611,
+    776,
+    918
+   ],
+   "checklist": [
+    {
+     "papel": "source",
+     "texto": "Identifique a URL, host, documento XML ou destino de redirecionamento vindo de fora e cite onde entra."
+    },
+    {
+     "papel": "sink",
+     "texto": "Cite o cliente HTTP do servidor, o analisador XML ou a resposta de redirecionamento que usa esse valor."
+    },
+    {
+     "papel": "guard",
+     "texto": "Procure lista de destinos permitidos aplicada após resolução do endereço, bloqueio de entidades externas e DTD no analisador, ou destino relativo validado."
+    },
+    {
+     "papel": "impact",
+     "texto": "Descreva acesso a serviços internos, leitura de arquivos via entidade, expansão de entidades ou desvio do usuário apenas se o texto sustentar."
+    },
+    {
+     "papel": "preconditions",
+     "texto": "Registre topologia de rede presumida, padrões da biblioteca XML na versão usada e autenticação exigida."
+    }
+   ],
+   "controles": [
+    "lista de esquemas, hosts e portas permitidos verificada após resolução de nome",
+    "redirecionamentos do cliente desativados ou revalidados",
+    "DTD e entidades externas desativadas no analisador",
+    "redirecionamento apenas para caminhos relativos ou lista fixa"
+   ],
+   "hipoteses_humanas": [
+    "Alcance de serviços internos depende da rede implantada: registre como hipótese para verificação humana em ambiente autorizado."
+   ],
+   "sinais": {
+    "python": {
+     "fontes": [
+      "\\brequest\\.(args|form|json|values|data|files|GET|POST|FILES)\\b",
+      "\\bsys\\.argv\\b",
+      "\\binput\\("
+     ],
+     "sinks": [
+      "\\b(?:requests|httpx)\\.(?:get|post|put|patch|delete|head|request)\\(\\s*(?![\\s\"\\'])",
+      "\\burlopen\\(\\s*(?![\\s\"\\'])",
+      "\\burllib\\.request\\.(?:Request|urlretrieve)\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bHTTPS?Connection\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bsocket\\.create_connection\\(\\s*\\(?\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\.connect\\(\\s*\\(\\s*(?![\\s\"\\'])\\w",
+      "\\b(?:lxml\\.)?etree\\.(?:parse|fromstring|XML|XMLParser)\\(",
+      "\\b(?:ET|ElementTree|cElementTree|minidom|pulldom|expatbuilder|sax|expat)\\.(?:parse|parseString|fromstring|fromstringlist|XML|XMLParser|iterparse|make_parser|ParserCreate)\\(",
+      "\\bxml\\.dom\\.minidom\\.parse(?:String)?\\(",
+      "\\bxml\\.sax\\.(?:parse|make_parser)\\(",
+      "resolve_entities\\s*=\\s*True",
+      "feature_external_(?:ges|pes)",
+      "(?<![\\w.])(?:redirect|HttpResponseRedirect|HttpResponsePermanentRedirect|RedirectResponse)\\(\\s*(?![\\s\"\\')]|url_for\\()",
+      "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
+      "(?i)location:\\s*(?:\\{|%s|%v)",
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+     ]
+    },
+    "java": {
+     "fontes": [
+      "\\.getParameter\\(",
+      "@(RequestParam|PathVariable|RequestBody)\\b",
+      "\\.getHeader\\("
+     ],
+     "sinks": [
+      "\\bnew\\s+URL\\(\\s*(?![\\s\"])",
+      "\\.openConnection\\(",
+      "\\.openStream\\(",
+      "\\.(?:getForObject|getForEntity|postForObject|exchange)\\(\\s*(?![\\s\"])",
+      "\\bURI\\.create\\(\\s*(?![\\s\"])",
+      "\\bnew\\s+URI\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bHttpRequest\\.newBuilder\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\.uri\\(\\s*(?![\\s\")]|URI\\.create\\(\\s*\")",
+      "\\bnew\\s+Socket\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\b(?:DocumentBuilderFactory|SAXParserFactory|XMLInputFactory|TransformerFactory|SchemaFactory)\\.newInstance\\(",
+      "\\bXMLReaderFactory\\.createXMLReader\\(",
+      "\\bnew\\s+SAX(?:Builder|Reader)\\(",
+      "\\.createUnmarshaller\\(",
+      "\\.sendRedirect\\(\\s*(?![\\s\"])",
+      "\"redirect:\"\\s*\\+",
+      "\\.location\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\bHttpHeaders\\.LOCATION\\b",
+      "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+     ]
+    },
+    "typescript": {
+     "fontes": [
+      "\\breq\\.(query|body|params|headers)\\b",
+      "\\bprocess\\.argv\\b"
+     ],
+     "sinks": [
+      "(?<![\\w.])(?:fetch|got|axios(?:\\.(?:get|post|put|delete|request))?|https?\\.(?:get|request))\\(\\s*(?![\\s\"\\'])",
+      "\\b(?:net|tls)\\.(?:connect|createConnection)\\(\\s*(?![\\s\"\\'])",
+      "\\bres\\.redirect\\(\\s*(?![\\s\"\\'])",
+      "\\bnoent\\s*:\\s*true",
+      "\\bwindow\\.location(?:\\.href)?\\s*=\\s*(?![\\s\"\\'])",
+      "\\blocation\\.(?:assign|replace)\\(\\s*(?![\\s\"\\'])",
+      "\\bLocation\\s*:\\s*(?![\\s\"\\'`])",
+      "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+     ]
+    },
+    "rust": {
+     "fontes": [
+      "\\bstd::env::args\\(",
+      "\\bweb::(Query|Path|Json|Form)<",
+      "\\bextract::(Query|Path|Json)\\b"
+     ],
+     "sinks": [
+      "\\breqwest::(?:blocking::)?get\\(\\s*(?![\\s\"])",
+      "\\.(?:get|post|put|delete|request)\\(\\s*&?(?:format!|\\w*url\\w*\\b)",
+      "\\bureq::(?:get|post|put|delete|request)\\(\\s*(?![\\s\")])",
+      "\\b(?:TcpStream|UdpSocket)::connect(?:_timeout)?\\(\\s*(?![\\s\")])",
+      "\\bRedirect::(?:to|temporary|permanent|see_other)\\(\\s*(?![\\s\"])",
+      "\\bheader::LOCATION\\b",
+      "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
+      "(?i)location:\\s*(?:\\{|%s|%v)",
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+     ]
+    },
+    "go": {
+     "fontes": [
+      "\\br\\.URL\\.Query\\(\\)",
+      "\\br\\.(FormValue|PostFormValue)\\(",
+      "\\bos\\.Args\\b",
+      "\\bc\\.(Query|Param|PostForm)\\("
+     ],
+     "sinks": [
+      "\\bhttp\\.(?:Get|Post|Head|PostForm)\\(\\s*(?![\\s\"])",
+      "\\bhttp\\.NewRequest\\(\\s*[^,]+,\\s*(?![\\s\"])",
+      "\\bhttp\\.NewRequestWithContext\\(\\s*[^,]+,\\s*[^,]+,\\s*(?![\\s\"])",
+      "\\bhttp\\.Redirect\\(\\s*\\w+\\s*,\\s*\\w+\\s*,\\s*(?![\\s\"])",
+      "\\b\\w*(?i:client)\\.(?:Get|Post|Head|PostForm|Do)\\(\\s*(?![\\s\"`)])",
+      "\\bnet\\.(?:Dial|DialTimeout)\\(\\s*[^,]+,\\s*(?![\\s\"`])",
+      "\\bhttputil\\.(?:NewSingleHostReverseProxy|ReverseProxy)\\b",
+      "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
+      "(?i)location:\\s*(?:\\{|%s|%v)",
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+     ]
+    }
+   }
+  },
+  {
+   "id": "segredos",
+   "titulo": "Segredos fixos no código e exposição de informação sensível",
+   "resumo": "segredo literal no código, credencial em log, pilha de erro ou objeto completo na resposta.",
+   "prioridade": 5,
+   "cwes": [
+    200,
+    259,
+    312,
+    321,
+    532,
+    798
+   ],
+   "checklist": [
+    {
+     "papel": "source",
+     "texto": "Identifique o valor sensível (senha, chave de API, chave criptográfica, dado pessoal) e de onde ele vem: literal no código, configuração ou entrada."
+    },
+    {
+     "papel": "sink",
+     "texto": "Cite onde o valor fica fixo, é gravado em texto claro, vai para log ou volta em resposta e mensagem de erro."
+    },
+    {
+     "papel": "guard",
+     "texto": "Procure leitura de cofre ou variável de ambiente, mascaramento antes do log, cifragem em repouso e respostas de erro genéricas."
+    },
+    {
+     "papel": "impact",
+     "texto": "Descreva quem passa a ler o valor (repositório, logs, cliente) apenas se o texto sustentar; não reproduza o valor no relato."
+    },
+    {
+     "papel": "preconditions",
+     "texto": "Registre se o valor parece real ou de exemplo, quem acessa logs e respostas, e se há rotação conhecida."
+    }
+   ],
+   "controles": [
+    "segredo lido de cofre ou variável de ambiente",
+    "mascaramento de campos sensíveis antes de registrar",
+    "armazenamento cifrado ou com hash adequado",
+    "mensagens de erro sem detalhes internos"
+   ],
+   "hipoteses_humanas": [
+    "Se o valor parece ativo, trate como hipótese: um humano confirma com o responsável e providencia a rotação; a lente nunca usa o valor."
+   ],
+   "sinais": {
+    "python": {
+     "fontes": [
+      "\\brequest\\.(args|form|json|values|data|files|GET|POST|FILES)\\b",
+      "\\bsys\\.argv\\b",
+      "\\binput\\("
+     ],
+     "sinks": [
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*(?::\\s*\\w+\\s*)?=\\s*[rbu]?[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}[\"\\']",
+      "(?i)[\"\\']\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*[\"\\']\\s*:\\s*[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}[\"\\']",
+      "(?i)\\b(?:os\\.environ\\.get|os\\.getenv|getenv)\\(\\s*[\"\\'][^\"\\']*(?:SECRET|KEY|TOKEN|PASS|CRED)[^\"\\']*[\"\\']\\s*,\\s*[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}",
+      "(?i)\\b\\w*key\\w*\\s*=\\s*b[\"\\'][^\"\\']{4,}[\"\\']",
+      "\\bhmac\\.new\\(\\s*b?[\"\\']",
+      "\\bjwt\\.(?:encode|decode)\\([^)]*,\\s*[\"\\'][^\"\\'\\s]{4,}[\"\\']",
+      "(?i)\\b(?:logging|logger|log|_log)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+%{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)(?<![\\w.])print\\((?:[^()]|\\([^()]*\\))*(?:[,+%{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "\\b(?:logging|logger|log|print)\\b[\\w.]*\\([^;]*[,(%]\\s*request\\.(?:headers|cookies|form|json|values|environ)\\b",
+      "\\btraceback\\.(?:format_exc|print_exc|format_exception|print_exception)\\(",
+      "(?:jsonify|Response|JSONResponse|make_response|send_error|abort|\\.write|HTTPException)\\((?:[^()]|\\([^()]*\\))*\\b(?:str|repr)\\(\\s*(?:e|ex|err|erro|exc|error|exception)\\s*\\)",
+      "[\"\\'](?:erro|error|detail|detalhe|message|mensagem)[\"\\']\\s*:\\s*(?:str|repr)\\(\\s*(?:e|ex|err|erro|exc|error|exception)\\s*\\)",
+      "(?:jsonify|json\\.dumps|JSONResponse|Response)\\((?:[^()]|\\([^()]*\\))*(?:__dict__|\\bvars\\(|\\basdict\\()",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "\\bAKIA[0-9A-Z]{16}\\b"
+     ]
+    },
+    "java": {
+     "fontes": [
+      "\\.getParameter\\(",
+      "@(RequestParam|PathVariable|RequestBody)\\b",
+      "\\.getHeader\\("
+     ],
+     "sinks": [
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*=\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\.(?:put|setProperty|addProperty)\\(\\s*\"[^\"]*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))[^\"]*\"\\s*,\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)(?:getOrDefault|getProperty)\\(\\s*\"[^\"]*(?:SECRET|KEY|TOKEN|PASS|CRED)[^\"]*\"\\s*,\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)requireNonNullElse\\([^,]*(?:SECRET|KEY|TOKEN|PASS|CRED)[^,]*,\\s*\"",
+      "\\bnew\\s+SecretKeySpec\\(\\s*\"",
+      "(?i)\\b\\w*(?:key|secret)\\w*\\s*=\\s*\"[^\"]{4,}\"\\s*\\.getBytes\\(",
+      "(?i)\\b(?:log|logger|_log)\\.(?:trace|debug|info|warn|error|fatal|log)\\((?:[^()]|\\([^()]*\\))*(?:[,+{]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)\\bSystem\\.(?:out|err)\\.print\\w*\\((?:[^()]|\\([^()]*\\))*(?:[,+{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "\\b(?:log|logger|LOG|LOGGER)\\.\\w+\\([^;]*[,+]\\s*(?:request|req|headers)\\s*[,)]",
+      "\\.printStackTrace\\(",
+      "\\bExceptionUtils\\.getStackTrace\\(",
+      "(?:\\.write|\\.print\\w*|\\.body|\\.entity|\\.sendError|ResponseEntity\\.\\w+)\\((?:[^()]|\\([^()]*\\))*\\b(?:e|ex|err|erro|exc|error|exception)\\.(?:toString|getStackTrace)\\(",
+      "\\.(?:writeValueAsString|toJson)\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "\\bAKIA[0-9A-Z]{16}\\b"
+     ]
+    },
+    "typescript": {
+     "fontes": [
+      "\\breq\\.(query|body|params|headers)\\b",
+      "\\bprocess\\.argv\\b"
+     ],
+     "sinks": [
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*[\"\\']?\\s*[:=]\\s*[\"\\'`](?![{$%<])[^\"\\'`\\s]{4,}[\"\\'`]",
+      "(?i)process\\.env(?:\\.|\\[\\s*[\"\\'])\\w*(?:SECRET|KEY|TOKEN|PASS|CRED)\\w*(?:[\"\\']\\s*\\])?\\s*(?:\\|\\||\\?\\?)\\s*[\"\\'`][^\"\\'`\\s]{4,}",
+      "(?i)\\b(?:console|logger|log)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+{(]\\s*|\\$\\{\\s*)[\\w.$]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "\\b(?:console|logger|log)\\.\\w+\\([^;]*[,+(]\\s*(?:req|request)(?:\\.(?:headers|body|cookies))?\\s*[,)]",
+      "\\berr(?:or)?\\.stack\\b",
+      "\\bres\\.(?:status\\(\\s*\\d+\\s*\\)\\.)?(?:send|json|end|write)\\(\\s*(?:String\\()?(?:e|err|error|ex)\\s*\\)?\\s*\\)",
+      "\\bres\\.(?:json|send)\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
+      "(?:end|write|send)\\(\\s*JSON\\.stringify\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "\\bAKIA[0-9A-Z]{16}\\b"
+     ]
+    },
+    "rust": {
+     "fontes": [
+      "\\bstd::env::args\\(",
+      "\\bweb::(Query|Path|Json|Form)<",
+      "\\bextract::(Query|Path|Json)\\b"
+     ],
+     "sinks": [
+      "(?i)\\b(?:const|static|let)\\s+(?:mut\\s+)?\\w*(?:password|passwd|secret|api_?key|token)\\w*\\s*(?::[^=]+)?=\\s*\"[^\"\\s]{4,}\"",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*:\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)env::var\\(\\s*\"[^\"]*(?:SECRET|KEY|TOKEN|PASS|CRED)[^\"]*\"\\s*\\)\\s*\\.unwrap_or(?:_else)?\\((?:[^()]|\\([^()]*\\))*\"[^\"\\s]{4,}\"",
+      "(?i)\\b(?:const|static|let)\\s+(?:mut\\s+)?\\w*(?:key|secret)\\w*[^=]*=\\s*b\"",
+      "(?i)\\b(?:println|print|eprintln|eprint|info|debug|warn|error|trace|log)!\\((?:[^()]|\\([^()]*\\))*(?:[,{]\\s*)[\\w.&]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?:format|write|writeln)!\\([^;]*\\{:#?\\?\\}[^;]*,\\s*&?(?:e|err|error)\\s*\\)",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "\\bAKIA[0-9A-Z]{16}\\b"
+     ]
+    },
+    "go": {
+     "fontes": [
+      "\\br\\.URL\\.Query\\(\\)",
+      "\\br\\.(FormValue|PostFormValue)\\(",
+      "\\bos\\.Args\\b",
+      "\\bc\\.(Query|Param|PostForm)\\("
+     ],
+     "sinks": [
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*(?::=|=)\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*:\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\b\\w*(?:key|secret)\\w*\\s*(?::=|=)\\s*\\[\\]byte\\(\\s*\"",
+      "(?i)\\b(?:log|fmt|logger|slog)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+]\\s*)[\\w.&]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "\\b(?:log|fmt|logger|slog)\\.\\w+\\([^;]*,\\s*&?(?:r|req|request)(?:\\.(?:Header|Form|PostForm))?\\s*\\)",
+      "\\bjson\\.NewEncoder\\(\\s*w\\s*\\)\\.Encode\\(\\s*&?\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
+      "\\bjson\\.Marshal\\(\\s*&?\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "\\bAKIA[0-9A-Z]{16}\\b"
+     ]
+    }
+   }
+  }
+ ]
+}
