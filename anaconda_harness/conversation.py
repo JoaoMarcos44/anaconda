@@ -156,6 +156,10 @@ _NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|meth
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
 _NEW_JAVA_METHOD_PREFIX = re.compile(r"\b(?:novo\s+m[eé]todo|new\s+method)\s+`?", re.IGNORECASE)
+_NEW_JAVA_FILE_OR_CLASS = re.compile(
+    r"\b(?:nov[oa]\s+(?:arquivo|classe)|(?:arquivo|classe)\s+nov[oa]|new\s+(?:java\s+)?(?:file|class))\b",
+    re.IGNORECASE,
+)
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 # Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
@@ -250,7 +254,7 @@ def _qualified_free_call(question, start, path_spans, rust):
     ))
 
 
-def _symbol_targets(question, path_spans, names, qualified, *, file_suffix=""):
+def _symbol_targets(question, path_spans, names, qualified, *, file_suffix="", new_positions=None):
     rust = file_suffix == ".rs"
     new_java_methods = ({match.end() for match in _NEW_JAVA_METHOD_PREFIX.finditer(question)}
                         if file_suffix == ".java" else set())
@@ -283,12 +287,14 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix=""):
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
         name_start = start + 1 if question.startswith("`", start) else start
         new_method = name_start in new_java_methods and _java_identifier(name)
+        if new_method and new_positions is not None:
+            new_positions.add(name_start)
         if not new_method and ((start, end) in qualified or name.isidentifier() or _java_identifier(name)):
             targets.add(name)
     return targets
 
 
-def _question_target(question):
+def _question_target(question, *, java_scope=""):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     definitions = list(_NAMED_DEFINITION.finditer(question))
     names = [(match[2], match.start(2) - 1, match.end()) for match in definitions]
@@ -328,10 +334,21 @@ def _question_target(question):
             paths.add(name)
             path_spans.append((start, end))
     suffix = PurePosixPath(next(iter(paths))).suffix.casefold() if len(paths) == 1 else ""
+    scoped_proposal = (not paths and java_scope.casefold().endswith(".java")
+                       and len(tuple(_NEW_JAVA_METHOD_PREFIX.finditer(question))) == 1
+                       and not _NEW_JAVA_FILE_OR_CLASS.search(question))
+    if scoped_proposal:
+        suffix = ".java"
     method_requested = suffix in _EXPLICIT_FREE_FUNCTION_SUFFIXES and any(
         match[1] in _JAVA_METHOD_LABELS for match in definitions
     )
-    functions = set() if method_requested else _symbol_targets(question, path_spans, names, qualified, file_suffix=suffix)
+    new_positions = set()
+    functions = set() if method_requested else _symbol_targets(
+        question, path_spans, names, qualified, file_suffix=suffix,
+        new_positions=new_positions if scoped_proposal else None,
+    )
+    if new_positions:
+        paths.add(java_scope)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
@@ -513,7 +530,7 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
     return None
 
 
-def _targeted_context(index, revision, budget, target, *, exact_java=False):
+def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False):
     filenames, functions = target
     cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
     qualified = any("." in name for name in functions)
@@ -544,6 +561,8 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False):
     if qualified and not filenames and set(paths) - snapshot.files.keys():
         raise ValueError("O lote Java ficou incompleto. Cite o arquivo Java para localizar o método qualificado.")
     java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested) if functions else {}
+    if scoped_java and functions and java_methods is None:
+        raise ValueError("O JDK 17 ou superior é necessário para localizar os métodos Java existentes.")
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
@@ -582,7 +601,7 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False):
     raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
 
 
-def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceContext:
+def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False) -> SourceContext:
     if revision.line is not None:
         excerpt = committed_slice(revision, revision.line)
         lines = [(row["line"], row["text"]) for row in excerpt["lines"]]
@@ -595,14 +614,16 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
     filenames, functions = target
     exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
                     and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
-    exact_java = (len(filenames) == len(functions) == 1 and "." in functions[0]
+    exact_java = (not scoped_java and len(filenames) == len(functions) == 1 and "." in functions[0]
                   and revision.scope.casefold().endswith(".java") and _scope(filenames[0]) == revision.scope)
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes,
                       include_config=revision.include_config, exact_python=exact_python, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
+    if scoped_java and index.scope not in index.entries:
+        raise ValueError("O arquivo Java selecionado está ausente ou fora dos limites de captura.")
     if any(target):
-        return _targeted_context(index, revision, budget, target, exact_java=exact_java)
+        return _targeted_context(index, revision, budget, target, exact_java=exact_java, scoped_java=scoped_java)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
 
@@ -722,6 +743,12 @@ class Conversation:
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
         target = _question_target(question) if revision and revision.line is None else ((), ())
+        scoped_java = False
+        if (revision and revision.line is None and not target[0] and revision.scope.casefold().endswith(".java")
+                and _NEW_JAVA_METHOD_PREFIX.search(question)):
+            scoped_target = _question_target(question, java_scope=revision.scope)
+            if scoped_target[0]:
+                target, scoped_java = scoped_target, True
         binding = (settings, revision)
         paths, symbols = target
         repeats_approved_symbols = self.approved and not paths and bool(symbols) and symbols == self.target[1]
@@ -739,7 +766,8 @@ class Conversation:
             available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             if any(target):
                 available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
-            self.context = _build_context(revision, available, target)
+            self.context = (_build_context(revision, available, target, scoped_java=True) if scoped_java
+                            else _build_context(revision, available, target))
             self.target = target
             self.builds += 1
         else:
