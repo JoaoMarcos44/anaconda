@@ -6,7 +6,8 @@ import builtins
 import re
 import symtable
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from itertools import chain
 import warnings
 
 from .privacy import privacy_flags
@@ -458,6 +459,33 @@ def _unambiguous_import_spans(
     yield from (span for span in candidates if ambiguous_lines.isdisjoint(span))
 
 
+def _type_checking_import_groups(
+    tree: ast.Module, module_bindings: Counter[str], annotation_names: set[str]
+) -> Iterator[Iterable[int]]:
+    """Keep each imports-only TYPE_CHECKING block together with its guard import."""
+    if not annotation_names or module_bindings["TYPE_CHECKING"] != 1 or "*" in module_bindings:
+        return
+    guard_import = None
+    for index, statement in enumerate(tree.body):
+        match statement:
+            case ast.ImportFrom(module="typing", level=0, names=aliases):
+                if not any(alias.name == "TYPE_CHECKING" and alias.asname is None for alias in aliases):
+                    continue
+                following = tree.body[index + 1:index + 2]
+                if statement.col_offset or any(node.lineno == statement.end_lineno for node in following):
+                    return
+                if any(module_bindings[alias.asname or alias.name] != 1 for alias in aliases):
+                    return
+                guard_import = range(statement.lineno, statement.end_lineno + 1)
+            case ast.If(test=ast.Name(id="TYPE_CHECKING"), body=imports, orelse=[]) if guard_import is not None:
+                if not all(isinstance(node, (ast.Import, ast.ImportFrom)) for node in imports):
+                    continue
+                bound = {alias.asname or alias.name.partition(".")[0] for node in imports for alias in node.names}
+                if annotation_names.isdisjoint(bound) or any(module_bindings[name] != 1 for name in bound):
+                    continue
+                yield chain(guard_import, range(statement.lineno, statement.end_lineno + 1))
+
+
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
     lines = physical_lines(source)
@@ -471,7 +499,8 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
     outer, inner, type_names = _definition_header(node)
-    header_used = _header_loads(outer) | _header_loads(inner, bound=type_names)
+    annotation_names = _header_loads(inner, bound=type_names)
+    header_used = _header_loads(outer) | annotation_names
     bound, augmented_globals = _function_names(node)
     used = _nested_body_loads(source, node)
     if used is None:
@@ -492,7 +521,9 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
         return {}, 0, external
     if include_module:
         imports = {}
-        for span in _unambiguous_import_spans(tree, module_bindings, external):
+        spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
+                      _type_checking_import_groups(tree, module_bindings, annotation_names))
+        for span in spans:
             added = [line for line in span if line not in imports]
             evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
             if body_size + evidence_size <= budget:
