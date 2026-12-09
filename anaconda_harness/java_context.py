@@ -78,6 +78,8 @@ def _method_arguments(paths, original_names, all_methods):
     include_helpers = len(paths) == len(original_names) == 1 and "." not in next(iter(original_names))
     if include_helpers:
         encoded.insert(0, "+")
+    if len(paths) == len(original_names) == 1:
+        encoded.insert(0, "--imports")
     return encoded, include_helpers
 
 
@@ -119,6 +121,7 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
             if not ambiguous_owner and not 1 <= first <= last <= len(sources[path]) + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
             if (symbol != "-" and symbol not in original_names and not (include_helpers and symbol in {"+", "="})
+                    and not (not all_methods and len(paths) == len(original_names) == 1 and symbol == "%")
                     and not (all_methods and symbol in {"*", "~", "^"})):
                 raise ValueError("A análise Java retornou um símbolo inesperado.")
             for name in original_names.get(symbol, (symbol,)):

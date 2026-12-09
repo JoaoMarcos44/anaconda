@@ -4,6 +4,7 @@ import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.LiteralTree;
+import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.ReturnTree;
@@ -44,9 +45,11 @@ class JavaScope {
         }
         var names = new HashSet<String>();
         var decoder = Base64.getDecoder();
-        boolean allMethods = args.length == 1 && args[0].equals("--all-methods");
-        boolean includeHelpers = args.length == 2 && args[0].equals("+");
-        for (int i = includeHelpers ? 1 : 0; !allMethods && i < args.length; i++) {
+        boolean compactImports = args.length > 0 && args[0].equals("--imports");
+        int prefix = compactImports ? 1 : 0;
+        boolean allMethods = args.length == prefix + 1 && args[prefix].equals("--all-methods");
+        boolean includeHelpers = args.length == prefix + 2 && args[prefix].equals("+");
+        for (int i = prefix + (includeHelpers ? 1 : 0); !allMethods && i < args.length; i++) {
             names.add(new String(decoder.decode(args[i]), StandardCharsets.UTF_8));
         }
         boolean qualifiedLookup = names.stream().anyMatch(name -> name.indexOf('.') >= 0);
@@ -69,6 +72,7 @@ class JavaScope {
                 if (diagnostics.getDiagnostics().stream().noneMatch(issue -> issue.getKind() == Diagnostic.Kind.ERROR)) {
                     var positions = Trees.instance(task).getSourcePositions();
                     var spans = new ArrayList<Span>();
+                    var targets = new ArrayList<MethodTree>();
                     Map<String, Integer> owners = qualifiedLookup ? new HashMap<>() : null;
                     if (allMethods) {
                         new TreeScanner<Void, Void>() {
@@ -83,7 +87,7 @@ class JavaScope {
                     } else {
                         for (Tree declaration : unit.getTypeDecls()) {
                             if (declaration instanceof ClassTree type) {
-                                methods(unit, type, type.getSimpleName().toString(), names, positions, spans, owners);
+                                methods(unit, type, type.getSimpleName().toString(), names, positions, spans, owners, targets);
                             }
                         }
                     }
@@ -97,8 +101,13 @@ class JavaScope {
                         }
                     }
                     if (!spans.isEmpty()) {
+                        MethodTree target = compactImports && names.size() == 1 && spans.size() == 1
+                                && spans.get(0).first() > 0 && targets.size() == 1 ? targets.get(0) : null;
                         if (includeHelpers && spans.size() == 1) {
                             helpers(unit, source, spans.get(0).name(), positions, spans);
+                        }
+                        if (target != null) {
+                            relevantImports(unit, target, source, positions, spans);
                         }
                         if (allMethods) {
                             addIsolated(unit, unit.getPackage(), "-", "^", source, positions, spans);
@@ -124,22 +133,65 @@ class JavaScope {
     }
 
     private static void methods(CompilationUnitTree unit, ClassTree type, String owner, Set<String> names,
-                                SourcePositions positions, List<Span> spans, Map<String, Integer> owners) {
+                                SourcePositions positions, List<Span> spans, Map<String, Integer> owners,
+                                List<MethodTree> targets) {
         if (owners != null) {
             owners.merge(owner, 1, Integer::sum);
         }
         for (Tree member : type.getMembers()) {
             if (member instanceof ClassTree nested) {
-                methods(unit, nested, owner + "." + nested.getSimpleName(), names, positions, spans, owners);
+                methods(unit, nested, owner + "." + nested.getSimpleName(), names, positions, spans, owners, targets);
             } else if (member instanceof MethodTree method) {
                 String name = method.getName().toString();
                 if (names.contains(name)) {
                     add(unit, method, name, positions, spans);
+                    targets.add(method);
                 }
                 String qualified = owner + "." + name;
                 if (names.contains(qualified)) {
                     add(unit, method, qualified, positions, spans);
+                    targets.add(method);
                 }
+            }
+        }
+    }
+
+    private static void relevantImports(CompilationUnitTree unit, MethodTree target, String source,
+                                        SourcePositions positions, List<Span> spans) {
+        var headers = new ArrayList<Tree>();
+        if (unit.getPackage() != null) {
+            headers.add(unit.getPackage());
+        }
+        headers.addAll(unit.getImports());
+        headers.add(target);
+        if (headers.stream().anyMatch(tree -> !isolatedLineEdges(source, positions.getStartPosition(unit, tree),
+                                                                 positions.getEndPosition(unit, tree)))) {
+            return;
+        }
+        var identifiers = new HashSet<String>();
+        new TreeScanner<Void, Void>() {
+            @Override
+            public Void visitIdentifier(IdentifierTree identifier, Void unused) {
+                identifiers.add(identifier.getName().toString());
+                return super.visitIdentifier(identifier, unused);
+            }
+        }.scan(target, null);
+        var counts = new HashMap<String, Integer>();
+        for (ImportTree entry : unit.getImports()) {
+            if (entry.getQualifiedIdentifier() instanceof MemberSelectTree qualified) {
+                counts.merge(qualified.getIdentifier().toString(), 1, Integer::sum);
+            }
+        }
+        add(unit, target, "%", positions, spans);
+        add(unit, unit.getPackage(), "%", positions, spans);
+        for (ImportTree entry : unit.getImports()) {
+            if (!(entry.getQualifiedIdentifier() instanceof MemberSelectTree qualified)) {
+                add(unit, entry, "%", positions, spans);
+                continue;
+            }
+            String name = qualified.getIdentifier().toString();
+            if (name.equals("*") || counts.get(name) > 1 || identifiers.contains(name)) {
+                add(unit, entry, "%", positions, spans);
             }
         }
     }

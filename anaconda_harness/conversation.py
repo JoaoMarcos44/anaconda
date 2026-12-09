@@ -443,11 +443,15 @@ def _source_json(files, header):
     return header + "\n" + _json(files)
 
 
-def _java_excerpt(files, path, methods, name, *, include_candidates=False):
-    spans = [*methods.get("-", ()), *methods.get(name, ())]
+def _java_excerpt(files, path, methods, name, *, include_candidates=False, compact_imports=False):
+    declarations = methods.get(name, ())
+    if compact_imports and (len(declarations) != 1 or declarations[0] not in methods.get("%", ())):
+        return {}
+    spans = ([*methods.get("%", ())] if compact_imports
+             else [*methods.get("-", ()), *declarations])
     if include_candidates:
         spans.extend((*methods.get("+", ()), *methods.get("=", ())))
-    if not methods.get(name):
+    if not declarations:
         return {}
     original = physical_lines(files[path])
     if any(last > len(original) for _, last in spans):
@@ -633,6 +637,12 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
             rows, text = with_candidates, expanded
     if rows and len(text.encode("utf-8")) <= budget:
         return SourceContext(revision, (path,), text, tuple(rows), base_context)
+    if len(files) == 1:
+        reduced = _java_excerpt(files, path, methods, name, compact_imports=True)
+        if reduced and reduced.keys() <= rows.keys():
+            text = render(reduced)
+            if len(text.encode("utf-8")) <= budget:
+                return SourceContext(revision, (path,), text, tuple(reduced))
     return None
 
 
