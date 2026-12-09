@@ -131,6 +131,7 @@ _REFERENCE_CHUNK = re.compile(r'''[^\s`"()\[\]{};]+''')
 _POSIX_WORD = re.compile(r"(?:[A-Za-z]:)?[\w./-]+")
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 _NAMED_DEFINITION = re.compile(r"\b(?:função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
+_JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 
 
 def _unquoted_reference_words(question, start, end):
@@ -175,11 +176,16 @@ def _symbol_targets(question):
         start = end = call.start()
         while start:
             char = question[start - 1]
-            if not (is_java_identifier_part(char) or ("a" + char).isidentifier()):
+            if not (is_java_identifier_part(char) or ("a" + char).isidentifier()
+                    or (char == "\\" and _JAVA_UNICODE_ESCAPE.match(question, start - 1, end))):
                 break
             start -= 1
         if start < end:
             names.append(question[start:end])
+    for name in names:
+        parts = _JAVA_UNICODE_ESCAPE.split(name)
+        if len(parts) > 1 and all(is_java_identifier_part(char) for part in parts for char in part):
+            raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
     return {name for name in names if name.isidentifier()
             or (is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))}
 
