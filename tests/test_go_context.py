@@ -7,7 +7,9 @@ from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
 
 
-@pytest.mark.parametrize("reference", ["obj.grupos()", "obj . grupos()", "método `grupos`"])
+@pytest.mark.parametrize("reference", [
+    "obj.grupos()", "obj . grupos()", "método `grupos`", "grupos() e obj.outro()", "grupos() e método `Outro`",
+])
 def test_explicit_go_file_does_not_infer_a_function_from_a_method(reference):
     assert conversation._question_target(f"Explique {reference} em `src/grupos.go`.") == (
         ("src/grupos.go",), (),

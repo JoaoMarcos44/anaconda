@@ -26,7 +26,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
-from .typescript_context import typescript_excerpt_variants
+from .typescript_context import go_excerpt, typescript_excerpt_variants
 
 
 MAX_PAIRS = 8
@@ -185,7 +185,7 @@ def _java_identifier(name):
     return bool(name and is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))
 
 
-def _symbol_targets(question, path_spans, names, qualified):
+def _symbol_targets(question, path_spans, names, qualified, *, go_file=False):
     for call in re.finditer(r"\(\)", question):
         start = end = call.start()
         while start:
@@ -195,6 +195,8 @@ def _symbol_targets(question, path_spans, names, qualified):
                 break
             start -= 1
         if start < end:
+            if go_file and question[:start].rstrip().endswith("."):
+                return set()
             names.append((question[start:end], start, call.end()))
     targets = set()
     for name, start, end in names:
@@ -249,7 +251,9 @@ def _question_target(question):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
             path_spans.append((start, end))
-    functions = _symbol_targets(question, path_spans, names, qualified)
+    go_file = len(paths) == 1 and PurePosixPath(next(iter(paths))).suffix.casefold() == ".go"
+    method_requested = go_file and any(match[1] in _JAVA_METHOD_LABELS for match in definitions)
+    functions = set() if method_requested else _symbol_targets(question, path_spans, names, qualified, go_file=go_file)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
@@ -343,6 +347,22 @@ def _typescript_target_context(revision, path, source, name, budget):
     return None
 
 
+def _go_target_context(revision, path, source, name, budget):
+    rows = go_excerpt(source, name, revision.root)
+    text = _numbered_source("Função Go do commit. Use Go nas propostas de código.",
+                            {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
+    if rows and len(text.encode("utf-8")) <= budget:
+        return SourceContext(revision, (path,), text, tuple(rows))
+    return None
+
+
+_FILE_TARGET_CONTEXT = {
+    ".go": _go_target_context,
+    ".ts": _typescript_target_context,
+    ".tsx": _typescript_target_context,
+}
+
+
 def _java_target_context(files, revision, path, name, budget, java_methods, full_text, full_bytes):
     def render(lines, candidates=(), fields=()):
         payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
@@ -378,6 +398,7 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
 
 def _targeted_context(index, revision, budget, target):
     filenames, functions = target
+    go_file_cited = len(filenames) == 1 and PurePosixPath(filenames[0]).suffix.casefold() == ".go"
     qualified = any("." in name for name in functions)
     if qualified and (len(functions) != 1 or len(filenames) > 1):
         raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
@@ -437,8 +458,10 @@ def _targeted_context(index, revision, budget, target):
             if rows and len(text.encode("utf-8")) <= budget:
                 return SourceContext(revision, (path,), text, tuple(rows), base_context)
         else:
-            if len(filenames) == 1 and path.casefold().endswith((".ts", ".tsx")):
-                context = _typescript_target_context(revision, path, source, functions[0], budget)
+            suffix = PurePosixPath(path).suffix.casefold()
+            file_context = _FILE_TARGET_CONTEXT.get(suffix)
+            if len(filenames) == 1 and file_context is not None and (suffix != ".go" or go_file_cited):
+                context = file_context(revision, path, source, functions[0], budget)
             else:
                 context = _java_target_context(files, revision, path, functions[0], budget,
                                                java_methods, full_text, full_bytes)
