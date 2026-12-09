@@ -84,6 +84,24 @@ jobs:
           if manifest != {"commit": os.environ["GITHUB_SHA"], "filename": wheel.name, "sha256": sha} or sha != os.environ["EXPECTED_SHA256"]:
               raise SystemExit("O wheel diverge da revisão ou do hash registrado na construção.")
           subprocess.run([sys.executable, "-m", "pip", "install", f"{wheel}[test]"], check=True)
+      - name: Conferir o JDK 17 ou superior e o parser Java instalado
+        working-directory: ${{ runner.temp }}
+        shell: python
+        run: |
+          import re
+          from pathlib import Path
+          import subprocess
+
+          from anaconda_harness.java_context import find_methods
+
+          version = subprocess.check_output(["javac", "-version"], stderr=subprocess.STDOUT, text=True)
+          major = re.match(r"javac\s+(\d+)", version.strip())
+          if not major or int(major[1]) < 17:
+              raise SystemExit(f"JDK 17 ou superior obrigatório. Versão encontrada: {version.strip()}.")
+          sources = {"Probe.java": "class Probe { void sample() {} }\n"}
+          expected = {"Probe.java": {"sample": [(1, 1)]}}
+          if find_methods(sources, {"sample"}, Path.cwd()) != expected:
+              raise SystemExit("O parser Java do wheel não encontrou o método de prova com o JDK disponível.")
       - name: Testar o pacote instalado
         working-directory: ${{ runner.temp }}
         run: python -m pytest -q --import-mode=importlib "${{ github.workspace }}/tests"
@@ -97,7 +115,7 @@ jobs:
       - name: Executar os testes nativos de TypeScript
         working-directory: ${{ runner.temp }}
         env:
-          TYPESCRIPT_TEST: ${{ github.workspace }}/tests/test_typescript_context.py::test_typescript_excerpt_from_commit
+          TYPESCRIPT_TEST: ${{ github.workspace }}/tests/test_typescript_context.py
         shell: python
         run: |
           import os
