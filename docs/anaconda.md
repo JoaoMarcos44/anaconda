@@ -151,6 +151,8 @@ Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o re
 
 Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem o JDK, indique um arquivo Java que caiba inteiro no orçamento.
 
+Use ``/perguntar Confira o método `Total.Interno.calcular` em src/contas/Total.java`` para selecionar as sobrecargas declaradas em uma classe específica. Escreva a cadeia de classes sem o pacote. Essa forma exige o JDK e recorta a declaração por linhas originais. Se o nome ou a classe for ambíguo, a CLI pede um alvo mais específico antes de enviar. Perguntas com `calcular()` continuam buscando pelo nome simples.
+
 Em um único arquivo Java, o recorte de um método estático pode incluir declarações auxiliares privadas estáticas da mesma classe quando houver espaço. O campo `auxiliary_candidate_lines` marca os intervalos encontrados por nome e aridade. Confira a compatibilidade dos tipos ao analisar essas chamadas.
 
 As propostas são devolvidas como texto. Inspecione a alteração e use as ferramentas do projeto para compilar e testar.
