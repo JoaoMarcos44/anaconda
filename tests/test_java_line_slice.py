@@ -1,12 +1,13 @@
 """Java line selection uses committed source and never widens an ambiguous slice."""
 import shutil
+import subprocess
 
 import pytest
 
 from anaconda_harness import cli, conversation, java_context, slicing, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import set_policy
-from anaconda_harness.snapshot import MAX_EXACT_JAVA_BYTES, MAX_FILE_BYTES, inventory
+from anaconda_harness.snapshot import MAX_EXACT_JAVA_BYTES, MAX_FILE_BYTES, _environment, _git_executable, inventory
 
 
 PATH = "src/Conversor.java"
@@ -77,6 +78,31 @@ def test_java_slice_above_exact_limit_rejects_before_parsing(tmp_path, monkeypat
     monkeypatch.setattr(slicing, "find_methods", lambda *_args, **_kwargs: pytest.fail("Parser não deve executar"))
     revision = conversation.GitScope(repo, path, profile, 6).revision()
     with pytest.raises(ValueError, match="elegível"):
+        slicing.committed_slice(revision, 6)
+
+
+def test_python_slice_keeps_general_file_limit(tmp_path, monkeypatch):
+    path = "src/grande.py"
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    source = "def calcular():\n    return 1\n#" + "x" * MAX_FILE_BYTES
+    fixture_repository(repo, {path: source}, "Oversized Python slice")
+    monkeypatch.setattr(slicing, "slice_text", lambda *_args: pytest.fail("Parser não deve executar"))
+    revision = conversation.GitScope(repo, path, profile, 2).revision()
+    with pytest.raises(ValueError, match="elegível"):
+        slicing.committed_slice(revision, 2)
+
+
+def test_large_java_slice_rejects_changed_head(tmp_path, monkeypatch):
+    path = "src/Grande.java"
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, {path: large_java_source(77_327)}, "Large Java slice before HEAD change")
+    revision = conversation.GitScope(repo, path, profile, 6).revision()
+    subprocess.run([_git_executable(), "-C", str(repo), "-c", "user.name=Fixture",
+                    "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=", "commit", "--allow-empty", "-qm", "Changed HEAD"],
+                   env=_environment(), check=True, capture_output=True, timeout=30)
+    monkeypatch.setattr(slicing, "find_methods", lambda *_args, **_kwargs: pytest.fail("Parser não deve executar"))
+    with pytest.raises(ValueError, match="commit mudou"):
         slicing.committed_slice(revision, 6)
 
 
