@@ -165,6 +165,51 @@ def test_java_excerpt_keeps_primary_method_when_helper_exceeds_budget(java_helpe
     prompt, = sent
     assert "return auxiliar() + Outra.externo() + duplicado();" in prompt
     assert "private static int auxiliar()" not in prompt
+    assert "auxiliary_candidate_lines" not in prompt
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("argument", ["7", '"sete"'])
+def test_java_excerpt_marks_candidates_regardless_of_argument_type(java_cli, argument):
+    repo, run, sent = java_cli
+    source = f"""class Total {{
+    public static int calcular() {{
+        return auxiliar({argument});
+    }}
+    private static int auxiliar(String entrada) {{
+        return entrada.length();
+    }}
+}}
+"""
+    fixture_repository(repo, {PATH: source + "// fora do recorte\n" * 180}, "Java candidate types")
+    assert run(f"Confira calcular() em {PATH}.", 3500) == 0
+    prompt, = sent
+    assert json.loads(prompt.splitlines()[-2])["auxiliary_candidate_lines"] == [[5, 7]]
+    assert "declarações candidatas por nome e aridade" in prompt
+    assert "Verifique a compatibilidade dos tipos" in prompt
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("declaration", [
+    "    static int vizinha = 42; private static int auxiliar() { return 1; }",
+    "    private static int auxiliar() { return 1; } static int vizinha = 42;",
+])
+def test_java_excerpt_omits_candidates_sharing_a_line_with_other_code(java_cli, declaration):
+    repo, run, sent = java_cli
+    source = f"""class Total {{
+    public static int calcular() {{
+        return auxiliar() + limpa();
+    }}
+{declaration}
+    private static int limpa() {{ return 2; }}
+}}
+"""
+    fixture_repository(repo, {PATH: source + "// fora do recorte\n" * 180}, "Java shared helper line")
+    assert run(f"Confira calcular() em {PATH}.", 3500) == 0
+    prompt, = sent
+    assert "private static int limpa()" in prompt and "vizinha = 42" not in prompt
+    assert "private static int auxiliar()" not in prompt
+    assert json.loads(prompt.splitlines()[-2])["auxiliary_candidate_lines"] == [[6, 6]]
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")

@@ -70,7 +70,7 @@ class JavaScope {
                     }
                     if (!spans.isEmpty()) {
                         if (includeHelpers && spans.size() == 1) {
-                            helpers(unit, spans.get(0).name(), positions, spans);
+                            helpers(unit, source, spans.get(0).name(), positions, spans);
                         }
                         add(unit, unit.getPackage(), "-", positions, spans);
                         for (Tree entry : unit.getImports()) {
@@ -102,7 +102,8 @@ class JavaScope {
         }
     }
 
-    private static void helpers(CompilationUnitTree unit, String targetName, SourcePositions positions, List<Span> spans) {
+    private static void helpers(CompilationUnitTree unit, String source, String targetName,
+                                SourcePositions positions, List<Span> spans) {
         if (unit.getImports().stream().anyMatch(ImportTree::isStatic)) {
             return;
         }
@@ -155,10 +156,28 @@ class JavaScope {
                 }
             }.scan(target.getBody(), null);
             for (var helper : called) {
-                add(unit, helper, "+", positions, spans);
+                long begin = positions.getStartPosition(unit, helper);
+                long end = positions.getEndPosition(unit, helper);
+                if (begin >= 0 && end > begin && end <= source.length()
+                        && blankLineEdge(source, (int) begin - 1, -1) && blankLineEdge(source, (int) end, 1)) {
+                    add(unit, helper, "+", positions, spans);
+                }
             }
             return;
         }
+    }
+
+    private static boolean blankLineEdge(String source, int index, int step) {
+        for (; index >= 0 && index < source.length(); index += step) {
+            char character = source.charAt(index);
+            if (character == '\r' || character == '\n') {
+                break;
+            }
+            if (!Character.isWhitespace(character)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void add(CompilationUnitTree unit, Tree tree, String name, SourcePositions positions,

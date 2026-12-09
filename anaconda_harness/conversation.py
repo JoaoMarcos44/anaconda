@@ -313,16 +313,21 @@ def _targeted_context(index, revision, budget, target):
             text = _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
                 {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
         else:
-            def render(lines):
-                return _numbered_source("Método Java do commit. Use Java nas propostas de código.",
-                    {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
+            def render(lines, candidates=()):
+                payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
+                note = ""
+                if candidates:
+                    payload["auxiliary_candidate_lines"] = candidates
+                    note = ("As linhas em auxiliary_candidate_lines são declarações candidatas por nome e aridade. "
+                            "Verifique a compatibilidade dos tipos antes de concluir a vinculação.\n")
+                return note + _numbered_source("Método Java do commit. Use Java nas propostas de código.", payload)
 
             methods = (java_methods or {}).get(path, {})
             rows = _java_excerpt(files, path, methods, functions[0])
             text = render(rows)
             if rows and methods.get("+") and len(text.encode("utf-8")) <= budget:
                 with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
-                expanded = render(with_helpers)
+                expanded = render(with_helpers, methods["+"])
                 if with_helpers and len(expanded.encode("utf-8")) <= budget:
                     rows, text = with_helpers, expanded
         if rows and len(text.encode("utf-8")) <= budget:
