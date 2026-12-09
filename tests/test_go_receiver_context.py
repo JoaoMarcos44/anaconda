@@ -1,0 +1,143 @@
+"""Select Go methods only when their receiver type is explicit and unambiguous."""
+
+from hashlib import sha256
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness import conversation
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import recent_attempts
+from anaconda_harness.policy import ScopePolicy
+from anaconda_harness.typescript_context import go_excerpt_variants
+
+
+PATH = "src/reader.go"
+SOURCE = """package sample
+import "io"
+type Reader struct {
+    n int
+}
+type Other struct{}
+func (r *Reader) Read(p []byte) (int, error) {
+    if r.n == 0 { return 0, io.EOF }
+    return r.n, nil
+}
+func (r Other) Read(p []byte) (int, error) {
+    return 0, nil
+}
+func Read(p []byte) (int, error) {
+    return 1, nil
+}
+""" + "// omitted\n" * 300
+
+
+@pytest.mark.parametrize("reference", ["Reader.Read()", "método `Reader.Read`", "method `Reader.Read`"])
+def test_go_question_keeps_the_explicit_receiver(reference):
+    assert conversation._question_target(f"Explique {reference} em `{PATH}`.") == ((PATH,), ("Reader.Read",))
+
+
+def test_go_question_uses_scoped_file_for_explicit_receiver():
+    assert conversation._question_target("Explique Reader.Read().", go_scope=PATH) == ((PATH,), ("Reader.Read",))
+
+
+def test_go_question_ignores_method_shaped_filename():
+    path = "src/Reader.Read().go"
+    assert conversation._question_target(f"Explique `{path}`.") == ((path,), ())
+
+
+def test_go_question_accepts_explicit_unexported_type_label():
+    assert conversation._question_target(f"Explique o método `reader.Read` em `{PATH}`.") == (
+        (PATH,), ("reader.Read",),
+    )
+
+
+@pytest.mark.parametrize("receiver,expected", [
+    ("Reader.Read", (2, 3, 4, 5, 7, 8, 9, 10)),
+    ("Other.Read", (6, 11, 12, 13)),
+])
+def test_go_context_selects_complete_type_and_its_own_method(tmp_path, receiver, expected):
+    pytest.importorskip("tree_sitter_go")
+    repo = tmp_path / "repo"
+    commit = fixture_repository(repo, {PATH: SOURCE}, "Go receiver")
+    revision = conversation.Revision(repo, repo, commit, PATH, tmp_path / "profile", ScopePolicy())
+    target = conversation._question_target(f"Explique o método `{receiver}` em `{PATH}`.")
+    context = conversation._build_context(revision, 1024, target)
+    assert context.lines == expected
+    assert "// omitted" not in context.text
+    if receiver == "Reader.Read":
+        assert context.base_context.lines == expected[1:]
+
+
+def test_go_method_includes_import_used_by_receiver_type(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    source = ('package sample\nimport "time"\ntype Reader struct { when time.Time }\n'
+              'func (Reader) Read() {}\n')
+    core, expanded = go_excerpt_variants(source, "Reader.Read", tmp_path)
+    assert tuple(core) == (3, 4)
+    assert tuple(expanded) == (2, 3, 4)
+
+
+def test_go_method_accepts_generic_receiver_with_matching_local_type(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    source = ('package sample\ntype Reader[T any] struct { value T }\n'
+              'func (r *Reader[T]) Read() T { return r.value }\n')
+    core, expanded = go_excerpt_variants(source, "Reader.Read", tmp_path)
+    assert tuple(core) == tuple(expanded) == (2, 3)
+
+
+def test_go_large_budget_confirms_and_sends_only_the_proven_method(tmp_path, monkeypatch):
+    pytest.importorskip("tree_sitter_go")
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    commit = fixture_repository(repo, {PATH: SOURCE}, "Go large budget")
+    preview, sent = [], []
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Simulado.", None))
+    confirm = lambda context: preview.append(context) or True
+    result = conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
+        conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
+    context, = preview
+    prompt, = sent
+    assert result["commit"] == commit and result["selected"] == [PATH]
+    assert context.lines == (2, 3, 4, 5, 7, 8, 9, 10)
+    assert context.text in prompt and "// omitted" not in prompt and "func (r Other)" not in prompt
+    assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= 16_000
+    receipt, = recent_attempts(profile, result["attempt_id"])
+    assert receipt["selection_id"] == sha256(context.text.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("reference", ["Unknown.Read()", "Reader.Unknown()"])
+def test_go_large_budget_blocks_unknown_method_before_consent_or_send(tmp_path, monkeypatch, reference):
+    pytest.importorskip("tree_sitter_go")
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, {PATH: SOURCE}, "Go unknown receiver")
+    confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
+    monkeypatch.setattr(conversation.codex, "complete", send)
+    with pytest.raises(ValueError):
+        conversation.Conversation().ask(f"Explique {reference} em `{PATH}`.",
+            conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
+    confirm.assert_not_called()
+    send.assert_not_called()
+    assert not recent_attempts(profile)
+
+
+@pytest.mark.parametrize("declarations,requested", [
+    ("type Reader struct{}\nfunc (Reader) Read() {}\n", "Unknown.Read"),
+    ("type Reader struct{}\nvar writer Reader\nfunc (Reader) Read() {}\n", "writer.Read"),
+    ("type Reader struct{}\ntype Outer struct{ Reader }\nfunc (Reader) Read() {}\n", "Outer.Read"),
+    ("type Other struct{}\ntype Reader = Other\nfunc (Other) Read() {}\n", "Reader.Read"),
+    ("type Reader interface { Read() }\n", "Reader.Read"),
+    ("func (Reader) Read() {}\n", "Reader.Read"),
+    ("type Reader struct{}\ntype Reader struct{}\nfunc (Reader) Read() {}\n", "Reader.Read"),
+    ("type Reader struct{}\nfunc (Reader) Read() {}\nfunc (*Reader) Read() {}\n", "Reader.Read"),
+    ("type Reader struct{}; type Other struct{}\nfunc (Reader) Read() {}\n", "Reader.Read"),
+    ("type Reader struct{}\nfunc (Reader) Read() {}; func Other() {}\n", "Reader.Read"),
+])
+def test_go_method_rejects_unproven_or_ambiguous_receivers(tmp_path, declarations, requested):
+    pytest.importorskip("tree_sitter_go")
+    assert go_excerpt_variants("package sample\n" + declarations, requested, tmp_path) == ({}, {})
+
+
+@pytest.mark.parametrize("reference", ["writer.Read()", "Reader.Read() e Other.Read()", "pkg.Reader.Read()"])
+def test_go_question_does_not_reduce_ambiguous_expressions(reference):
+    assert conversation._question_target(f"Explique {reference} em `{PATH}`.") == ((PATH,), ())
