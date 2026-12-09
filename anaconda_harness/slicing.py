@@ -288,6 +288,10 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets):
                 reads = (stmt.value,)
                 writes = tuple(target.id for target in stmt.targets)
+            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                # An import can raise before binding any of its names.
+                raised = common_bindings(raised, bound)
+                writes = tuple(alias.asname or alias.name.partition(".")[0] for alias in stmt.names)
             elif isinstance(stmt, ast.Delete) and all(isinstance(t, ast.Name) for t in stmt.targets):
                 for target in stmt.targets:
                     if target.id not in bound:
