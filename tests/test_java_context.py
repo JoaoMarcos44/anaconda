@@ -102,6 +102,115 @@ def test_named_java_file_remains_usable_without_a_jdk(java_repo, monkeypatch):
                     confirm=lambda _: True)["selected"] == [PATH]
 
 
+def test_conversation_reuses_java_excerpt_when_full_file_stops_fitting(tmp_path, monkeypatch, capsys):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    path = "src/Alvo.java"
+    source = """package demo;
+import java.lang.Math;
+class Alvo {
+    static int calcular() { return Math.abs(auxiliar()); }
+    private static int auxiliar() { return -42; }
+}
+""" + "// linha alheia ao recorte\n" * 950
+    fixture_repository(repo, {path: source}, "Java full source follow-up")
+    calls, sent, confirms = [], [], []
+
+    def find_methods(files, names, root):
+        calls.append((files, names, root))
+        return {path: {"-": [(1, 2)], "calcular": [(4, 4)], "+": [(5, 5)]}}
+
+    def complete(prompt, *_args, **_kwargs):
+        sent.append(prompt)
+        return "Java.", None
+
+    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr("builtins.input", lambda _: "sim")
+    chat = conversation.Conversation()
+    session = terminal.Session(data_dir=profile)
+    scope = conversation.GitScope(repo, "src", profile)
+    settings = conversation.ChatSettings()
+    first = f"Confira calcular() em {path}."
+    follow = "Explique o resultado para a amostra: " + "1, 2, 3, " * 1000
+    full = ("Fontes Git selecionadas em JSON (demais módulos omitidos) Use Java nas propostas de código.\n"
+            + json.dumps({path: source}, ensure_ascii=False, separators=(",", ":")))
+    first_message = json.dumps({"role": "user", "content": first}, ensure_ascii=False, separators=(",", ":"))
+    full_prompt = "\n".join((settings.instructions, full, first_message))
+    assert len(full_prompt.encode("utf-8")) <= 32_000
+    assert len(full_prompt.encode("utf-8")) - len(first.encode("utf-8")) + len(follow.encode("utf-8")) > 32_000
+
+    def confirm(context):
+        confirms.append((context.paths, context.lines, context.text))
+        return session.confirm_sources(context)
+
+    first_result = chat.ask(first, settings, scope, confirm=confirm)
+    assert sent == [full_prompt]
+    assert chat.history == [(first, "Java.")]
+    assert first_result["prompt_bytes"] == len(full_prompt.encode("utf-8"))
+    first_receipt, = recent_attempts(profile, first_result["attempt_id"])
+    assert first_receipt["selection_id"] == hashlib.sha256(full.encode("utf-8")).hexdigest()
+
+    def unexpected_read(*_):
+        pytest.fail("A pergunta seguinte deve reutilizar a fonte já autorizada")
+
+    monkeypatch.setattr(conversation, "read_inventory", unexpected_read)
+    result = chat.ask(follow, settings, scope, confirm=confirm)
+    assert confirms == [((path,), (), full)]
+    preview = capsys.readouterr().out
+    assert "O orçamento pode limitar o envio a parte do arquivo." in preview
+    assert "Linhas da fatia:" not in preview
+    assert calls == [({path: source}, ("calcular",), repo.resolve())]
+    assert (chat.builds, chat.hits) == (1, 1)
+    excerpt = sent[1].splitlines()[-4]
+    assert json.loads(excerpt) == {"path": path,
+                                  "lines": [[n, source.splitlines()[n - 1]] for n in (1, 2, 4)],
+                                  "omitted": "restante do arquivo"}
+    assert "linha alheia ao recorte" not in sent[1]
+    assert json.loads(sent[1].splitlines()[-3])["content"] == first
+    assert json.loads(sent[1].splitlines()[-1])["content"] == follow
+    receipt, = recent_attempts(profile, result["attempt_id"])
+    assert receipt["selection_id"] == hashlib.sha256(chat.context.base_context.text.encode("utf-8")).hexdigest()
+    assert receipt["selection_id"] != first_receipt["selection_id"]
+    assert result["selected"] == [path]
+    assert result["prompt_bytes"] == len(sent[1].encode("utf-8")) <= 32_000
+    print(f"wire={first_result['prompt_bytes']}/{result['prompt_bytes']} bytes; "
+          f"confirmations={len(confirms)}; parses={len(calls)}; receipts=2")
+
+    chat.ask("Qual o valor?", settings, scope, confirm=confirm)
+    assert full in sent[2]
+    assert len(confirms) == len(calls) == 1
+
+
+@pytest.mark.parametrize(("question", "has_jdk", "padding"), [
+    ("Confira Alvo.java.", True, 400),
+    ("Confira calcular() em Alvo.java.", False, 400),
+    ("Confira calcular() em Alvo.java e Outro.java.", True, 400),
+    ("Confira calcular().", True, 400),
+    ("Confira o método `Alvo.calcular` em Alvo.java.", True, 400),
+    ("Confira calcular() em Alvo.java.", True, 0),
+])
+def test_java_full_file_fallback_scope(tmp_path, monkeypatch, question, has_jdk, padding):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    path = "src/Alvo.java"
+    source = "class Alvo {\n    int calcular() { return 42; }\n}\n" + "// alheia\n" * padding
+    fixture_repository(repo, {path: source, "src/Outro.java": "class Outro {}\n"}, "Java fallback controls")
+
+    def find_methods(files, names, _root):
+        if has_jdk:
+            return {file: {names[0]: [(2, 2)]} if file == path else {} for file in files}
+        return None
+
+    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    revision = conversation.GitScope(repo, "src", profile).revision()
+    target = conversation._question_target(question)
+    context = conversation._build_context(revision, 32_000, target)
+    assert context.base_context is None
+    if ".calcular" in question:
+        assert context.lines == (2,)
+    else:
+        assert json.loads(context.text.splitlines()[-1])[path] == source
+
+
 @pytest.fixture
 def java_cli(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
