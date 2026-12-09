@@ -8,6 +8,7 @@ from .display import safe_text as _safe
 from .ledger import patches
 from .privacy import display_path
 from .review import DESTINATIONS
+from .snapshot import repository_root
 
 
 def _interativo() -> bool:
@@ -90,7 +91,12 @@ def _confirmar_aplicacao(session, patch_id: str) -> None:
 def _aplicar(session, arg: str) -> None:
     patch_id = implementation.resolver_id(session.data_dir, arg)
     registro, diff = implementation.diff_validado(session.data_dir, patch_id)
-    print(f"\nPatch {patch_id} · ID curto {implementation.id_curto(patch_id)} · base {registro['commit_base']}")
+    head = implementation._head(repository_root(session.repo))
+    print(f"\nPatch {patch_id} · ID curto {implementation.id_curto(patch_id)} · base {registro['commit_base']}"
+          f" · HEAD {head}")
+    if head != registro["commit_base"]:
+        raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar. "
+                         "Nada foi aplicado.")
     testes = (registro["desfechos"] or {}).get("testes") or {}
     print(f"Testes na validação: código {testes.get('codigo')} · {_safe(' '.join(testes.get('comando', [])[3:]))}")
     _mostrar_diff(diff)
@@ -105,7 +111,7 @@ def _listar(session) -> None:
         print("Nenhum patch registrado neste perfil.")
     for r in registros:
         motivo = f" · {_safe(r['motivo'][:120])}" if r["motivo"] else ""
-        print(f"{implementation.id_curto(r['id'])}  {r['estado']:<10} {r['criado_em'][:19]}  "
+        print(f"{implementation.id_curto(r['id'])}  {r['id']}  {r['estado']:<10} {r['criado_em'][:19]}  "
               f"{_safe(', '.join(r['arquivos']))}{motivo}")
 
 
