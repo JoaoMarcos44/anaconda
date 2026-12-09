@@ -340,10 +340,14 @@ def _targeted_context(index, revision, budget, target):
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    full_text = None
     if not qualified:
         text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
-        if len(text.encode("utf-8")) <= budget:
-            return SourceContext(revision, tuple(files), text)
+        full_bytes = len(text.encode("utf-8"))
+        if full_bytes <= budget:
+            if not (len(filenames) == len(files) == len(functions) == 1 and java_methods):
+                return SourceContext(revision, tuple(files), text)
+            full_text = text
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
         base_context = None
@@ -377,6 +381,10 @@ def _targeted_context(index, revision, budget, target):
             methods = (java_methods or {}).get(path, {})
             rows = _java_excerpt(files, path, methods, functions[0])
             text = render(rows)
+            if full_text is not None:
+                if rows and len(text.encode("utf-8")) < full_bytes:
+                    base_context = SourceContext(revision, (path,), text, tuple(rows))
+                return SourceContext(revision, (path,), full_text, base_context=base_context)
             if rows and methods.get("+") and len(text.encode("utf-8")) <= budget:
                 with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
                 expanded = render(with_helpers, methods["+"])
