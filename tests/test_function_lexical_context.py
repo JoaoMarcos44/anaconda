@@ -151,9 +151,11 @@ def test_function_preview_rejects_ambiguous_overload_implementation(prefix, sign
     ('"Literal[\'Model\']"', ["Literal"]),
     ('Literal["Model"]', ["Literal"]),
     ('"t.Optional[Model"', []),
+    (repr("\ufeffModel"), []),
     (repr("Model" + " " * 8192), []),
     (repr("tuple[" + ",".join(["Model"] * 256) + "]"), []),
-], ids=["name", "qualified-expression", "quoted-literal", "literal", "syntax-error", "text-limit", "node-limit"])
+], ids=["name", "qualified-expression", "quoted-literal", "literal", "syntax-error", "invalid-bom", "text-limit",
+        "node-limit"])
 def test_function_preview_reads_only_bounded_quoted_annotations(annotation, names):
     source = (f'def calcular(valor: {annotation} = "Default") -> {annotation}:\n'
               '    return "Body"\n')
