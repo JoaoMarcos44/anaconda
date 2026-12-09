@@ -244,32 +244,48 @@ _BLOCKS = {"body", "orelse", "handlers", "finalbody", "cases"}
 
 
 def _header_bindings(expressions):
-    """Find names bound by a statement, skipping lambda- and comprehension-local targets."""
-    result = set()
-    # Each item carries whether it is inside a lambda and whether it is inside a comprehension.
-    pending = [(expression, False, False) for expression in expressions]
+    """Find the names a statement binds as (certain, conditional), skipping lambda- and comprehension-local targets.
+
+    A walrus that a short-circuit, a conditional expression, a chained comparison or a comprehension may skip
+    binds its name only conditionally, unless the name is also bound certainly.
+    """
+    certain, conditional = set(), set()
+    # Each item carries whether it is inside a lambda, inside a comprehension and where evaluation may be skipped.
+    pending = [(expression, False, False, False) for expression in expressions]
     while pending:
-        node, in_lambda, in_comprehension = pending.pop()
+        node, in_lambda, in_comprehension, skippable = pending.pop()
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             if not (in_lambda or in_comprehension):
-                result.add(node.id)
+                certain.add(node.id)
         elif isinstance(node, ast.NamedExpr):
             # PEP 572: assignment expressions in comprehensions bind in the enclosing scope.
             if not in_lambda and isinstance(node.target, ast.Name):
-                result.add(node.target.id)
-            pending.append((node.value, in_lambda, in_comprehension))
+                (conditional if skippable else certain).add(node.target.id)
+            pending.append((node.value, in_lambda, in_comprehension, skippable))
+        elif isinstance(node, (ast.BoolOp, ast.IfExp, ast.Compare)):
+            # Only the first operand, the condition or the leftmost comparison always runs.
+            if isinstance(node, ast.BoolOp):
+                always, rest = node.values[:1], node.values[1:]
+            elif isinstance(node, ast.IfExp):
+                always, rest = [node.test], [node.body, node.orelse]
+            else:
+                always, rest = [node.left, *node.comparators[:1]], node.comparators[1:]
+            pending.extend((child, in_lambda, in_comprehension, skippable) for child in always)
+            pending.extend((child, in_lambda, in_comprehension, True) for child in rest)
         elif isinstance(node, ast.Lambda):
             args = node.args
-            pending.extend((default, in_lambda, in_comprehension) for default in (*args.defaults, *args.kw_defaults) if default is not None)
-            pending.append((node.body, True, in_comprehension))
+            pending.extend((default, in_lambda, in_comprehension, skippable)
+                           for default in (*args.defaults, *args.kw_defaults) if default is not None)
+            pending.append((node.body, True, in_comprehension, skippable))
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             first, *_ = node.generators
-            pending.append((first.iter, in_lambda, in_comprehension))
-            pending.extend((child, in_lambda, True) for child in ast.iter_child_nodes(node) if child is not first)
-            pending.extend((child, in_lambda, True) for child in ast.iter_child_nodes(first) if child is not first.iter)
+            pending.append((first.iter, in_lambda, in_comprehension, skippable))
+            # The rest may run zero times.
+            pending.extend((child, in_lambda, True, True) for child in ast.iter_child_nodes(node) if child is not first)
+            pending.extend((child, in_lambda, True, True) for child in ast.iter_child_nodes(first) if child is not first.iter)
         else:
-            pending.extend((child, in_lambda, in_comprehension) for child in ast.iter_child_nodes(node))
-    return result
+            pending.extend((child, in_lambda, in_comprehension, skippable) for child in ast.iter_child_nodes(node))
+    return certain, conditional - certain
 
 
 def _introducer_lines(tree, lines):
@@ -355,8 +371,10 @@ class StatementGraph:
         self.ids = {n: i for i, n in enumerate(items)}
         self.nodes = items
         self.pred = defaultdict(set)
-        # Failure edges of case clauses: the case's captures may or may not be bound along them.
+        # Edges along which the predecessor's bindings may not have happened: a case clause's failure (its captures)
+        # and the exit of a for loop (its target, see loop_targets; an exhausted iterable does not rebind it).
         self.weak = set()
+        self.loop_targets = {}
         # Exception flow into an except clause or finally block, indexed by name: (None or the statements inside
         # the finally block whose reads may follow it, name -> statements of the try that may raise after binding
         # it, the try statement). Every predecessor of those statements is another of them or the try statement.
@@ -364,6 +382,8 @@ class StatementGraph:
         # Each case clause's immediately preceding case of the same match, which must fail first.
         self.previous_case = {}
         self.parent, self.owner, self.reads, self.defs, self.end = {}, {}, {}, {}, {}
+        # The names in defs that the statement binds only conditionally, so the walk continues behind it.
+        self.maybe = {}
         self.parameters = {}
         # Each statement's previous sibling in its suite (an else suite starts after a pseudo sibling holding the
         # jumps of the block it follows), and the jump statements each sibling holds, computed on demand.
@@ -385,7 +405,7 @@ class StatementGraph:
         roots = [f for f in fields if isinstance(f, ast.AST)]
         expressions = [n for f in roots for n in ast.walk(f)]
         self.reads[i] = _header_loads(roots)
-        self.defs[i] = _header_bindings(roots)
+        self.defs[i], conditional = _header_bindings(roots)
         if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             self.reads[i].add(node.target.id)
         if isinstance(node, _SCOPES):
@@ -397,6 +417,8 @@ class StatementGraph:
             self.defs[i].update(a.asname or a.name.split(".")[0] for a in node.names)
         if isinstance(node, ast.ExceptHandler) and node.name:
             self.defs[i].add(node.name)
+        self.maybe[i] = conditional - self.defs[i]
+        self.defs[i] |= conditional
         compound = any(isinstance(getattr(node, field, None), list) for field in _BLOCKS)
         self.end[i] = (max([node.lineno, *(n.end_lineno for n in expressions if getattr(n, "end_lineno", None))])
                        if compound else node.end_lineno)
@@ -408,7 +430,9 @@ class StatementGraph:
         guard = [case.guard] if case.guard else []
         # The guard runs after the pattern bound its captures, so it reads them from the pattern itself.
         self.reads[i] = _header_loads([case.pattern]) | (_header_loads(guard) - captures)
-        self.defs[i] = captures | _header_bindings(guard)
+        certain, conditional = _header_bindings(guard)
+        self.defs[i] = captures | certain | conditional
+        self.maybe[i] = conditional - captures - certain
         self.end[i] = _span(case)[2]
 
     def _bound(self, sources):
@@ -434,7 +458,8 @@ class StatementGraph:
 
     def _incoming(self, node, target, name):
         """Predecessors of node with whether each edge is weak, and the definitions of name raised into node."""
-        edges = [(p, (p, node) in self.weak) for p in self.pred[node]]
+        # A weak edge out of a for header unbinds only its loop target; out of a case clause, any capture.
+        edges = [(p, (p, node) in self.weak and name in self.loop_targets.get(p, {name})) for p in self.pred[node]]
         inside, bound, header = self.raises.get(node, (False, {}, None))
         if inside is None or (inside and target in inside):
             # Exception edges are weak, so a walk through them reaches every raising statement and then the try.
@@ -464,8 +489,12 @@ class StatementGraph:
                            *self._suite(node.orelse, following, i, owner, loop))
             elif isinstance(node, _LOOPS):
                 broken = [n for n in _jumps(node.body) if not isinstance(n, ast.Continue)] if node.orelse else ()
-                targets = (*self._suite(node.body, (i,), i, owner, (following, (i,))),
-                           *self._suite(node.orelse, following, i, owner, loop, broken))
+                entered = self._suite(node.body, (i,), i, owner, (following, (i,)))
+                leaving = self._suite(node.orelse, following, i, owner, loop, broken)
+                if not isinstance(node, ast.While):
+                    self.loop_targets[i] = _header_bindings([node.target])[0]
+                    self.weak.update((i, t) for t in leaving)
+                targets = (*entered, *leaving)
             elif isinstance(node, (ast.With, ast.AsyncWith, ast.ExceptHandler)):
                 targets = self._suite(node.body, following, i, owner, loop)
             elif isinstance(node, _TRY):
@@ -587,9 +616,9 @@ class StatementGraph:
                 entry = target in self.entries or not previous
                 while previous:
                     node, weak = previous.pop()
-                    # A definition reached along a weak edge (case failure, exception) may not have happened.
-                    passes = (name not in self.defs[node] or isinstance(self.nodes[node], (ast.For, ast.AsyncFor))
-                              or weak)
+                    # A definition reached along a weak edge (case failure, loop exit, exception) or bound only
+                    # conditionally by its statement may not have happened.
+                    passes = name not in self.defs[node] or name in self.maybe[node] or weak
                     if (node, True) in visited or (node, passes) in visited:
                         continue
                     visited.add((node, passes))

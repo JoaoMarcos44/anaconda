@@ -74,6 +74,7 @@ def test_walrus_inside_lambda_binds_only_in_the_lambda():
 def test_walrus_in_comprehension_and_plain_for_target_remain_statement_bindings():
     lines, unresolved, data = _slice("def primeiro(itens):\n    achado = None\n"
                                      "    marcas = [(achado := i) for i in itens]\n    return achado\n", 4)
-    assert lines == [1, 3, 4] and unresolved == [] and (3, 4) in data
+    # The comprehension may run zero times, so achado = None also reaches the return.
+    assert lines == [1, 2, 3, 4] and unresolved == [] and (3, 4) in data
     lines, unresolved, data = _slice("def ultimo(itens):\n    x = 0\n    for x in itens:\n        pass\n    return x\n", 5)
     assert lines == [1, 2, 3, 5] and unresolved == [] and {(2, 5), (3, 5)} <= data

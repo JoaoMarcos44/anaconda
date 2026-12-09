@@ -168,7 +168,8 @@ def test_code_without_try_or_match_is_unchanged():
     source = ("def f(a, b):\n    x = a\n    for y in b:\n        if y:\n            break\n        x = x + y\n"
               "        if x:\n            continue\n        x = 0\n    return x\n")
     # The break and the continue skip the statements after them in the loop body, so they join the slice.
-    assert _slice(source, 10) == ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], ["y"])
+    # The for target y is always bound in the loop body, so it is not unresolved.
+    assert _slice(source, 10) == ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [])
 
 
 def test_deeply_nested_try_statements_stay_within_flow_limit():
