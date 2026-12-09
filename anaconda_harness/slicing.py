@@ -622,6 +622,40 @@ def _module_assignment_spans(
         yield span
 
 
+def _direct_helper_spans(tree, node, module_bindings, bound, external):
+    """Yield one uniquely bound module function called in the target's own scope."""
+    if "*" in module_bindings:
+        return
+    candidates = {}
+    for index, statement in enumerate(tree.body):
+        if (isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement is not node
+                and statement.name in external and module_bindings[statement.name] == 1
+                and not statement.decorator_list):
+            if (span := _standalone_span(tree.body, index)) is not None:
+                candidates[statement.name] = span
+    if not candidates:
+        return
+
+    blocked = set(bound)
+    calls = set()
+    pending = list(node.body)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, _SCOPES):
+            blocked.update(name for child in ast.walk(item) if isinstance(child, ast.Global) for name in child.names)
+            continue
+        if isinstance(item, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(item, ast.Global):
+            blocked.update(item.names)
+        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in candidates:
+            calls.add(item.func.id)
+        pending.extend(ast.iter_child_nodes(item))
+    calls.difference_update(blocked)
+    if len(calls) == 1:
+        yield candidates[calls.pop()]
+
+
 def _is_placeholder(node):
     """Recognize a function body containing only a docstring, pass or ellipsis."""
     body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
@@ -666,7 +700,14 @@ def contract_source_variants(source, name, budget):
     return body, expanded, external
 
 
-def _contract_source(source, name, budget, slicing, *, include_module, allow_full=True):
+def _conversation_source_variants(source, name, budget):
+    module = {}
+    expanded, _, external, body = _contract_source(source, name, budget, True, include_module=True,
+                                                   allow_full=False, module_variant=module)
+    return body, module or expanded, expanded, external
+
+
+def _contract_source(source, name, budget, slicing, *, include_module, allow_full=True, module_variant=None):
     lines = physical_lines(source)
     full = dict(enumerate(lines, 1))
     tree = parse_source(source)
@@ -700,15 +741,19 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
         return {}, 0, external, {}
     if include_module:
         imports = {}
-        spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
-                      _type_checking_import_groups(tree, module_bindings, annotation_names),
-                       _module_assignment_spans(tree, module_bindings, external))
-        for span in spans:
-            added = [line for line in span if line not in imports]
-            evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
-            if body_size + evidence_size <= budget:
-                imports.update((line, full[line]) for line in added)
-                body_size += evidence_size
+        module_spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
+                             _type_checking_import_groups(tree, module_bindings, annotation_names),
+                             _module_assignment_spans(tree, module_bindings, external))
+        helper_spans = _direct_helper_spans(tree, node, module_bindings, bound, external)
+        for helper, spans in ((False, module_spans), (True, helper_spans)):
+            for span in spans:
+                added = [line for line in span if line not in imports]
+                evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
+                if body_size + evidence_size <= budget:
+                    if helper and added and module_variant is not None:
+                        module_variant.update(sorted({**imports, **body}.items()))
+                    imports.update((line, full[line]) for line in added)
+                    body_size += evidence_size
         if imports:
             return dict(sorted({**imports, **body}.items())), body_size, external, body
     return body, body_size, external, body

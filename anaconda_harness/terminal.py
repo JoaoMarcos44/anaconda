@@ -249,7 +249,7 @@ class Session:
             print(f"  - {_path_label(path)}")
         if context.lines:
             print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
-        if context.base_context:
+        if context.may_reduce:
             subset = "parte destas linhas" if context.lines else "parte do arquivo"
             print(f"O orçamento pode limitar o envio a {subset}.")
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
