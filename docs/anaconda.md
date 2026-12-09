@@ -157,7 +157,13 @@ Use ``/perguntar Confira o método `Total.Interno.calcular` em src/contas/Total.
 
 Em um único arquivo Java, o recorte de um método estático pode incluir declarações auxiliares privadas estáticas da mesma classe quando houver espaço. O campo `auxiliary_candidate_lines` marca os intervalos encontrados por nome e aridade. Confira a compatibilidade dos tipos ao analisar essas chamadas.
 
+Quando o método consiste em retornar diretamente um campo privado, estático e final da mesma classe, o recorte pode incluir a declaração do campo se ela estiver isolada em uma linha e tiver valor literal. O campo `field_candidate_lines` marca a linha da declaração candidata.
+
 As propostas são devolvidas como texto. Inspecione a alteração e use as ferramentas do projeto para compilar e testar.
+
+### Recortar uma função Python
+
+Ao citar uma função com assinaturas contíguas de `typing.overload` e uma única implementação concreta, o recorte mantém as linhas da implementação. Dependendo do orçamento, o recorte ampliado inclui imports e atribuições simples de módulo lidas pela função, como uma tupla de valores padrão ou uma sentinela criada com `object()`.
 
 ### Recortar uma função TypeScript
 
