@@ -182,6 +182,8 @@ def test_open_circuit_keeps_the_trial_without_charging_a_transport_call(catalog,
     assert summary["state"] == "stopped_circuit_open"
     assert summary["attempted"] == 1 and summary["transport_calls"] == 0
     rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["design"]["metrics_version"] == experiment.METRICS_VERSION
+    assert "total_input_tokens" in summary["groups"]["gpt-6.2-sol"]["conventional"]["tokens"]
     trial = next(row for row in rows if row["type"] == "trial_finished")
     assert not trial["transport_invoked"] and trial["provider_elapsed_ms"] is None
     assert experiment.verify_journal(journal)["status"] == "verified"

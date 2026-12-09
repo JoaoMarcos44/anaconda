@@ -4,6 +4,10 @@ import json
 
 from .experiment_data import ENTRY
 from .local_tools import unique_object
+from .provider_usage import ESTIMATED_COST, RAW_TOKENS, TOKEN_FIELDS, measurement_totals, token_counts
+
+
+LEGACY_TOKEN_FIELDS = RAW_TOKENS[:3]
 
 
 def adjudicate(text, shown, key):
@@ -49,7 +53,7 @@ def ratio(a, b):
     return a / b if b else None
 
 
-def summarize(rows, expected):
+def summarize(rows, expected, *, legacy=False):
     evaluated = [row["score"] for row in rows if row.get("status") == "scored"]
     metrics = None
     if len(evaluated) == expected and expected:
@@ -72,18 +76,34 @@ def summarize(rows, expected):
                 sum(r["correct_with_evidence"] for r in evaluated), len(evaluated)
             ),
         }
-    tokens = {}
-    for field in ("input_tokens", "output_tokens", "cached_input_tokens"):
-        values = [r["usage"][field] for r in rows if r.get("usage") and field in r["usage"]]
-        tokens[field] = {
-            "observed_trials": len(values),
-            "observed_sum": sum(values) if values else None,
-            "total": sum(values) if len(values) == expected and expected else None,
-        }
-    return {
+    group = {
         "planned": expected,
         "attempted": len(rows),
         "scored": len(evaluated),
         "metrics": metrics,
-        "tokens": tokens,
+    }
+    if legacy:
+        # Preserve the precise aggregates in previously sealed summaries.
+        tokens = {}
+        for field in LEGACY_TOKEN_FIELDS:
+            values = [r["usage"][field] for r in rows if r.get("usage") and field in r["usage"]]
+            tokens[field] = {
+                "observed_trials": len(values),
+                "observed_sum": sum(values) if values else None,
+                "total": sum(values) if len(values) == expected and expected else None,
+            }
+        return {**group, "tokens": tokens}
+
+    receipts = [row.get("provider_execution") or {} for row in rows]
+    partial = any(receipt.get("usage_source") == "assistant_message" for receipt in receipts)
+    usage = [token_counts(row.get("usage"), row.get("transport")) for row in rows]
+    return {
+        **group,
+        "tokens": {
+            field: measurement_totals([counts[field] for counts in usage], expected,
+                                      count_key="observed_trials", partial=partial)
+            for field in TOKEN_FIELDS
+        },
+        ESTIMATED_COST: measurement_totals([receipt.get(ESTIMATED_COST) for receipt in receipts], expected,
+                                          count_key="observed_trials"),
     }
