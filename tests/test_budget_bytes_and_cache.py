@@ -1,6 +1,7 @@
 """Byte-budget alias and local/reported cache views, using only synthetic state."""
+from dataclasses import asdict, replace
+from hashlib import sha256
 import json
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -89,7 +90,7 @@ def test_alias_keeps_console_checkpoint_bound_and_repeated_option_semantics(proj
 @pytest.mark.parametrize("limit", [0, 2048])
 def test_cache_distinguishes_local_utf8_text_from_provider_tokens(capsys, limit):
     session = Session(budget=limit)
-    session.chat.context = SimpleNamespace(text="ação 🌱\n")
+    session.chat.context = conversation.SourceContext(None, ("src/alvo.py",), "ação 🌱\n")
     session.chat.history = [("olá", "🌱")]
     session.chat.last_usage = None
     session.execute("/cache")
@@ -117,6 +118,31 @@ def test_cache_reports_separate_utf8_bytes_for_stored_base_slice(capsys):
     session.chat.context = base
     session.execute("/cache")
     assert "Recorte-base Git em memória" not in capsys.readouterr().out
+
+
+def test_source_context_reuses_utf8_metadata_without_serializing_or_storing_bytes():
+    class CountedText(str):
+        encodes = 0
+
+        def encode(self, encoding):
+            self.encodes += 1
+            return super().encode(encoding)
+
+    text = CountedText("área 🌱\n")
+    context = conversation.SourceContext(None, ("src/alvo.py",), text)
+    raw = str(text).encode("utf-8")
+    original = asdict(context)
+    for _ in range(2):
+        assert context.size_bytes == len(raw)
+        assert context.selection_id == sha256(raw).hexdigest()
+    assert text.encodes == 2
+    assert asdict(context) == original
+    assert all(not isinstance(value, bytes) for value in vars(context).values())
+
+    changed = replace(context, text="ação")
+    assert changed.size_bytes == 6
+    assert changed.selection_id == sha256("ação".encode("utf-8")).hexdigest()
+    assert context.selection_id == sha256(raw).hexdigest() and text.encodes == 2
 
 
 def test_conversation_sends_compact_slice_with_original_line_numbers(project, monkeypatch):

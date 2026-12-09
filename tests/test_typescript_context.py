@@ -206,3 +206,56 @@ def test_typescript_jsx_declaration_fits_first_question_without_imports(tmp_path
     assert context.paths == (path,) and context.lines == (2, 3, 4)
     assert context.text == _declaration_text(path, source, (2, 3, 4))
     assert context.base_context is None
+
+
+@pytest.mark.parametrize("suffix", [".ts", ".tsx"])
+def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, monkeypatch, suffix):
+    path = "src/Rotulo" + suffix
+    whole_file = suffix == ".ts"
+    if whole_file:
+        source = "export function render() { return 'rótulo'; }\n"
+        lines = ()
+        monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
+        monkeypatch.setattr(conversation, "typescript_excerpt_variants",
+                           lambda *args: pytest.fail("O arquivo cabe inteiro sem parser"))
+    else:
+        source = (
+            "export const render = () => (\r\n"
+            "    <main>🌱 rótulo</main>\r\n"
+            ");\r\n"
+        ) + "// linha fora da declaração\r\n" * 150
+        lines = (1, 2, 3)
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    commit = fixture_repository(repo, {path: source, "src/outro.ts": "export const render = () => 'vizinho';\n"},
+                                "Escolha de arquivo TypeScript")
+    if not whole_file and not typescript_context._parser_path(repo):
+        pytest.skip("Extra typescript indisponível")
+    sent, previews = [], []
+
+    def complete(prompt, *_args, **_kwargs):
+        sent.append(prompt)
+        return "Simulado.", None
+
+    def confirm(context):
+        previews.append(context)
+        return True
+
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    settings = conversation.ChatSettings(budget=2800)
+    scope = conversation.GitScope(repo, path, profile)
+    session = conversation.Conversation()
+    result = session.ask("Explique render().", settings, scope, confirm=confirm)
+
+    preview, = previews
+    prompt, = sent
+    assert result["commit"] == commit and result["selected"] == [path]
+    assert result["prompt_bytes"] == len(prompt.encode()) <= settings.budget
+    assert preview.paths == (path,) and preview.lines == lines and preview.text in prompt
+    assert "rótulo" in prompt and "vizinho" not in prompt and "linha fora" not in prompt
+
+    with pytest.raises(ValueError, match="Arquivo citado ausente ou ambíguo"):
+        session.ask("Explique render() em src/outro.ts.", settings, scope, confirm=confirm)
+    with pytest.raises(ValueError, match="Função ou método ausente ou ambíguo"):
+        conversation.Conversation().ask("Explique render().", settings,
+            conversation.GitScope(repo, "src", profile), confirm=confirm)
+    assert len(previews) == len(sent) == 1

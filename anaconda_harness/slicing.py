@@ -7,19 +7,21 @@ import re
 import symtable
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
-from itertools import chain
+from itertools import chain, islice
 import warnings
 
 from .privacy import privacy_flags
 from .snapshot import inventory, read_inventory
 
 
-def parse_source(source):
+def parse_source(source, *, mode="exec"):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         warnings.simplefilter("ignore", DeprecationWarning)
         # Python accepts a UTF-8 BOM on disk, but ast.parse rejects it in decoded text.
-        return ast.parse(source.removeprefix("\ufeff") if isinstance(source, str) else source)
+        if mode == "exec" and isinstance(source, str):
+            source = source.removeprefix("\ufeff")
+        return ast.parse(source, mode=mode)
 
 
 def physical_lines(source: str) -> list[str]:
@@ -127,7 +129,7 @@ def _definition_header(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassD
     return outer, inner, {param.name for param in type_params}
 
 
-def _header_loads(expressions: list[ast.AST | None], *, bound=frozenset(), include_nested_bodies=True) -> set[str]:
+def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), include_nested_bodies=True) -> set[str]:
     """Find name reads from outside the local expression scopes."""
     result = set()
     pending = [(expression, bound) for expression in expressions if expression is not None]
@@ -170,6 +172,26 @@ def _header_loads(expressions: list[ast.AST | None], *, bound=frozenset(), inclu
         else:
             pending.extend((child, bound) for child in ast.iter_child_nodes(node))
     return result
+
+
+def _annotation_expressions(expressions: list[ast.AST | None]) -> Iterator[ast.AST | None]:
+    """Inspect quoted annotations within per-expression and per-definition limits."""
+    remaining_chars = 8192
+    max_nodes = 256
+    for expression in expressions:
+        if not (isinstance(expression, ast.Constant) and isinstance(expression.value, str)):
+            yield expression
+            continue
+        text = expression.value
+        if not text or len(text) > min(4096, remaining_chars):
+            continue
+        remaining_chars -= len(text)
+        try:
+            parsed = parse_source(text, mode="eval")
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            continue
+        if sum(1 for _ in islice(ast.walk(parsed), max_nodes + 1)) <= max_nodes:
+            yield parsed.body
 
 
 def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None:
@@ -471,27 +493,42 @@ def _type_checking_import_groups(
     tree: ast.Module, module_bindings: Counter[str], annotation_names: set[str]
 ) -> Iterator[Iterable[int]]:
     """Keep each imports-only TYPE_CHECKING block together with its guard import."""
-    if not annotation_names or module_bindings["TYPE_CHECKING"] != 1 or "*" in module_bindings:
+    if not annotation_names or "*" in module_bindings:
         return
-    guard_import = None
+    guard_imports = {}
     for index, statement in enumerate(tree.body):
         match statement:
             case ast.ImportFrom(module="typing", level=0, names=aliases):
                 if not any(alias.name == "TYPE_CHECKING" and alias.asname is None for alias in aliases):
                     continue
-                following = tree.body[index + 1:index + 2]
-                if statement.col_offset or any(node.lineno == statement.end_lineno for node in following):
-                    return
-                if any(module_bindings[alias.asname or alias.name] != 1 for alias in aliases):
-                    return
-                guard_import = range(statement.lineno, statement.end_lineno + 1)
-            case ast.If(test=ast.Name(id="TYPE_CHECKING"), body=imports, orelse=[]) if guard_import is not None:
-                if not all(isinstance(node, (ast.Import, ast.ImportFrom)) for node in imports):
+                guards = ["TYPE_CHECKING"]
+            case ast.Import(names=aliases):
+                attributes = [f"{alias.asname or alias.name}.TYPE_CHECKING" for alias in aliases if alias.name == "typing"]
+                guards = [name for name in attributes if not module_bindings[name]]
+            case ast.If(test=test, body=imports, orelse=[]):
+                match test:
+                    case ast.Name(id="TYPE_CHECKING"):
+                        guard = "TYPE_CHECKING"
+                    case ast.Attribute(value=ast.Name(id=name), attr="TYPE_CHECKING"):
+                        guard = f"{name}.TYPE_CHECKING"
+                    case _:
+                        continue
+                guard_import = guard_imports.get(guard)
+                if guard_import is None or not all(isinstance(node, (ast.Import, ast.ImportFrom)) for node in imports):
                     continue
                 bound = {alias.asname or alias.name.partition(".")[0] for node in imports for alias in node.names}
                 if annotation_names.isdisjoint(bound) or any(module_bindings[name] != 1 for name in bound):
                     continue
                 yield chain(guard_import, range(statement.lineno, statement.end_lineno + 1))
+                continue
+            case _:
+                continue
+        if not guards or any(module_bindings[alias.asname or alias.name.partition(".")[0]] != 1 for alias in aliases):
+            continue
+        following = tree.body[index + 1:index + 2]
+        if statement.col_offset or any(node.lineno == statement.end_lineno for node in following):
+            continue
+        guard_imports.update(dict.fromkeys(guards, range(statement.lineno, statement.end_lineno + 1)))
 
 
 def _module_constant_spans(
@@ -592,7 +629,7 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
     body = {i: full[i] for i in range(start, node.end_lineno + 1)}
     outer, inner, type_names = _definition_header(node)
-    annotation_names = _header_loads(inner, bound=type_names)
+    annotation_names = _header_loads(_annotation_expressions(inner), bound=type_names)
     header_used = _header_loads(outer) | annotation_names
     bound, augmented_globals = _function_names(node)
     used = _nested_body_loads(source, node)
