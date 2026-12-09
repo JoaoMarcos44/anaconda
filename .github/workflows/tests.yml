@@ -143,6 +143,7 @@ jobs:
         env:
           TYPESCRIPT_TEST: ${{ github.workspace }}/tests/test_typescript_context.py
           GO_TEST: ${{ github.workspace }}/tests/test_go_context.py
+          RUST_TEST: ${{ github.workspace }}/tests/test_rust_context.py
         shell: python
         run: |
           import os
@@ -155,7 +156,8 @@ jobs:
           wheel, = Path("anaconda-wheel").glob("*.whl")
           subprocess.run(
               [sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-               "--only-binary=tree-sitter,tree-sitter-go,tree-sitter-typescript", f"{wheel}[typescript,go]"],
+               "--only-binary=tree-sitter,tree-sitter-go,tree-sitter-rust,tree-sitter-typescript",
+               f"{wheel}[typescript,go,rust]"],
               check=True,
           )
           with TemporaryDirectory(prefix="anaconda-native-context-ci-") as temporary:
@@ -163,13 +165,13 @@ jobs:
               subprocess.run(
                   [sys.executable, "-I", "-B", "-m", "pytest", "-q", "--import-mode=importlib",
                    "-p", "no:cacheprovider", "--basetemp", str(Path(temporary) / "pytest"),
-                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"]],
+                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"], os.environ["RUST_TEST"]],
                   cwd=temporary, check=True,
               )
               cases = list(ElementTree.parse(report).iter("testcase"))
               skipped = sum(case.find("skipped") is not None for case in cases)
               if not cases or skipped:
-                  raise SystemExit(f"Testes TypeScript e Go coletados: {len(cases)}. Pulados: {skipped}.")
+                  raise SystemExit(f"Testes TypeScript, Go e Rust coletados: {len(cases)}. Pulados: {skipped}.")
 
   guardar:
     name: Guardar wheel aprovado

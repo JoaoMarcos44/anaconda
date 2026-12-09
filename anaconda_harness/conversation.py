@@ -26,7 +26,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
-from .typescript_context import go_excerpt_variants, typescript_excerpt_variants
+from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
 
 MAX_PAIRS = 8
@@ -143,6 +143,14 @@ _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 _NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
+_EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
+_RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
+# Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
+_RUST_SPACE_WITHOUT_LF = "\t\v\f\r \x85\u200e\u200f\u2028\u2029"
+_RUST_WHITESPACE = "\n" + _RUST_SPACE_WITHOUT_LF
+_RUST_COMMENT_START = re.compile(
+    rf"/\*|(?:^|(?<=\.)|(?<=::)|(?<=\*/))[{re.escape(_RUST_SPACE_WITHOUT_LF)}]*//", re.MULTILINE
+)
 
 
 def _unquoted_reference_words(question, start, end):
@@ -185,7 +193,52 @@ def _java_identifier(name):
     return bool(name and is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))
 
 
-def _symbol_targets(question, path_spans, names, qualified, *, go_file=False):
+def _rust_without_trailing_comments(prefix):
+    trimmed = prefix.rstrip(_RUST_WHITESPACE)
+    if not trimmed.endswith("*/") and "//" not in prefix:
+        return trimmed
+    first, end = None, 0
+    while (comment := _RUST_COMMENT_START.search(prefix, end)) is not None:
+        start = comment.start()
+        if first is None or prefix[end:start].strip(_RUST_WHITESPACE):
+            first = start
+        if comment[0].endswith("//"):
+            newline = prefix.find("\n", comment.end())
+            if newline < 0:
+                return None
+            end = newline + 1
+            continue
+        depth = 1
+        for token in _RUST_BLOCK_DELIMITER.finditer(prefix, comment.end()):
+            depth += 1 if token[0] == "/*" else -1
+            if not depth:
+                end = token.end()
+                break
+        else:
+            return None
+    if first is not None and not prefix[end:].strip(_RUST_WHITESPACE):
+        return prefix[:first].rstrip(_RUST_WHITESPACE)
+    return trimmed
+
+
+def _qualified_free_call(question, start, path_spans, rust):
+    prefix = question[:start]
+    if rust:
+        prefix = _rust_without_trailing_comments(prefix)
+        if prefix is not None and prefix.endswith(("`", '"', "'")):
+            prefix = _rust_without_trailing_comments(prefix[:-1])
+        if prefix is None or re.search(r":\s*:$", prefix):
+            return True
+    else:
+        prefix = prefix.rstrip()
+    # Unquoted path spans include trailing periods, while quoted spans end at the quote.
+    return prefix.endswith(".") and (len(prefix) == start or not any(
+        len(prefix) in (path_end, path_end + 1) for _, path_end in path_spans
+    ))
+
+
+def _symbol_targets(question, path_spans, names, qualified, *, file_suffix=""):
+    rust = file_suffix == ".rs"
     for call in re.finditer(r"\(\)", question):
         start = end = call.start()
         while start:
@@ -195,19 +248,20 @@ def _symbol_targets(question, path_spans, names, qualified, *, go_file=False):
                 break
             start -= 1
         if start < end:
-            if go_file:
-                prefix = question[:start].rstrip()
-                # Unquoted path spans include trailing periods, while quoted spans end at the quote.
-                if prefix.endswith(".") and (len(prefix) == start or not any(
-                    len(prefix) in (path_end, path_end + 1) for _, path_end in path_spans
-                )):
-                    return set()
+            if rust and question[max(0, start - 2):start] == "r#":
+                start -= 2
+            if file_suffix in _EXPLICIT_FREE_FUNCTION_SUFFIXES and _qualified_free_call(
+                question, start, path_spans, rust
+            ):
+                return set()
             names.append((question[start:end], start, call.end()))
     targets = set()
     for name, start, end in names:
         previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
         if previous >= 0 and end <= path_spans[previous][1]:
             continue
+        if rust:
+            name = name.removeprefix("r#")
         parts = _JAVA_UNICODE_ESCAPE.split(name)
         if len(parts) > 1 and ((start, end) in qualified
                                or all(is_java_identifier_part(char) for part in parts for char in part)):
@@ -256,9 +310,11 @@ def _question_target(question):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
             path_spans.append((start, end))
-    go_file = len(paths) == 1 and PurePosixPath(next(iter(paths))).suffix.casefold() == ".go"
-    method_requested = go_file and any(match[1] in _JAVA_METHOD_LABELS for match in definitions)
-    functions = set() if method_requested else _symbol_targets(question, path_spans, names, qualified, go_file=go_file)
+    suffix = PurePosixPath(next(iter(paths))).suffix.casefold() if len(paths) == 1 else ""
+    method_requested = suffix in _EXPLICIT_FREE_FUNCTION_SUFFIXES and any(
+        match[1] in _JAVA_METHOD_LABELS for match in definitions
+    )
+    functions = set() if method_requested else _symbol_targets(question, path_spans, names, qualified, file_suffix=suffix)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
@@ -364,8 +420,15 @@ def _go_target_context(revision, path, source, name, budget):
                                     "Função Go do commit. Use Go nas propostas de código.")
 
 
+def _rust_target_context(revision, path, source, name, budget):
+    rows = rust_excerpt(source, name, revision.root)
+    return _target_context_variants(revision, path, rows, (), budget,
+                                    "Função Rust do commit. Use Rust nas propostas de código.")
+
+
 _FILE_TARGET_CONTEXT = {
     ".go": _go_target_context,
+    ".rs": _rust_target_context,
     ".ts": _typescript_target_context,
     ".tsx": _typescript_target_context,
 }
@@ -404,9 +467,9 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
     return None
 
 
-def _targeted_context(index, revision, budget, target):
+def _targeted_context(index, revision, budget, target, *, exact_java=False):
     filenames, functions = target
-    go_file_cited = len(filenames) == 1 and PurePosixPath(filenames[0]).suffix.casefold() == ".go"
+    cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
     qualified = any("." in name for name in functions)
     if qualified and (len(functions) != 1 or len(filenames) > 1):
         raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
@@ -428,7 +491,8 @@ def _targeted_context(index, revision, budget, target):
         p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
     ]
     oversized = paths == [index.scope] and available[index.scope].size > MAX_FILE_BYTES
-    snapshot = read_inventory(index, paths, exact_python=True) if oversized else read_inventory(index, paths)
+    snapshot = (read_inventory(index, paths, exact_python=not exact_java, exact_java=exact_java)
+                if oversized else read_inventory(index, paths))
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
     if qualified and not filenames and set(paths) - snapshot.files.keys():
@@ -468,7 +532,9 @@ def _targeted_context(index, revision, budget, target):
         else:
             suffix = PurePosixPath(path).suffix.casefold()
             file_context = _FILE_TARGET_CONTEXT.get(suffix)
-            if len(filenames) == 1 and file_context is not None and (suffix != ".go" or go_file_cited):
+            if len(filenames) == 1 and file_context is not None and (
+                suffix not in _EXPLICIT_FREE_FUNCTION_SUFFIXES or cited_suffix == suffix
+            ):
                 context = file_context(revision, path, source, functions[0], budget)
             else:
                 context = _java_target_context(files, revision, path, functions[0], budget,
@@ -495,12 +561,14 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
     filenames, functions = target
     exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
                     and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
+    exact_java = (len(filenames) == len(functions) == 1 and "." in functions[0]
+                  and revision.scope.casefold().endswith(".java") and _scope(filenames[0]) == revision.scope)
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes,
-                      include_config=revision.include_config, exact_python=exact_python)
+                      include_config=revision.include_config, exact_python=exact_python, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     if any(target):
-        return _targeted_context(index, revision, budget, target)
+        return _targeted_context(index, revision, budget, target, exact_java=exact_java)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
 

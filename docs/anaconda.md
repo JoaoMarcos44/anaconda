@@ -157,6 +157,8 @@ Ao citar um único arquivo e um método pelo nome simples, a conversa pode reuti
 
 Use ``/perguntar Confira o método `Total.Interno.calcular` em src/contas/Total.java`` para selecionar as sobrecargas declaradas em uma classe específica. Escreva a cadeia de classes sem o pacote. Essa forma exige o JDK e recorta a declaração por linhas originais. Se o nome ou a classe for ambíguo, a CLI pede um alvo mais específico antes de enviar. Perguntas com `calcular()` continuam buscando pelo nome simples.
 
+Para investigar um arquivo Java entre 48 e 96 KiB, selecione o próprio arquivo com `/escopo` e cite o mesmo caminho junto de um método qualificado. O JDK analisa o blob inteiro localmente. A confirmação mostra o recorte numerado sujeito ao orçamento da conversa e ao limite de 48 KiB.
+
 Em um único arquivo Java, o recorte de um método estático pode incluir declarações auxiliares privadas estáticas da mesma classe quando houver espaço. O campo `auxiliary_candidate_lines` marca os intervalos encontrados por nome e aridade. Confira a compatibilidade dos tipos ao analisar essas chamadas.
 
 Quando o método consiste em retornar diretamente um campo privado, estático e final da mesma classe, o recorte pode incluir a declaração do campo se ela estiver isolada em uma linha e tiver valor literal. O campo `field_candidate_lines` marca a linha da declaração candidata.
@@ -182,6 +184,10 @@ Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declara�
 No checkout do ANACONDA, execute `python -m pip install ".[go]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console recorta a função e orienta o provedor a propor código em Go.
 
 O recorte inclui imports vinculados ou um auxiliar direto e inequívoco do mesmo arquivo quando há espaço. Com um orçamento menor, pode enviar só a função alvo. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
+
+### Recortar uma função Rust
+
+No checkout do ANACONDA, execute `python -m pip install ".[rust]"` com um ambiente virtual criado fora do repositório que será analisado. Cite explicitamente um arquivo `.rs` e uma função livre de nível superior, como em `/perguntar Confira copiar() em src/copiar.rs`. Se o arquivo exceder o orçamento, o recorte mantém a função e seus atributos nas linhas originais. Para métodos, funções em módulos internos, alvos ambíguos, sintaxe inválida ou parser indisponível, selecione um arquivo que caiba inteiro ou aumente o orçamento.
 
 ## Configurações versionadas
 
