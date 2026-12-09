@@ -145,6 +145,55 @@ def test_function_preview_rejects_ambiguous_overload_implementation(prefix, sign
         contract_source(prefix + signatures + implementation + suffix, "calcular", 1000)
 
 
+@pytest.mark.parametrize(("annotation", "names"), [
+    ('"Model"', ["Model"]),
+    ('"t.Optional[Model]"', ["Model", "t"]),
+    ('"Literal[\'Model\']"', ["Literal"]),
+    ('Literal["Model"]', ["Literal"]),
+    ('"t.Optional[Model"', []),
+    (repr("\ufeffModel"), []),
+    (repr("Model" + " " * 8192), []),
+    (repr("tuple[" + ",".join(["Model"] * 256) + "]"), []),
+], ids=["name", "qualified-expression", "quoted-literal", "literal", "syntax-error", "invalid-bom", "text-limit",
+        "node-limit"])
+def test_function_preview_reads_only_bounded_quoted_annotations(annotation, names):
+    source = (f'def calcular(valor: {annotation} = "Default") -> {annotation}:\n'
+              '    return "Body"\n')
+    rows, size, external = contract_source(source, "calcular", len(source.encode("utf-8")), include_module=False)
+
+    assert external == names
+    assert rows == dict(enumerate(source.splitlines(), 1))
+    assert size == len(source.encode("utf-8"))
+
+
+@pytest.mark.parametrize(("prefix", "guard", "suffix", "keep"), [
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", True),
+    ("import typing\n", "if typing.TYPE_CHECKING:\n    from .tipos import Model\n", "", True),
+    ("", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "import typing as t\n", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "t = other\n", False),
+    ("import typing as t\nt.TYPE_CHECKING = True\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n    flag = 1\n", "", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\nelse:\n    pass\n", "", False),
+    ("import typing as t; flag = 1\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "Model = other\n", False),
+    ("from . import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", False),
+], ids=["alias", "module", "late-import", "rebound-alias", "rebound-attribute", "not-imports-only", "else",
+        "shared-import", "rebound-target", "relative-import"])
+def test_function_preview_keeps_only_proven_qualified_type_checking_groups(prefix, guard, suffix, keep):
+    module = prefix + guard + suffix
+    body = "def calcular(valor: Model):\n    return valor\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+    wanted = dict(enumerate((prefix + guard).splitlines(), 1)) if keep else {}
+    body_size = len(body.encode("utf-8"))
+    group_size = len((prefix + guard).encode("utf-8"))
+
+    assert contract_source(source, "calcular", 1000) == (
+        {**wanted, **body_rows}, body_size + (group_size if keep else 0), ["Model"],
+    )
+    assert contract_source(source, "calcular", body_size + group_size - 1) == (body_rows, body_size, ["Model"])
+
+
 @pytest.mark.parametrize(("guarded", "tight", "annotation", "keep"), [
     ("from typing import TYPE_CHECKING, NamedTuple\nif TYPE_CHECKING:\n"
      "    from .models import (\n        Model,\n    )\n    from .other import Other\n", False, ": Model", True),

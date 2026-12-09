@@ -263,13 +263,13 @@ class Session:
         print_answer(result["answer"])
 
     def show_cache(self):
-        context_bytes = len(self.chat.context.text.encode("utf-8")) if self.chat.context else 0
+        context_bytes = self.chat.context.size_bytes if self.chat.context else 0
         history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
         print(f"Limite local do prompt: {self.budget} bytes UTF-8")
         print(f"Contexto Git em memória: {context_bytes} bytes UTF-8")
         base_context = getattr(self.chat.context, "base_context", None)
         if base_context is not None:
-            base_bytes = len(base_context.text.encode("utf-8"))
+            base_bytes = base_context.size_bytes
             print(f"Recorte-base Git em memória: {base_bytes} bytes UTF-8 (separado do contexto máximo preparado)")
         print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")

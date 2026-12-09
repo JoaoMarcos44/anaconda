@@ -127,6 +127,14 @@ class SourceContext:
     lines: tuple[int, ...] = ()
     base_context: SourceContext | None = None
 
+    @cached_property
+    def selection_id(self) -> str:
+        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+
+    @cached_property
+    def size_bytes(self) -> int:
+        return len(self.text.encode("utf-8"))
+
 
 _QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'""")
 _REFERENCE_CHUNK = re.compile(r'''[^\s`"()\[\]{};]+''')
@@ -320,6 +328,9 @@ def _targeted_context(index, revision, budget, target):
     if qualified and (len(functions) != 1 or len(filenames) > 1):
         raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
     available = index.entries
+    if (not filenames and not qualified and len(functions) == 1 and index.scope in available
+            and index.scope.casefold().endswith((".ts", ".tsx"))):
+        filenames = (index.scope,)
     requested = set()
     for filename in filenames:
         literal = _scope(filename)
@@ -487,7 +498,7 @@ class Prompt:
         dropped = len(removed_sizes)
         if size > budget and self.sources and self.sources.base_context:
             base = self.sources.base_context
-            size += len(base.text.encode("utf-8")) - len(self.sources.text.encode("utf-8"))
+            size += base.size_bytes - self.sources.size_bytes
             self.sources = base
             prefix = "\n".join((self.system, base.text))
             # The smaller source can leave room for the newest discarded pairs.
@@ -506,7 +517,7 @@ class Prompt:
             raise ValueError("Autorize explicitamente o envio da pergunta ao Claude Code.")
         revision = self.sources.revision if self.sources else None
         profile = data_dir if data_dir is not None else revision.profile if revision else Path(".anaconda")
-        selection_id = hashlib.sha256(self.sources.text.encode("utf-8")).hexdigest() if self.sources else None
+        selection_id = self.sources.selection_id if self.sources else None
         with conversation_receipt(profile, provider=AUDIT_PROVIDERS[settings.provider], model=settings.model,
                                   commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
             activity(f"Consultando {DESTINATIONS[settings.provider]} · {settings.model} · Ctrl+C para cancelar")
