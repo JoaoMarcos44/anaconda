@@ -248,6 +248,8 @@ class Session:
             print(f"  - {_path_label(path)}")
         if context.lines:
             print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
+        if context.base_context:
+            print("O orçamento pode limitar o envio a parte destas linhas.")
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
             "enviar", "sim"}
 

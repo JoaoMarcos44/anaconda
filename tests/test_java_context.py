@@ -1,12 +1,15 @@
 """Exercise scoped Java investigations with committed, inert fixtures."""
+import hashlib
 import json
 import shutil
 import subprocess
 
 import pytest
 
-from anaconda_harness import cli, conversation
+from anaconda_harness import cli, conversation, terminal
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import recent_attempts
+from anaconda_harness.policy import set_policy
 
 
 SOURCE = """package contas;
@@ -321,6 +324,73 @@ def test_java_excerpt_keeps_primary_method_when_helper_exceeds_budget(java_helpe
     assert "return auxiliar() + Outra.externo() + duplicado();" in prompt
     assert "private static int auxiliar()" not in prompt
     assert "auxiliary_candidate_lines" not in prompt
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_conversation_reuses_approved_java_subset_after_history_cannot_make_room(java_cli, tmp_path, monkeypatch, capsys):
+    repo, _, sent = java_cli
+    path = "src/Alvo.java"
+    source = """package demo;
+class Alvo {
+    public static int calcular() {
+        return auxiliar();
+    }
+    private static int auxiliar() {
+        return 42;
+    }
+}
+"""
+    fixture_repository(repo, {path: source + "// linha alheia ao recorte\n" * 180}, "Java subset budget")
+    profile = tmp_path / "profile"
+    scope = conversation.GitScope(repo, "src", profile)
+    first = "Confira calcular() em Alvo.java."
+    follow = "Na mesma análise, explique o valor retornado quando a operação termina normalmente."
+    settings = conversation.ChatSettings(budget=2340)
+    chat = conversation.Conversation()
+    confirms = []
+    session = terminal.Session(data_dir=profile)
+    monkeypatch.setattr("builtins.input", lambda _: "sim")
+
+    def confirm(context):
+        confirms.append(context.lines)
+        return session.confirm_sources(context)
+
+    assert chat.ask(first, settings, scope, confirm=confirm)["prompt_bytes"] == settings.budget
+    expanded = chat.context
+    assert confirms == [(1, 3, 4, 5, 6, 7, 8)]
+    assert "auxiliary_candidate_lines" in sent[0]
+    assert "O orçamento pode limitar o envio a parte destas linhas." in capsys.readouterr().out
+
+    def unexpected_build(*_):
+        pytest.fail("A recuperação do recorte não deve reler o Git ou chamar o JDK")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conversation, "_build_context", unexpected_build)
+        result = chat.ask(follow, settings, scope, confirm=confirm)
+        primary = expanded.base_context
+        messages = conversation._messages([(first, "Java.")], follow)
+        assert sent[1] == conversation.Prompt(settings.instructions, primary, messages).text
+        assert primary.lines == (1, 3, 4, 5)
+        assert "auxiliary_candidate_lines" not in sent[1]
+        receipt, = recent_attempts(profile, result["attempt_id"])
+        assert receipt["selection_id"] == hashlib.sha256(primary.text.encode("utf-8")).hexdigest()
+        assert result["prompt_bytes"] == len(sent[1].encode("utf-8")) <= settings.budget
+        assert chat.context is expanded and len(confirms) == 1
+
+        assert chat.ask("Curto?", settings, scope, confirm=confirm)["prompt_bytes"] <= settings.budget
+        assert "auxiliary_candidate_lines" in sent[2]
+        assert chat.history == [("Curto?", "Java.")]
+        with pytest.raises(ValueError, match="O prompt excede o orçamento"):
+            chat.ask("a " * 450, settings, scope, confirm=confirm)
+        assert len(confirms) == 1 and len(sent) == 3
+
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask("Confira auxiliar() em Alvo.java.", settings, scope, confirm=lambda context: confirms.append(context.lines))
+    assert confirms[-1] == (1, 6, 7, 8) and len(sent) == 3
+    set_policy(profile, repo, ["src"], [], False)
+    with pytest.raises(ValueError, match="política"):
+        chat.ask(follow, settings, scope, confirm=confirm)
+    assert len(confirms) == 2 and len(sent) == 3
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")

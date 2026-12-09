@@ -125,6 +125,7 @@ class SourceContext:
     paths: tuple[str, ...]
     text: str
     lines: tuple[int, ...] = ()
+    base_context: SourceContext | None = None
 
 
 _QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'""")
@@ -345,6 +346,7 @@ def _targeted_context(index, revision, budget, target):
             return SourceContext(revision, tuple(files), text)
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
+        base_context = None
         if path.casefold().endswith(".py"):
             rows, _, external = contract_source(source, functions[0], budget, include_module=False)
             text = _numbered_source("Função do commit",
@@ -370,9 +372,10 @@ def _targeted_context(index, revision, budget, target):
                 with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
                 expanded = render(with_helpers, methods["+"])
                 if with_helpers and len(expanded.encode("utf-8")) <= budget:
+                    base_context = SourceContext(revision, (path,), text, tuple(rows))
                     rows, text = with_helpers, expanded
         if rows and len(text.encode("utf-8")) <= budget:
-            return SourceContext(revision, (path,), text, tuple(rows))
+            return SourceContext(revision, (path,), text, tuple(rows), base_context)
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
                          "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
@@ -433,6 +436,21 @@ class Prompt:
 
     def size(self) -> int:
         return len(self.text.encode("utf-8"))
+
+    def fit_history(self, history: list[tuple[str, str]], budget: int) -> int:
+        size = self.size()
+        if size <= budget:
+            return size
+        # JSON escapes embedded newlines, so each serialized message occupies one line.
+        prefix, *lines = self.text.rsplit("\n", len(self.messages))
+        dropped = 0
+        while history and size > budget:
+            size -= sum(len(line.encode("utf-8")) + 1 for line in lines[dropped:dropped + 2])
+            dropped += 2
+            history.pop(0)
+        self.messages = self.messages[dropped:]
+        self.text = "\n".join([prefix, *lines[dropped:]])
+        return size
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
         if settings.provider == "claude-code" and not authorized:
@@ -512,19 +530,13 @@ class Conversation:
         self._bind(settings, revision, question)
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
-        size = prompt.size()
+        size = prompt.fit_history(history, settings.budget)
+        if size > settings.budget and self.context and self.context.base_context:
+            history = self.history.copy()
+            prompt = Prompt(settings.instructions, self.context.base_context, _messages(history, question))
+            size = prompt.fit_history(history, settings.budget)
         if size > settings.budget:
-            # JSON escapes embedded newlines, so each serialized message occupies one line.
-            prefix, *lines = prompt.text.rsplit("\n", len(prompt.messages))
-            dropped = 0
-            while history and size > settings.budget:
-                size -= sum(len(line.encode("utf-8")) + 1 for line in lines[dropped:dropped + 2])
-                dropped += 2
-                history.pop(0)
-            if size > settings.budget:
-                raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
-            prompt.messages = prompt.messages[dropped:]
-            prompt.text = "\n".join([prefix, *lines[dropped:]])
+            raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
         if privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
             raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
         authorized = self.approved
