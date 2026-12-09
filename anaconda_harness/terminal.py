@@ -24,7 +24,9 @@ from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
 from .privacy import display_path
 from .provider_usage import TOTAL_INPUT, token_counts
+from .ledger import classes_por_achado
 from .reader import read_source
+from .reporting import classes_section
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import _scope, repository_root
@@ -115,6 +117,9 @@ def _show_program(blue: bool) -> None:
 def _show_report(result: dict, data_dir: Path) -> None:
     print(f"\nID da auditoria: {_safe(result['audit_id'])}")
     print(audit_markdown(data_dir, result))
+    labels = classes_por_achado(data_dir, [f["finding_id"] for f in result.get("findings", [])])
+    if labels:
+        print("\n".join(classes_section(result, labels)))
 
 
 def _show_index(result: dict) -> None:
@@ -227,6 +232,7 @@ class Session:
     blue: bool = False
     provider: str = "codex"
     skill: str | None = None
+    lentes: tuple[str, ...] = ()
     use_sources: bool = False
     include_config: bool = False
     slice_line: int | None = None
@@ -310,6 +316,7 @@ class Session:
         options = [f"--provider={self.provider}", f"--model={self.model}", f"--budget-tokens={self.budget}"]
         if self.skill:
             options.append(f"--skill={self.skill}")
+        options.extend(f"--lente={lente}" for lente in self.lentes)
         if self.blue:
             options.append("--blue")
         if use_case and self.investigation_id:
@@ -401,6 +408,8 @@ class Session:
             _show_program(self.blue)
             if self.skill:
                 print(f"Foco: {self.skill}")
+            if self.lentes:
+                print("Lentes: " + ", ".join(self.lentes))
             _show_privacy(preview)
             if not preview["allowed_to_send"]:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
@@ -623,6 +632,14 @@ class Session:
             mutating = command in {"/caso-evento", "/caso-retomar", "/caso-vincular"}
             with audit_lock(self.data_dir) if mutating else nullcontext():
                 handle_case(self, command, arg, authorized=authorized, show=_fields, path_label=_path_label)
+        elif command in {"/lentes", "/investigar", "/classificar"}:
+            from .lens_ui import handle_classify, handle_investigate, handle_lenses
+            if command == "/lentes":
+                handle_lenses(self, arg)
+            elif command == "/investigar":
+                handle_investigate(self, arg, authorized=authorized)
+            else:
+                handle_classify(self, arg)
         elif command == "/cache":
             self.show_cache()
         elif command == "/limpar":

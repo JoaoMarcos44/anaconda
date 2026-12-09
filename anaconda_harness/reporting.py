@@ -78,6 +78,20 @@ def _data_lines(value, indent="", *, labels=None):
     return lines
 
 
+def classes_section(report: dict, classes: dict[str, list[dict]]) -> list[str]:
+    """Markdown lines with the CWE/CAPEC/VRT labels of each finding in report order."""
+    findings = report.get("findings") if isinstance(report, dict) else None
+    rotulados = [f["finding_id"] for f in (findings if isinstance(findings, list) else [])
+                 if isinstance(f, dict) and classes.get(f.get("finding_id"))]
+    if not rotulados:
+        return []
+    lines = ["", "## Classes de falha"]
+    for finding_id in rotulados:
+        rotulos = ", ".join(f"{_literal(c['class_id'])} ({_literal(c['origin'])})" for c in classes[finding_id])
+        lines.append(f"- {_literal(finding_id)}: {rotulos}")
+    return lines
+
+
 def investigation_sections(investigation: dict) -> tuple[str, str]:
     """Keep the operator's question and conclusions ahead of the technical history."""
     if not isinstance(investigation, dict):
@@ -102,7 +116,8 @@ def investigation_markdown(investigation: dict) -> str:
 
 
 def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
-             graph: dict | None = None, investigation: dict | None = None) -> str:
+             graph: dict | None = None, investigation: dict | None = None,
+             classes: dict[str, list[dict]] | None = None) -> str:
     """Render a maintainer-facing report as inert Markdown; do not publish it."""
     if not isinstance(report, dict):
         raise ValueError("report must be an object")
@@ -281,6 +296,9 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
                 lines.append(f"  - Causa declarada: {_literal(finding['cause'])}")
             if finding.get("impact"):
                 lines.append(f"  - Impacto declarado: {_literal(finding['impact'])}")
+
+    if classes:
+        lines.extend(classes_section(report, classes))
 
     seal = report.get("evidence_seal")
     if not local and isinstance(seal, dict):

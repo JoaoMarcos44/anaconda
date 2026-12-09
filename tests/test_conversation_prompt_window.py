@@ -186,13 +186,14 @@ def test_guide_preserves_header_and_complete_command_rows_in_order():
     assert conversation._GUIDE.startswith(header)
     rows = conversation._GUIDE[len(header):].splitlines()
     expected = [f"{name} {arguments}".rstrip() for name, (arguments, _) in COMMANDS.items()]
-    assert len(rows) == len(expected) == 56
+    assert len(rows) == len(expected) == 59  # +/lentes, /investigar, /classificar
     assert rows == expected
 
 
+# +87 bytes: linhas de /lentes, /investigar e /classificar no guia de comandos.
 @pytest.mark.parametrize("budget, history", [
-    (1800, []),
-    (2000, [("Ol\u00e1, mundo \U0001f331.", "A\u00e7\u00e3o com taxa \u03bb."),
+    (1887, []),
+    (2087, [("Ol\u00e1, mundo \U0001f331.", "A\u00e7\u00e3o com taxa \u03bb."),
             ("Qual \u00e9 o total?", "\u00c9 a soma l\u00edquida.")]),
 ], ids=["admit-portuguese-question", "retain-two-utf8-turns"])
 def test_command_rows_fit_absolute_utf8_budgets_without_losing_turns(submitted, budget, history):
