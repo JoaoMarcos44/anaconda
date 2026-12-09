@@ -1,9 +1,13 @@
 """Select Go methods only when their receiver type is explicit and unambiguous."""
 
+from hashlib import sha256
+from unittest.mock import Mock
+
 import pytest
 
 from anaconda_harness import conversation
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.policy import ScopePolicy
 from anaconda_harness.typescript_context import go_excerpt_variants
 
@@ -80,6 +84,41 @@ def test_go_method_accepts_generic_receiver_with_matching_local_type(tmp_path):
               'func (r *Reader[T]) Read() T { return r.value }\n')
     core, expanded = go_excerpt_variants(source, "Reader.Read", tmp_path)
     assert tuple(core) == tuple(expanded) == (2, 3)
+
+
+def test_go_large_budget_confirms_and_sends_only_the_proven_method(tmp_path, monkeypatch):
+    pytest.importorskip("tree_sitter_go")
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    commit = fixture_repository(repo, {PATH: SOURCE}, "Go large budget")
+    preview, sent = [], []
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Simulado.", None))
+    confirm = lambda context: preview.append(context) or True
+    result = conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
+        conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
+    context, = preview
+    prompt, = sent
+    assert result["commit"] == commit and result["selected"] == [PATH]
+    assert context.lines == (2, 3, 4, 5, 7, 8, 9, 10)
+    assert context.text in prompt and "// omitted" not in prompt and "func (r Other)" not in prompt
+    assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= 16_000
+    receipt, = recent_attempts(profile, result["attempt_id"])
+    assert receipt["selection_id"] == sha256(context.text.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("reference", ["Unknown.Read()", "Reader.Unknown()"])
+def test_go_large_budget_blocks_unknown_method_before_consent_or_send(tmp_path, monkeypatch, reference):
+    pytest.importorskip("tree_sitter_go")
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, {PATH: SOURCE}, "Go unknown receiver")
+    confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
+    monkeypatch.setattr(conversation.codex, "complete", send)
+    with pytest.raises(ValueError):
+        conversation.Conversation().ask(f"Explique {reference} em `{PATH}`.",
+            conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
+    confirm.assert_not_called()
+    send.assert_not_called()
+    assert not recent_attempts(profile)
 
 
 @pytest.mark.parametrize("declarations,requested", [
