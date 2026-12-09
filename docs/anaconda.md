@@ -145,6 +145,14 @@ O console prepara a seleção de fontes em memória e verifica o commit e a pol�
 
 `/tokens` e o Markdown exportado mostram o uso informado pelo provedor. As contagens de leitura, criação e gravação do cache aparecem separadamente. Quando o provedor informa `reasoning_output_tokens`, a contagem de raciocínio aparece junto à de saída. O valor zero é preservado. No Markdown, um campo ausente ou inválido aparece como “não informado”.
 
+### Investigar código Java
+
+Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o repositório e o escopo selecionados, ou passe a mesma pergunta em `--prompt`. O contexto vem do commit Git autorizado. As propostas de código para esse arquivo são pedidas em Java.
+
+Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem o JDK, indique um arquivo Java que caiba inteiro no orçamento.
+
+As propostas são devolvidas como texto. Inspecione a alteração e use as ferramentas do projeto para compilar e testar.
+
 ## Configurações versionadas
 
 ```shell
