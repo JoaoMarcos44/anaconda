@@ -26,7 +26,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
-from .typescript_context import go_excerpt, typescript_excerpt_variants
+from .typescript_context import go_excerpt_variants, typescript_excerpt_variants
 
 
 MAX_PAIRS = 8
@@ -331,12 +331,11 @@ def _resolve_named_targets(files, root, functions, requested):
     return java_methods
 
 
-def _typescript_target_context(revision, path, source, name, budget):
-    rows, with_imports = typescript_excerpt_variants(source, path, name, revision.root)
+def _target_context_variants(revision, path, rows, with_imports, budget, header):
     base_context = None
 
     def render(lines):
-        return _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
+        return _numbered_source(header,
             {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
 
     text = render(rows)
@@ -352,13 +351,16 @@ def _typescript_target_context(revision, path, source, name, budget):
     return None
 
 
+def _typescript_target_context(revision, path, source, name, budget):
+    rows, with_imports = typescript_excerpt_variants(source, path, name, revision.root)
+    return _target_context_variants(revision, path, rows, with_imports, budget,
+                                    "Declaração TypeScript do commit. Use TypeScript nas propostas de código.")
+
+
 def _go_target_context(revision, path, source, name, budget):
-    rows = go_excerpt(source, name, revision.root)
-    text = _numbered_source("Função Go do commit. Use Go nas propostas de código.",
-                            {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
-    if rows and len(text.encode("utf-8")) <= budget:
-        return SourceContext(revision, (path,), text, tuple(rows))
-    return None
+    rows, with_imports = go_excerpt_variants(source, name, revision.root)
+    return _target_context_variants(revision, path, rows, with_imports, budget,
+                                    "Função Go do commit. Use Go nas propostas de código.")
 
 
 _FILE_TARGET_CONTEXT = {

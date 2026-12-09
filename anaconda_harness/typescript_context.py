@@ -18,6 +18,114 @@ def _lines_for_node(node, starts):
     return range(bisect_right(starts, node.start_byte), bisect_right(starts, node.end_byte - 1) + 1)
 
 
+def _isolated_node_lines(source, node, starts):
+    lines = _lines_for_node(node, starts)
+    after_line = starts[lines[-1]] if lines[-1] < len(starts) else len(source)
+    if source[starts[lines[0] - 1]:node.start_byte].strip():
+        return ()
+
+    end, sibling = node.end_byte, node.next_sibling
+    while sibling is not None and sibling.start_byte < after_line:
+        if (sibling.type not in {"comment", ";"} or sibling.end_byte > after_line
+                or source[end:sibling.start_byte].strip()):
+            return ()
+        end, sibling = sibling.end_byte, sibling.next_sibling
+    return () if source[end:after_line].strip() else lines
+
+
+# Exact paths with known package declarations. Unknown implicit names are left out.
+_GO_STANDARD_NAMES = {
+    path: path.rsplit(b"/", 1)[-1]
+    for path in b"""
+        archive/tar archive/zip bufio bytes cmp compress/bzip2 compress/flate compress/gzip compress/lzw
+        compress/zlib container/heap container/list container/ring context crypto crypto/aes crypto/cipher
+        crypto/ecdh crypto/ecdsa crypto/ed25519 crypto/hmac crypto/md5 crypto/rand crypto/rsa crypto/sha1
+        crypto/sha256 crypto/sha512 crypto/subtle crypto/tls crypto/x509 database/sql database/sql/driver
+        debug/buildinfo embed encoding encoding/asn1 encoding/base32 encoding/base64 encoding/binary
+        encoding/csv encoding/gob encoding/hex encoding/json encoding/pem encoding/xml errors expvar
+        flag fmt go/ast go/build go/constant go/format go/parser go/printer go/scanner go/token go/types
+        hash hash/adler32 hash/crc32 hash/crc64 hash/fnv hash/maphash html html/template image image/color
+        image/draw image/gif image/jpeg image/png index/suffixarray io io/fs io/ioutil iter log log/slog
+        maps math math/big math/bits math/cmplx math/rand mime mime/multipart net net/http net/http/httptest
+        net/netip net/smtp net/textproto net/url os os/exec os/signal os/user path path/filepath reflect
+        regexp regexp/syntax runtime runtime/debug runtime/metrics runtime/pprof runtime/trace slices sort
+        strconv strings sync sync/atomic syscall testing testing/fstest testing/quick text/scanner
+        text/tabwriter text/template time unicode unicode/utf16 unicode/utf8 unsafe
+    """.split()
+} | {b"math/rand/v2": b"rand"}
+
+_GO_NAMED_BINDINGS = {
+    "parameter_declaration", "variadic_parameter_declaration", "type_parameter_declaration",
+    "var_spec", "const_spec", "type_spec", "type_alias",
+}
+
+
+def _go_walk(node):
+    pending = [node]
+    while pending:
+        child = pending.pop()
+        yield child
+        pending.extend(child.named_children)
+
+
+def _go_bound_names(nodes):
+    names = set()
+    for node in nodes:
+        if node.type in _GO_NAMED_BINDINGS:
+            names.update(name.text for name in node.children_by_field_name("name")
+                         if name.type in {"identifier", "type_identifier"})
+            continue
+        if node.type == "type_switch_statement":
+            bindings = node.child_by_field_name("alias")
+        elif node.type in {"short_var_declaration", "range_clause", "receive_statement"} and any(
+            child.type == ":=" for child in node.children
+        ):
+            bindings = node.child_by_field_name("left")
+        else:
+            continue
+        if bindings is not None:
+            names.update(name.text for name in bindings.named_children if name.type == "identifier")
+    return names
+
+
+def _go_qualifiers(nodes):
+    for node in nodes:
+        if node.type == "qualified_type":
+            yield node.child_by_field_name("package").text
+        elif node.type == "selector_expression":
+            operand = node.child_by_field_name("operand")
+            if operand.type == "identifier":
+                yield operand.text
+
+
+def _go_import_name(spec):
+    name = spec.child_by_field_name("name")
+    if name is not None:
+        return name.text if name.type == "package_identifier" else None
+    return _GO_STANDARD_NAMES.get(spec.child_by_field_name("path").text[1:-1])
+
+
+def _go_import_lines(source, root, target, starts):
+    body = target.child_by_field_name("body")
+    signature = [node for child in target.named_children if child != body for node in _go_walk(child)]
+    type_parameters = _go_bound_names(node for node in signature if node.type == "type_parameter_declaration")
+    # Parameters bind only in the body. Within the body, any matching local binding
+    # makes the qualifier ambiguous for this excerpt.
+    body_nodes = list(_go_walk(body))
+    shadowed = _go_bound_names(signature) | _go_bound_names(body_nodes)
+    used = (set(_go_qualifiers(signature)) - type_parameters) | (set(_go_qualifiers(body_nodes)) - shadowed)
+
+    matches = {}
+    for declaration in root.named_children:
+        if declaration.type == "import_declaration":
+            for spec in _go_walk(declaration):
+                if spec.type == "import_spec" and (name := _go_import_name(spec)) in used:
+                    row_node = declaration if spec.parent == declaration else spec
+                    matches.setdefault(name, []).append(row_node)
+    return {line for nodes in matches.values() if len(nodes) == 1
+            for line in _isolated_node_lines(source, nodes[0], starts)}
+
+
 def _selected_go_lines(source, symbol):
     from tree_sitter import Language, Parser
     from tree_sitter_go import language
@@ -34,20 +142,10 @@ def _selected_go_lines(source, symbol):
     if node.type != "function_declaration" or node.child_by_field_name("body") is None:
         return [], []
     starts = _line_starts(source)
-    lines = list(_lines_for_node(node, starts))
-    after_line = starts[lines[-1]] if lines[-1] < len(starts) else len(source)
-    if source[starts[lines[0] - 1]:node.start_byte].strip():
+    lines = list(_isolated_node_lines(source, node, starts))
+    if not lines:
         return [], []
-
-    end, sibling = node.end_byte, node.next_sibling
-    while sibling is not None and sibling.start_byte < after_line:
-        if (sibling.type not in {"comment", ";"} or sibling.end_byte > after_line
-                or source[end:sibling.start_byte].strip()):
-            return [], []
-        end, sibling = sibling.end_byte, sibling.next_sibling
-    if source[end:after_line].strip():
-        return [], []
-    return lines, lines
+    return lines, sorted(set(lines) | _go_import_lines(source, root, node, starts))
 
 
 def _selected_lines(source, symbol, tsx):
@@ -127,8 +225,13 @@ def typescript_excerpt_variants(source, path, symbol, repo):
 
 def go_excerpt(source, symbol, repo):
     """Return a unique top-level Go function, with complete original lines."""
-    rows, _ = _excerpt_variants(source, ".go", symbol, repo)
+    rows, _ = go_excerpt_variants(source, symbol, repo)
     return rows
+
+
+def go_excerpt_variants(source, symbol, repo):
+    """Return the Go function and the same lines expanded with proven imports."""
+    return _excerpt_variants(source, ".go", symbol, repo)
 
 
 def _excerpt_variants(source, suffix, symbol, repo):
