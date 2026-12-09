@@ -138,10 +138,11 @@ jobs:
           anaconda --doctor
           anaconda-audit --benchmark-cases
           anaconda-experiment --help
-      - name: Executar os testes nativos de TypeScript
+      - name: Executar os testes nativos de TypeScript e Go
         working-directory: ${{ runner.temp }}
         env:
           TYPESCRIPT_TEST: ${{ github.workspace }}/tests/test_typescript_context.py
+          GO_TEST: ${{ github.workspace }}/tests/test_go_context.py
         shell: python
         run: |
           import os
@@ -151,23 +152,24 @@ jobs:
           from tempfile import TemporaryDirectory
           from xml.etree import ElementTree
 
+          wheel, = Path("anaconda-wheel").glob("*.whl")
           subprocess.run(
               [sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-               "--only-binary=:all:", "--no-deps", "tree-sitter==0.25.2", "tree-sitter-typescript==0.23.2"],
+               "--only-binary=tree-sitter,tree-sitter-go,tree-sitter-typescript", f"{wheel}[typescript,go]"],
               check=True,
           )
-          with TemporaryDirectory(prefix="anaconda-typescript-ci-") as temporary:
-              report = Path(temporary) / "typescript.xml"
+          with TemporaryDirectory(prefix="anaconda-native-context-ci-") as temporary:
+              report = Path(temporary) / "native-context.xml"
               subprocess.run(
                   [sys.executable, "-I", "-B", "-m", "pytest", "-q", "--import-mode=importlib",
                    "-p", "no:cacheprovider", "--basetemp", str(Path(temporary) / "pytest"),
-                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"]],
+                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"]],
                   cwd=temporary, check=True,
               )
               cases = list(ElementTree.parse(report).iter("testcase"))
               skipped = sum(case.find("skipped") is not None for case in cases)
               if not cases or skipped:
-                  raise SystemExit(f"Testes TypeScript coletados: {len(cases)}. Pulados: {skipped}.")
+                  raise SystemExit(f"Testes TypeScript e Go coletados: {len(cases)}. Pulados: {skipped}.")
 
   guardar:
     name: Guardar wheel aprovado

@@ -173,9 +173,13 @@ Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo c
 
 ### Recortar uma função TypeScript
 
-Ao instalar a partir do checkout, use `python -m pip install ".[typescript]"` para habilitar o parser opcional. Cite um arquivo `.ts` ou `.tsx` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.
+No checkout do ANACONDA, execute `python -m pip install ".[typescript]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.ts` ou `.tsx` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.
 
 Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
+
+### Recortar uma função Go
+
+No checkout do ANACONDA, execute `python -m pip install ".[go]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console tenta enviar somente as linhas da função e orienta o provedor a propor código em Go. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
 
 ## Configurações versionadas
 
