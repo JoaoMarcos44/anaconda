@@ -189,6 +189,17 @@ def test_failed_or_unsafe_turn_does_not_poison_history_or_reach_provider(codex):
     assert all(word not in codex.call_args.args[0] for word in ("falha do serviço", "resposta vazia", "fixture-sensivel"))
 
 
+def test_sensitive_assignment_in_seeded_history_stops_before_provider(codex):
+    history = [("início", 'const LOCAL-A_P_I_K_E_Y: str = "inert-marker-value"')]
+    settings = ChatSettings()
+    chat = Conversation(history=history.copy(), binding=(settings, None))
+    with pytest.raises(ValueError, match="possível segredo") as error:
+        chat.ask("continuar", settings)
+    assert "inert-marker-value" not in str(error.value)
+    assert chat.history == history
+    codex.assert_not_called()
+
+
 @pytest.mark.parametrize(("exitcode", "message"), [(0, "confirmado"), (1, "não confirmou")])
 def test_login_spelling_and_command_stay_local(exitcode, message, codex, monkeypatch, capsys):
     script = f"import sys; print('Logged in using ChatGPT'); print('upstream-private-detail'); sys.exit({exitcode})"
