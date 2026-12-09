@@ -54,9 +54,11 @@ _GO_STANDARD_NAMES = {
     """.split()
 } | {b"math/rand/v2": b"rand"}
 
-_GO_NAMED_BINDINGS = {
-    "parameter_declaration", "variadic_parameter_declaration", "type_parameter_declaration",
-    "var_spec", "const_spec", "type_spec", "type_alias",
+_GO_PARAMETERS = {"parameter_declaration", "variadic_parameter_declaration"}
+_GO_NAMED_BINDINGS = _GO_PARAMETERS | {"type_parameter_declaration", "var_spec", "const_spec", "type_spec", "type_alias"}
+_GO_SHORT_DECLARATION_SCOPES = {
+    "block", "if_statement", "for_statement", "expression_switch_statement", "type_switch_statement",
+    "expression_case", "type_case", "communication_case", "default_case",
 }
 
 
@@ -68,34 +70,69 @@ def _go_walk(node):
         pending.extend(child.named_children)
 
 
-def _go_bound_names(nodes):
-    names = set()
-    for node in nodes:
-        if node.type in _GO_NAMED_BINDINGS:
-            names.update(name.text for name in node.children_by_field_name("name")
-                         if name.type in {"identifier", "type_identifier"})
-            continue
-        if node.type == "type_switch_statement":
-            bindings = node.child_by_field_name("alias")
-        elif node.type in {"short_var_declaration", "range_clause", "receive_statement"} and any(
-            child.type == ":=" for child in node.children
-        ):
-            bindings = node.child_by_field_name("left")
-        else:
-            continue
-        if bindings is not None:
-            names.update(name.text for name in bindings.named_children if name.type == "identifier")
-    return names
+def _go_bound_names(node):
+    if node.type in _GO_NAMED_BINDINGS:
+        return [name.text for name in node.children_by_field_name("name")
+                if name.type in {"identifier", "type_identifier"}]
+    if node.type == "type_switch_statement":
+        bindings = node.child_by_field_name("alias")
+    elif node.type in {"short_var_declaration", "range_clause", "receive_statement"} and any(
+        child.type == ":=" for child in node.children
+    ):
+        bindings = node.child_by_field_name("left")
+    else:
+        return ()
+    return () if bindings is None else [name.text for name in bindings.named_children if name.type == "identifier"]
+
+
+def _go_shadow_span(node, body):
+    parent = node.parent
+    if node.type in _GO_PARAMETERS and parent.type == "parameter_list" and parent.parent.type == "func_literal":
+        closure_body = parent.parent.child_by_field_name("body")
+        return closure_body.start_byte, closure_body.end_byte
+    if node.type == "short_var_declaration":
+        while parent.type in {"statement_list", "labeled_statement", "for_clause"}:
+            parent = parent.parent
+        if parent.type in _GO_SHORT_DECLARATION_SCOPES:
+            return node.end_byte, parent.end_byte
+    if ((node.type == "range_clause" and parent.type == "for_statement")
+            or (node.type == "receive_statement" and parent.type == "communication_case")):
+        return node.end_byte, parent.end_byte
+    # Unknown boundaries keep the original whole-body shadow.
+    return body.start_byte, body.end_byte
 
 
 def _go_qualifiers(nodes):
     for node in nodes:
         if node.type == "qualified_type":
-            yield node.child_by_field_name("package").text
+            package = node.child_by_field_name("package")
+            yield package.text, package.start_byte
         elif node.type == "selector_expression":
             operand = node.child_by_field_name("operand")
             if operand.type == "identifier":
-                yield operand.text
+                yield operand.text, operand.start_byte
+
+
+def _go_used_import_names(target):
+    body = target.child_by_field_name("body")
+    signature = [node for child in target.named_children if child != body for node in _go_walk(child)]
+    shadow_spans = {}
+    for node in signature:
+        for name in _go_bound_names(node):
+            shadow_spans.setdefault(name, []).append((body.start_byte, body.end_byte))
+    type_parameters = {name for node in signature if node.type == "type_parameter_declaration"
+                       for name in _go_bound_names(node)}
+    used = {name for name, _ in _go_qualifiers(signature) if name not in type_parameters}
+    body_nodes = list(_go_walk(body))
+    for node in body_nodes:
+        names = _go_bound_names(node)
+        if names:
+            span = _go_shadow_span(node, body)
+            for name in names:
+                shadow_spans.setdefault(name, []).append(span)
+    used.update(name for name, offset in _go_qualifiers(body_nodes)
+                if not any(start <= offset < end for start, end in shadow_spans.get(name, ())))
+    return used
 
 
 def _go_import_name(spec):
@@ -106,14 +143,7 @@ def _go_import_name(spec):
 
 
 def _go_import_lines(source, root, target, starts):
-    body = target.child_by_field_name("body")
-    signature = [node for child in target.named_children if child != body for node in _go_walk(child)]
-    type_parameters = _go_bound_names(node for node in signature if node.type == "type_parameter_declaration")
-    # Parameters bind only in the body. Within the body, any matching local binding
-    # makes the qualifier ambiguous for this excerpt.
-    body_nodes = list(_go_walk(body))
-    shadowed = _go_bound_names(signature) | _go_bound_names(body_nodes)
-    used = (set(_go_qualifiers(signature)) - type_parameters) | (set(_go_qualifiers(body_nodes)) - shadowed)
+    used = _go_used_import_names(target)
 
     matches = {}
     for declaration in root.named_children:
