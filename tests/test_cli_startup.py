@@ -1,0 +1,84 @@
+"""Exercise installed entry points and module startup without provider access."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
+
+_RUN = """\
+import importlib
+import importlib.metadata
+import runpy
+import sys
+
+root, entry, version, track_import, *args = sys.argv[1:]
+sys.path.insert(0, root)
+if version == 'missing':
+    def missing(name):
+        raise importlib.metadata.PackageNotFoundError(name)
+    importlib.metadata.version = missing
+elif version == 'long':
+    importlib.metadata.version = lambda name: '1.' + '0' * 120
+sys.argv = ['anaconda', *args]
+try:
+    if entry == 'module':
+        runpy.run_module('anaconda_harness', run_name='__main__')
+    else:
+        module, function = entry.split(':')
+        raise SystemExit(getattr(importlib.import_module(module), function)())
+finally:
+    if track_import == 'yes' and 'anaconda_harness.cli' in sys.modules:
+        print('cli imported', file=sys.stderr)
+"""
+
+
+def run_entry(entry, args, *, version="installed", track_import=False, columns="80"):
+    env = os.environ.copy()
+    env["COLUMNS"] = columns
+    return subprocess.run(
+        [sys.executable, "-I", "-B", "-c", _RUN, str(ROOT), entry, version,
+         "yes" if track_import else "no", *args],
+        cwd=ROOT, capture_output=True, env=env, timeout=15,
+    )
+
+
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
+def test_version_does_not_load_cli(entry):
+    result = run_entry(entry, ["--version"], track_import=True)
+    assert result.returncode == 0
+    assert result.stdout.startswith(b"anaconda ")
+    assert result.stderr == b""
+
+
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
+@pytest.mark.parametrize("args", [
+    ["--version"], ["--version", "--help"], ["--help", "--version"],
+    ["--unknown-option"], ["--rules"], ["--benchmark-cases"],
+])
+def test_entry_points_match_existing_parser(entry, args):
+    expected = run_entry("anaconda_harness.cli:main", args)
+    actual = run_entry(entry, args)
+    assert (actual.returncode, actual.stdout, actual.stderr) == (
+        expected.returncode, expected.stdout, expected.stderr,
+    )
+
+
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
+@pytest.mark.parametrize("version", ["missing", "long"])
+def test_version_matches_parser_without_distribution_or_with_long_version(entry, version):
+    expected = run_entry("anaconda_harness.cli:main", ["--version"], version=version, columns="20")
+    actual = run_entry(entry, ["--version"], version=version, columns="20")
+    assert (actual.returncode, actual.stdout, actual.stderr) == (
+        expected.returncode, expected.stdout, expected.stderr,
+    )
+    if version == "missing":
+        assert actual.stdout == b"anaconda (checkout\nlocal)\n"
