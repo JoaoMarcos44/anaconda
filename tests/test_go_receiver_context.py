@@ -113,8 +113,52 @@ def test_go_large_budget_blocks_unknown_method_before_consent_or_send(tmp_path, 
     fixture_repository(repo, {PATH: SOURCE}, "Go unknown receiver")
     confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
     monkeypatch.setattr(conversation.codex, "complete", send)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Método Go qualificado não pôde ser comprovado"):
         conversation.Conversation().ask(f"Explique {reference} em `{PATH}`.",
+            conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
+    confirm.assert_not_called()
+    send.assert_not_called()
+    assert not recent_attempts(profile)
+
+
+def test_go_missing_parser_is_reported_before_confirmation(tmp_path, monkeypatch):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, {PATH: SOURCE}, "Go missing parser")
+    confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
+    monkeypatch.setattr(conversation, "go_excerpt_variants", lambda *_args: ({}, {}))
+    monkeypatch.setattr(conversation.codex, "complete", send)
+    with pytest.raises(ValueError, match="Método Go qualificado não pôde ser comprovado"):
+        conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
+            conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
+    confirm.assert_not_called()
+    send.assert_not_called()
+
+
+def test_go_proven_method_reports_budget_when_it_does_not_fit(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    repo = tmp_path / "repo"
+    commit = fixture_repository(repo, {PATH: SOURCE}, "Go small budget")
+    revision = conversation.Revision(repo, repo, commit, PATH, tmp_path / "profile", ScopePolicy())
+    target = conversation._question_target(f"Explique Reader.Read() em `{PATH}`.")
+    with pytest.raises(ValueError, match="excede o orçamento"):
+        conversation._build_context(revision, 50, target)
+
+
+@pytest.mark.parametrize("use", [
+    "func example() int { Reader := Other{}; return Reader.Read() }",
+    "func example(Reader Other) int { return Reader.Read() }",
+    "func example() int { var Reader Other; return Reader.Read() }",
+])
+def test_go_call_with_shadowed_type_name_does_not_select_a_method(tmp_path, monkeypatch, use):
+    pytest.importorskip("tree_sitter_go")
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    source = ("package sample\ntype Reader struct{}\ntype Other struct{}\n"
+              "func (Reader) Read() int { return 1 }\nfunc (Other) Read() int { return 2 }\n" + use + "\n")
+    fixture_repository(repo, {PATH: source}, "Go shadowed receiver")
+    confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
+    monkeypatch.setattr(conversation.codex, "complete", send)
+    with pytest.raises(ValueError):
+        conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
             conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
     confirm.assert_not_called()
     send.assert_not_called()
