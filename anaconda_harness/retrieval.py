@@ -281,7 +281,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
     seeded = set()
     for path, numbers in seed_lines.items():
         nodes = functions.get(path, [])
-        starts = [node.lineno for node in nodes]
+        starts = [min([item.lineno for item in node.decorator_list] + [node.lineno]) for node in nodes]
         nested = {}
         for number in numbers:
             position = bisect_right(starts, number) - 1
