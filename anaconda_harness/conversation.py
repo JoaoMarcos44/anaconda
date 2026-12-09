@@ -168,6 +168,7 @@ _NEW_JAVA_FILE_OR_CLASS = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
+_GO_QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 # Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
 _RUST_SPACE_WITHOUT_LF = "\t\v\f\r \x85\u200e\u200f\u2028\u2029"
@@ -348,7 +349,23 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix="", n
     return targets
 
 
-def _question_target(question, *, java_scope=""):
+def _go_qualified_reference(question, definitions, path_spans):
+    outside_path = lambda match: not any(start <= match.start() and match.end() <= end for start, end in path_spans)
+    calls = [match for match in _GO_QUALIFIED_CALL.finditer(question) if outside_path(match)]
+    parentheses = [match for match in re.finditer(r"\(\)", question) if outside_path(match)]
+    if not definitions and len(calls) == len(parentheses) == 1:
+        owner, method = calls[0].groups()
+        if owner[0].isupper() and owner.isidentifier() and method.isidentifier():
+            return f"{owner}.{method}"
+    if len(definitions) == 1 and not parentheses:
+        definition, = definitions
+        parts = definition[2].split(".")
+        if definition[1] in _JAVA_METHOD_LABELS and len(parts) == 2 and all(map(str.isidentifier, parts)):
+            return definition[2]
+    return ""
+
+
+def _question_target(question, *, java_scope="", go_scope=""):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     definitions = list(_NAMED_DEFINITION.finditer(question))
     names = [(match[2], match.start(2) - 1, match.end()) for match in definitions]
@@ -388,6 +405,8 @@ def _question_target(question, *, java_scope=""):
             paths.add(name)
             path_spans.append((start, end))
     suffix = PurePosixPath(next(iter(paths))).suffix.casefold() if len(paths) == 1 else ""
+    if not paths and go_scope.casefold().endswith(".go"):
+        suffix = ".go"
     scoped_proposal = (not paths and java_scope.casefold().endswith(".java")
                        and len(tuple(_NEW_JAVA_METHOD_PREFIX.finditer(question))) == 1
                        and not _NEW_JAVA_FILE_OR_CLASS.search(question))
@@ -397,10 +416,16 @@ def _question_target(question, *, java_scope=""):
         match[1] in _JAVA_METHOD_LABELS for match in definitions
     )
     new_positions = set()
-    functions = set() if method_requested else _symbol_targets(
-        question, path_spans, names, qualified, file_suffix=suffix,
-        new_positions=new_positions if scoped_proposal else None,
-    )
+    go_method = _go_qualified_reference(question, definitions, path_spans) if suffix == ".go" else ""
+    if go_method:
+        functions = {go_method}
+        if not paths:
+            paths.add(go_scope)
+    else:
+        functions = set() if method_requested else _symbol_targets(
+            question, path_spans, names, qualified, file_suffix=suffix,
+            new_positions=new_positions if scoped_proposal else None,
+        )
     if new_positions:
         paths.add(java_scope)
     if max(len(paths), len(functions)) > MAX_FILES:
@@ -554,8 +579,9 @@ def _typescript_target_context(revision, path, source, name, budget):
 
 def _go_target_context(revision, path, source, name, budget):
     rows, with_imports = go_excerpt_variants(source, name, revision.root)
+    kind = "Método" if "." in name else "Função"
     return _target_context_variants(revision, path, rows, (with_imports,), budget,
-                                    "Função Go do commit. Use Go nas propostas de código.")
+                                    f"{kind} Go do commit. Use Go nas propostas de código.")
 
 
 def _rust_target_context(revision, path, source, name, budget):
@@ -635,7 +661,8 @@ def _qualified_java_target(filenames, functions):
 def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False):
     filenames, functions = target
     cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
-    qualified, mixed = _qualified_java_target(filenames, functions)
+    go_qualified = cited_suffix == ".go" and len(functions) == 1 and "." in functions[0]
+    qualified, mixed = (False, False) if go_qualified else _qualified_java_target(filenames, functions)
     available = index.entries
     if (not filenames and not qualified and len(functions) == 1 and index.scope in available
             and PurePosixPath(index.scope).suffix.casefold() in SOURCE_EXTENSIONS - {".py", ".java"}):
@@ -660,7 +687,8 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
     if qualified and not filenames and set(paths) - snapshot.files.keys():
         raise ValueError("O lote Java ficou incompleto. Cite o arquivo Java para localizar o método qualificado.")
-    java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested) if functions else {}
+    java_methods = (_resolve_named_targets(snapshot.files, revision.root, functions, requested)
+                    if functions and not go_qualified else {})
     if scoped_java and functions and java_methods is None:
         raise ValueError("O JDK 17 ou superior é necessário para localizar os métodos Java existentes.")
     files = {p: snapshot.files[p] for p in sorted(requested)}
@@ -854,7 +882,7 @@ class Conversation:
         self.approved = False
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
-        target = _question_target(question) if revision and revision.line is None else ((), ())
+        target = _question_target(question, go_scope=revision.scope) if revision and revision.line is None else ((), ())
         binding = (settings, revision)
         if revision and revision.line is None:
             previous_paths = self.context.paths if self.context and self.binding == binding else ()

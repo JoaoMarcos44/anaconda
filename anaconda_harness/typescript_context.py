@@ -161,13 +161,18 @@ def _go_direct_calls(body):
                 yield callee.text, callee.start_byte
 
 
-def _go_dependency_lines(source, root, declarations, target, body, starts):
+def _go_dependency_lines(source, root, declarations, target, body, starts, type_declaration=None):
     signature = [node for child in target.named_children if child != body for node in _named_nodes(child)]
     body_nodes = list(_named_nodes(body))
     shadow_spans = _go_shadow_spans(signature, body, body_nodes)
     type_parameters = {name for node in signature if node.type == "type_parameter_declaration"
                        for name in _go_bound_names(node)}
     used = {name for name, _ in _go_qualifiers(signature) if name not in type_parameters}
+    if type_declaration is not None:
+        type_nodes = list(_named_nodes(type_declaration))
+        type_parameters = {name for node in type_nodes if node.type == "type_parameter_declaration"
+                           for name in _go_bound_names(node)}
+        used.update(name for name, _ in _go_qualifiers(type_nodes) if name not in type_parameters)
     used.update(_go_unshadowed(_go_qualifiers(body_nodes), shadow_spans))
     imports = _go_import_matches(root, used)
     if imports:
@@ -184,6 +189,51 @@ def _go_dependency_lines(source, root, declarations, target, body, starts):
     return _isolated_node_lines(source, helper, starts)
 
 
+def _go_receiver_name(node):
+    receiver = node.child_by_field_name("receiver")
+    if receiver is None or len(receiver.named_children) != 1:
+        return None
+    parameter, = receiver.named_children
+    if parameter.type != "parameter_declaration" or len(parameter.children_by_field_name("name")) > 1:
+        return None
+    kind = parameter.child_by_field_name("type")
+    if kind is not None and kind.type == "pointer_type" and len(kind.named_children) == 1:
+        kind, = kind.named_children
+    if kind is not None and kind.type == "generic_type":
+        kind = kind.child_by_field_name("type")
+    return kind.text if kind is not None and kind.type == "type_identifier" else None
+
+
+def _selected_go_method_lines(source, root, declarations, symbol, starts):
+    parts = symbol.split(b".")
+    if len(parts) != 2:
+        return [], []
+    owner, name = parts
+    types = [(declaration, spec) for declaration in root.named_children if declaration.type == "type_declaration"
+             for spec in declaration.named_children if spec.type in {"type_spec", "type_alias"}
+             and (identifier := spec.child_by_field_name("name")) is not None and identifier.text == owner]
+    methods = [node for method_name, node in declarations
+               if method_name == name and node.type == "method_declaration" and _go_receiver_name(node) == owner]
+    if len(types) != 1 or len(methods) != 1:
+        return [], []
+    declaration, spec = types[0]
+    underlying = spec.child_by_field_name("type")
+    if (spec.type != "type_spec" or len(declaration.named_children) != 1
+            or underlying is None or underlying.type == "interface_type"):
+        return [], []
+    node, = methods
+    body = node.child_by_field_name("body")
+    if body is None:
+        return [], []
+    type_lines = _isolated_node_lines(source, declaration, starts)
+    method_lines = _isolated_node_lines(source, node, starts)
+    if not type_lines or not method_lines:
+        return [], []
+    lines = sorted(set(type_lines).union(method_lines))
+    extras = _go_dependency_lines(source, root, declarations, node, body, starts, declaration)
+    return lines, sorted(set(lines).union(extras))
+
+
 def _selected_go_lines(source, symbol):
     from tree_sitter import Language, Parser
     from tree_sitter_go import language
@@ -194,6 +244,8 @@ def _selected_go_lines(source, symbol):
     declarations = [(name.text, node) for node in root.named_children
                     if node.type in {"function_declaration", "method_declaration"}
                     and (name := node.child_by_field_name("name")) is not None]
+    if b"." in symbol:
+        return _selected_go_method_lines(source, root, declarations, symbol, _line_starts(source))
     matches = [node for name, node in declarations if name == symbol]
     if len(matches) != 1:
         return [], []
@@ -390,13 +442,13 @@ def typescript_excerpt_variants(source, path, symbol, repo, *, relevant=False):
 
 
 def go_excerpt(source, symbol, repo):
-    """Return a unique top-level Go function, with complete original lines."""
+    """Return a unique Go function or explicitly qualified method, with original lines."""
     rows, _ = go_excerpt_variants(source, symbol, repo)
     return rows
 
 
 def go_excerpt_variants(source, symbol, repo):
-    """Return the Go function and its expansion with imports or one direct same-file helper."""
+    """Return the Go target and its expansion with imports or one direct same-file helper."""
     return _excerpt_variants(source, ".go", symbol, repo)
 
 

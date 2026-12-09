@@ -37,6 +37,17 @@ def test_go_question_uses_scoped_file_for_explicit_receiver():
     assert conversation._question_target("Explique Reader.Read().", go_scope=PATH) == ((PATH,), ("Reader.Read",))
 
 
+def test_go_question_ignores_method_shaped_filename():
+    path = "src/Reader.Read().go"
+    assert conversation._question_target(f"Explique `{path}`.") == ((path,), ())
+
+
+def test_go_question_accepts_explicit_unexported_type_label():
+    assert conversation._question_target(f"Explique o método `reader.Read` em `{PATH}`.") == (
+        (PATH,), ("reader.Read",),
+    )
+
+
 @pytest.mark.parametrize("receiver,expected", [
     ("Reader.Read", (2, 3, 4, 5, 7, 8, 9, 10)),
     ("Other.Read", (6, 11, 12, 13)),
@@ -61,6 +72,14 @@ def test_go_method_includes_import_used_by_receiver_type(tmp_path):
     core, expanded = go_excerpt_variants(source, "Reader.Read", tmp_path)
     assert tuple(core) == (3, 4)
     assert tuple(expanded) == (2, 3, 4)
+
+
+def test_go_method_accepts_generic_receiver_with_matching_local_type(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    source = ('package sample\ntype Reader[T any] struct { value T }\n'
+              'func (r *Reader[T]) Read() T { return r.value }\n')
+    core, expanded = go_excerpt_variants(source, "Reader.Read", tmp_path)
+    assert tuple(core) == tuple(expanded) == (2, 3)
 
 
 @pytest.mark.parametrize("declarations,requested", [
