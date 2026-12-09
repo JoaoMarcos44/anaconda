@@ -6,6 +6,7 @@ import builtins
 import re
 import symtable
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 import warnings
 
 from .privacy import privacy_flags
@@ -433,6 +434,30 @@ def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef
     return result
 
 
+def _unambiguous_import_spans(
+    tree: ast.Module, module_bindings: Counter[str], external: list[str]
+) -> Iterator[range]:
+    """Yield spans that support external names without exposing a competing import."""
+    if not external or "*" in module_bindings:
+        return
+    needed = set(external)
+    candidates = []
+    ambiguous_lines = set()
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
+        bindings = needed.intersection(alias.asname or alias.name.partition(".")[0] for alias in statement.names)
+        if not bindings:
+            continue
+        span = range(statement.lineno, statement.end_lineno + 1)
+        if any(module_bindings[name] != 1 for name in bindings):
+            ambiguous_lines.update(span)
+        else:
+            candidates.append(span)
+    # A shared physical line can expose a competing import even when this one is unique.
+    yield from (span for span in candidates if ambiguous_lines.isdisjoint(span))
+
+
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
     lines = physical_lines(source)
@@ -463,36 +488,19 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     # Only CR, LF and CRLF advance Python source line numbers. Other Unicode separators are literal text.
     original_lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n|$)", source)
     body_size = sum(len(line.encode("utf-8")) for line in original_lines[start - 1:node.end_lineno])
-    if slicing and body_size <= budget:
-        if include_module and external and "*" not in module_bindings:
-            needed = set(external)
-            candidates = []
-            ambiguous_lines = set()
-            for statement in tree.body:
-                if not isinstance(statement, (ast.Import, ast.ImportFrom)):
-                    continue
-                bindings = needed.intersection(alias.asname or alias.name.partition(".")[0] for alias in statement.names)
-                if not bindings:
-                    continue
-                span = range(statement.lineno, statement.end_lineno + 1)
-                if any(module_bindings[name] != 1 for name in bindings):
-                    ambiguous_lines.update(span)
-                else:
-                    candidates.append(span)
-            imports = {}
-            for span in candidates:
-                # A shared physical line can expose a competing import even when this one is unique.
-                if not ambiguous_lines.isdisjoint(span):
-                    continue
-                added = [line for line in span if line not in imports]
-                evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
-                if body_size + evidence_size <= budget:
-                    imports.update((line, full[line]) for line in added)
-                    body_size += evidence_size
-            if imports:
-                body = dict(sorted({**imports, **body}.items()))
-        return body, body_size, external
-    return {}, 0, external
+    if not (slicing and body_size <= budget):
+        return {}, 0, external
+    if include_module:
+        imports = {}
+        for span in _unambiguous_import_spans(tree, module_bindings, external):
+            added = [line for line in span if line not in imports]
+            evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
+            if body_size + evidence_size <= budget:
+                imports.update((line, full[line]) for line in added)
+                body_size += evidence_size
+        if imports:
+            body = dict(sorted({**imports, **body}.items()))
+    return body, body_size, external
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
