@@ -19,15 +19,16 @@ def _lines_for_node(node, starts):
     return range(bisect_right(starts, node.start_byte), bisect_right(starts, node.end_byte - 1) + 1)
 
 
-def _isolated_node_lines(source, node, starts):
-    lines = _lines_for_node(node, starts)
+def _isolated_node_lines(source, node, starts, *, first=None, trailing=("comment", ";")):
+    first = node if first is None else first
+    lines = range(bisect_right(starts, first.start_byte), bisect_right(starts, node.end_byte - 1) + 1)
     after_line = starts[lines[-1]] if lines[-1] < len(starts) else len(source)
-    if source[starts[lines[0] - 1]:node.start_byte].strip():
+    if source[starts[lines[0] - 1]:first.start_byte].strip():
         return ()
 
     end, sibling = node.end_byte, node.next_sibling
     while sibling is not None and sibling.start_byte < after_line:
-        if (sibling.type not in {"comment", ";"} or sibling.end_byte > after_line
+        if (sibling.type not in trailing or sibling.end_byte > after_line
                 or source[end:sibling.start_byte].strip()):
             return ()
         end, sibling = sibling.end_byte, sibling.next_sibling
@@ -207,6 +208,36 @@ def _selected_go_lines(source, symbol):
     return lines, sorted(set(lines).union(_go_dependency_lines(source, root, declarations, node, body, starts)))
 
 
+def _selected_rust_lines(source, symbol):
+    from tree_sitter import Language, Parser
+    from tree_sitter_rust import language
+
+    root = Parser(Language(language())).parse(source).root_node
+    if root.has_error:
+        return [], []
+    symbol = symbol.removeprefix(b"r#")
+    matches = [node for node in root.named_children if node.type == "function_item"
+               and node.child_by_field_name("name").text.removeprefix(b"r#") == symbol]
+    if len(matches) != 1:
+        return [], []
+    node, = matches
+    if node.child_by_field_name("body") is None:
+        return [], []
+    for parameter in node.child_by_field_name("parameters").named_children:
+        pattern = parameter.child_by_field_name("pattern")
+        if parameter.type == "self_parameter" or (pattern is not None and pattern.text == b"self"):
+            return [], []
+
+    first, previous = node, node.prev_named_sibling
+    while previous is not None and previous.type in {"attribute_item", "line_comment", "block_comment"}:
+        if previous.type == "attribute_item":
+            first = previous
+        previous = previous.prev_named_sibling
+    lines = list(_isolated_node_lines(source, node, _line_starts(source), first=first,
+                                      trailing=("line_comment", "block_comment", ";")))
+    return lines, lines
+
+
 def _ts_import_bindings(statement):
     for clause in statement.named_children:
         if clause.type not in {"import_clause", "import_require_clause"}:
@@ -369,6 +400,15 @@ def go_excerpt_variants(source, symbol, repo):
     return _excerpt_variants(source, ".go", symbol, repo)
 
 
+def rust_excerpt(source, symbol, repo):
+    """Return a unique Rust free function with its outer attributes."""
+    rows, _ = _excerpt_variants(source, ".rs", symbol, repo)
+    return rows
+
+
+_NATIVE_PARSERS = {".go": ("Go", "tree_sitter_go"), ".rs": ("Rust", "tree_sitter_rust")}
+
+
 def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
     from .processes import capture, temporary_workdir
     from .review import ProviderError
@@ -400,10 +440,10 @@ def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
         return tuple({line: lines[line - 1] for line in sorted(numbers)} for numbers in numbered)
 
     try:
-        parser_path = _parser_path(repo, "tree_sitter_go") if suffix == ".go" else _parser_path(repo)
+        label, grammar = _NATIVE_PARSERS.get(suffix, ("TypeScript", None))
+        parser_path = _parser_path(repo, grammar) if grammar else _parser_path(repo)
         if not parser_path:
             return empty
-        label = "Go" if suffix == ".go" else "TypeScript"
         env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
         argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), suffix, symbol, parser_path]
         if relevant:
@@ -418,6 +458,10 @@ if __name__ == "__main__":
     suffix, symbol, parser_path, *mode = sys.argv[1:]
     sys.path.append(parser_path)
     data, name = sys.stdin.buffer.read(), symbol.encode("utf-8")
-    rows = (_selected_go_lines(data, name) if suffix == ".go"
-            else _selected_lines(data, name, suffix == ".tsx", relevant=mode == ["--relevant"]))
+    if suffix == ".go":
+        rows = _selected_go_lines(data, name)
+    elif suffix == ".rs":
+        rows = _selected_rust_lines(data, name)
+    else:
+        rows = _selected_lines(data, name, suffix == ".tsx", relevant=mode == ["--relevant"])
     print(json.dumps(rows, separators=(",", ":")))

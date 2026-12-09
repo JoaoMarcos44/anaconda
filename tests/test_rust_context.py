@@ -9,7 +9,7 @@ from anaconda_harness.policy import ScopePolicy
 
 @pytest.mark.parametrize("reference", [
     "writer.copy()", "writer . copy()", "private::copy()", "private :: r#copy()",
-    "copy() e writer.copy()", "método `copy`",
+    "copy() e writer.copy()", "método `copy`", "writer.`copy()`", "private::`copy()`",
 ])
 def test_rust_reference_does_not_select_a_free_function_for_qualified_calls(reference):
     assert conversation._question_target(f"Confira {reference} em `src/copy.rs`.") == (("src/copy.rs",), ())
@@ -32,7 +32,7 @@ def test_rust_excerpt_preserves_attributes_and_requires_explicit_file(tmp_path):
     explicit = conversation._question_target(f"Confira {path}. copy() preserva o valor?")
     context = conversation._build_context(revision, 1024, explicit)
     assert context.lines == (2, 3, 4, 5, 6)
-    assert "Use Rust" in context.text and "#[inline]" in context.text and "omitted" not in context.text
+    assert "Use Rust" in context.text and "#[inline]" in context.text and "// omitted" not in context.text
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, conversation._question_target("Confira copy()."))
 

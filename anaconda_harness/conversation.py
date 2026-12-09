@@ -26,7 +26,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
-from .typescript_context import go_excerpt_variants, typescript_excerpt_variants
+from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
 
 MAX_PAIRS = 8
@@ -143,6 +143,7 @@ _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 _NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
+_EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
 
 
 def _unquoted_reference_words(question, start, end):
@@ -185,7 +186,20 @@ def _java_identifier(name):
     return bool(name and is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))
 
 
-def _symbol_targets(question, path_spans, names, qualified, *, go_file=False):
+def _qualified_free_call(question, start, path_spans, rust):
+    prefix = question[:start].rstrip()
+    if rust and prefix.endswith(("`", '"', "'")):
+        prefix = prefix[:-1].rstrip()
+    if rust and re.search(r":\s*:$", prefix):
+        return True
+    # Unquoted path spans include trailing periods, while quoted spans end at the quote.
+    return prefix.endswith(".") and (len(prefix) == start or not any(
+        len(prefix) in (path_end, path_end + 1) for _, path_end in path_spans
+    ))
+
+
+def _symbol_targets(question, path_spans, names, qualified, *, file_suffix=""):
+    rust = file_suffix == ".rs"
     for call in re.finditer(r"\(\)", question):
         start = end = call.start()
         while start:
@@ -195,19 +209,20 @@ def _symbol_targets(question, path_spans, names, qualified, *, go_file=False):
                 break
             start -= 1
         if start < end:
-            if go_file:
-                prefix = question[:start].rstrip()
-                # Unquoted path spans include trailing periods, while quoted spans end at the quote.
-                if prefix.endswith(".") and (len(prefix) == start or not any(
-                    len(prefix) in (path_end, path_end + 1) for _, path_end in path_spans
-                )):
-                    return set()
+            if rust and question[max(0, start - 2):start] == "r#":
+                start -= 2
+            if file_suffix in _EXPLICIT_FREE_FUNCTION_SUFFIXES and _qualified_free_call(
+                question, start, path_spans, rust
+            ):
+                return set()
             names.append((question[start:end], start, call.end()))
     targets = set()
     for name, start, end in names:
         previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
         if previous >= 0 and end <= path_spans[previous][1]:
             continue
+        if rust:
+            name = name.removeprefix("r#")
         parts = _JAVA_UNICODE_ESCAPE.split(name)
         if len(parts) > 1 and ((start, end) in qualified
                                or all(is_java_identifier_part(char) for part in parts for char in part)):
@@ -256,9 +271,11 @@ def _question_target(question):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
             path_spans.append((start, end))
-    go_file = len(paths) == 1 and PurePosixPath(next(iter(paths))).suffix.casefold() == ".go"
-    method_requested = go_file and any(match[1] in _JAVA_METHOD_LABELS for match in definitions)
-    functions = set() if method_requested else _symbol_targets(question, path_spans, names, qualified, go_file=go_file)
+    suffix = PurePosixPath(next(iter(paths))).suffix.casefold() if len(paths) == 1 else ""
+    method_requested = suffix in _EXPLICIT_FREE_FUNCTION_SUFFIXES and any(
+        match[1] in _JAVA_METHOD_LABELS for match in definitions
+    )
+    functions = set() if method_requested else _symbol_targets(question, path_spans, names, qualified, file_suffix=suffix)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
@@ -364,8 +381,15 @@ def _go_target_context(revision, path, source, name, budget):
                                     "Função Go do commit. Use Go nas propostas de código.")
 
 
+def _rust_target_context(revision, path, source, name, budget):
+    rows = rust_excerpt(source, name, revision.root)
+    return _target_context_variants(revision, path, rows, (), budget,
+                                    "Função Rust do commit. Use Rust nas propostas de código.")
+
+
 _FILE_TARGET_CONTEXT = {
     ".go": _go_target_context,
+    ".rs": _rust_target_context,
     ".ts": _typescript_target_context,
     ".tsx": _typescript_target_context,
 }
@@ -406,7 +430,7 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
 
 def _targeted_context(index, revision, budget, target):
     filenames, functions = target
-    go_file_cited = len(filenames) == 1 and PurePosixPath(filenames[0]).suffix.casefold() == ".go"
+    cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
     qualified = any("." in name for name in functions)
     if qualified and (len(functions) != 1 or len(filenames) > 1):
         raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
@@ -468,7 +492,9 @@ def _targeted_context(index, revision, budget, target):
         else:
             suffix = PurePosixPath(path).suffix.casefold()
             file_context = _FILE_TARGET_CONTEXT.get(suffix)
-            if len(filenames) == 1 and file_context is not None and (suffix != ".go" or go_file_cited):
+            if len(filenames) == 1 and file_context is not None and (
+                suffix not in _EXPLICIT_FREE_FUNCTION_SUFFIXES or cited_suffix == suffix
+            ):
                 context = file_context(revision, path, source, functions[0], budget)
             else:
                 context = _java_target_context(files, revision, path, functions[0], budget,
