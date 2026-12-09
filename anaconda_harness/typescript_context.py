@@ -204,6 +204,23 @@ def _go_receiver_name(node):
     return kind.text if kind is not None and kind.type == "type_identifier" else None
 
 
+def _go_receiver_shadowed(root, owner, target_spec):
+    if _go_import_matches(root, {owner}) or any(
+        owner in _go_bound_names(node) for node in _named_nodes(root) if node != target_spec
+    ):
+        return True
+    for node in root.named_children:
+        if node.type != "method_declaration":
+            continue
+        receiver = node.child_by_field_name("receiver")
+        if receiver is not None and any(
+            argument.text == owner for part in _named_nodes(receiver) if part.type == "type_arguments"
+            for argument in _named_nodes(part) if argument.type == "type_identifier"
+        ):
+            return True
+    return False
+
+
 def _selected_go_method_lines(source, root, declarations, symbol, starts):
     parts = symbol.split(b".")
     if len(parts) != 2:
@@ -219,7 +236,8 @@ def _selected_go_method_lines(source, root, declarations, symbol, starts):
     declaration, spec = types[0]
     underlying = spec.child_by_field_name("type")
     if (spec.type != "type_spec" or len(declaration.named_children) != 1
-            or underlying is None or underlying.type == "interface_type"):
+            or underlying is None or underlying.type == "interface_type"
+            or _go_receiver_shadowed(root, owner, spec)):
         return [], []
     node, = methods
     body = node.child_by_field_name("body")
