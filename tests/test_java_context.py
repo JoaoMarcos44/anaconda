@@ -286,6 +286,40 @@ def test_question_target_requires_complete_escape_in_method_syntax(question, exp
     assert conversation._question_target(question) == expected
 
 
+def test_question_target_keeps_quoted_windows_path_with_escaped_call_like_name():
+    question = r'Confira o arquivo "src\u0063alcular().json" e o método `calcular`.'
+    assert conversation._question_target(question) == (("src/u0063alcular().json",), ("calcular",))
+
+
+def test_question_target_keeps_escape_check_outside_quoted_windows_path():
+    question = r'Confira o arquivo "src\u0063alcular().json" e \u0063alcular().'
+    with pytest.raises(ValueError, match="identificador como lido pelo JDK"):
+        conversation._question_target(question)
+
+
+def test_question_target_does_not_join_method_notation_across_path():
+    question = r'Confira o método "src\u0063alcular().json" `rotulo`.'
+    assert conversation._question_target(question) == (("src/u0063alcular().json",), ())
+
+
+def test_conversation_sends_authorized_quoted_windows_path_with_call_like_name(java_cli, tmp_path):
+    repo, _, sent = java_cli
+    path = "src/u0063alcular().json"
+    fixture_repository(repo, {path: '{"fixture":42}\n'}, "Quoted scoped Windows path")
+    scope = conversation.GitScope(repo, path, tmp_path / "profile", include_config=True)
+    confirmed = []
+
+    def confirm(context):
+        confirmed.append(context.paths)
+        return True
+
+    result = conversation.Conversation().ask(r'Confira o arquivo "src\u0063alcular().json".',
+                                            conversation.ChatSettings(), scope, confirm=confirm)
+    assert result["selected"] == [path] and confirmed == [(path,)]
+    prompt, = sent
+    assert r'\"fixture\":42' in prompt
+
+
 def test_unscoped_conversation_preserves_escaped_call_as_prose(tmp_path, monkeypatch):
     sent = []
 

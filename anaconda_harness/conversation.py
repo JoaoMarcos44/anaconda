@@ -141,10 +141,10 @@ def _unquoted_reference_words(question, start, end):
     for chunk in _REFERENCE_CHUNK.finditer(question, start, end):
         word = chunk.group()
         if "\\" in word:
-            yield word, False, chunk.start()
+            yield word, False, chunk.start(), chunk.end()
         else:
             for token in _POSIX_WORD.finditer(word):
-                yield token.group(), False, chunk.start() + token.start()
+                yield token.group(), False, chunk.start() + token.start(), chunk.start() + token.end()
 
 
 def _reference_words(question):
@@ -162,10 +162,10 @@ def _reference_words(question):
         drive = drive_start >= start and re.fullmatch(r"[A-Za-z]:", question[drive_start:match.start()])
         if drive and (drive_start == 0 or not re.match(r"\w", question[drive_start - 1])):
             yield from _unquoted_reference_words(question, start, drive_start)
-            yield question[drive_start:match.start()] + reference, True, drive_start
+            yield question[drive_start:match.start()] + reference, True, drive_start, match.end()
         else:
             yield from _unquoted_reference_words(question, start, match.start())
-            yield reference, True, match.start()
+            yield reference, True, match.start(), match.end()
         start = match.end()
     yield from _unquoted_reference_words(question, start, len(question))
 
@@ -193,7 +193,9 @@ def _symbol_targets(question):
 def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     paths = set()
-    for raw, quoted, start in _reference_words(question):
+    symbol_parts = []
+    consumed = 0
+    for raw, quoted, start, end in _reference_words(question):
         name = raw.rstrip(".")
         label = None
         windows = "\\" in name
@@ -220,7 +222,10 @@ def _question_target(question):
             if windows and any(char in tail for char in "?*:<>|"):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
-    functions = _symbol_targets(question)
+            symbol_parts.append(question[consumed:start])
+            consumed = end
+    symbol_parts.append(question[consumed:])
+    functions = _symbol_targets(";".join(symbol_parts))
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
