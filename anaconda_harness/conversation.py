@@ -579,6 +579,9 @@ def _typescript_target_context(revision, path, source, name, budget):
 
 def _go_target_context(revision, path, source, name, budget):
     rows, with_imports = go_excerpt_variants(source, name, revision.root)
+    if "." in name and not rows:
+        raise ValueError("Método Go qualificado não pôde ser comprovado. Confira o receiver e o método "
+                         "ou a disponibilidade do parser Go.")
     kind = "Método" if "." in name else "Função"
     return _target_context_variants(revision, path, rows, (with_imports,), budget,
                                     f"{kind} Go do commit. Use Go nas propostas de código.")

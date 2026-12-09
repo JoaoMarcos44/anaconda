@@ -86,6 +86,13 @@ def test_go_method_accepts_generic_receiver_with_matching_local_type(tmp_path):
     assert tuple(core) == tuple(expanded) == (2, 3)
 
 
+def test_go_method_rejects_receiver_type_parameter_shadowing_its_name(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    source = ("package sample\ntype Reader[T interface{ Read() }] struct{}\n"
+              "func (r Reader[T]) Read() {}\nfunc (r Reader[Reader]) Other() {}\n")
+    assert go_excerpt_variants(source, "Reader.Read", tmp_path) == ({}, {})
+
+
 def test_go_large_budget_confirms_and_sends_only_the_proven_method(tmp_path, monkeypatch):
     pytest.importorskip("tree_sitter_go")
     repo, profile = tmp_path / "repo", tmp_path / "profile"
