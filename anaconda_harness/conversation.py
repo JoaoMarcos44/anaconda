@@ -224,6 +224,43 @@ def _java_excerpt(files, path, methods, name):
     return {line: original[line - 1] for line in sorted({line for first, last in spans for line in range(first, last + 1)})}
 
 
+def _resolve_named_targets(files, root, functions, requested):
+    """Add files containing the requested definitions and return Java spans."""
+    resolved = {name: set() for name in functions}
+    java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
+    java_methods = find_methods(java_sources, functions, root) if java_sources else {}
+    if java_methods:
+        if any(methods is None for methods in java_methods.values()):
+            raise ValueError("Um arquivo Java do lote contém erro de sintaxe. Cite um arquivo válido, "
+                             "corrija o commit ou ajuste /escopo.")
+        for path, methods in java_methods.items():
+            for name in resolved.keys() & methods.keys():
+                resolved[name].add(path)
+    for path, source in files.items():
+        if not path.casefold().endswith(".py"):
+            continue
+        try:
+            tree = parse_source(source)
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            continue
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
+                resolved[node.name].add(path)
+    named_files = bool(requested)
+    # Explicit files can still supply full source when Java methods could not be indexed.
+    if named_files and not java_methods and not any(path.casefold().endswith(".py") for path in requested):
+        return java_methods
+    for paths in resolved.values():
+        if not paths or (not named_files and len(paths) != 1):
+            if java_methods is None:
+                raise ValueError("O JDK 17 ou superior é necessário para localizar um método Java. Cite o arquivo para usar a fonte completa.")
+            if named_files and java_methods:
+                raise ValueError("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
+            raise ValueError("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
+        requested.update(paths)
+    return java_methods
+
+
 def _targeted_context(index, revision, budget, target):
     filenames, functions = target
     available = index.entries
@@ -242,35 +279,7 @@ def _targeted_context(index, revision, budget, target):
     snapshot = read_inventory(index, paths)
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
-    resolved = {name: set() for name in functions}
-    java_sources = {p: s for p, s in snapshot.files.items() if p.casefold().endswith(".java")}
-    java_methods = find_methods(java_sources, functions, revision.root) if functions and java_sources else {}
-    if java_methods:
-        if any(methods is None for methods in java_methods.values()):
-            raise ValueError("Um arquivo Java do lote contém erro de sintaxe. Cite um arquivo válido, "
-                             "corrija o commit ou ajuste /escopo.")
-        for path, methods in java_methods.items():
-            for name in resolved.keys() & methods.keys():
-                resolved[name].add(path)
-    for path, source in snapshot.files.items():
-        if not functions or not path.casefold().endswith(".py"):
-            continue
-        try:
-            tree = parse_source(source)
-        except (SyntaxError, ValueError, RecursionError, OverflowError):
-            continue
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
-                resolved[node.name].add(path)
-    if not requested or java_methods or any(path.casefold().endswith(".py") for path in requested):
-        for paths in resolved.values():
-            if not paths or (not filenames and len(paths) != 1):
-                if java_methods is None:
-                    raise ValueError("O JDK 17 ou superior é necessário para localizar um método Java. Cite o arquivo para usar a fonte completa.")
-                if filenames and java_methods:
-                    raise ValueError("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
-                raise ValueError("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
-            requested.update(paths)
+    java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested) if functions else {}
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
