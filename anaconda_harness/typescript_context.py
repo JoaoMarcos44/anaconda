@@ -53,12 +53,15 @@ def _selected_lines(source, symbol, tsx):
 
 def _parser_path(repo):
     """Use wheel locations in the running interpreter, with no CWD or .pth lookup."""
+    repo = repo.resolve()
     roots = {Path(sysconfig.get_path(kind)).resolve() for kind in ("purelib", "platlib")}
     for root in sorted(roots):
         if root.is_relative_to(repo):
             continue
         for module in ("tree_sitter", "tree_sitter_typescript"):
             package = root / module
+            if repo.is_relative_to(package):
+                break
             if not (package / "__init__.py").is_file() or package.resolve() != package or any(
                 entry.resolve() != entry for entry in package.iterdir()
             ):

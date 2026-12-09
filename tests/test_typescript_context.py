@@ -1,9 +1,55 @@
 """Exercise optional TypeScript context on committed sources without a provider."""
+import os
+
 import pytest
 
 from anaconda_harness import conversation, typescript_context
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
+
+
+@pytest.fixture
+def parser_site(tmp_path, monkeypatch):
+    site = tmp_path / "site-packages"
+    for module in ("tree_sitter", "tree_sitter_typescript"):
+        package = site / module
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+    monkeypatch.setattr(typescript_context.sysconfig, "get_path", lambda name: str(site))
+    return site
+
+
+@pytest.mark.parametrize("relative,usable", [
+    (".", False),
+    ("site-packages", False),
+    ("site-packages/tree_sitter", False),
+    ("site-packages/tree_sitter_typescript/checkout", False),
+    ("site-packages/tree_sitter/../tree_sitter", False),
+    ("site-packages/unrelated", True),
+])
+def test_parser_path_separates_packages_from_target(parser_site, relative, usable):
+    repo = parser_site.parent / relative
+    repo.mkdir(parents=True, exist_ok=True)
+    assert typescript_context._parser_path(repo) == (str(parser_site.resolve()) if usable else None)
+
+
+def test_parser_path_rejects_linked_package(parser_site):
+    repo = parser_site.parent / "repo"
+    repo.mkdir()
+    package = parser_site / "tree_sitter"
+    target = package.rename(repo / package.name)
+    try:
+        package.symlink_to(target, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        if os.name != "nt":
+            pytest.skip("Symlinks indisponíveis")
+        import _winapi
+        try:
+            _winapi.CreateJunction(str(target), str(package))
+        except OSError:
+            pytest.skip("Links de diretório indisponíveis")
+    assert package.resolve() == target.resolve()
+    assert typescript_context._parser_path(repo) is None
 
 
 def _revision(tmp_path, path, source):
