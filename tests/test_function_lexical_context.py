@@ -44,6 +44,199 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     assert names == ["os", "sys"]
 
 
+@pytest.mark.parametrize(("typing_import", "assignment", "body", "independent"), [
+    ("from typing import TypeVar as TV\n", 'V = TV("V")\n',
+     "def calcular(valor: V) -> V:\n    return valor\n", []),
+    ("import typing as t\n", 'V = t.TypeVar("V")\n',
+     "def calcular(valor: V) -> V:\n    return valor\n", []),
+    ("import typing as t\n", 'V = t.TypeVar("V")\n',
+     "def calcular(valor: V) -> V:\n    return t.cast(V, valor)\n", ["t"]),
+], ids=["direct-alias", "qualified-alias", "independent-import"])
+def test_function_preview_keeps_the_typevar_and_its_import_as_a_group(typing_import, assignment, body, independent):
+    source = typing_import + assignment + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), 4))
+    full_rows = {1: typing_import.rstrip("\n"), 2: assignment.rstrip("\n"), **body_rows}
+    names = ["V", *independent]
+    body_size = len(body.encode("utf-8"))
+    budget = len((typing_import + assignment + body).encode("utf-8"))
+
+    assert contract_source(source, "calcular", budget, include_module=False) == (body_rows, body_size, names)
+    assert contract_source(source, "calcular", budget) == (full_rows, budget, names)
+    remaining_rows = {1: typing_import.rstrip("\n"), **body_rows} if independent else body_rows
+    remaining_size = body_size + (len(typing_import.encode("utf-8")) if independent else 0)
+    assert contract_source(source, "calcular", budget - 1) == (remaining_rows, remaining_size, names)
+    assert slicing.contract_source_variants(source, "calcular", budget) == (body_rows, full_rows, names)
+
+
+@pytest.mark.parametrize("module", [
+    'import typing as t\nV = t.TypeVar("V", int)\n',
+    'import typing as t\nV = t.TypeVar("V", bound=int)\n',
+    'import typing as t\nV = OUTRO = t.TypeVar("V")\n',
+    'import typing as t\nif ativo:\n    V = t.TypeVar("V")\n',
+    'import typing as t\nV = t.TypeVar("V")\nV = outro\n',
+    'import typing as t\nV = t.TypeVar("V"); OUTRO = 3\n',
+    'import typing as t; OUTRO = 3\nV = t.TypeVar("V")\n',
+    'from typing import TypeVar\nfrom pacote import *\nV = TypeVar("V")\n',
+], ids=["constraint", "keyword", "multiple-targets", "conditional", "rebound-target", "shared-assignment",
+        "shared-import", "wildcard"])
+def test_function_preview_omits_unproven_or_non_simple_typevars(module):
+    body = "def calcular(valor: V) -> V:\n    return valor\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+
+    assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), ["V"])
+
+
+@pytest.mark.parametrize("binding", [
+    "LIMITE = 3\n",
+    'LIMITE = (\n    "valor", b"unidade", None,\n)\n',
+    "LIMITE = object()\n",
+], ids=["scalar", "tuple", "sentinel"])
+def test_function_preview_includes_simple_module_binding_when_it_fits(binding):
+    body = "def calcular(valor=LIMITE):\n    return valor is LIMITE\n"
+    source = binding + "# " + "z" * 1500 + "\n" + body
+    module_rows = dict(enumerate(binding.splitlines(), 1))
+    body_rows = dict(enumerate(body.splitlines(), len(module_rows) + 2))
+    budget = len((binding + body).encode("utf-8"))
+
+    assert contract_source(source, "calcular", budget, include_module=False) == (
+        body_rows, len(body.encode("utf-8")), ["LIMITE"],
+    )
+    assert contract_source(source, "calcular", budget) == (
+        {**module_rows, **body_rows}, budget, ["LIMITE"],
+    )
+    assert slicing.contract_source_variants(source, "calcular", budget - 1) == (
+        body_rows, body_rows, ["LIMITE"],
+    )
+
+
+@pytest.mark.parametrize("module", [
+    "LIMITE = 1\nLIMITE = 2\n",
+    "if ativo:\n    LIMITE = 1\n",
+    "LIMITE = OUTRO = 1\n",
+    "LIMITE, OUTRO = (1, 2)\n",
+    "LIMITE = 1; OUTRO = 2\n",
+    "OUTRO = 2; LIMITE = 1\n",
+    "LIMITE = (\n    1,\n); OUTRO = 2\n",
+    "LIMITE = (1, outro)\n",
+    "LIMITE = [1, 2]\n",
+    "LIMITE = object(1)\n",
+    "LIMITE = object(valor=1)\n",
+    "LIMITE = object()\nobject = outra_coisa\n",
+    "from pacote import *\nLIMITE = object()\n",
+], ids=["rebound", "conditional", "multiple-targets", "unpacked-target", "shared-start", "shared-end",
+        "shared-multiline-end", "dynamic-tuple", "mutable-list", "positional-argument", "keyword-argument",
+        "shadowed-object", "unknown-object"])
+def test_function_preview_omits_other_module_assignments(module):
+    body = "def calcular(valor=LIMITE):\n    return valor is LIMITE\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+
+    assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), ["LIMITE"])
+
+
+@pytest.mark.parametrize(("overload_import", "decorator"), [
+    ("import typing", "typing.overload"),
+    ("import typing as t", "t.overload"),
+    ("from typing import overload", "overload"),
+    ("from typing import overload as signature", "signature"),
+])
+def test_function_preview_selects_the_overload_implementation(overload_import, decorator):
+    module = f"{overload_import}\nfrom decimal import Decimal\n# " + "z" * 1500 + "\n"
+    signatures = (f"@{decorator}\ndef calcular(x: int) -> int: ...\n\n"
+                  f"@{decorator}\ndef calcular(x: str) -> str: ...\n\n")
+    body = "def calcular(x):\n    return Decimal(x)\n"
+    source = module + signatures + body
+    budget = len(body.encode("utf-8"))
+    expected_body = {10: "def calcular(x):", 11: "    return Decimal(x)"}
+    assert contract_source(source, "calcular", budget, include_module=False) == (
+        expected_body, budget, ["Decimal"],
+    )
+    assert contract_source(source, "calcular", budget - 1) == ({}, 0, ["Decimal"])
+    base, expanded, names = slicing.contract_source_variants(source, "calcular", 1000)
+    assert (base, expanded, names) == (
+        expected_body, {2: "from decimal import Decimal", **expected_body}, ["Decimal"],
+    )
+
+
+@pytest.mark.parametrize(("prefix", "signatures", "implementation", "suffix"), [
+    ("", "def calcular(x): return x\n", "def calcular(x): return x\n", ""),
+    ("", "@decorate\ndef calcular(x): ...\n", "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\n@decorate\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\nflag = True\n",
+     "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x: int): ...\n",
+     "@overload\ndef calcular(x: str): ...\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x: int): ...\n", "", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): ...\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n",
+     "@decorate\ndef calcular(x): return x\n", ""),
+    ("from typing import overload\noverload = decorate\n", "@overload\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+    ("", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n", "from typing import overload\n"),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n",
+     "calcular = substitute\n"),
+    ("from .typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n", ""),
+    ("import typing as t\nt.overload = decorate\n", "@t.overload\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+], ids=["redefinition", "unproven-decorator", "stacked-decorators", "noncontiguous", "only-overloads",
+        "single-overload", "empty-implementation", "decorated-implementation", "rebound-decorator", "late-import",
+        "rebound-target", "relative-import", "rebound-attribute"])
+def test_function_preview_rejects_ambiguous_overload_implementation(prefix, signatures, implementation, suffix):
+    with pytest.raises(ValueError, match="definição única"):
+        contract_source(prefix + signatures + implementation + suffix, "calcular", 1000)
+
+
+@pytest.mark.parametrize(("annotation", "names"), [
+    ('"Model"', ["Model"]),
+    ('"t.Optional[Model]"', ["Model", "t"]),
+    ('"Literal[\'Model\']"', ["Literal"]),
+    ('Literal["Model"]', ["Literal"]),
+    ('"t.Optional[Model"', []),
+    (repr("\ufeffModel"), []),
+    (repr("Model" + " " * 8192), []),
+    (repr("tuple[" + ",".join(["Model"] * 256) + "]"), []),
+], ids=["name", "qualified-expression", "quoted-literal", "literal", "syntax-error", "invalid-bom", "text-limit",
+        "node-limit"])
+def test_function_preview_reads_only_bounded_quoted_annotations(annotation, names):
+    source = (f'def calcular(valor: {annotation} = "Default") -> {annotation}:\n'
+              '    return "Body"\n')
+    rows, size, external = contract_source(source, "calcular", len(source.encode("utf-8")), include_module=False)
+
+    assert external == names
+    assert rows == dict(enumerate(source.splitlines(), 1))
+    assert size == len(source.encode("utf-8"))
+
+
+@pytest.mark.parametrize(("prefix", "guard", "suffix", "keep"), [
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", True),
+    ("import typing\n", "if typing.TYPE_CHECKING:\n    from .tipos import Model\n", "", True),
+    ("", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "import typing as t\n", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "t = other\n", False),
+    ("import typing as t\nt.TYPE_CHECKING = True\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n    flag = 1\n", "", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\nelse:\n    pass\n", "", False),
+    ("import typing as t; flag = 1\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", False),
+    ("import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "Model = other\n", False),
+    ("from . import typing as t\n", "if t.TYPE_CHECKING:\n    from .tipos import Model\n", "", False),
+], ids=["alias", "module", "late-import", "rebound-alias", "rebound-attribute", "not-imports-only", "else",
+        "shared-import", "rebound-target", "relative-import"])
+def test_function_preview_keeps_only_proven_qualified_type_checking_groups(prefix, guard, suffix, keep):
+    module = prefix + guard + suffix
+    body = "def calcular(valor: Model):\n    return valor\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+    wanted = dict(enumerate((prefix + guard).splitlines(), 1)) if keep else {}
+    body_size = len(body.encode("utf-8"))
+    group_size = len((prefix + guard).encode("utf-8"))
+
+    assert contract_source(source, "calcular", 1000) == (
+        {**wanted, **body_rows}, body_size + (group_size if keep else 0), ["Model"],
+    )
+    assert contract_source(source, "calcular", body_size + group_size - 1) == (body_rows, body_size, ["Model"])
+
+
 @pytest.mark.parametrize(("guarded", "tight", "annotation", "keep"), [
     ("from typing import TYPE_CHECKING, NamedTuple\nif TYPE_CHECKING:\n"
      "    from .models import (\n        Model,\n    )\n    from .other import Other\n", False, ": Model", True),
@@ -123,6 +316,21 @@ def test_function_preview_includes_only_imports_with_unambiguous_module_bindings
     whole = dict(enumerate(source.splitlines(), start=1))
     whole_size = len(source.encode("utf-8"))
     assert contract_source(source, "calcular", whole_size) == (whole, whole_size, names_expected)
+
+
+@pytest.mark.parametrize(("expression", "external"), [
+    ("[(Decimal := valor) for valor in (7,)]", []),
+    ("[Decimal for Decimal in (7,)]", ["Decimal"]),
+    ("[(lambda: (Decimal := valor))() for valor in (7,)]", ["Decimal"]),
+    ("[(lambda x=(Decimal := valor): x)() for valor in (7,)]", []),
+], ids=["walrus", "iteration-target", "lambda-body", "lambda-default"])
+def test_function_preview_binds_comprehension_assignment_in_its_enclosing_scope(expression, external):
+    source = ("from decimal import Decimal\n" + "# " + "z" * 1500 + "\n"
+              f"def calcular():\n    {expression}\n    return Decimal\n")
+    rows, _, names = contract_source(source, "calcular", 1000)
+    expected_lines = (1, 3, 4, 5) if external else (3, 4, 5)
+    assert names == external
+    assert rows == {number: source.splitlines()[number - 1] for number in expected_lines}
 
 
 @pytest.mark.parametrize(("source", "expected"), [
@@ -345,9 +553,12 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
         assert payload == {"src/contas.py": source} and context.lines == ()
     else:
         assert payload["external_names"] == ["cadastro", "coluna", "planilha", "taxa"]
-        assert payload["lines"] == [[6, "def calcular(valores):"],
-                                    [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
-        assert context.lines == (6, 7)
+        body = [[6, "def calcular(valores):"],
+                [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
+        assert payload["lines"] == [[1, "cadastro = None"], [3, "coluna = 'total'"], [4, "taxa = 2"], *body]
+        assert context.lines == (1, 3, 4, 6, 7)
+        assert context.base_context.lines == (6, 7)
+        assert json.loads(context.base_context.text.split("\n", 1)[1])["lines"] == body
 
 
 def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp_path, monkeypatch):
