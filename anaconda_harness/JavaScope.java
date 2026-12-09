@@ -1,4 +1,5 @@
 import com.sun.source.tree.AnnotatedTypeTree;
+import com.sun.source.tree.AnnotationTree;
 import com.sun.source.tree.ArrayAccessTree;
 import com.sun.source.tree.AssignmentTree;
 import com.sun.source.tree.BlockTree;
@@ -17,6 +18,7 @@ import com.sun.source.tree.ParameterizedTypeTree;
 import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.ReturnTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.TypeParameterTree;
 import com.sun.source.tree.UnaryTree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
@@ -37,11 +39,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import javax.lang.model.element.Modifier;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
 import javax.tools.ToolProvider;
@@ -53,6 +57,10 @@ class JavaScope {
         var compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             System.exit(1);
+        }
+        if (args.length == 1 && args[0].equals("--closure-deps")) {
+            closureDependencies(compiler);
+            return;
         }
         var names = new HashSet<String>();
         var decoder = Base64.getDecoder();
@@ -156,6 +164,40 @@ class JavaScope {
         }
     }
 
+    // Each stdin line is b64(source)	b64(name); rows carry the same-file closure and the names it cannot resolve.
+    private static void closureDependencies(JavaCompiler compiler) throws Exception {
+        var decoder = Base64.getDecoder();
+        try (var files = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
+             var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
+             var output = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true)) {
+            int index = 0;
+            String line;
+            while ((line = input.readLine()) != null) {
+                int tab = line.indexOf('	');
+                String source = tab < 0 ? "" : new String(decoder.decode(line.substring(0, tab)), StandardCharsets.UTF_8);
+                String name = tab < 0 ? "" : new String(decoder.decode(line.substring(tab + 1)), StandardCharsets.UTF_8);
+                var file = new SimpleJavaFileObject(URI.create("string:///Evidence.java"), JavaFileObject.Kind.SOURCE) {
+                    @Override
+                    public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+                        return source;
+                    }
+                };
+                var diagnostics = new DiagnosticCollector<JavaFileObject>();
+                var task = (JavacTask) compiler.getTask(null, files, diagnostics, List.of("-proc:none"), null, List.of(file));
+                var unit = task.parse().iterator().next();
+                if (tab < 0 || diagnostics.getDiagnostics().stream().anyMatch(issue -> issue.getKind() == Diagnostic.Kind.ERROR)) {
+                    output.printf("%d	!	0	0%n", index);
+                } else {
+                    var positions = Trees.instance(task).getSourcePositions();
+                    for (String row : Closure.dependencies(unit, source, positions, name)) {
+                        output.printf("%d	%s%n", index, row);
+                    }
+                }
+                index++;
+            }
+        }
+    }
+
     private static void methods(CompilationUnitTree unit, ClassTree type, String owner, Set<String> names,
                                 SourcePositions positions, List<Span> spans, Map<String, Integer> owners,
                                 List<MethodTree> targets, List<ClassTree> chain,
@@ -186,7 +228,7 @@ class JavaScope {
         }
     }
 
-    private static Set<Tree> relevantImports(CompilationUnitTree unit, MethodTree target, List<Tree> closure,
+    private static Set<Tree> relevantImports(CompilationUnitTree unit, Tree target, List<Tree> closure,
                                              String source, SourcePositions positions) {
         var headers = new ArrayList<Tree>();
         if (unit.getPackage() != null) {
@@ -374,7 +416,25 @@ class JavaScope {
                 "putIfAbsent", "remove", "removeAll", "removeFirst", "removeIf", "removeLast", "replace",
                 "replaceAll", "retainAll", "set", "setLength", "sort");
 
+        private static final Set<String> JAVA_LANG = Set.of(
+                "AutoCloseable", "Boolean", "Byte", "Character", "CharSequence", "Class", "Cloneable", "Comparable",
+                "Deprecated", "Double", "Enum", "Error", "Exception", "Float", "FunctionalInterface",
+                "IllegalArgumentException", "IllegalStateException", "IndexOutOfBoundsException", "Integer",
+                "InterruptedException", "Iterable", "Long", "Math", "NullPointerException", "Number",
+                "NumberFormatException", "Object", "Override", "Record", "Runnable", "RuntimeException",
+                "SafeVarargs", "Short", "String", "StringBuilder", "SuppressWarnings", "System", "Thread",
+                "Throwable", "UnsupportedOperationException", "Void");
+
         private record Work(Tree tree, ClassTree context, Mode mode) {}
+
+        private record Found(Tree tree, List<ClassTree> chain) {}
+
+        private record Missing(String kind, String name, String origin) {}
+
+        private boolean tracking;
+        private final Set<Tree> skipped = new HashSet<>();
+        private final Set<String> known = new HashSet<>();
+        private final Set<Missing> missing = new LinkedHashSet<>();
 
         private final CompilationUnitTree unit;
         private final String source;
@@ -419,6 +479,211 @@ class JavaScope {
             }
             closure.included.removeAll(targets);
             return closure.emit(trees, spans);
+        }
+
+        static List<String> dependencies(CompilationUnitTree unit, String source, SourcePositions positions,
+                                         String name) {
+            var closure = new Closure(unit, source, positions);
+            var methods = new ArrayList<Found>();
+            var classes = new ArrayList<Found>();
+            var fields = new ArrayList<Found>();
+            for (Tree declaration : unit.getTypeDecls()) {
+                if (declaration instanceof ClassTree type) {
+                    find(type, type.getSimpleName().toString(), List.of(type), name, methods, classes, fields);
+                }
+            }
+            var roots = closure.start(methods, classes, fields);
+            if (roots.isEmpty()) {
+                return List.of("-\t0\t0");
+            }
+            while (!closure.pending.isEmpty()) {
+                closure.process(closure.pending.poll());
+            }
+            closure.included.removeAll(roots);
+            var trees = new ArrayList<Tree>(roots.subList(1, roots.size()));
+            var spans = new ArrayList<Span>();
+            if (!closure.emit(trees, spans)) {
+                return List.of("-\t0\t0");
+            }
+            var rows = new ArrayList<String>();
+            var targets = new ArrayList<Span>();
+            roots.forEach(root -> add(unit, root, "@", positions, targets));
+            spans.forEach(span -> targets.add(new Span("+", span.first(), span.last())));
+            var relevant = relevantImports(unit, roots.get(0), trees, source, positions);
+            add(unit, unit.getPackage(), "%", positions, targets);
+            for (Tree entry : unit.getImports()) {
+                if (relevant == null || relevant.contains(entry)) {
+                    add(unit, entry, "%", positions, targets);
+                }
+            }
+            targets.forEach(span -> rows.add(span.name() + "\t" + span.first() + "\t" + span.last()));
+            var encoder = Base64.getEncoder();
+            for (Missing entry : closure.missing) {
+                rows.add("?\t" + entry.kind() + "\t"
+                        + encoder.encodeToString(entry.name().getBytes(StandardCharsets.UTF_8)) + "\t"
+                        + encoder.encodeToString(entry.origin().getBytes(StandardCharsets.UTF_8)));
+            }
+            return rows;
+        }
+
+        private static void find(ClassTree type, String qualified, List<ClassTree> chain, String name,
+                                 List<Found> methods, List<Found> classes, List<Found> fields) {
+            if (type.getSimpleName().contentEquals(name) || qualified.equals(name)) {
+                classes.add(new Found(type, chain));
+            }
+            for (Tree member : type.getMembers()) {
+                String simple = member instanceof ClassTree nested ? nested.getSimpleName().toString()
+                        : member instanceof MethodTree method ? method.getName().toString()
+                        : member instanceof VariableTree field ? field.getName().toString() : null;
+                if (member instanceof ClassTree nested) {
+                    var inner = new ArrayList<>(chain);
+                    inner.add(nested);
+                    find(nested, qualified + "." + simple, inner, name, methods, classes, fields);
+                } else if (simple != null && (simple.equals(name) || (qualified + "." + simple).equals(name))) {
+                    (member instanceof MethodTree ? methods : fields).add(new Found(member, chain));
+                }
+            }
+        }
+
+        // Methods win over types, types over fields; an ambiguous type or field yields no target.
+        private List<Tree> start(List<Found> methods, List<Found> classes, List<Found> fields) {
+            tracking = true;
+            remember();
+            var roots = new ArrayList<Tree>();
+            if (!methods.isEmpty()) {
+                methods.forEach(found -> ancestry.addAll(found.chain()));
+                for (Found found : methods) {
+                    var context = found.chain().get(found.chain().size() - 1);
+                    roots.add(found.tree());
+                    included.add(found.tree());
+                    pending.add(new Work(found.tree(), context, Mode.TARGET));
+                }
+                methods.forEach(found -> writers((MethodTree) found.tree(),
+                        found.chain().get(found.chain().size() - 1)));
+            } else if (classes.size() == 1) {
+                var chain = classes.get(0).chain();
+                var type = (ClassTree) classes.get(0).tree();
+                ancestry.addAll(chain.subList(0, chain.size() - 1));
+                roots.add(type);
+                included.add(type);
+                pending.add(new Work(type, type, Mode.LEAF));
+            } else if (classes.isEmpty() && fields.size() == 1) {
+                var chain = fields.get(0).chain();
+                var type = chain.get(chain.size() - 1);
+                var field = (VariableTree) fields.get(0).tree();
+                ancestry.addAll(chain);
+                roots.add(field);
+                included.add(field);
+                pending.add(new Work(field, type, Mode.INIT));
+                initializers(type, field.getName().toString(), field.getModifiers().getFlags().contains(Modifier.STATIC));
+            }
+            return roots;
+        }
+
+        private void remember() {
+            new TreeScanner<Void, Void>() {
+                @Override
+                public Void visitClass(ClassTree type, Void unused) {
+                    known.add(type.getSimpleName().toString());
+                    for (Tree member : type.getMembers()) {
+                        if (member instanceof VariableTree field) {
+                            known.add(field.getName().toString());
+                        }
+                    }
+                    return super.visitClass(type, unused);
+                }
+
+                @Override
+                public Void visitTypeParameter(TypeParameterTree parameter, Void unused) {
+                    known.add(parameter.getName().toString());
+                    return super.visitTypeParameter(parameter, unused);
+                }
+            }.scan(unit, null);
+        }
+
+        private void missingName(String name) {
+            if (name.equals("this") || name.equals("super") || known.contains(name)) {
+                return;
+            }
+            if (!Character.isUpperCase(name.charAt(0))) {
+                record("referência", name, staticOrigins(name));
+            } else if (constant(name)) {
+                record("constante", name, staticOrigins(name));
+            } else {
+                record("tipo", name, typeOrigins(name));
+            }
+        }
+
+        private void missingMember(MemberSelectTree select, String type, Map<String, String> variables,
+                                   Set<String> unknown, boolean invoked) {
+            if (type == null && select.getExpression() instanceof IdentifierTree identifier) {
+                String name = identifier.getName().toString();
+                if (Character.isUpperCase(name.charAt(0)) && !variables.containsKey(name) && !unknown.contains(name)) {
+                    type = name;
+                }
+            }
+            if (type == null || type.isEmpty() || type.equals("#") || known.contains(type) || !named(type).isEmpty()) {
+                return;
+            }
+            String member = select.getIdentifier().toString();
+            String kind = !invoked && constant(member) ? "constante" : "membro";
+            record(kind, type + "." + member, typeOrigins(type));
+        }
+
+        private static boolean constant(String name) {
+            return name.length() > 1 && name.equals(name.toUpperCase(Locale.ROOT))
+                    && name.chars().anyMatch(Character::isLetter);
+        }
+
+        private void record(String kind, String name, List<String> origins) {
+            origins.forEach(origin -> missing.add(new Missing(kind, name, origin)));
+        }
+
+        // Explicit import first; otherwise every on-demand import and the same package are candidates.
+        private List<String> typeOrigins(String name) {
+            var explicit = new ArrayList<String>();
+            var wildcards = new ArrayList<String>();
+            for (ImportTree entry : unit.getImports()) {
+                String text = entry.getQualifiedIdentifier().toString();
+                if (!entry.isStatic() && text.endsWith("." + name)) {
+                    explicit.add(text);
+                } else if (!entry.isStatic() && text.endsWith(".*")) {
+                    wildcards.add(text);
+                }
+            }
+            if (!explicit.isEmpty()) {
+                return external(explicit);
+            }
+            if (JAVA_LANG.contains(name)) {
+                return List.of();
+            }
+            var origins = new ArrayList<>(external(wildcards));
+            origins.add("");
+            return origins;
+        }
+
+        private List<String> staticOrigins(String name) {
+            var explicit = new ArrayList<String>();
+            var wildcards = new ArrayList<String>();
+            for (ImportTree entry : unit.getImports()) {
+                String text = entry.getQualifiedIdentifier().toString();
+                if (entry.isStatic() && text.endsWith("." + name)) {
+                    explicit.add(text.substring(0, text.length() - name.length() - 1));
+                } else if (entry.isStatic() && text.endsWith(".*")) {
+                    wildcards.add(text.substring(0, text.length() - 2));
+                }
+            }
+            if (!explicit.isEmpty()) {
+                return external(explicit);
+            }
+            var origins = new ArrayList<>(external(wildcards));
+            origins.add("");
+            return origins;
+        }
+
+        private static List<String> external(List<String> origins) {
+            return origins.stream().filter(origin -> !origin.startsWith("java.") && !origin.startsWith("javax."))
+                    .toList();
         }
 
         private void index(ClassTree type, ClassTree parent) {
@@ -597,13 +862,34 @@ class JavaScope {
             new TreeScanner<Void, Void>() {
                 @Override
                 public Void visitIdentifier(IdentifierTree identifier, Void unused) {
-                    name(identifier.getName().toString(), work.context());
+                    String name = identifier.getName().toString();
+                    if (!name(name, work.context()) && tracking && !skipped.contains(identifier)
+                            && !variables.containsKey(name) && !unknown.contains(name)) {
+                        missingName(name);
+                    }
                     return null;
+                }
+
+                @Override
+                public Void visitAnnotation(AnnotationTree annotation, Void unused) {
+                    for (Tree argument : annotation.getArguments()) {
+                        if (argument instanceof AssignmentTree assignment) {
+                            skipped.add(assignment.getVariable());
+                        }
+                    }
+                    return super.visitAnnotation(annotation, unused);
                 }
 
                 @Override
                 public Void visitMemberSelect(MemberSelectTree select, Void unused) {
                     String type = receiver(select.getExpression(), work.context(), variables, unknown);
+                    if (tracking && select.getExpression() instanceof IdentifierTree root
+                            && !Character.isUpperCase(root.getName().charAt(0))) {
+                        skipped.add(root);
+                    }
+                    if (tracking && !skipped.contains(select)) {
+                        missingMember(select, type, variables, unknown, false);
+                    }
                     if (type != null) {
                         for (ClassTree candidate : named(type)) {
                             field(select.getIdentifier().toString(), lineage(candidate));
@@ -614,6 +900,9 @@ class JavaScope {
 
                 @Override
                 public Void visitMethodInvocation(MethodInvocationTree invocation, Void unused) {
+                    if (tracking) {
+                        skipped.add(invocation.getMethodSelect());
+                    }
                     if (work.mode() != Mode.LEAF) {
                         call(invocation, work.context(), variables, unknown, callees);
                     }
@@ -651,6 +940,9 @@ class JavaScope {
                             return;
                         }
                     }
+                    if (tracking) {
+                        record("chamada", name, staticOrigins(name));
+                    }
                 }
             } else if (select instanceof MemberSelectTree member) {
                 String name = member.getIdentifier().toString();
@@ -660,6 +952,9 @@ class JavaScope {
                     return;
                 }
                 String type = receiver(expression, context, variables, unknown);
+                if (tracking) {
+                    missingMember(member, type, variables, unknown, true);
+                }
                 if (type == null) {
                     return;
                 }
@@ -718,17 +1013,18 @@ class JavaScope {
             return null;
         }
 
-        private void name(String name, ClassTree context) {
-            for (ClassTree scope = context; scope != null; scope = outer.get(scope)) {
-                if (field(name, lineage(scope))) {
-                    break;
-                }
+        private boolean name(String name, ClassTree context) {
+            boolean found = false;
+            for (ClassTree scope = context; scope != null && !found; scope = outer.get(scope)) {
+                found = field(name, lineage(scope));
             }
-            for (ClassTree type : named(name)) {
+            var types = named(name);
+            for (ClassTree type : types) {
                 if (!ancestry.contains(type)) {
                     include(type, type, Mode.LEAF);
                 }
             }
+            return found || !types.isEmpty();
         }
 
         private boolean field(String name, List<ClassTree> scopes) {

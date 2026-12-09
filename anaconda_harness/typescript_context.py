@@ -1008,6 +1008,18 @@ def _ts_target(root, symbol, starts):
     return lines, [(declaration, True) for declaration in declarations], None
 
 
+def _ts_closure(root, found, starts):
+    core, seeds, owner = found
+    definitions = _ts_definitions(root)
+    definitions.pop(owner, None)
+    imports = [statement for statement in root.named_children
+               if (node := _ts_declaration(statement)) is not None and node.type == "import_statement"]
+    nodes = [node for node, _ in seeds] + _closure(seeds, _ts_references, definitions)
+    closure = core | {line for node in nodes if node.parent.type in {"program", "class_body"}
+                      for line in _lines_for_node(node, starts)}
+    return core, nodes, closure, imports
+
+
 def _selected_lines(source, symbol, tsx, *, relevant=False):
     from tree_sitter import Language, Parser
     from tree_sitter_typescript import language_tsx, language_typescript
@@ -1019,14 +1031,7 @@ def _selected_lines(source, symbol, tsx, *, relevant=False):
     found = None if root.has_error else _ts_target(root, symbol, starts)
     if found is None:
         return empty
-    core, seeds, owner = found
-    definitions = _ts_definitions(root)
-    definitions.pop(owner, None)
-    imports = [statement for statement in root.named_children
-               if (node := _ts_declaration(statement)) is not None and node.type == "import_statement"]
-    nodes = [node for node, _ in seeds] + _closure(seeds, _ts_references, definitions)
-    closure = core | {line for node in nodes if node.parent.type in {"program", "class_body"}
-                      for line in _lines_for_node(node, starts)}
+    core, nodes, closure, imports = _ts_closure(root, found, starts)
     widest = sorted(closure | {line for node in imports for line in _lines_for_node(node, starts)})
     if relevant:
         needed = _ts_relevant_imports(root, nodes, imports, starts, tsx)
@@ -1103,6 +1108,284 @@ def _ts_relevant_imports(root, declarations, imports, starts, tsx):
     selected_starts = {statement.start_byte for statement in imports
                        if not (bindings := set(_ts_import_bindings(statement))) or bindings & used}
     return _ts_import_lines(root, selected_starts, starts) if selected_starts else set()
+
+
+_KINDS = ("tipo", "constante", "chamada", "referência")
+_CONSTANT = re.compile(rb"[A-Z][A-Z0-9_]+\Z")
+_SKIPPED = {".go": {"import_declaration", "package_clause"}, ".rs": {"use_declaration"}}
+
+
+def _covered(node, rows, starts, skipped):
+    """Largest subtrees whose lines are all selected, outside import declarations."""
+    for child in node.named_children:
+        if child.type in skipped:
+            continue
+        span = set(_lines_for_node(child, starts))
+        if span <= rows:
+            yield child
+        elif span & rows:
+            yield from _covered(child, rows, starts, skipped)
+
+
+def _is_called(node, call="call_expression"):
+    return node.parent is not None and node.parent.type == call and node.parent.child_by_field_name("function") == node
+
+
+def _value_kind(node):
+    if _is_called(node):
+        return "chamada"
+    name = node.child_by_field_name("name") or node.child_by_field_name("field") or node.child_by_field_name("property")
+    return "constante" if _CONSTANT.match((name or node).text) else "referência"
+
+
+def _unresolved_entries(found):
+    """Order by first use; one entry per name and origin with its strongest kind."""
+    kinds, first = {}, {}
+    for name, kind, origin, offset in found:
+        key = (name, origin)
+        if key not in kinds or _KINDS.index(kind) < _KINDS.index(kinds[key]):
+            kinds[key] = kind
+        first[key] = min(first.get(key, offset), offset)
+    return [[name.decode("utf-8", "replace"), kinds[name, origin], origin.decode("utf-8", "replace")]
+            for name, origin in sorted(kinds, key=first.get)]
+
+
+def _ts_import_origins(root):
+    """Local import binding -> (exported name or None for a namespace, module text)."""
+    origins = {}
+    for statement in root.named_children:
+        module = statement.child_by_field_name("source") if statement.type == "import_statement" else None
+        clauses = [clause for clause in statement.named_children if clause.type == "import_clause"] if module else []
+        for entry in (entry for clause in clauses for entry in clause.named_children):
+            if entry.type == "identifier":
+                origins[entry.text] = (entry.text, module.text[1:-1])
+            elif entry.type == "namespace_import":
+                origins.update((name.text, (None, module.text[1:-1])) for name in entry.named_children
+                               if name.type == "identifier")
+            elif entry.type == "named_imports":
+                for specifier in entry.named_children:
+                    name = specifier.child_by_field_name("name")
+                    local = specifier.child_by_field_name("alias") or name
+                    if name is not None and local.type == "identifier":
+                        origins[local.text] = (name.text, module.text[1:-1])
+    return origins
+
+
+def _ts_kind(node):
+    if node.type in {"type_identifier", "nested_type_identifier"} or node.parent.type == "new_expression":
+        return "tipo"
+    return _value_kind(node)
+
+
+def _ts_unresolved(nodes, root):
+    origins = _ts_import_origins(root)
+    for part in (part for node in nodes for part in _named_nodes(node)):
+        if part.type not in _TS_NAMES or part.text not in origins:
+            continue
+        name, origin = origins[part.text]
+        if name is not None:
+            yield name, _ts_kind(part), origin, part.start_byte
+            continue
+        parent, field = part.parent, {"member_expression": "property", "nested_type_identifier": "name"}
+        if parent.type in field and parent.named_children[0] == part:
+            yield parent.child_by_field_name(field[parent.type]).text, _ts_kind(parent), origin, part.start_byte
+
+
+def _ts_dependency_rows(root, symbol, starts):
+    found = _ts_target(root, symbol, starts)
+    if found is None:
+        entries = _ts_definitions(root).get(symbol, [])
+        if b"." in symbol or len(entries) != 1 or entries[0][1]:
+            return set()
+        statement = entries[0][0]
+        found = set(_lines_for_node(statement, starts)), [(statement, True)], None
+    _, nodes, closure, imports = _ts_closure(root, found, starts)
+    used = {name for node in nodes for name in _ts_references(node)}
+    return closure | {line for statement in imports
+                      if not (names := set(_ts_import_bindings(statement))) or names & used
+                      for line in _lines_for_node(statement, starts)}
+
+
+_GO_BUILTINS = set(b"""
+    any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string
+    uint uint8 uint16 uint32 uint64 uintptr true false iota nil _ append cap clear close complex copy delete imag
+    len make max min new panic print println real recover
+""".split())
+
+
+def _go_import_origins(root):
+    """Every imported package name, and the import path of those outside the standard library."""
+    names, origins = set(), {}
+    for spec in (spec for node in root.named_children if node.type == "import_declaration"
+                 for spec in _named_nodes(node) if spec.type == "import_spec"):
+        path, alias = spec.child_by_field_name("path").text[1:-1], spec.child_by_field_name("name")
+        name = alias.text if alias is not None else path.rsplit(b"/", 1)[-1]
+        names.update({name, _go_import_name(spec)})
+        if path not in _GO_STANDARD_NAMES and (alias is None or alias.type == "package_identifier"):
+            origins[name] = path
+    return names, origins
+
+
+def _go_kind(node):
+    return "tipo" if node.type in {"type_identifier", "qualified_type"} or (
+        node.parent.type == "composite_literal" and node.parent.child_by_field_name("type") == node
+    ) else _value_kind(node)
+
+
+def _go_literal_key(node):
+    parent = node.parent
+    return parent.type == "literal_element" and parent.parent.type == "keyed_element" \
+        and parent.parent.named_children[0] == parent
+
+
+def _go_unresolved(nodes, root):
+    local, (imported, origins) = _go_definitions(root), _go_import_origins(root)
+    for node in nodes:
+        references, packages = _go_references(node), _go_packages(node)
+        generics = {name for part in _named_nodes(node) if part.type == "type_parameter_declaration"
+                    for name in _go_bound_names(part)}
+        for part in _named_nodes(node):
+            if part.type in {"identifier", "type_identifier"}:
+                if part.text in references and not _go_literal_key(part) and part.text not in (
+                        local.keys() | imported | generics | _GO_BUILTINS):
+                    yield part.text, _go_kind(part), b"", part.start_byte
+            elif part.type in {"selector_expression", "qualified_type"}:
+                package = part.named_children[0]
+                if package.text in origins and package.text in packages:
+                    yield part.named_children[-1].text, _go_kind(part), origins[package.text], part.start_byte
+
+
+def _go_dependency_rows(source, root, symbol, starts):
+    entries = [] if b"." in symbol else _go_definitions(root).get(symbol, [])
+    if len(entries) == 1 and not entries[0][1]:
+        return _go_closure_lines(source, root, starts, [(entries[0][0], True)]) or set()
+    return set(_selected_go_lines(source, symbol)[1])
+
+
+_RUST_EXTERNAL = {b"std", b"core", b"alloc"}
+_RUST_PRELUDE = set(b"""
+    Self String Vec Option Result Box Some None Ok Err drop Default Clone Copy Send Sync Sized Unpin ToString
+    ToOwned Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Fn FnMut FnOnce
+    PartialEq Eq PartialOrd Ord Debug Hash From Into TryFrom TryInto AsRef AsMut Drop
+""".split())
+
+
+def _rust_use_origins(node, prefix=b""):
+    """Name bound by a `use` -> (original name, full path)."""
+    if node is None:
+        return {}
+    joined = (lambda text: prefix + b"::" + text if prefix else text)
+    if node.type in {"identifier", "scoped_identifier"}:
+        path = joined(node.text)
+        return {path.rsplit(b"::", 1)[-1]: (path.rsplit(b"::", 1)[-1], path)}
+    if node.type == "use_as_clause":
+        path = joined(node.child_by_field_name("path").text)
+        return {node.child_by_field_name("alias").text: (path.rsplit(b"::", 1)[-1], path)}
+    if node.type == "scoped_use_list":
+        scope = node.child_by_field_name("path")
+        return _rust_use_origins(node.child_by_field_name("list"), joined(scope.text) if scope else prefix)
+    if node.type == "use_list":
+        return {name: origin for child in node.named_children for name, origin in _rust_use_origins(child, prefix).items()}
+    return {}
+
+
+class _RustNames:
+    """Classify Rust names left unresolved by the same-file closure."""
+
+    def __init__(self, root, nodes):
+        self.local = {name for name, entries in _rust_definitions(root).items()
+                      if any(node.type != "use_declaration" for node, _ in entries)}
+        self.uses = {name: origin for node in root.named_children if node.type == "use_declaration"
+                     for name, origin in _rust_use_origins(node.child_by_field_name("argument")).items()}
+        parts = [part for node in nodes for part in _named_nodes(node)]
+        patterns = [pattern for part in parts for pattern in (
+            part.named_children if part.type == "closure_parameters" else [part.child_by_field_name("pattern")])]
+        self.bound = {part.text for pattern in patterns if pattern is not None
+                      for part in _named_nodes(pattern) if part.type == "identifier"}
+        self.generics = {part.text for node in parts if node.type == "type_parameters"
+                         for part in _named_nodes(node) if part.type == "type_identifier"}
+
+    def name(self, name, kind):
+        if name in self.local or name in _RUST_PRELUDE:
+            return None
+        original, path = self.uses.get(name, (name, b""))
+        return None if path.split(b"::")[0] in _RUST_EXTERNAL else (original, kind, path)
+
+    def scoped(self, path, name, kind):
+        first, *rest = path.text.split(b"::")
+        if first in {b"crate", b"super"}:
+            return name, kind, path.text
+        if first not in self.uses or first in self.local:
+            return None
+        original, origin = self.uses[first]
+        if origin.split(b"::")[0] in _RUST_EXTERNAL:
+            return None
+        if original[:1].isupper():
+            return original, "tipo", origin
+        return name, kind, b"::".join([origin, *rest])
+
+    def classify(self, part):
+        parent = part.parent
+        if part.type == "type_identifier" and parent.type != "scoped_type_identifier" and part.text not in self.generics:
+            return self.name(part.text, "tipo")
+        if part.type in {"scoped_identifier", "scoped_type_identifier"} and parent.type not in {
+                "scoped_identifier", "scoped_type_identifier"} and part.child_by_field_name("path") is not None:
+            kind = "tipo" if part.type == "scoped_type_identifier" else _value_kind(part)
+            return self.scoped(part.child_by_field_name("path"), part.child_by_field_name("name").text, kind)
+        if part.type == "identifier" and part.text not in self.bound and parent.type != "scoped_identifier" and (
+                _is_called(part) or _CONSTANT.match(part.text)):
+            return self.name(part.text, _value_kind(part))
+        return None
+
+
+def _rust_unresolved(nodes, root):
+    names = _RustNames(root, nodes)
+    for part in (part for node in nodes for part in _named_nodes(node)):
+        if (entry := names.classify(part)) is not None:
+            yield *entry, part.start_byte
+
+
+def _rust_dependency_rows(source, root, symbol, starts):
+    entries = [] if b"." in symbol or b"::" in symbol else _rust_definitions(root).get(symbol, [])
+    if len(entries) != 1 or entries[0][1] or entries[0][0].type == "use_declaration":
+        return set(_selected_rust_lines(source, symbol)[1])
+    impls = [node for node in _rust_impls(root, symbol) if node.child_by_field_name("trait") is None
+             or _rust_type_name(node.child_by_field_name("trait")) in _RUST_ORDER_TRAITS]
+    seeds = [(entries[0][0], True), *((impl, True) for impl in impls)]
+    nodes = [node for node in _rust_closure(root, seeds, {symbol}) if node.parent == root]
+    return _rust_lines(source, starts, nodes, ()) or set()
+
+
+def _dependencies(source, suffix, symbol):
+    """Closure rows plus names it uses but the file does not define, as `[name, kind, origin]`."""
+    from tree_sitter import Language, Parser
+
+    if suffix == ".go":
+        from tree_sitter_go import language
+        grammar, rows, unresolved = language(), _go_dependency_rows, _go_unresolved
+    elif suffix == ".rs":
+        from tree_sitter_rust import language
+        grammar, rows, unresolved = language(), _rust_dependency_rows, _rust_unresolved
+    else:
+        from tree_sitter_typescript import language_tsx, language_typescript
+        grammar = language_tsx() if suffix == ".tsx" else language_typescript()
+        rows, unresolved = (lambda _, root, name, starts: _ts_dependency_rows(root, name, starts)), _ts_unresolved
+    root, starts = Parser(Language(grammar)).parse(source).root_node, _line_starts(source)
+    selected = set() if root.has_error else rows(source, root, symbol, starts)
+    if not selected:
+        return {"rows": [], "unresolved": []}
+    nodes = list(_covered(root, selected, starts, _SKIPPED.get(suffix, {"import_statement"})))
+    return {"rows": sorted(selected), "unresolved": _unresolved_entries(unresolved(nodes, root))}
+
+
+def _dependency_batch(entries):
+    results = []
+    for suffix, symbol, source in entries:
+        try:
+            results.append(_dependencies(source.encode("utf-8"), suffix, symbol.encode("utf-8")))
+        except (ValueError, RecursionError):
+            results.append({"rows": [], "unresolved": []})
+    return results
 
 
 def _parser_path(repo, grammar="tree_sitter_typescript"):
@@ -1202,11 +1485,94 @@ def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
         return empty
 
 
-if __name__ == "__main__":
+_GRAMMARS = {".go": "tree_sitter_go", ".rs": "tree_sitter_rust", ".ts": "tree_sitter_typescript",
+             ".tsx": "tree_sitter_typescript"}
+_DEPENDENCY_KINDS = {"tipo", "constante", "chamada", "membro", "referência"}
+
+
+def _dependency_suffix(path):
+    suffix = Path(path).suffix.casefold()
+    return suffix if suffix in _GRAMMARS else ".ts"
+
+
+def _dependency_result(result, lines):
+    """Validate one script result into `({line: text}, ((name, kind, origin), ...))`."""
+    rows, unresolved = result.get("rows") if isinstance(result, dict) else None,         result.get("unresolved") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or not isinstance(unresolved, list) or any(
+        type(line) is not int or not 1 <= line <= len(lines) for line in rows
+    ) or any(
+        not isinstance(entry, list) or len(entry) != 3 or not all(isinstance(part, str) for part in entry)
+        or entry[1] not in _DEPENDENCY_KINDS for entry in unresolved
+    ):
+        raise ValueError("Dependências inválidas.")
+    if not rows:
+        return {}, ()
+    return {line: lines[line - 1] for line in sorted(set(rows))}, tuple(tuple(entry) for entry in unresolved)
+
+
+def dependency_batch(entries, *, repo=None):
+    """Resolve `(path, source, name)` targets in one parser process; failures become `({}, ())`."""
+    from .processes import capture, temporary_workdir
+    from .review import ProviderError
+    from .slicing import physical_lines
+    from .snapshot import MAX_FILE_BYTES
+
+    entries = [(_dependency_suffix(path), source, name) for path, source, name in entries]
+    repo = Path(__file__).resolve().parents[1] if repo is None else Path(repo)
+    paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[suffix] for suffix, _, _ in entries}}
+    accepted = [index for index, (suffix, source, _) in enumerate(entries)
+                if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
+    results = [({}, ())] * len(entries)
+    if not accepted:
+        return results
+    lines = {index: physical_lines(entries[index][1]) for index in accepted}
+    payload = json.dumps([[entries[index][0], entries[index][2], entries[index][1]] for index in accepted])
+    payload = payload.encode("utf-8")
+
+    def read(stream):
+        limit = 64 * len(payload) + 4096
+        raw = stream.read(limit + 1)
+        decoded = json.loads(raw) if len(raw) <= limit else None
+        if not isinstance(decoded, list) or len(decoded) != len(accepted):
+            raise ValueError("Dependências inválidas.")
+        return [_dependency_result(result, lines[index]) for index, result in zip(accepted, decoded)]
+
+    env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
+    argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
+            *sorted({path for path in paths.values() if path})]
+    try:
+        with temporary_workdir(prefix="anaconda-dependencias-") as work:
+            found = capture(argv, work, payload, read, time.monotonic() + 5 + len(accepted), label="Dependências",
+                            env=env)
+    except (OSError, ProviderError, ValueError, RecursionError):
+        return results
+    for index, result in zip(accepted, found):
+        results[index] = result
+    return results
+
+
+def target_with_unresolved(path, source, name, *, repo=None):
+    """Return the target closure rows and the `(name, kind, origin)` it uses from other files."""
+    result, = dependency_batch([(path, source, name)], repo=repo)
+    return result
+
+
+def dependency_rows(path, source, name, *, repo=None):
+    """Return the rows of a function, method, type or constant with its same-file closure."""
+    rows, _ = target_with_unresolved(path, source, name, repo=repo)
+    return rows
+
+
+if __name__ == "__main__" and sys.argv[1] == "--deps-batch":
+    sys.path.extend(sys.argv[2:])
+    print(json.dumps(_dependency_batch(json.loads(sys.stdin.buffer.read())), separators=(",", ":")))
+elif __name__ == "__main__":
     suffix, symbol, parser_path, *mode = sys.argv[1:]
     sys.path.append(parser_path)
     data, name = sys.stdin.buffer.read(), symbol.encode("utf-8")
-    if suffix == ".go":
+    if mode == ["--deps"]:
+        rows = _dependencies(data, suffix, name)
+    elif suffix == ".go":
         rows = _selected_go_lines(data, name)
     elif suffix == ".rs":
         rows = _selected_rust_lines(data, name)

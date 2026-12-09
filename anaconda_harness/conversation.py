@@ -13,7 +13,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from . import claude_code, codex
+from . import claude_code, codex, cross_file
 from .commands import COMMANDS
 from .display import activity
 from .java_context import find_methods, is_java_identifier_part, is_java_identifier_start
@@ -44,6 +44,8 @@ Comandos da sessão (consulte /ajuda COMANDO para detalhes):
 
 
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+_FULL_HEADER = "Fontes Git selecionadas em JSON (demais módulos omitidos)"
+_DEPENDENCY_SLACK = 1.25
 
 
 def _json(value) -> str:
@@ -790,6 +792,59 @@ def _single_target_context(files, revision, filenames, cited_suffix, name, budge
     return context
 
 
+def _dependency_payload(context, path, selected, omitted):
+    listed = [{"name": name, "kind": kind, "path": item.path} for item in selected for name, kind in item.names]
+    missing = [{"name": item.name, "kind": item.kind, "reason": item.reason} for item in omitted]
+    head, _, last = context.text.rpartition("\n")
+    try:
+        payload = json.loads(last)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and payload.get("path") == path and "lines" in payload:
+        return head + "\n" + _json({**payload, "dependencies": listed, "unresolved_dependencies": missing})
+    return (context.text + "\nDependências do alvo em outros arquivos do commit em JSON\n"
+            + _json({"path": path, "dependencies": listed, "unresolved_dependencies": missing}))
+
+
+def _with_dependencies(context, path, selected, omitted, base):
+    """The cited block keeps its rows; each dependency file follows in its own numbered block."""
+    blocks = [_numbered_source(
+        "Dependência em outro arquivo do commit (" + "; ".join(f"nome `{name}`, {kind}" for name, kind in item.names) + ")",
+        {"path": item.path, "lines": list(item.rows), "omitted": "restante do arquivo"}) for item in selected]
+    return SourceContext(
+        context.revision, (path, *(item.path for item in selected)),
+        "\n".join([_dependency_payload(context, path, selected, omitted), *blocks]), context.lines, base,
+        lines_by_path=(context.lines_by_path[0], *((item.path, tuple(n for n, _ in item.rows)) for item in selected)))
+
+
+def _cross_file_context(context, index, revision, path, source, name, budget):
+    """Add files defining names the target uses; the fallback chain drops them before shrinking the target."""
+    if context.paths != (path,) or context.reference_paths:
+        return context
+    try:
+        unresolved = cross_file.unresolved_names(path, source, name, revision.root)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return context
+    if not unresolved:
+        return context
+    dependencies, omitted = cross_file.collect(index, path, source, unresolved, revision.root)
+    limit = min(budget, int(len(_source_json({path: source}, _FULL_HEADER).encode("utf-8")) * _DEPENDENCY_SLACK))
+
+    def left_out(selected):
+        return [*omitted, *(cross_file.Omission(n, kind, cross_file.BUDGET)
+                            for item in dependencies if item not in selected for n, kind in item.names)]
+
+    selected = []
+    for item in dependencies:
+        trial = [*selected, item]
+        if _with_dependencies(context, path, trial, left_out(trial), None).size_bytes <= limit:
+            selected = trial
+    chained = context
+    for count in range(1, len(selected) + 1):
+        chained = _with_dependencies(context, path, selected[:count], left_out(selected[:count]), chained)
+    return chained
+
+
 def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False):
     filenames, functions = target
     adjacent = isinstance(functions, _AdjacentNames)
@@ -851,7 +906,7 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
     if oversized:
         budget = min(budget, MAX_FILE_BYTES)
     if not qualified and not oversized:
-        text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
+        text = _source_json(files, _FULL_HEADER)
         if len(text.encode("utf-8")) <= budget:
             full = SourceContext(revision, tuple(files), text)
             if unresolved is not None or not len(files) == len(functions) == 1:
@@ -862,7 +917,8 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         context = _single_target_context(files, revision, filenames, cited_suffix, functions[0], budget,
                                          java_methods, full, adjacent)
         if context is not None:
-            return context
+            (path, source), = files.items()
+            return _cross_file_context(context, index, revision, path, source, functions[0], budget)
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
                          "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
