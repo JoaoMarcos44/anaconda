@@ -45,11 +45,15 @@ DIFF_AVALIADOR = ("diff --git a/benchmarks/ab_contexto.py b/benchmarks/ab_contex
                   "@@ -1 +1 @@\n-VERSAO = 1\n+VERSAO = 2\n")
 
 
-def ab(completos, recall, precisao, bytes) -> dict:
+REFERENCIA = {"casos": 10, "completos": 3, "recall_essenciais_medio": 0.6,
+              "precisao_relevantes_media": 0.4, "bytes_total": 5000, "falhas": 0}
+
+
+def ab(completos, recall, precisao, bytes, falhas=0) -> dict:
     braco = {"casos": 10, "completos": completos, "recall_essenciais_medio": recall,
-             "precisao_relevantes_media": precisao, "bytes_total": bytes, "falhas": 0}
+             "precisao_relevantes_media": precisao, "bytes_total": bytes, "falhas": falhas}
     return {"casos": [{"id": CASO_SECRETO, "linguagem": "py", "bracos": {"anaconda": {"completo": True}}}],
-            "agregados": {"geral": {"anaconda": braco, "arquivo_alvo": dict(braco)},
+            "agregados": {"geral": {"anaconda": braco, "arquivo_alvo": dict(REFERENCIA)},
                           "por_linguagem": {"py": {"anaconda": braco}}}}
 
 
@@ -115,9 +119,28 @@ def test_guarda_lexicografica(candidato, aceito):
 
 
 def test_metricas_saem_do_json_do_ab_contexto():
-    assert M.de_ab(ab(3, 0.5, 0.25, 77)) == M(3, 0.5, 0.25, 77)
+    assert M.de_ab(ab(3, 0.5, 0.25, 77)) == M(3, 0.5, 0.25, 77, falhas=0, casos=10)
     with pytest.raises(ValueError):
         M.de_ab({"agregados": {}})
+
+
+def test_metricas_exigem_falhas_e_casos():
+    sem_falhas = ab(3, 0.5, 0.25, 77)
+    del sem_falhas["agregados"]["geral"]["anaconda"]["falhas"]
+    with pytest.raises(ValueError):
+        M.de_ab(sem_falhas)
+    sem_casos = ab(3, 0.5, 0.25, 77)
+    del sem_casos["agregados"]["geral"]["anaconda"]["casos"]
+    with pytest.raises(ValueError):
+        M.de_ab(sem_casos)
+
+
+def test_guarda_rejeita_falhas_a_mais_ou_casos_diferentes():
+    base = M(5, 0.8, 0.5, 1000, falhas=0, casos=30)
+    aceito, motivo = rsi.Guarda().decidir(base, M(5, 0.8, 0.5, 900, falhas=1, casos=30))
+    assert not aceito and "falhas" in motivo
+    aceito, motivo = rsi.Guarda().decidir(base, M(6, 0.8, 0.5, 900, falhas=0, casos=29))
+    assert not aceito and "casos" in motivo
 
 
 def test_orcamento_recusa_limites_invalidos():
@@ -135,8 +158,8 @@ def test_patch_que_melhora_fica_validado_sem_tocar_o_repositorio(ambiente):
     relatorio = rodar(ambiente, falsos)
 
     [ciclo] = relatorio.ciclos
-    assert ciclo.estado == "VALIDADO" and relatorio.base == M(5, 0.8, 0.5, 1000)
-    assert ciclo.candidato == M(6, 0.8, 0.5, 1000)
+    assert ciclo.estado == "VALIDADO" and relatorio.base == M(5, 0.8, 0.5, 1000, casos=10)
+    assert ciclo.candidato == M(6, 0.8, 0.5, 1000, casos=10)
     registro, diff = diff_validado(perfil, ciclo.patch_id)
     assert diff == diff_nivel(completos=6)
     assert registro["desfechos"]["metricas_base"]["completos"] == 5
@@ -225,7 +248,9 @@ def test_conjunto_dentro_do_repositorio_e_recusado(ambiente):
 
 @pytest.mark.parametrize("orcamento, ciclos, parada", [
     (rsi.Orcamento(max_ciclos=2, max_tokens=10_000, max_custo_usd=10.0, prazo_s=600.0), 2, "max_ciclos"),
-    (rsi.Orcamento(max_ciclos=5, max_tokens=15, max_custo_usd=10.0, prazo_s=600.0), 2, "max_tokens"),
+    # 10 tokens por ciclo: depois do 1º, 10 + reserva de 10 > 15 → corte preditivo antes do 2º
+    (rsi.Orcamento(max_ciclos=5, max_tokens=15, max_custo_usd=10.0, prazo_s=600.0), 1, "max_tokens_previsto"),
+    (rsi.Orcamento(max_ciclos=5, max_tokens=20, max_custo_usd=10.0, prazo_s=600.0), 2, "max_tokens"),
     (rsi.Orcamento(max_ciclos=5, max_tokens=10_000, max_custo_usd=0.01, prazo_s=600.0), 1, "max_custo_usd"),
 ])
 def test_orcamento_esgotado_para(ambiente, orcamento, ciclos, parada):
@@ -335,3 +360,244 @@ def test_cli_status_verifica_o_diario(ambiente):
     rodar(ambiente, Falsos(diff_nivel(completos=6)))
     codigo, saida, _, _ = chamar(["rsi", "status", "--ledger-dir", str(ambiente[2])])
     assert codigo == 0 and "íntegro" in saida and "VALIDADO" in saida
+
+
+# --- Integridade: vazamento, manifesto, bloqueio, import, régua -------------
+
+class FalsosAvaliadorQuebra(Falsos):
+    """Base mede normal; a partir da 2ª avaliação (candidato) o avaliador falha com texto sentinela."""
+
+    def avaliar(self, avaliador, worktree, dev_set):
+        resultado = super().avaliar(avaliador, worktree, dev_set)
+        if len(self.avaliacoes) >= 2:
+            raise ValueError("SENTINELA-123")
+        return resultado
+
+
+def test_saida_do_avaliador_nao_vaza_para_pedido_diario_nem_ledger(ambiente):
+    perfil = ambiente[2]
+    falsos = FalsosAvaliadorQuebra(diff_nivel(completos=6))
+    relatorio = rodar(ambiente, falsos, orcamento=rsi.Orcamento(2, 10_000, 10.0, 600.0))
+    assert [c.estado for c in relatorio.ciclos] == ["REJEITADO", "REJEITADO"]
+    assert "avaliador falhou no candidato (ValueError)" in relatorio.ciclos[0].motivos
+    assert "SENTINELA-123" not in falsos.pedidos[1]
+    assert "SENTINELA-123" not in rsi.caminho_diario(perfil).read_text("utf-8")
+    assert "SENTINELA-123" not in json.dumps(ledger.patches(perfil), ensure_ascii=False)
+    assert diario(perfil)[-1]["tipo"] == "fim"
+
+
+def test_falha_do_avaliador_na_base_nao_vaza_para_o_diario(ambiente):
+    perfil = ambiente[2]
+    falsos = Falsos(diff_nivel(completos=6))
+
+    def avaliar(avaliador, worktree, dev_set):
+        raise ValueError("Caso SENTINELA_CASO sem gabarito")
+
+    falsos.avaliar = avaliar
+    with pytest.raises(ValueError, match="SENTINELA_CASO"):
+        rodar(ambiente, falsos)
+    assert diario(perfil)[-1]["tipo"] == "abortado"
+    assert "SENTINELA_CASO" not in rsi.caminho_diario(perfil).read_text("utf-8")
+
+
+def _worktree_falso(tmp_path, com_pacote=True, extras=None) -> Path:
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    if com_pacote:
+        (worktree / "anaconda_harness").mkdir()
+        (worktree / "anaconda_harness" / "__init__.py").write_text("", encoding="utf-8")
+    for nome, texto in (extras or {}).items():
+        (worktree / nome).write_text(texto, encoding="utf-8")
+    return worktree
+
+
+def _avaliador_falso(tmp_path, codigo: str) -> Path:
+    pasta = tmp_path / "congelado"
+    pasta.mkdir()
+    caminho = pasta / "ab_contexto.py"
+    caminho.write_text(codigo, encoding="utf-8")
+    return caminho
+
+
+def test_avaliar_com_ab_nao_devolve_a_saida_do_processo(tmp_path):
+    avaliador = _avaliador_falso(tmp_path, "print('SENTINELA-OUT')\nraise SystemExit(1)\n")
+    worktree = _worktree_falso(tmp_path)
+    with pytest.raises(ValueError) as erro:
+        rsi.avaliar_com_ab(avaliador, worktree, tmp_path)
+    assert "SENTINELA-OUT" not in str(erro.value)
+
+
+def test_avaliar_com_ab_nao_deixa_o_worktree_sombrear_a_stdlib(tmp_path):
+    avaliador = _avaliador_falso(tmp_path, "import json, sys, statistics\n"
+                                           "json.dump({'origem': statistics.__file__}, open(sys.argv[2], 'w'))\n")
+    worktree = _worktree_falso(tmp_path, extras={"statistics.py": "ORIGEM = 'worktree'\n"})
+    dados = rsi.avaliar_com_ab(avaliador, worktree, tmp_path)
+    assert not Path(dados["origem"]).resolve().is_relative_to(worktree.resolve())
+
+
+def test_avaliar_com_ab_recusa_anaconda_harness_de_fora_do_worktree(tmp_path):
+    # No .venv do projeto a instalação editável resolve o pacote para o repositório principal.
+    avaliador = _avaliador_falso(tmp_path, "import json, sys\njson.dump({}, open(sys.argv[2], 'w'))\n")
+    worktree = _worktree_falso(tmp_path, com_pacote=False)
+    with pytest.raises(rsi.IntegridadeViolada, match="fora do worktree"):
+        rsi.avaliar_com_ab(avaliador, worktree, tmp_path)
+
+
+def test_conjunto_selado_de_novo_durante_o_rsi_aborta(ambiente):
+    _, dev, perfil = ambiente
+    falsos = Falsos(diff_nivel(completos=6))
+    original = falsos.avaliar
+
+    def avaliar(avaliador, worktree, dev_set):
+        resultado = original(avaliador, worktree, dev_set)
+        if len(falsos.avaliacoes) == 2:
+            (dev / "casos" / CASO_SECRETO / "a.py").write_text("x = 99\n", encoding="utf-8")
+            rsi.selar_conjunto(dev)
+        return resultado
+
+    falsos.avaliar = avaliar
+    with pytest.raises(rsi.IntegridadeViolada):
+        rodar(ambiente, falsos)
+    assert diario(perfil)[-1]["tipo"] == "abortado"
+
+
+def test_ciclo_respeita_o_bloqueio_do_ledger(ambiente):
+    from anaconda_harness.locking import audit_lock
+    perfil = ambiente[2]
+    falsos = Falsos(diff_nivel(completos=6))
+    with audit_lock(perfil):
+        with pytest.raises(ValueError, match="bloqueio"):
+            rodar(ambiente, falsos)
+    assert falsos.pedidos == []
+    assert not rsi.caminho_diario(perfil).exists()
+    assert ledger.patches(perfil) == []
+
+
+def test_candidato_que_altera_a_regua_e_rejeitado(ambiente):
+    perfil = ambiente[2]
+    falsos = Falsos(diff_nivel(completos=6))
+    original = falsos.avaliar
+
+    def avaliar(avaliador, worktree, dev_set):
+        resultado = original(avaliador, worktree, dev_set)
+        if len(falsos.avaliacoes) >= 2:
+            resultado["agregados"]["geral"]["arquivo_alvo"]["completos"] = 0
+        return resultado
+
+    falsos.avaliar = avaliar
+    [ciclo] = rodar(ambiente, falsos).ciclos
+    assert ciclo.estado == "REJEITADO" and any("régua" in m for m in ciclo.motivos)
+    base = next(e["dados"] for e in diario(perfil) if e["tipo"] == "base")
+    assert len(base["referencias_sha256"]) == 64
+
+
+def test_candidato_que_quebra_um_caso_nao_passa_como_melhora(ambiente):
+    falsos = Falsos(diff_nivel(bytes=900))
+    original = falsos.avaliar
+
+    def avaliar(avaliador, worktree, dev_set):
+        resultado = original(avaliador, worktree, dev_set)
+        if len(falsos.avaliacoes) >= 2:
+            resultado["agregados"]["geral"]["anaconda"]["falhas"] = 1
+        return resultado
+
+    falsos.avaliar = avaliar
+    [ciclo] = rodar(ambiente, falsos).ciclos
+    assert ciclo.estado == "REJEITADO" and any("falhas" in m for m in ciclo.motivos)
+
+
+# --- Orçamento preditivo e custo real ----------------------------------------
+
+def test_orcamento_corta_antes_de_estourar_o_teto(ambiente):
+    falsos = Falsos(diff_nivel(completos=4), tokens=150_000)
+    relatorio = rodar(ambiente, falsos, orcamento=rsi.Orcamento(10, 200_000, 1_000.0, 600.0))
+    assert len(relatorio.ciclos) == 1 and relatorio.parada == "max_tokens_previsto"
+    ciclo = next(e["dados"] for e in diario(ambiente[2]) if e["tipo"] == "ciclo")
+    assert ciclo["reserva_tokens"] == 150_000 and ciclo["fonte"] == "recibo"
+
+
+def test_orcamento_corta_custo_previsto(ambiente):
+    falsos = Falsos(diff_nivel(completos=4), tokens=1, custo=0.6)
+    relatorio = rodar(ambiente, falsos, orcamento=rsi.Orcamento(10, 10_000, 1.0, 600.0))
+    assert len(relatorio.ciclos) == 1 and relatorio.parada == "max_custo_previsto"
+
+
+def test_reserva_inicial_de_tokens_impede_o_primeiro_ciclo(ambiente):
+    repo, dev, perfil = ambiente
+    falsos = Falsos(diff_nivel(completos=6))
+    relatorio = rsi.executar_ciclo(repo, dev, gerar_patch=falsos.gerar, avaliar=falsos.avaliar,
+                                   orcamento=rsi.Orcamento(3, 1_000, 10.0, 600.0), data_dir=perfil,
+                                   comando_suite=SUITE_OK, reserva_tokens=5_000)
+    assert relatorio.ciclos == () and relatorio.parada == "max_tokens_previsto" and falsos.pedidos == []
+
+
+def _gerador_com_reply(monkeypatch, tmp_path, usage, execution):
+    from types import SimpleNamespace
+    from anaconda_harness.provenance import Reply
+    monkeypatch.setattr(rsi.implementation, "preparar",
+                        lambda *a, **k: SimpleNamespace(prompt="p", tokens_estimados=1234))
+    monkeypatch.setattr(rsi.implementation, "enviar", lambda *a, **k: Reply("sem patch", usage, execution))
+    return rsi.gerador_por_implementacao(tmp_path, ".", tmp_path, provider="claude-code", model="m",
+                                         usd_por_mtok=15.0)
+
+
+def test_gerador_usa_custo_do_recibo_e_tokens_zerados(monkeypatch, tmp_path):
+    zerado = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0, "cache_creation_input_tokens": 0}
+    gerar = _gerador_com_reply(monkeypatch, tmp_path, zerado,
+                               {"estimated_cost_usd": 0.5, "identity_status": "match"})
+    proposta = gerar("pedido")
+    assert proposta.tokens == 0 and proposta.custo_usd == 0.5 and proposta.fonte == "recibo"
+
+
+@pytest.mark.parametrize("custo", [True, float("nan"), -1.0, "0.5", None])
+def test_gerador_ignora_custo_invalido_do_recibo(monkeypatch, tmp_path, custo):
+    uso = {"input_tokens": 1000, "output_tokens": 0, "cached_input_tokens": 0, "cache_creation_input_tokens": 0}
+    gerar = _gerador_com_reply(monkeypatch, tmp_path, uso, {"estimated_cost_usd": custo, "identity_status": "x"})
+    proposta = gerar("pedido")
+    assert proposta.tokens == 1000 and proposta.custo_usd == pytest.approx(1000 * 15.0 / 1e6)
+    assert proposta.fonte == "estimativa_tarifa"
+
+
+def test_gerador_sem_uso_estima_por_bytes(monkeypatch, tmp_path):
+    gerar = _gerador_com_reply(monkeypatch, tmp_path, {}, {"identity_status": "unreported"})
+    proposta = gerar("pedido")
+    assert proposta.tokens == 1234 and proposta.fonte == "estimativa_bytes_4"
+
+
+def test_abortado_registra_o_gasto_ate_ali(ambiente):
+    falsos = Falsos(diff_nivel(completos=4))
+    original = falsos.gerar
+
+    def gerar(pedido):
+        if len(falsos.pedidos) == 1:
+            raise RuntimeError("provedor caiu")
+        return original(pedido)
+
+    falsos.gerar = gerar
+    with pytest.raises(RuntimeError):
+        rodar(ambiente, falsos, orcamento=rsi.Orcamento(3, 10_000, 10.0, 600.0))
+    abortado = diario(ambiente[2])[-1]
+    assert abortado["tipo"] == "abortado"
+    assert abortado["dados"]["ciclos"] == 1 and abortado["dados"]["tokens"] == 10
+    assert abortado["dados"]["custo_usd"] == pytest.approx(0.01)
+    assert abortado["dados"]["erro"] == "RuntimeError"
+
+
+def test_falha_ao_registrar_abortado_preserva_a_excecao_original(ambiente, monkeypatch):
+    original = rsi.registrar
+
+    def registrar(data_dir, tipo, dados):
+        if tipo == "abortado":
+            raise OSError("disco cheio")
+        return original(data_dir, tipo, dados)
+
+    monkeypatch.setattr(rsi, "registrar", registrar)
+    falsos = Falsos(diff_nivel(completos=6))
+
+    def avaliar(avaliador, worktree, dev_set):
+        raise RuntimeError("avaliador quebrado")
+
+    falsos.avaliar = avaliar
+    with pytest.raises(RuntimeError, match="avaliador quebrado") as erro:
+        rodar(ambiente, falsos)
+    assert any("abortado" in nota for nota in getattr(erro.value, "__notes__", []))

@@ -5,10 +5,11 @@ Nada é aplicado no repositório principal: o candidato aceito fica VALIDADO no 
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -16,10 +17,11 @@ from typing import Callable, Sequence
 
 from . import implementation
 from .ledger import patch_attempt, transicionar_patch
+from .locking import audit_lock
 from .patch_prompt import extrair_resposta
 from .patching import validar_patch
 from .policy import policy_for
-from .provider_usage import TOTAL, token_counts
+from .provider_usage import ESTIMATED_COST, TOTAL, token_counts
 from .sandbox_git import _git, aplicar_patch, com_worktree, executar
 from .snapshot import repository_root
 
@@ -35,7 +37,26 @@ CONFIRMACAO = "RSI"
 LIMITACOES = (
     "sem isolamento de rede: testes e avaliador executam código do candidato localmente, só com ambiente "
     "mínimo (sandbox_git.ambiente_minimo), cwd no worktree descartável e prazo",
-    "orçamento de tokens/custo é conferido entre ciclos; uma única resposta pode ultrapassá-lo",
+    "orçamento de tokens/custo é conferido entre ciclos com reserva do maior ciclo visto; uma única resposta "
+    "ainda pode ultrapassá-lo",
+    "o código do candidato roda no MESMO processo do avaliador, que já carregou o gabarito; a barreira contra "
+    "introspecção/oráculo é só heurística (validar_patch); revisão humana é obrigatória antes de /aplicar",
+)
+CODIGO_FORA_DO_WORKTREE = 97
+REGUA_ALTERADA = "régua do avaliador alterada pelo candidato (braços de referência divergiram)"
+# -P tira o cwd de sys.path[0]; o worktree entra depois da stdlib e antes de site-packages, e o
+# anaconda_harness importado tem de ser o do worktree.
+_CODIGO_AVALIADOR = (
+    "import os, sys\n"
+    "i = next((n for n, p in enumerate(sys.path) if 'site-packages' in p), len(sys.path))\n"
+    "sys.path.insert(i, os.getcwd())\n"
+    "from pathlib import Path\n"
+    "import anaconda_harness\n"
+    "if not Path(anaconda_harness.__file__).resolve().is_relative_to(Path.cwd().resolve()):\n"
+    f"    sys.exit({CODIGO_FORA_DO_WORKTREE})\n"
+    "import runpy\n"
+    "sys.argv = sys.argv[1:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
 )
 
 
@@ -61,13 +82,16 @@ class Metricas:
     recall_essencial: float
     precisao: float
     bytes: int
+    falhas: int = 0
+    casos: int = 0
 
     @classmethod
     def de_ab(cls, dados: dict, braco: str = BRACO) -> "Metricas":
         try:
             geral = dados["agregados"]["geral"][braco]
             return cls(int(geral["completos"]), float(geral["recall_essenciais_medio"]),
-                       float(geral["precisao_relevantes_media"]), int(geral["bytes_total"]))
+                       float(geral["precisao_relevantes_media"]), int(geral["bytes_total"]),
+                       int(geral["falhas"]), int(geral["casos"]))
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"JSON do avaliador sem as métricas agregadas do braço {braco}.") from exc
 
@@ -80,6 +104,10 @@ class Guarda:
     """Aceite lexicográfico: nunca piora completos nem recall essencial; depois exige melhora estrita."""
 
     def decidir(self, base: Metricas, candidato: Metricas) -> tuple[bool, str]:
+        if candidato.casos != base.casos:
+            return False, f"número de casos mudou: {candidato.casos} != {base.casos}"
+        if candidato.falhas > base.falhas:
+            return False, f"falhas do braço aumentaram: {candidato.falhas} > {base.falhas}"
         b, c = base.chave(), candidato.chave()
         if c[0] < b[0]:
             return False, f"completos piorou: {candidato.completos} < {base.completos}"
@@ -95,6 +123,7 @@ class Proposta:
     diff: str
     tokens: int = 0
     custo_usd: float = 0.0
+    fonte: str = "recibo"  # recibo | estimativa_tarifa | estimativa_bytes_4
 
 
 @dataclass(frozen=True)
@@ -230,11 +259,13 @@ def _conferir_avaliador(caminho: Path, sha: str) -> None:
 def avaliar_com_ab(avaliador: Path, worktree: Path, dev_set: Path) -> dict:
     """Avaliador de produção: roda a cópia congelada contra o código do worktree, com ambiente mínimo e prazo."""
     saida = worktree.parent / "ab-saida.json"
-    codigo = "import runpy, sys; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
-    feito = executar([sys.executable, "-c", codigo, str(avaliador), str(dev_set), str(saida)], worktree,
-                     PRAZO_AVALIADOR_S)
+    feito = executar([sys.executable, "-P", "-c", _CODIGO_AVALIADOR, str(avaliador), str(dev_set), str(saida)],
+                     worktree, PRAZO_AVALIADOR_S)
+    if feito.codigo == CODIGO_FORA_DO_WORKTREE and not feito.estourou_prazo:
+        raise IntegridadeViolada("avaliador importaria anaconda_harness de fora do worktree")
     if feito.codigo != 0 or feito.estourou_prazo:
-        raise ValueError(f"O avaliador falhou (código {feito.codigo}): {feito.saida[-500:]}")
+        # Sem feito.saida: o candidato roda no processo que leu o gabarito.
+        raise ValueError(f"O avaliador falhou (código {feito.codigo}, prazo estourado: {feito.estourou_prazo})")
     return json.loads(saida.read_text("utf-8"))
 
 
@@ -263,7 +294,8 @@ def pedido_de_metricas(dados: dict, anteriores: Sequence[str] = ()) -> str:
 
 # --- Ciclo ------------------------------------------------------------------
 
-def _parada(orcamento: Orcamento, ciclos: int, tokens: int, custo: float, inicio: float, relogio) -> str | None:
+def _parada(orcamento: Orcamento, ciclos: int, tokens: int, custo: float, inicio: float, relogio,
+            reserva_tokens: int = 0, reserva_custo: float = 0.0) -> str | None:
     if relogio() - inicio >= orcamento.prazo_s:
         return "prazo"
     if ciclos >= orcamento.max_ciclos:
@@ -272,6 +304,10 @@ def _parada(orcamento: Orcamento, ciclos: int, tokens: int, custo: float, inicio
         return "max_tokens"
     if custo >= orcamento.max_custo_usd:
         return "max_custo_usd"
+    if tokens + reserva_tokens > orcamento.max_tokens:
+        return "max_tokens_previsto"
+    if custo + reserva_custo > orcamento.max_custo_usd:
+        return "max_custo_previsto"
     return None
 
 
@@ -284,15 +320,26 @@ class _Contexto:
     avaliador_sha: str
     avaliar: Callable
     comando_suite: tuple[str, ...]
+    manifesto_sha: str
+    referencias: dict = field(default_factory=dict)
+
+
+def _conferir_manifesto(ctx: _Contexto) -> None:
+    if verificar_selo(ctx.dev_set) != ctx.manifesto_sha:
+        raise IntegridadeViolada("Conjunto selado de novo durante o RSI: manifesto divergente da base.")
 
 
 def _medir(ctx: _Contexto, worktree: Path) -> tuple[dict, Metricas]:
-    verificar_selo(ctx.dev_set)
+    _conferir_manifesto(ctx)
     _conferir_avaliador(ctx.avaliador, ctx.avaliador_sha)
     dados = ctx.avaliar(ctx.avaliador, worktree, ctx.dev_set)
     _conferir_avaliador(ctx.avaliador, ctx.avaliador_sha)
-    verificar_selo(ctx.dev_set)
+    _conferir_manifesto(ctx)
     return dados, Metricas.de_ab(dados)
+
+
+def _referencias(dados: dict) -> dict:
+    return {b: a for b, a in dados["agregados"]["geral"].items() if b != BRACO}
 
 
 def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[str], Metricas | None]:
@@ -307,11 +354,14 @@ def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[st
         if suite.codigo != 0 or suite.estourou_prazo:
             return [f"suíte reprovada (código {suite.codigo}, prazo estourado: {suite.estourou_prazo})"], None
         try:
-            return [], _medir(ctx, worktree)[1]
+            dados, metricas = _medir(ctx, worktree)
+            if any(dados["agregados"]["geral"].get(b) != a for b, a in ctx.referencias.items()):
+                return [REGUA_ALTERADA], None
+            return [], metricas
         except IntegridadeViolada:
             raise
-        except Exception as exc:  # avaliador quebrado pelo candidato = rejeição, não aborto
-            return [f"avaliador falhou no candidato: {type(exc).__name__}: {str(exc)[:300]}"], None
+        except Exception as exc:  # avaliador quebrado pelo candidato = rejeição, não aborto; texto fixo, sem saída
+            return [f"avaliador falhou no candidato ({type(exc).__name__})"], None
 
 
 def _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica, diario_hash):
@@ -324,7 +374,8 @@ def _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica, di
         estado = "REJEITADO" if motivos else "VALIDADO"
         desfechos = {"diff": proposta.diff, "motivos": motivos, "metricas_base": asdict(base),
                      "metricas_candidato": asdict(candidato) if candidato else None,
-                     "tokens": proposta.tokens, "custo_usd": proposta.custo_usd, "origem": "rsi",
+                     "tokens": proposta.tokens, "custo_usd": proposta.custo_usd, "fonte": proposta.fonte,
+                     "origem": "rsi",
                      "diario_anterior": diario_hash}
         campos = {"diff_sha256": _sha(proposta.diff)} if proposta.diff else {}
         if estado == "VALIDADO":
@@ -342,58 +393,83 @@ def _preparar(repo: Path, dev_set: Path, data_dir: Path, avaliar, comando_suite)
     commit = _head(raiz)
     avaliador, sha = congelar_avaliador(raiz, commit, data_dir)
     suite = tuple(comando_suite or (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"))
-    return _Contexto(raiz, commit, dev_set, avaliador, sha, avaliar, suite)
+    return _Contexto(raiz, commit, dev_set, avaliador, sha, avaliar, suite, verificar_selo(dev_set))
 
 
 def executar_ciclo(repo: Path, dev_set: Path, *, gerar_patch: Callable[[str], Proposta], avaliar: Callable,
                    orcamento: Orcamento, data_dir: Path, comando_suite: Sequence[str] | None = None,
-                   relogio: Callable[[], float] = time.monotonic) -> Relatorio:
+                   relogio: Callable[[], float] = time.monotonic, reserva_tokens: int = 0) -> Relatorio:
     """Ciclos a partir do HEAD até bater o orçamento; aceito fica VALIDADO, nunca aplicado, commitado nem enviado."""
     inicio = relogio()
     data_dir = Path(data_dir)
-    diario_hash = registrar(data_dir, "inicio", {"orcamento": asdict(orcamento), "limitacoes": list(LIMITACOES)})
-    try:
-        ctx = _preparar(repo, dev_set, data_dir, avaliar, comando_suite)
-        selo = verificar_selo(ctx.dev_set)
-        with com_worktree(ctx.raiz, ctx.commit) as worktree:
-            dados_base, base = _medir(ctx, worktree)
-        diario_hash = registrar(data_dir, "base", {
-            "commit": ctx.commit, "avaliador_sha256": ctx.avaliador_sha, "manifesto_sha256": selo,
-            "metricas": asdict(base), "suite": list(ctx.comando_suite)})
-        inventario, politica = _inventario(ctx.raiz, ctx.commit), policy_for(data_dir, ctx.raiz)
+    with audit_lock(data_dir):
+        diario_hash = registrar(data_dir, "inicio", {"orcamento": asdict(orcamento), "limitacoes": list(LIMITACOES)})
         ciclos, tokens, custo, anteriores = [], 0, 0.0, []
-        while (parada := _parada(orcamento, len(ciclos), tokens, custo, inicio, relogio)) is None:
-            pedido = pedido_de_metricas(dados_base, anteriores)
-            proposta, resultado = _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica,
-                                            diario_hash)
-            ciclos.append(resultado)
-            tokens, custo = tokens + proposta.tokens, custo + proposta.custo_usd
-            anteriores += [f"ciclo {len(ciclos)}: {m}" for m in resultado.motivos[:3]]
-            diario_hash = registrar(data_dir, "ciclo", {
-                "patch_id": resultado.patch_id, "estado": resultado.estado, "motivos": list(resultado.motivos),
-                "diff_sha256": _sha(proposta.diff), "metricas_base": asdict(base),
-                "metricas_candidato": asdict(resultado.candidato) if resultado.candidato else None,
-                "tokens": proposta.tokens, "custo_usd": proposta.custo_usd})
-    except BaseException as exc:
-        registrar(data_dir, "abortado", {"erro": f"{type(exc).__name__}: {str(exc)[:500]}"})
-        raise
-    registrar(data_dir, "fim", {"parada": parada, "ciclos": len(ciclos), "tokens": tokens, "custo_usd": custo})
+        reserva, reserva_custo = reserva_tokens, 0.0
+        try:
+            ctx = _preparar(repo, dev_set, data_dir, avaliar, comando_suite)
+            with com_worktree(ctx.raiz, ctx.commit) as worktree:
+                dados_base, base = _medir(ctx, worktree)
+            ctx = replace(ctx, referencias=_referencias(dados_base))
+            diario_hash = registrar(data_dir, "base", {
+                "commit": ctx.commit, "avaliador_sha256": ctx.avaliador_sha, "manifesto_sha256": ctx.manifesto_sha,
+                "referencias_sha256": _sha(json.dumps(ctx.referencias, sort_keys=True)),
+                "metricas": asdict(base), "suite": list(ctx.comando_suite)})
+            inventario, politica = _inventario(ctx.raiz, ctx.commit), policy_for(data_dir, ctx.raiz)
+            while (parada := _parada(orcamento, len(ciclos), tokens, custo, inicio, relogio,
+                                     reserva, reserva_custo)) is None:
+                pedido = pedido_de_metricas(dados_base, anteriores)
+                proposta, resultado = _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica,
+                                                diario_hash)
+                ciclos.append(resultado)
+                tokens, custo = tokens + proposta.tokens, custo + proposta.custo_usd
+                reserva, reserva_custo = max(reserva, proposta.tokens), max(reserva_custo, proposta.custo_usd)
+                anteriores += [f"ciclo {len(ciclos)}: {m}" for m in resultado.motivos[:3]]
+                diario_hash = registrar(data_dir, "ciclo", {
+                    "patch_id": resultado.patch_id, "estado": resultado.estado, "motivos": list(resultado.motivos),
+                    "diff_sha256": _sha(proposta.diff), "metricas_base": asdict(base),
+                    "metricas_candidato": asdict(resultado.candidato) if resultado.candidato else None,
+                    "tokens": proposta.tokens, "custo_usd": proposta.custo_usd, "fonte": proposta.fonte,
+                    "reserva_tokens": reserva, "reserva_custo_usd": reserva_custo})
+        except BaseException as exc:
+            # Só IntegridadeViolada leva texto ao diário; as outras mensagens podem trazer saída do candidato.
+            erro = (f"{type(exc).__name__}: {str(exc)[:500]}" if isinstance(exc, IntegridadeViolada)
+                    else type(exc).__name__)
+            try:
+                registrar(data_dir, "abortado", {"erro": erro, "ciclos": len(ciclos), "tokens": tokens,
+                                                 "custo_usd": custo})
+            except Exception as falha:
+                exc.add_note(f"Falha ao registrar 'abortado' no diário RSI: {type(falha).__name__}")
+            raise
+        registrar(data_dir, "fim", {"parada": parada, "ciclos": len(ciclos), "tokens": tokens, "custo_usd": custo})
     return Relatorio(base, tuple(ciclos), parada, tokens, custo)
 
 
 # --- Produção: gerador via modo implementação e comando ----------------------
+
+def _custo_valido(valor) -> bool:
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and math.isfinite(valor) and valor >= 0
+
 
 def gerador_por_implementacao(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
                               blue: bool = False, usd_por_mtok: float = USD_POR_MILHAO_TOKENS):
     def gerar(pedido: str) -> Proposta:
         preparo = implementation.preparar(repo, scope, data_dir, pedido)
         reply = implementation.enviar(preparo.prompt, provider, model, blue)
-        tokens = token_counts(reply.usage, provider)[TOTAL] or preparo.tokens_estimados
+        total = token_counts(reply.usage, provider)[TOTAL]
+        tokens = total if total is not None else preparo.tokens_estimados
+        recibo = (reply.execution or {}).get(ESTIMATED_COST)
+        if _custo_valido(recibo):
+            custo, fonte = float(recibo), "recibo"
+        else:
+            custo, fonte = tokens * usd_por_mtok / 1_000_000, "estimativa_tarifa"
+        if total is None:
+            fonte = "estimativa_bytes_4"
         try:
             diff = extrair_resposta(reply.text).patch
         except ValueError:
             diff = ""
-        return Proposta(diff, tokens, tokens * usd_por_mtok / 1_000_000)
+        return Proposta(diff, tokens, custo, fonte)
     return gerar
 
 
@@ -436,7 +512,7 @@ def _ciclo(args) -> int:
                                       model=args.model or implementation_default(args.provider),
                                       blue=args.blue, usd_por_mtok=args.usd_por_mtok)
     relatorio = executar_ciclo(args.repo, args.dev_set, gerar_patch=gerar, avaliar=avaliar_com_ab,
-                               orcamento=orcamento, data_dir=args.ledger_dir)
+                               orcamento=orcamento, data_dir=args.ledger_dir, reserva_tokens=estimado)
     print(f"Parada: {relatorio.parada}; base {asdict(relatorio.base)}; tokens {relatorio.tokens}; "
           f"custo US$ {relatorio.custo_usd:.2f}.")
     for c in relatorio.ciclos:
