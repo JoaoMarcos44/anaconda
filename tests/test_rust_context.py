@@ -15,6 +15,24 @@ def test_rust_reference_does_not_select_a_free_function_for_qualified_calls(refe
     assert conversation._question_target(f"Confira {reference} em `src/copy.rs`.") == (("src/copy.rs",), ())
 
 
+@pytest.mark.parametrize("reference", [
+    "writer./* receiver */copy()",
+    "private:: /* outer /* nested */ tail */copy()",
+    "writer./* outer /* nested */* tail */copy()",
+    "private:: /* first */ `/* second */r#copy()`",
+])
+def test_rust_block_comments_do_not_hide_a_qualifier(reference):
+    assert conversation._question_target(f"Confira {reference} em `src/copy.rs`.") == (("src/copy.rs",), ())
+
+
+@pytest.mark.parametrize("question", [
+    "Arquivo src/copy.rs. /* note */ copy() retorna um inteiro?",
+    "Confira /* outer /* nested */ tail */ copy() em `src/copy.rs`.",
+])
+def test_rust_block_comments_preserve_free_function_references(question):
+    assert conversation._question_target(question) == (("src/copy.rs",), ("copy",))
+
+
 def test_rust_excerpt_preserves_attributes_and_requires_explicit_file(tmp_path):
     pytest.importorskip("tree_sitter_rust")
     repo, path = tmp_path / "repo", "src/copy.rs"
