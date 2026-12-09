@@ -13,6 +13,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import javax.tools.Diagnostic;
@@ -29,14 +30,18 @@ class JavaScope {
         if (compiler == null) {
             System.exit(1);
         }
-        var names = Set.of(args);
+        var names = new HashSet<String>();
+        var decoder = Base64.getDecoder();
+        for (String name : args) {
+            names.add(new String(decoder.decode(name), StandardCharsets.UTF_8));
+        }
         try (var files = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
              var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
              var output = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true)) {
             int index = 0;
             String line;
             while ((line = input.readLine()) != null) {
-                var source = new String(Base64.getDecoder().decode(line), StandardCharsets.UTF_8);
+                var source = new String(decoder.decode(line), StandardCharsets.UTF_8);
                 var file = new SimpleJavaFileObject(URI.create("string:///Evidence.java"), JavaFileObject.Kind.SOURCE) {
                     @Override
                     public CharSequence getCharContent(boolean ignoreEncodingErrors) {

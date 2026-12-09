@@ -15,7 +15,7 @@ import re
 from . import claude_code, codex
 from .commands import COMMANDS
 from .display import activity
-from .java_context import find_methods
+from .java_context import find_methods, is_java_identifier_part, is_java_identifier_start
 from .ledger import conversation_receipt
 from .locking import audit_lock
 from .planning import inventory_order, plan
@@ -129,6 +129,7 @@ _QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'"""
 _REFERENCE_CHUNK = re.compile(r'''[^\s`"()\[\]{};]+''')
 _POSIX_WORD = re.compile(r"(?:[A-Za-z]:)?[\w./-]+")
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
+_NAMED_DEFINITION = re.compile(r"\b(?:função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 
 
 def _unquoted_reference_words(question, start, end):
@@ -167,6 +168,21 @@ def _reference_words(question):
     yield from _unquoted_reference_words(question, start, len(question))
 
 
+def _symbol_targets(question):
+    names = _NAMED_DEFINITION.findall(question)
+    for call in re.finditer(r"\(\)", question):
+        start = end = call.start()
+        while start:
+            char = question[start - 1]
+            if not (is_java_identifier_part(char) or ("a" + char).isidentifier()):
+                break
+            start -= 1
+        if start < end:
+            names.append(question[start:end])
+    return {name for name in names if name.isidentifier()
+            or (is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))}
+
+
 def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     paths = set()
@@ -197,10 +213,7 @@ def _question_target(question):
             if windows and any(char in tail for char in "?*:<>|"):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
-    functions = {a or b for a, b in re.findall(
-        r"\b(?:função|funcao|function|método|metodo|method)\s+`((?:[^\W\d]|\$)[\w$]*)`"
-        r"|(?<![\w$])((?:[^\W\d]|\$)[\w$]*)\(\)", question
-    )}
+    functions = _symbol_targets(question)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))

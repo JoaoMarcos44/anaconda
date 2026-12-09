@@ -126,15 +126,28 @@ def test_cli_blocks_missing_java_method_in_explicit_file(java_cli, capsys):
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
-@pytest.mark.parametrize("reference", ["calcular$total()", "método `calcular$total`"])
-def test_cli_matches_java_method_dollar_as_part_of_name(java_cli, capsys, reference):
+@pytest.mark.parametrize(("symbol", "notation"), [
+    ("calcular$total", "{symbol}()"),
+    ("calcular$total", "método `{symbol}`"),
+    ("calcular\u20actotal", "{symbol}()"),
+    ("calcular\u20actotal", "método `{symbol}`"),
+    ("\u203fcalcular", "obj.{symbol}()"),
+    ("calcular\u0301total", "obj.{symbol}()"),
+    ("calcular\u200ctotal", "{symbol}()"),
+])
+def test_cli_matches_full_java_identifier(java_cli, capsys, symbol, notation):
     repo, run, sent = java_cli
     suffix_path = "src/contas/Sufixo.java"
-    fixture_repository(repo, {PATH: SOURCE.replace("calcular", "calcular$total"),
-                              suffix_path: "class Sufixo { int total() { return 2; } }"}, "Java dollar")
-    assert run(f"Confira {reference}.") == 0
+    fixture_repository(repo, {PATH: SOURCE.replace("calcular", symbol),
+                              suffix_path: "class Sufixo { int total() { return 2; } }"}, "Java identifier")
+    assert run(f"Confira {notation.format(symbol=symbol)}.") == 0
     assert json.loads(capsys.readouterr().out)["selected"] == [PATH]
     assert len(sent) == 1
+
+
+def test_question_target_keeps_qualified_calls_and_rejects_invalid_identifier_prefix():
+    question = f"Confira obj.calcular(), função `auxiliar` e 9\u20actotal() em `{PATH}`."
+    assert conversation._question_target(question) == ((PATH,), ("auxiliar", "calcular"))
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
