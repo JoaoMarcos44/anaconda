@@ -41,6 +41,35 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     assert names == ["os", "sys"]
 
 
+@pytest.mark.parametrize(("module", "body_start", "expected_imports"), [
+    ("import math as valor\nvalor = 7\nimport sys\n", "", (3,)),
+    ("valor = 7\nimport math as valor\nimport sys\n", "", (3,)),
+    ("import math as valor\nif condicao:\n    valor = 7\nimport sys\n", "", (4,)),
+    ("import math as valor\nif condicao:\n    import cmath as valor\nimport sys\n", "", (4,)),
+    ("import math as valor; import sys\nvalor = 7\n", "", ()),
+    ("import math as valor, sys\nvalor = 7\n", "", ()),
+    ("import math as valor\nimport sys\n", "    def auxiliar(valor):\n        return valor\n", (1, 2)),
+    ("import math as valor\nvalor: object\nimport sys\n", "", (1, 3)),
+    ("import math as valor\nfrom .padrao import *\nimport sys\n", "", ()),
+], ids=["overwritten", "previous-assignment", "conditional-assignment", "conditional-import",
+        "shared-line", "shared-statement", "local-only", "annotation-only", "wildcard"])
+def test_function_preview_includes_only_imports_with_unambiguous_module_bindings(module, body_start, expected_imports):
+    body = "def calcular():\n" + body_start + "    return valor, sys\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    original = source.splitlines(keepends=True)
+    body_lines = range(len(module.splitlines()) + 2, len(original) + 1)
+    expected_lines = (*expected_imports, *body_lines)
+    expected_size = sum(len(original[line - 1].encode("utf-8")) for line in expected_lines)
+    names_expected = ["sys", "valor"]
+    rows, size, names = contract_source(source, "calcular", 1000)
+    assert (rows, size, names) == (
+        {line: original[line - 1].rstrip("\n") for line in expected_lines}, expected_size, names_expected,
+    )
+    whole = dict(enumerate(source.splitlines(), start=1))
+    whole_size = len(source.encode("utf-8"))
+    assert contract_source(source, "calcular", whole_size) == (whole, whole_size, names_expected)
+
+
 @pytest.mark.parametrize(("source", "expected"), [
     ('aliquota = 2\n\ndef calcular(lancamentos):\n    return [linha * aliquota for linha in lancamentos if linha > 0]\n', ['aliquota']),
     ('sum = lambda valores: 0\naliquota = 2\n\ndef calcular(lancamentos):\n    return sum(linha * aliquota for linha in lancamentos)\n', ['aliquota', 'sum']),
