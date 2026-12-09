@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["justificativa", "arquivos_tocados", "testes_novos", "riscos", "patch"],
+  "properties": {
+    "justificativa": {"type": "string"},
+    "arquivos_tocados": {"type": "array", "items": {"type": "string"}},
+    "testes_novos": {"type": "array", "items": {"type": "string"}},
+    "riscos": {"type": "array", "items": {"type": "string"}},
+    "patch": {"type": "string"}
+  }
+}
