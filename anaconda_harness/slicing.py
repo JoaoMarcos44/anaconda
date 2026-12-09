@@ -1034,14 +1034,15 @@ def committed_slice(revision, line):
     path = revision.scope
     if not path.casefold().endswith((".py", ".java")) or not revision.policy.includes(path):
         raise ValueError("Selecione um arquivo Python ou Java permitido pela política.")
-    index = inventory(revision.location, path, permits=revision.policy.includes)
+    exact_java = path.casefold().endswith(".java")
+    index = inventory(revision.location, path, permits=revision.policy.includes, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante o fatiamento.")
     if path not in index.entries:
         raise ValueError("Arquivo fora da seleção elegível.")
-    source = read_inventory(index, [path]).files.get(path)
+    source = read_inventory(index, [path], exact_java=exact_java).files.get(path)
     if source is None or privacy_flags({path: source}):
         raise ValueError("O arquivo não está disponível para fatiamento após a verificação de privacidade.")
-    result = (slice_java_text(source, line, path, revision.root) if path.casefold().endswith(".java")
+    result = (slice_java_text(source, line, path, revision.root) if exact_java
               else slice_text(source, line))
     return {"path": path, "commit": revision.commit, **result}
