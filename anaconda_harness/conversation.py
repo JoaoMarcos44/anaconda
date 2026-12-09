@@ -279,6 +279,8 @@ def _resolve_named_targets(files, root, functions, requested):
     if "." in functions[0]:
         if java_methods is None:
             raise ValueError("O JDK 17 ou superior é necessário para localizar um método Java qualificado.")
+        if any((0, 0) in methods.get(functions[0], ()) for methods in java_methods.values()):
+            raise ValueError("Método Java qualificado tem classe declarante duplicada. Confira a classe ou cite outro arquivo Java.")
         matches = resolved[functions[0]]
         if len(matches) != 1:
             raise ValueError("Método Java qualificado ausente ou ambíguo. Confira a classe ou cite o arquivo Java.")

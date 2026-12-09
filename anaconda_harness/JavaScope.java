@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import javax.lang.model.element.Modifier;
 import javax.tools.Diagnostic;
@@ -44,6 +45,7 @@ class JavaScope {
         for (int i = includeHelpers ? 1 : 0; i < args.length; i++) {
             names.add(new String(decoder.decode(args[i]), StandardCharsets.UTF_8));
         }
+        boolean qualifiedLookup = names.stream().anyMatch(name -> name.indexOf('.') >= 0);
         try (var files = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
              var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
              var output = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true)) {
@@ -63,9 +65,19 @@ class JavaScope {
                 if (diagnostics.getDiagnostics().stream().noneMatch(issue -> issue.getKind() == Diagnostic.Kind.ERROR)) {
                     var positions = Trees.instance(task).getSourcePositions();
                     var spans = new ArrayList<Span>();
+                    Map<String, Integer> owners = qualifiedLookup ? new HashMap<>() : null;
                     for (Tree declaration : unit.getTypeDecls()) {
                         if (declaration instanceof ClassTree type) {
-                            methods(unit, type, type.getSimpleName().toString(), names, positions, spans);
+                            methods(unit, type, type.getSimpleName().toString(), names, positions, spans, owners);
+                        }
+                    }
+                    if (owners != null) {
+                        for (String name : names) {
+                            if (owners.entrySet().stream().anyMatch(entry ->
+                                    entry.getValue() > 1 && name.startsWith(entry.getKey() + "."))) {
+                                spans.removeIf(span -> span.name().equals(name));
+                                spans.add(new Span(name, 0, 0));
+                            }
                         }
                     }
                     if (!spans.isEmpty()) {
@@ -89,10 +101,13 @@ class JavaScope {
     }
 
     private static void methods(CompilationUnitTree unit, ClassTree type, String owner, Set<String> names,
-                                SourcePositions positions, List<Span> spans) {
+                                SourcePositions positions, List<Span> spans, Map<String, Integer> owners) {
+        if (owners != null) {
+            owners.merge(owner, 1, Integer::sum);
+        }
         for (Tree member : type.getMembers()) {
             if (member instanceof ClassTree nested) {
-                methods(unit, nested, owner + "." + nested.getSimpleName(), names, positions, spans);
+                methods(unit, nested, owner + "." + nested.getSimpleName(), names, positions, spans, owners);
             } else if (member instanceof MethodTree method) {
                 String name = method.getName().toString();
                 if (names.contains(name)) {

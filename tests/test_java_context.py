@@ -175,6 +175,62 @@ def test_cli_qualified_java_method_requires_jdk_even_when_file_is_explicit(java_
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize(("second_declaration", "qualified"), [
+    ("class Dupe { int calcular(int i) { return i; } }", "Dupe.calcular"),
+    ("class Dupe {}", "Dupe.calcular"),
+    ("class Dupe {}", "Dupe.Interna.calcular"),
+])
+def test_cli_qualified_java_method_rejects_repeated_owner(java_cli, capsys, second_declaration, qualified):
+    repo, run, sent = java_cli
+    path = "src/Dupe.java"
+    first = "class Dupe {"
+    if ".Interna." in qualified:
+        first += " static class Interna { int calcular() { return 1; } } }"
+    else:
+        first += " int calcular() { return 1; } }"
+    fixture_repository(repo, {path: first + "\n" + second_declaration + "\n"
+                              + "record Outro(int n) { int dobro() { return n * 2; } }\n"}, "Duplicate Java owner")
+    assert run(f"Confira o método `{qualified}` em Dupe.java.") == 1
+    assert "classe declarante duplicada" in capsys.readouterr().err
+    assert not sent
+    assert run("Confira o método `Outro.dobro` em Dupe.java.") == 0
+    assert run("Confira calcular() em Dupe.java.") == 0
+    assert len(sent) == 2
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_qualified_java_method_cannot_hide_duplicate_owner_behind_another_file(java_cli, capsys):
+    repo, run, sent = java_cli
+    fixture_repository(repo, {
+        "src/Dupe.java": "class Dupe {} class Dupe {}\n",
+        "src/Valida.java": "class Dupe { int calcular() { return 1; } }\n",
+    }, "Same Java owner in another file")
+    assert run("Confira o método `Dupe.calcular`.") == 1
+    assert "classe declarante duplicada" in capsys.readouterr().err
+    assert not sent
+    assert run("Confira o método `Dupe.calcular` em Valida.java.") == 0
+    assert len(sent) == 1
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_qualified_java_method_ignores_local_and_anonymous_type_declarations(java_cli):
+    repo, run, sent = java_cli
+    source = """class Fora {
+    static class Dupe {
+        int calcular() { return 1; }
+    }
+    void f() {
+        class Dupe { int calcular() { return 91; } }
+        Object x = new Object() { int calcular() { return 92; } };
+    }
+}
+"""
+    fixture_repository(repo, {"src/Fora.java": source}, "Java lexical owner boundaries")
+    assert run("Confira o método `Fora.Dupe.calcular` em Fora.java.") == 0
+    assert json.loads(sent[0].splitlines()[-2])["lines"] == [[3, source.splitlines()[2]]]
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
 def test_conversation_confirms_only_qualified_java_lines_before_sending(java_cli, tmp_path):
     repo, _, sent = java_cli
     fixture_repository(repo, {OWNER_PATH: OWNER_SOURCE}, "Qualified Java consent")
