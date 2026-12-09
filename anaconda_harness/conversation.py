@@ -699,7 +699,7 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
     full_text, full_bytes = None, 0
     if oversized:
         budget = min(budget, MAX_FILE_BYTES)
-    if not qualified and not oversized:
+    if not qualified and not go_qualified and not oversized:
         text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
         full_bytes = len(text.encode("utf-8"))
         if full_bytes <= budget:
