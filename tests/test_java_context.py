@@ -436,6 +436,50 @@ def test_java_excerpt_keeps_primary_method_when_helper_exceeds_budget(java_helpe
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_literal_field_is_optional_and_in_the_approval_preview(java_cli, tmp_path):
+    repo, _, sent = java_cli
+    source = """package contas;
+class Total {
+    private static final int PADRAO = 7;
+    static Object padrao() {
+        return PADRAO;
+    }
+}
+""" + "// fora do recorte\n" * 300
+    fixture_repository(repo, {PATH: source}, "Java literal field context")
+    scope = conversation.GitScope(repo, "src", tmp_path / "profile")
+    question = f"Confira padrao() em {PATH}."
+    chat = conversation.Conversation()
+    previews = []
+
+    def confirm(preview):
+        previews.append(preview)
+        return True
+
+    settings = conversation.ChatSettings(budget=3500)
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask(question, settings, scope, confirm=lambda _: False)
+    assert not sent
+
+    chat.ask(question, settings, scope, confirm=confirm)
+    expanded, = previews
+    assert expanded.lines == (1, 3, 4, 5, 6)
+    assert expanded.text in sent[0]
+    data = json.loads(expanded.text.splitlines()[-1])
+    assert data["field_candidate_lines"] == [[3, 3]]
+    assert "auxiliary_candidate_lines" not in data
+    base = expanded.base_context
+    assert base.lines == (1, 4, 5, 6)
+    base_budget = conversation.Prompt(settings.instructions, base, [{"role": "user", "content": question}]).size()
+    result = conversation.Conversation().ask(
+        question, conversation.ChatSettings(budget=base_budget), scope, confirm=confirm,
+    )
+    assert previews[1].text == base.text and base.text in sent[1]
+    assert "field_candidate_lines" not in sent[1]
+    assert result["prompt_bytes"] == base_budget
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
 def test_conversation_reuses_approved_java_subset_after_history_cannot_make_room(java_cli, tmp_path, monkeypatch, capsys):
     repo, _, sent = java_cli
     path = "src/Alvo.java"
