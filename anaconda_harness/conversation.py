@@ -672,6 +672,7 @@ class Conversation:
     hits: int = 0
     last_usage: dict | None = None
     last_prompt_bytes: int | None = None
+    last_usage_source: str | None = None
 
     def clear(self) -> None:
         self.binding = None
@@ -679,6 +680,7 @@ class Conversation:
         self.context = None
         self.last_usage = None
         self.last_prompt_bytes = None
+        self.last_usage_source = None
         self.history.clear()
         self.approved = False
 
@@ -751,6 +753,7 @@ class Conversation:
         self.history = recent[::-1]
         self.last_usage = usage
         self.last_prompt_bytes = size
+        self.last_usage_source = (metadata.get("provider_execution") or {}).get("usage_source")
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(self.context.paths) if self.context else [],
                 "prompt_bytes": size, "provider_usage": usage, **metadata}

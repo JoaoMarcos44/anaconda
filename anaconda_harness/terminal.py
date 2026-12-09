@@ -23,6 +23,7 @@ from .inspection import audit_markdown, export_report, history, inspect_report, 
 from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
 from .privacy import display_path
+from .provider_usage import TOTAL_INPUT, token_counts
 from .reader import read_source
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
@@ -277,14 +278,25 @@ class Session:
         size = self.chat.last_prompt_bytes
         latest = f"{size} bytes UTF-8" if size is not None else "não informado"
         print(f"Último prompt: {latest}")
-        usage = self.chat.last_usage or {}
-        for keys, label in ((("input_tokens",), "Tokens de entrada"),
+        usage = {key: value for key, value in (self.chat.last_usage or {}).items() if type(value) is int and value >= 0}
+        provider = self.chat.binding[0].provider if self.chat.binding else self.provider
+        claude = provider == "claude-code"
+        input_label = "Tokens de entrada sem cache" if claude else "Tokens de entrada"
+        for keys, label in ((("input_tokens",), input_label),
                             (("output_tokens",), "Tokens de saída"),
                             (("cached_input_tokens",), "Tokens lidos do cache"),
                             (("cache_creation_input_tokens", "cache_write_input_tokens"), "Tokens gravados no cache")):
-            value = next((usage[key] for key in keys if type(usage.get(key)) is int and usage[key] >= 0),
-                         "não informado")
+            value = next((usage[key] for key in keys if key in usage), "não informado")
             print(f"{label} na última resposta: {value}")
+        if claude:
+            source = self.chat.last_usage_source
+            total = token_counts(usage, provider)[TOTAL_INPUT] if source == "result" else None
+            value = total if total is not None else "não informado"
+            print(f"Tokens de entrada total na última resposta: {value}")
+            if source == "assistant_message":
+                print("Uso parcial informado pela mensagem do assistente.")
+        elif provider == "codex" and "input_tokens" in usage:
+            print("A entrada do Codex já inclui as leituras do cache.")
 
     def run_cli(self, args: list[str]) -> dict | None:
         return _run([*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"])
@@ -395,6 +407,7 @@ class Session:
                 _show_report(result, self.data_dir)
 
     def configure_review(self, command, arg):
+        previous = self.chat_settings()
         if command == "/provedor":
             if arg:
                 provider = arg.casefold()
@@ -402,6 +415,7 @@ class Session:
                     raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
+                    self.chat.approved = False
             print(f"Destino: {DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")
             capabilities = provider_capabilities(self.provider)
             for key, label in (("conversation", "Conversa"), ("formal_audit", "Auditoria formal")):
@@ -434,6 +448,8 @@ class Session:
                     raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
                 self.budget = int(arg)
             print(f"Orçamento por prompt: {self.budget} unidades (bytes UTF-8).")
+        if command != "/provedor" and self.chat_settings() != previous:
+            self.chat.clear()
 
     def local_analysis(self, command, arg):
         args = [f"--repo={self.repo}", "--authorized", f"--ledger-dir={self.data_dir}"]
@@ -649,10 +665,7 @@ class Session:
             self.use_sources = True
             print(f"Escopo selecionado: {_path_label(self.scope)}")
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
-            previous = (self.provider, self.model, self.blue, self.skill, self.budget)
             self.configure_review(command, arg)
-            if (self.provider, self.model, self.blue, self.skill, self.budget) != previous:
-                self.chat.clear()
         elif command == "/ler":
             self.read_page(arg)
         elif command == "/mais":

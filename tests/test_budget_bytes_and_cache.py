@@ -222,8 +222,9 @@ def test_cache_reports_last_prompt_bytes_and_response_usage(monkeypatch, capsys,
     session = Session(provider=provider, model=DEFAULT_MODELS[provider])
     session.execute("/cache")
     before = capsys.readouterr().out
+    input_label = "Tokens de entrada sem cache" if provider == "claude-code" else "Tokens de entrada"
     assert "Último prompt: não informado" in before
-    assert "Tokens de entrada na última resposta: não informado" in before
+    assert f"{input_label} na última resposta: não informado" in before
     assert "Tokens de saída na última resposta: não informado" in before
 
     session.ask("Quanto é a soma? 🌱", authorized=True)
@@ -231,7 +232,7 @@ def test_cache_reports_last_prompt_bytes_and_response_usage(monkeypatch, capsys,
     session.execute("/cache")
     output = capsys.readouterr().out
     assert f"Último prompt: {len(sent[0].encode('utf-8'))} bytes UTF-8" in output
-    assert f"Tokens de entrada na última resposta: {incoming}" in output
+    assert f"{input_label} na última resposta: {incoming}" in output
     assert f"Tokens de saída na última resposta: {outgoing}" in output
     if usage and "cached_input_tokens" in usage:
         assert f"Tokens lidos do cache na última resposta: {usage['cached_input_tokens']}" in output
