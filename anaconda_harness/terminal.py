@@ -279,6 +279,8 @@ class Session:
         size = self.chat.last_prompt_bytes
         latest = f"{size} bytes UTF-8" if size is not None else "não informado"
         print(f"Último prompt: {latest}")
+        elapsed = self.chat.last_elapsed_ms
+        print(f"Duração local em ms na última resposta: {elapsed if elapsed is not None else 'não informado'}")
         usage = {key: value for key, value in (self.chat.last_usage or {}).items() if type(value) is int and value >= 0}
         provider = self.chat.last_provider or self.provider
         claude = provider == "claude-code"

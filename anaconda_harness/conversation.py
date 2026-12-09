@@ -840,6 +840,7 @@ class Conversation:
     last_prompt_bytes: int | None = None
     last_usage_source: str | None = None
     last_provider: str | None = None
+    last_elapsed_ms: int | None = None
 
     def clear(self, *, preserve_last_response: bool = False) -> None:
         self.binding = None
@@ -850,6 +851,7 @@ class Conversation:
             self.last_prompt_bytes = None
             self.last_usage_source = None
             self.last_provider = None
+            self.last_elapsed_ms = None
         self.history.clear()
         self.approved = False
 
@@ -938,6 +940,8 @@ class Conversation:
         self.last_prompt_bytes = size
         self.last_usage_source = (metadata.get("provider_execution") or {}).get("usage_source")
         self.last_provider = settings.provider
+        elapsed = (metadata.get("provider_execution") or {}).get("elapsed_ms")
+        self.last_elapsed_ms = elapsed if type(elapsed) is int and elapsed >= 0 else None
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(self.context.paths) if self.context else [],
                 "prompt_bytes": size, "provider_usage": usage, **metadata}

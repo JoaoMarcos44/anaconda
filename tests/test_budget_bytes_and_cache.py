@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import cli, conversation, inspection, session_state
+from anaconda_harness import cli, conversation, inspection, ledger, session_state
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import save
 from anaconda_harness.review import DEFAULT_MODELS
@@ -239,6 +239,71 @@ def test_cache_reports_last_prompt_bytes_and_response_usage(monkeypatch, capsys,
     assert session.chat.last_usage is usage
 
 
+@pytest.mark.parametrize("execution,expected", [
+    ({"elapsed_ms": 0}, "0"),
+    ({"elapsed_ms": 37}, "37"),
+    ({}, "não informado"),
+    ({"elapsed_ms": None}, "não informado"),
+    ({"elapsed_ms": -1}, "não informado"),
+    ({"elapsed_ms": True}, "não informado"),
+    ({"elapsed_ms": False}, "não informado"),
+    ({"elapsed_ms": 1.5}, "não informado"),
+    ({"elapsed_ms": "37"}, "não informado"),
+], ids=["zero", "positive", "missing", "none", "negative", "true", "false", "float", "string"])
+def test_cache_reports_measured_local_duration(monkeypatch, capsys, execution, expected):
+    submit = Mock(return_value=("Resposta local.", None, {"provider_execution": execution}))
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = Session()
+    session.execute("/cache")
+    before = capsys.readouterr().out
+    session.ask("Quanto é a soma?", authorized=True)
+    capsys.readouterr()
+    session.execute("/cache")
+    assert f"Duração local em ms na última resposta: {expected}" in capsys.readouterr().out
+    assert "Duração local em ms na última resposta: não informado" in before
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude-code"])
+def test_cache_duration_matches_simulated_receipt(tmp_path, monkeypatch, capsys, provider):
+    def codex(prompt, model, blue, *, execution):
+        execution.update(elapsed_ms=37, provider_calls=0, simulated=True)
+        return "Resposta local.", None
+
+    def claude(prompt, model, *, authorized):
+        assert authorized
+        return conversation.Reply("Resposta local.", None, {"elapsed_ms": 37, "provider_calls": 0, "simulated": True})
+
+    transport = Mock(side_effect=codex if provider == "codex" else claude)
+    monkeypatch.setattr(conversation.codex if provider == "codex" else conversation.claude_code, "complete", transport)
+    profile = tmp_path / "profile"
+    session = Session(provider=provider, model=DEFAULT_MODELS[provider], data_dir=profile)
+    session.ask("Qual prazo?", authorized=True)
+    receipt, = ledger.recent_attempts(profile)
+    assert receipt["provider_execution"]["elapsed_ms"] == 37
+    capsys.readouterr()
+    session.execute("/cache")
+    assert "Duração local em ms na última resposta: 37" in capsys.readouterr().out
+    session.execute("/limpar")
+    session.execute("/cache")
+    assert "Duração local em ms na última resposta: não informado" in capsys.readouterr().out
+    assert transport.call_count == 1
+
+
+def test_cache_duration_is_unknown_when_a_new_response_has_no_measurement(monkeypatch, capsys):
+    submit = Mock(side_effect=[("Primeira resposta.", None, {"provider_execution": {"elapsed_ms": 37}}),
+                               ("Outra resposta.", None, {})])
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = Session()
+    session.ask("Primeira pergunta.", authorized=True)
+    capsys.readouterr()
+    session.execute("/cache")
+    assert "Duração local em ms na última resposta: 37" in capsys.readouterr().out
+    session.ask("Segunda pergunta.", authorized=True)
+    capsys.readouterr()
+    session.execute("/cache")
+    assert "Duração local em ms na última resposta: não informado" in capsys.readouterr().out
+
+
 def test_cache_reports_final_utf8_prompt_after_budget_eviction_without_reserializing(monkeypatch, capsys):
     question = 'Rever "ação" 🌱?'
     message = {"role": "user", "content": question}
@@ -270,7 +335,8 @@ def test_cache_reports_final_utf8_prompt_after_budget_eviction_without_reseriali
 
 def test_cache_retains_accepted_measurement_after_failures_and_clears_with_context(monkeypatch, capsys):
     usage = {"input_tokens": 31, "output_tokens": 7, "cached_input_tokens": 11}
-    submit = Mock(side_effect=[("Resposta local.", usage, {}), ValueError("falha sintética"),
+    submit = Mock(side_effect=[("Resposta local.", usage, {"provider_execution": {"elapsed_ms": 41}}),
+                               ValueError("falha sintética"),
                                ("", {"input_tokens": 99}, {}), ValueError("falha em novo contexto"),
                                ("Nova resposta.", None, {})])
     monkeypatch.setattr(conversation.Prompt, "submit", submit)
@@ -282,6 +348,7 @@ def test_cache_retains_accepted_measurement_after_failures_and_clears_with_conte
     assert "Último prompt: " in accepted and "bytes UTF-8" in accepted
     assert "Tokens de entrada na última resposta: 31" in accepted
     assert "Tokens de saída na última resposta: 7" in accepted
+    assert "Duração local em ms na última resposta: 41" in accepted
 
     for message in ("falha sintética", "resposta vazia"):
         with pytest.raises(ValueError, match=message):
@@ -297,6 +364,7 @@ def test_cache_retains_accepted_measurement_after_failures_and_clears_with_conte
     output = capsys.readouterr().out
     assert "Último prompt: não informado" in output
     assert "Tokens de entrada na última resposta: não informado" in output
+    assert "Duração local em ms na última resposta: não informado" in output
 
     session.ask("Pergunta retomada.", authorized=True)
     session.execute("/limpar")
@@ -305,6 +373,7 @@ def test_cache_retains_accepted_measurement_after_failures_and_clears_with_conte
     assert "Último prompt: não informado" in output
     assert "Tokens de entrada na última resposta: não informado" in output
     assert "Tokens de saída na última resposta: não informado" in output
+    assert "Duração local em ms na última resposta: não informado" in output
 
 
 @pytest.mark.parametrize("first_provider,next_provider,outcome", [
@@ -318,7 +387,7 @@ def test_cache_retains_last_response_when_rebinding_fails(project, monkeypatch, 
     usage = {"input_tokens": 11, "output_tokens": 3, "cached_input_tokens": 7,
              "cache_creation_input_tokens": 13}
     source = "result" if first_provider == "claude-code" else None
-    submit = Mock(side_effect=[("Resposta local.", usage, {"provider_execution": {"usage_source": source}}),
+    submit = Mock(side_effect=[("Resposta local.", usage, {"provider_execution": {"usage_source": source, "elapsed_ms": 45}}),
                                ValueError("falha de transporte")])
     consent = Mock(side_effect=[True, outcome != "decline"])
     monkeypatch.setattr(conversation.Prompt, "submit", submit)
@@ -329,11 +398,12 @@ def test_cache_retains_last_response_when_rebinding_fails(project, monkeypatch, 
     def reported_cache():
         capsys.readouterr()
         session.execute("/cache")
-        fields = ("Último prompt:", "Tokens ", "A entrada do Codex", "Uso parcial")
+        fields = ("Último prompt:", "Duração local em ms", "Tokens ", "A entrada do Codex", "Uso parcial")
         return [line for line in capsys.readouterr().out.splitlines() if line.startswith(fields)]
 
     session.ask("Explique src/cost.py.")
     before = reported_cache()
+    assert "Duração local em ms na última resposta: 45" in before
     previous_context = session.chat.context
     if first_provider != next_provider:
         session.execute("/provedor " + next_provider)
@@ -358,9 +428,9 @@ def test_cache_switches_attribution_after_a_new_success(project, monkeypatch, ca
     usage = {"codex": {"input_tokens": 211, "output_tokens": 29, "cached_input_tokens": 73},
              "claude-code": {"input_tokens": 11, "output_tokens": 3, "cached_input_tokens": 7,
                              "cache_creation_input_tokens": 13}}
-    submit = Mock(side_effect=[("Primeira resposta.", usage[first_provider], {}),
+    submit = Mock(side_effect=[("Primeira resposta.", usage[first_provider], {"provider_execution": {"elapsed_ms": 17}}),
                                ("Nova resposta.", usage[next_provider],
-                                {"provider_execution": {"usage_source": "result"}})])
+                                {"provider_execution": {"usage_source": "result", "elapsed_ms": 29}})])
     consent = Mock(return_value=True)
     monkeypatch.setattr(conversation.Prompt, "submit", submit)
     session = Session(repo=repo, scope="src", data_dir=profile, use_sources=True,
@@ -372,6 +442,7 @@ def test_cache_switches_attribution_after_a_new_success(project, monkeypatch, ca
     capsys.readouterr()
     session.execute("/cache")
     output = capsys.readouterr().out
+    assert "Duração local em ms na última resposta: 29" in output
     if next_provider == "claude-code":
         assert "Tokens de entrada sem cache na última resposta: 11" in output
         assert "Tokens de entrada total na última resposta: 31" in output
@@ -387,7 +458,8 @@ def test_cache_switches_attribution_after_a_new_success(project, monkeypatch, ca
 
 def test_cache_clears_last_response_after_explicit_context_change(project, monkeypatch, capsys):
     repo, profile, _ = project
-    monkeypatch.setattr(conversation.Prompt, "submit", Mock(return_value=("Resposta local.", {"input_tokens": 11}, {})))
+    monkeypatch.setattr(conversation.Prompt, "submit", Mock(return_value=(
+        "Resposta local.", {"input_tokens": 11}, {"provider_execution": {"elapsed_ms": 23}})))
     session = Session(repo=repo, scope="src", data_dir=profile, use_sources=True)
     session.ask("Explique src/cost.py.", authorized=True)
     session.execute("/contexto off")
@@ -396,6 +468,7 @@ def test_cache_clears_last_response_after_explicit_context_change(project, monke
     output = capsys.readouterr().out
     assert "Último prompt: não informado" in output
     assert "Tokens de entrada na última resposta: não informado" in output
+    assert "Duração local em ms na última resposta: não informado" in output
     assert not session.chat.history and not session.chat.approved and session.chat.context is None
 
 
