@@ -488,6 +488,17 @@ def _type_checking_import_groups(
 
 def contract_source(source, name, budget, slicing=True, *, include_module=True):
     """Keep an entire named definition, including decorators, early exits and mutations."""
+    rows, size, external, _ = _contract_source(source, name, budget, slicing, include_module=include_module)
+    return rows, size, external
+
+
+def contract_source_variants(source, name, budget):
+    """Return the definition and its import-augmented slice from one lexical analysis."""
+    expanded, _, external, body = _contract_source(source, name, budget, True, include_module=True, allow_full=False)
+    return body, expanded, external
+
+
+def _contract_source(source, name, budget, slicing, *, include_module, allow_full=True):
     lines = physical_lines(source)
     full = dict(enumerate(lines, 1))
     tree = parse_source(source)
@@ -512,13 +523,13 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     external = sorted((used | header_used) - builtin_names)
     whole_size = len(source.encode("utf-8"))
     # Include module-level context for free names when it fits. A function is never cut mid-body.
-    if (not slicing or (external and include_module)) and whole_size <= budget:
-        return full, whole_size, external
+    if allow_full and (not slicing or (external and include_module)) and whole_size <= budget:
+        return full, whole_size, external, body
     # Only CR, LF and CRLF advance Python source line numbers. Other Unicode separators are literal text.
     original_lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n|$)", source)
     body_size = sum(len(line.encode("utf-8")) for line in original_lines[start - 1:node.end_lineno])
     if not (slicing and body_size <= budget):
-        return {}, 0, external
+        return {}, 0, external, {}
     if include_module:
         imports = {}
         spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
@@ -530,8 +541,8 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
                 imports.update((line, full[line]) for line in added)
                 body_size += evidence_size
         if imports:
-            body = dict(sorted({**imports, **body}.items()))
-    return body, body_size, external
+            return dict(sorted({**imports, **body}.items())), body_size, external, body
+    return body, body_size, external, body
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

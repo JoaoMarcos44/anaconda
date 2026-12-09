@@ -248,6 +248,8 @@ class Session:
             print(f"  - {_path_label(path)}")
         if context.lines:
             print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
+        if context.base_context:
+            print("O orçamento pode limitar o envio a parte destas linhas.")
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
             "enviar", "sim"}
 
@@ -264,6 +266,10 @@ class Session:
         history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
         print(f"Limite local do prompt: {self.budget} bytes UTF-8")
         print(f"Contexto Git em memória: {context_bytes} bytes UTF-8")
+        base_context = getattr(self.chat.context, "base_context", None)
+        if base_context is not None:
+            base_bytes = len(base_context.text.encode("utf-8"))
+            print(f"Recorte-base Git em memória: {base_bytes} bytes UTF-8 (separado do contexto máximo preparado)")
         print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
         print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
