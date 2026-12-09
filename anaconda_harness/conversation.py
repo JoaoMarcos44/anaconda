@@ -255,10 +255,10 @@ def _source_json(files, header):
     return header + "\n" + _json(files)
 
 
-def _java_excerpt(files, path, methods, name, *, include_helpers=False):
+def _java_excerpt(files, path, methods, name, *, include_candidates=False):
     spans = [*methods.get("-", ()), *methods.get(name, ())]
-    if include_helpers:
-        spans.extend(methods.get("+", ()))
+    if include_candidates:
+        spans.extend((*methods.get("+", ()), *methods.get("=", ())))
     if not methods.get(name):
         return {}
     original = physical_lines(files[path])
@@ -382,13 +382,16 @@ def _targeted_context(index, revision, budget, target):
                         base_context = SourceContext(revision, (path,), text, tuple(rows))
                     rows, text = with_imports, expanded
         else:
-            def render(lines, candidates=()):
+            def render(lines, candidates=(), fields=()):
                 payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
                 note = ""
                 if candidates:
                     payload["auxiliary_candidate_lines"] = candidates
                     note = ("As linhas em auxiliary_candidate_lines são declarações candidatas por nome e aridade. "
                             "Verifique a compatibilidade dos tipos antes de concluir a vinculação.\n")
+                if fields:
+                    payload["field_candidate_lines"] = fields
+                    note += "As linhas em field_candidate_lines mostram um campo literal candidato pelo identificador retornado.\n"
                 return note + _numbered_source("Método Java do commit. Use Java nas propostas de código.", payload)
 
             methods = (java_methods or {}).get(path, {})
@@ -398,12 +401,13 @@ def _targeted_context(index, revision, budget, target):
                 if rows and len(text.encode("utf-8")) < full_bytes:
                     base_context = SourceContext(revision, (path,), text, tuple(rows))
                 return SourceContext(revision, (path,), full_text, base_context=base_context)
-            if rows and methods.get("+") and len(text.encode("utf-8")) <= budget:
-                with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
-                expanded = render(with_helpers, methods["+"])
-                if with_helpers and len(expanded.encode("utf-8")) <= budget:
+            candidates, fields = methods.get("+", ()), methods.get("=", ())
+            if rows and (candidates or fields) and len(text.encode("utf-8")) <= budget:
+                with_candidates = _java_excerpt(files, path, methods, functions[0], include_candidates=True)
+                expanded = render(with_candidates, candidates, fields)
+                if with_candidates and len(expanded.encode("utf-8")) <= budget:
                     base_context = SourceContext(revision, (path,), text, tuple(rows))
-                    rows, text = with_helpers, expanded
+                    rows, text = with_candidates, expanded
         if rows and len(text.encode("utf-8")) <= budget:
             return SourceContext(revision, (path,), text, tuple(rows), base_context)
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
