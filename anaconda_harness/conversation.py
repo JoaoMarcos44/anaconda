@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 import hashlib
+from itertools import groupby
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -43,6 +44,30 @@ Comandos da sessão (consulte /ajuda COMANDO para detalhes):
 
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _numbered_source(title, payload):
+    rows = payload["lines"]
+    plain = title + " em JSON [número,texto] da linha original\n"
+    if len(rows) < 12:
+        return plain + _json(payload)
+    grouped = title + " em JSON [número,texto] ou [início,[textos]]. Deslocamento começa em zero.\n"
+    packed = []
+    saved = 0
+    for _, run in groupby(enumerate(rows), key=lambda row: row[1][0] - row[0]):
+        consecutive = [row for _, row in run]
+        for start in range(0, len(consecutive), 8):
+            block = consecutive[start:start + 8]
+            if len(block) >= 3:
+                packed.append((block[0][0], [line for _, line in block]))
+                # Compact JSON preserves the quoted text. Only line numbers and punctuation change.
+                saved += sum(len(str(number)) for number, _ in block[1:]) + 3 * len(block) - 5
+            else:
+                packed.extend(block)
+    overhead = len(grouped.encode("utf-8")) - len(plain.encode("utf-8"))
+    if saved - overhead < 64:
+        return plain + _json(payload)
+    return grouped + _json({**payload, "lines": packed})
 
 
 @dataclass(frozen=True)
@@ -264,7 +289,7 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
     if revision.line is not None:
         excerpt = committed_slice(revision, revision.line)
         lines = [(row["line"], row["text"]) for row in excerpt["lines"]]
-        text = "Fatia do commit em JSON [número,texto] da linha original\n" + _json(
+        text = _numbered_source("Fatia do commit",
             {"path": revision.scope, "lines": lines,
              "unresolved_names": excerpt["graph"]["unresolved_names"], "approximations": excerpt["graph"]["approximations"]})
         if len(text.encode("utf-8")) > budget:
