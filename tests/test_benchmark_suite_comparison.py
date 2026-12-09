@@ -845,6 +845,28 @@ def test_operator_can_require_resolution_of_a_frozen_test_id(tmp_path, oracle, c
     assert output(capsys)["unmet_required_resolutions"] == ([] if expected == 0 else [FAILED])
 
 
+def test_real_pytest_can_require_distinct_revisions_for_promotion(real_pytest_run, capsys):
+    run = real_pytest_run["run"]
+    left, _, left_exit = run("reference", REFERENCE, mode="fail")
+    same, _, same_exit = run("also_reference", REFERENCE)
+    distinct, _, distinct_exit = run("candidate", CANDIDATE)
+    assert (left_exit, same_exit, distinct_exit) == (1, 0, 0)
+    required = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    args = ["--reference", REFERENCE, "--oracle", str(real_pytest_run["oracle"]), "--require-phase-evidence"]
+    same_args = [*args, "--candidate", REFERENCE, str(left), str(same)]
+    assert main(same_args) == 0
+    assert output(capsys)["resolved_failures"] == [required]
+
+    promotion = ["--require-distinct-revisions", "--require-resolved", required]
+    assert main([*promotion, *same_args]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "revisões distintas" in captured.err
+
+    assert main([*promotion, *args, "--candidate", CANDIDATE, str(left), str(distinct)]) == 0
+    assert output(capsys)["resolved_failures"] == [required]
+
+
 @pytest.mark.parametrize(("before", "after", "additional"), [
     ("pass", "fail", "failed"),
     ("pass", "setup_error", "error"),
