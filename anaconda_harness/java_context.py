@@ -43,7 +43,7 @@ def find_methods(sources, names, repo):
         original_names.setdefault(declaration_name, []).append(name)
     # Keep names outside the native Windows code page intact in the child process arguments.
     encoded_names = [b64encode(name.encode("utf-8")).decode("ascii") for name in original_names]
-    include_helpers = len(paths) == len(original_names) == 1
+    include_helpers = len(paths) == len(original_names) == 1 and "." not in next(iter(original_names))
     if include_helpers:
         encoded_names.insert(0, "+")
     platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
@@ -65,7 +65,9 @@ def find_methods(sources, names, repo):
             if symbol == "!" and first == last == 0:
                 matches[path] = None
                 continue
-            if not 1 <= first <= last <= len(sources[path]) + 1:
+            # A qualified symbol with no source lines has an ambiguous declaring type.
+            ambiguous_owner = first == last == 0 and "." in symbol and symbol in original_names
+            if not ambiguous_owner and not 1 <= first <= last <= len(sources[path]) + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
             if symbol != "-" and symbol not in original_names and not (include_helpers and symbol == "+"):
                 raise ValueError("A análise Java retornou um símbolo inesperado.")
