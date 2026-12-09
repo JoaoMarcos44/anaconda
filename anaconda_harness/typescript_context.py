@@ -62,12 +62,13 @@ _GO_SHORT_DECLARATION_SCOPES = {
 }
 
 
-def _go_walk(node):
+def _go_walk(node, *, skip_children_of=None):
     pending = [node]
     while pending:
         child = pending.pop()
         yield child
-        pending.extend(child.named_children)
+        if child.type != skip_children_of:
+            pending.extend(child.named_children)
 
 
 def _go_bound_names(node):
@@ -113,26 +114,23 @@ def _go_qualifiers(nodes):
                 yield operand.text, operand.start_byte
 
 
-def _go_used_import_names(target):
-    body = target.child_by_field_name("body")
-    signature = [node for child in target.named_children if child != body for node in _go_walk(child)]
+def _go_shadow_spans(signature, body, body_nodes):
     shadow_spans = {}
     for node in signature:
         for name in _go_bound_names(node):
             shadow_spans.setdefault(name, []).append((body.start_byte, body.end_byte))
-    type_parameters = {name for node in signature if node.type == "type_parameter_declaration"
-                       for name in _go_bound_names(node)}
-    used = {name for name, _ in _go_qualifiers(signature) if name not in type_parameters}
-    body_nodes = list(_go_walk(body))
     for node in body_nodes:
         names = _go_bound_names(node)
         if names:
             span = _go_shadow_span(node, body)
             for name in names:
                 shadow_spans.setdefault(name, []).append(span)
-    used.update(name for name, offset in _go_qualifiers(body_nodes)
-                if not any(start <= offset < end for start, end in shadow_spans.get(name, ())))
-    return used
+    return shadow_spans
+
+
+def _go_unshadowed(references, shadow_spans):
+    return {name for name, offset in references
+            if not any(start <= offset < end for start, end in shadow_spans.get(name, ()))}
 
 
 def _go_import_name(spec):
@@ -142,9 +140,7 @@ def _go_import_name(spec):
     return _GO_STANDARD_NAMES.get(spec.child_by_field_name("path").text[1:-1])
 
 
-def _go_import_lines(source, root, target, starts):
-    used = _go_used_import_names(target)
-
+def _go_import_matches(root, used):
     matches = {}
     for declaration in root.named_children:
         if declaration.type == "import_declaration":
@@ -152,8 +148,38 @@ def _go_import_lines(source, root, target, starts):
                 if spec.type == "import_spec" and (name := _go_import_name(spec)) in used:
                     row_node = declaration if spec.parent == declaration else spec
                     matches.setdefault(name, []).append(row_node)
-    return {line for nodes in matches.values() if len(nodes) == 1
-            for line in _isolated_node_lines(source, nodes[0], starts)}
+    return matches
+
+
+def _go_direct_calls(body):
+    for node in _go_walk(body, skip_children_of="func_literal"):
+        if node.type == "call_expression":
+            callee = node.child_by_field_name("function")
+            if callee.type == "identifier":
+                yield callee.text, callee.start_byte
+
+
+def _go_dependency_lines(source, root, declarations, target, body, starts):
+    signature = [node for child in target.named_children if child != body for node in _go_walk(child)]
+    body_nodes = list(_go_walk(body))
+    shadow_spans = _go_shadow_spans(signature, body, body_nodes)
+    type_parameters = {name for node in signature if node.type == "type_parameter_declaration"
+                       for name in _go_bound_names(node)}
+    used = {name for name, _ in _go_qualifiers(signature) if name not in type_parameters}
+    used.update(_go_unshadowed(_go_qualifiers(body_nodes), shadow_spans))
+    imports = _go_import_matches(root, used)
+    if imports:
+        return {line for nodes in imports.values() if len(nodes) == 1
+                for line in _isolated_node_lines(source, nodes[0], starts)}
+
+    calls = _go_unshadowed(_go_direct_calls(body), shadow_spans) - {b"init", b"_"}
+    helpers = [node for name, node in declarations if node != target and name in calls]
+    if len(helpers) != 1:
+        return ()
+    helper, = helpers
+    if helper.type != "function_declaration" or helper.child_by_field_name("body") is None:
+        return ()
+    return _isolated_node_lines(source, helper, starts)
 
 
 def _selected_go_lines(source, symbol):
@@ -163,19 +189,21 @@ def _selected_go_lines(source, symbol):
     root = Parser(Language(language())).parse(source).root_node
     if root.has_error:
         return [], []
-    matches = [node for node in root.named_children
-               if node.type in {"function_declaration", "method_declaration"}
-               and (name := node.child_by_field_name("name")) is not None and name.text == symbol]
+    declarations = [(name.text, node) for node in root.named_children
+                    if node.type in {"function_declaration", "method_declaration"}
+                    and (name := node.child_by_field_name("name")) is not None]
+    matches = [node for name, node in declarations if name == symbol]
     if len(matches) != 1:
         return [], []
     node, = matches
-    if node.type != "function_declaration" or node.child_by_field_name("body") is None:
+    body = node.child_by_field_name("body")
+    if node.type != "function_declaration" or body is None:
         return [], []
     starts = _line_starts(source)
     lines = list(_isolated_node_lines(source, node, starts))
     if not lines:
         return [], []
-    return lines, sorted(set(lines) | _go_import_lines(source, root, node, starts))
+    return lines, sorted(set(lines).union(_go_dependency_lines(source, root, declarations, node, body, starts)))
 
 
 def _selected_lines(source, symbol, tsx):
@@ -260,7 +288,7 @@ def go_excerpt(source, symbol, repo):
 
 
 def go_excerpt_variants(source, symbol, repo):
-    """Return the Go function and the same lines expanded with proven imports."""
+    """Return the Go function and its expansion with imports or one direct same-file helper."""
     return _excerpt_variants(source, ".go", symbol, repo)
 
 
