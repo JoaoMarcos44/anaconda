@@ -223,7 +223,38 @@ def _ts_import_bindings(statement):
                         yield name.text
 
 
-def _ts_relevant_imports(source, root, declarations, imports, starts, tsx):
+def _ts_line_groups(root, starts):
+    group, last = [], 0
+    for node in root.children:
+        span = _lines_for_node(node, starts)
+        if not span:
+            continue
+        if group and span[0] > last:
+            yield group
+            group = []
+        group.append((node, span))
+        last = span[-1]
+    if group:
+        yield group
+
+
+def _ts_import_lines(root, selected_starts, starts):
+    lines = set()
+    allowed = {"import_statement", "comment", "empty_statement", ";"}
+    for group in _ts_line_groups(root, starts):
+        if not any(node.start_byte in selected_starts for node, _ in group) or any(
+            node.type not in allowed for node, _ in group
+        ):
+            continue
+        included = {line for node, span in group if node.type == "import_statement" for line in span}
+        first_span, last_span = group[0][1], group[-1][1]
+        # A comment sharing a line must fit entirely inside the original import lines.
+        if len(included) == last_span[-1] - first_span[0] + 1:
+            lines.update(included)
+    return lines
+
+
+def _ts_relevant_imports(root, declarations, imports, starts, tsx):
     nodes = [node for declaration in declarations for node in _named_nodes(declaration)]
     if tsx and any(node.type.startswith("jsx_") for node in nodes):
         leading_comments = takewhile(lambda node: node.type == "comment", root.named_children)
@@ -242,9 +273,9 @@ def _ts_relevant_imports(source, root, declarations, imports, starts, tsx):
             if node.text[:1].islower():
                 continue
         used.add(node.text)
-    return {line for statement in imports
-            if not (bindings := set(_ts_import_bindings(statement))) or bindings & used
-            for line in _isolated_node_lines(source, statement, starts)}
+    selected_starts = {statement.start_byte for statement in imports
+                       if not (bindings := set(_ts_import_bindings(statement))) or bindings & used}
+    return _ts_import_lines(root, selected_starts, starts) if selected_starts else set()
 
 
 def _selected_lines(source, symbol, tsx, *, relevant=False):
@@ -291,7 +322,7 @@ def _selected_lines(source, symbol, tsx, *, relevant=False):
     base = line_numbers(declarations)
     widest = sorted(base | line_numbers(imports))
     if relevant:
-        needed = _ts_relevant_imports(source, root, declarations, imports, starts, tsx)
+        needed = _ts_relevant_imports(root, declarations, imports, starts, tsx)
         return sorted(base), sorted(base | needed), widest
     return sorted(base), widest
 
@@ -352,7 +383,7 @@ def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
     lines = physical_lines(source)
 
     def read(stream):
-        # Each list needs at most six bytes per physical line.
+        # Compact JSON needs at most six bytes per line index, plus list delimiters.
         limit = count * (6 * MAX_FILE_BYTES + 3)
         raw = stream.read(limit + 1)
         variants = json.loads(raw) if len(raw) <= limit else None
@@ -389,4 +420,4 @@ if __name__ == "__main__":
     data, name = sys.stdin.buffer.read(), symbol.encode("utf-8")
     rows = (_selected_go_lines(data, name) if suffix == ".go"
             else _selected_lines(data, name, suffix == ".tsx", relevant=mode == ["--relevant"]))
-    print(json.dumps(rows))
+    print(json.dumps(rows, separators=(",", ":")))
