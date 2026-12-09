@@ -188,16 +188,18 @@ def _symbol_targets(question, path_spans, names, qualified):
             start -= 1
         if start < end:
             names.append((question[start:end], start, call.end()))
+    targets = set()
     for name, start, end in names:
+        previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
+        if previous >= 0 and end <= path_spans[previous][1]:
+            continue
         parts = _JAVA_UNICODE_ESCAPE.split(name)
         if len(parts) > 1 and ((start, end) in qualified
                                or all(is_java_identifier_part(char) for part in parts for char in part)):
-            previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
-            if previous >= 0 and end <= path_spans[previous][1]:
-                continue
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
-    return {name for name, start, end in names
-            if (start, end) in qualified or name.isidentifier() or _java_identifier(name)}
+        if (start, end) in qualified or name.isidentifier() or _java_identifier(name):
+            targets.add(name)
+    return targets
 
 
 def _question_target(question):
