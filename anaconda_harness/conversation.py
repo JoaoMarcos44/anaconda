@@ -43,8 +43,11 @@ Comandos da sessão (consulte /ajuda COMANDO para detalhes):
 """ + "\n".join(f"{cmd} {args}".rstrip() for cmd, (args, _) in COMMANDS.items())
 
 
+_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+
+
 def _json(value) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return _JSON_ENCODER.encode(value)
 
 
 def _numbered_source(title, payload):
