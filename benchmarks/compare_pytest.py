@@ -313,17 +313,18 @@ def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]]
     return regressions, unconfirmed
 
 
-def compare_parameters(reference: dict, candidate: dict, recoveries: set[str]) -> tuple[set[str], set[str]]:
+def compare_parameters(reference: dict, candidate: dict, recoveries: set[str]) -> tuple[set[str], set[str], set[str]]:
     old, new = reference.get("parameter_digests"), candidate.get("parameter_digests")
     if old is None or new is None:
         # pytest.HIDDEN_PARAM can omit the parameter suffix entirely.
-        return set(), recoveries
+        return set(), recoveries, set()
 
     shared = reference["outcomes"].keys() & candidate["outcomes"].keys()
     changed = {n for n in shared if (n in old) != (n in new) or
                (old.get(n) is not None and new.get(n) is not None and old[n] != new[n])}
     unconfirmed = {n for n in recoveries - changed if n in old and (old[n] is None or new[n] is None)}
-    return changed, unconfirmed
+    transitions = {n for n in shared if n in old and n in new and (old[n] is None) != (new[n] is None)}
+    return changed, unconfirmed, transitions
 
 
 def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
@@ -380,16 +381,16 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
         if increases:
             additional_failure_reports[nodeid] = increases
     recoveries = {n for n in previous if after.get(n) == "passed"}
-    changed_parameters, unconfirmed_parameters = compare_parameters(reference, candidate, recoveries)
+    changed_parameters, unconfirmed_parameters, parameter_transitions = compare_parameters(reference, candidate, recoveries)
     unverified = (subtests["missing_subtests"].keys() | subtests["ambiguous_subtests"].keys()
-                  | changed_parameters | unconfirmed_parameters)
+                  | changed_parameters | unconfirmed_parameters | parameter_transitions)
     resolved = sorted(recoveries - unverified)
     unmet = sorted(set(required_resolutions) - set(resolved))
     status = "comparable"
     if new_failures or phase_failures or additional_failure_reports or subtests["new_subtest_failures"]:
         status = "regression"
     elif (removed or lost or phase_changes or unconfirmed_call_failures or unmet
-          or changed_parameters or unconfirmed_parameters or any(subtests.values())
+          or changed_parameters or unconfirmed_parameters or parameter_transitions or any(subtests.values())
           or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
           or all(s in UNCONFIRMED for s in before.values()) or all(s in UNCONFIRMED for s in after.values())):
         status = "inconclusive"
@@ -401,6 +402,7 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
             "resolved_failures": resolved, "unmet_required_resolutions": unmet,
             "changed_parameters": sorted(changed_parameters),
             "unconfirmed_parameter_recoveries": sorted(unconfirmed_parameters),
+            "unconfirmed_parameter_transitions": sorted(parameter_transitions),
             "removed_tests": removed, "added_tests": sorted(after.keys() - before.keys()),
              "outcome_changes": changes, "unconfirmed_changes": lost, "unconfirmed_phase_changes": phase_changes, **subtests,
             "removed_test_modules": sorted(set(reference["tests"]) - set(candidate["tests"])),

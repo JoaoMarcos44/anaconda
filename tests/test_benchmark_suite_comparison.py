@@ -748,7 +748,58 @@ def test_parameter_recovery_requires_digest_from_both_arms(tmp_path, oracle, cap
     assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
     result = output(capsys)
     assert result["unconfirmed_parameter_recoveries"] == [target]
+    assert result["unconfirmed_parameter_transitions"] == ([target] if (before is None) != (after is None) else [])
+    assert result["changed_parameters"] == []
     assert result["resolved_failures"] == []
+
+
+@pytest.mark.parametrize("state", ["passed", "failed"])
+@pytest.mark.parametrize("regression", [False, True])
+@pytest.mark.parametrize(("before", "after", "expected", "transition", "changed"), [
+    ("a" * 64, None, 2, True, False),
+    (None, "a" * 64, 2, True, False),
+    ("a" * 64, "a" * 64, 0, False, False),
+    ("a" * 64, "b" * 64, 2, False, True),
+    (None, None, 0, False, False),
+])
+def test_shared_parameter_evidence_preserves_required_recovery_and_regression_priority(
+    tmp_path, oracle, capsys, state, regression, before, after, expected, transition, changed,
+):
+    target = PASSED + "[id-estavel]"
+    old_outcomes = {FAILED: "failed", target: state, EXTRA: "passed"}
+    new_outcomes = {FAILED: "passed", target: state, EXTRA: "failed" if regression else "passed"}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes=old_outcomes,
+                   sidecar_overrides={"parameter_digests": {FAILED: "c" * 64, target: before}})
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle, outcomes=new_outcomes,
+                    sidecar_overrides={"parameter_digests": {FAILED: "c" * 64, target: after}})
+    assert main(["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(oracle),
+                 "--require-resolved", FAILED, str(left), str(right)]) == (1 if regression else expected)
+    result = output(capsys)
+    assert result["resolved_failures"] == [FAILED]
+    assert result["unmet_required_resolutions"] == []
+    assert result["changed_parameters"] == ([target] if changed else [])
+    assert result["unconfirmed_parameter_transitions"] == ([target] if transition else [])
+    assert result["unconfirmed_parameter_recoveries"] == []
+    assert result["new_failures"] == ([EXTRA] if regression else [])
+
+
+@pytest.mark.parametrize("missing", ["reference", "candidate", "both"])
+@pytest.mark.parametrize("state", ["passed", "failed"])
+def test_legacy_shared_parameter_evidence_without_recovery_remains_comparable(tmp_path, oracle, capsys,
+                                                                              missing, state):
+    target = FAILED + "[id-estavel]"
+    outcomes = {target: state, PASSED: "passed"}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes=outcomes,
+                   sidecar_overrides={"parameter_digests": {target: "a" * 64}},
+                   drop_sidecar_fields=("parameter_digests",) if missing != "candidate" else ())
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle, outcomes=outcomes,
+                    sidecar_overrides={"parameter_digests": {target: None}},
+                    drop_sidecar_fields=("parameter_digests",) if missing != "reference" else ())
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 0
+    result = output(capsys)
+    assert result["unconfirmed_parameter_transitions"] == []
+    assert result["unconfirmed_parameter_recoveries"] == []
+    assert result["changed_parameters"] == []
 
 
 @pytest.mark.parametrize("missing", ["reference", "candidate", "both"])
