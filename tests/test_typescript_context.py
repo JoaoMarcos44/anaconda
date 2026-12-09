@@ -133,6 +133,33 @@ def _prompt_text(revision, path, text, question, history=()):
                                conversation._messages(history, question)).text
 
 
+def test_typescript_relevant_imports_select_local_names_and_keep_side_effects(tmp_path):
+    path = "src/example.ts"
+    source = (
+        'import "./register";\n'
+        'import {} from "./init";\n'
+        'import { run as apply } from "./apply";\n'
+        'import type * as Models from "./models";\n'
+        'import { run, value, Options } from "./unused";\n'
+        'export function render(x: Models.Options) { return apply(x).value; }\n'
+    )
+    revision = _revision(tmp_path, path, source)
+    if not typescript_context._parser_path(revision.root):
+        pytest.skip("Extra typescript indisponível")
+    target = conversation._question_target(f"Confira render() em {path}.")
+    relevant = (1, 2, 3, 4, 6)
+    exact = _declaration_text(path, source, relevant)
+    context = conversation._build_context(revision, len(exact.encode("utf-8")), target)
+
+    assert context.lines == relevant and context.text == exact
+    assert context.base_context.lines == (6,)
+    all_rows = (1, 2, 3, 4, 5, 6)
+    full = conversation._build_context(revision, len(_declaration_text(path, source, all_rows).encode("utf-8")), target)
+    assert full.lines == all_rows
+    assert full.base_context.lines == relevant
+    assert full.base_context.base_context.lines == (6,)
+
+
 def test_typescript_followup_reuses_approved_declarations_when_imports_no_longer_fit(tmp_path, monkeypatch):
     path = "src/formatar.ts"
     source = (
