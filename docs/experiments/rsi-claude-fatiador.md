@@ -89,15 +89,26 @@ Dos ciclos 5 a 7, com as sementes 1 e 3 (gramática padrão) e a semente 2 com `
 
 Programas com omissão. Nos ciclos 5 e 6 nenhum par novo apareceu em critério antes aceito. No ciclo 7, as sementes 1 e 3 ficam sem regressão e com fatias menores (−3.813 e −3.569 linhas); na semente 2, 309 pares foram resolvidos e 1 apareceu. Esse par depende de um `with` que engole a exceção levantada no corpo, construção que nenhuma revisão modela; o ciclo 6 só o acertava pela aresta falsa do alvo do `for`. Trocando o `with` por um `if`, o ciclo 7 seleciona a linha.
 
+### Busca (`retrieval.py`), ciclo 8
+
+**Decorador fora do trecho da função** (defeito confirmado, omissão; `d7cecfb`). O trecho de cada função começava na linha do `def`, então um termo encontrado só em uma linha de decorador não semeava nenhuma função. O trecho passa a começar no primeiro decorador. RED → GREEN: 8 testes falham em `a0dd676`, 10 controles passam nos dois (comentário acima dos decoradores, decoradores de classe e de método, linha do `def`, corpo). Inéditos 10/10 (antes 5/10). Chamadas escritas no decorador continuam fora das relações, porque executam na definição e não na chamada da função (comportamento intencional, já garantido por `_function_calls`).
+
+### Avaliação publicada dos 123 casos, reexecutada
+
+Com os arquivos congelados de `3508bb2` (`benchmarks/medir_escopos.py` e `casos_escopos.jsonl`), os 72 controles anteriores dão 60/72 exatos na base desta branch e na `d7cecfb` (17 nomes indevidos, nenhuma omissão), e 71/72 na `main` do Codex (`1609a7f`). O único divergente na `main` é `antigo_057_arquivo_inteiro`, cujo rótulo `[]` estava errado (a compreensão lê `taxa` do módulo) e foi corrigido em `6fe300c`. A tabela publicada (37/72 em `0834efbe`) está superada; as divergências foram resolvidas pelo Codex em `contract_source`, e esta branch não altera essa matriz.
+
+### Candidato rejeitado
+
+**Podar a fatia em vez de recusá-la acima do orçamento.** Acima de 32.000 bytes a conversa recusa com mensagem que indica `/orcamento` (falha fechada). Isso atinge 4 de 3.283 critérios do código real, todos fatias de cerca de 80 KB em `pickletools.py`. Podar exigiria marcar o motivo de cada linha no fatiador e entregaria uma fatia incompleta sem aviso; o benefício não justifica.
+
 ## Hipóteses abertas e classes novas
 
 Confirmadas pelo fuzzer com construções extras, fora dos grupos da matriz:
 
 - **Walrus condicional tratado como definição certa** (defeito confirmado, omissão; corrigido no ciclo 7). Em `v = (x := f()) if c else 0`, `a and (x := f())` e em compreensões, o vínculo pode não acontecer, mas o percurso parava na instrução. Frequência em 38.710 arquivos locais (biblioteca padrão e pacotes instalados): 915 de 2.827 usos de walrus são condicionais; em 120 o nome tem outro vínculo na mesma função, que é quando a omissão pode ocorrer.
 - **`with` que suprime exceções** (defeito confirmado, omissão; aberto). Depois de `with suppress(...)`, `pytest.raises(...)` e similares, o código seguinte pode ver o estado anterior a uma instrução do corpo. Frequência: 162 ocorrências com vínculo no corpo, vínculo anterior e leitura posterior, em 36.684 instruções `with`. É a maior fonte das 25 omissões restantes do fuzzer com extras. Tratar todo `with` como supressor inflaria as fatias, e o fatiador não sabe qual gerenciador suprime.
-- **Orçamento de contexto** (proposta). Em vez de recusar a fatia acima do orçamento, podar primeiro as linhas que só entraram como guarda de salto, que são as que o ciclo 6 acrescentou.
 
-Ainda não medidas, em `retrieval.py` (somente leitura até aqui): chamadas em decoradores, valores padrão e bases de definições aninhadas não entram nas relações; um nome de módulo revinculado por `global` dentro de função ainda conta como vínculo único; acerto léxico em linha de decorador não semeia a função.
+Ainda não medida, em `retrieval.py`: um nome de módulo revinculado por `global` dentro de função ainda conta como vínculo único. Chamadas em decoradores e valores padrão ficam fora das relações por decisão (executam na definição); o acerto em linha de decorador foi corrigido no ciclo 8.
 
 ## Limitações conhecidas
 
@@ -122,6 +133,9 @@ Somente leitura. Os achados abaixo são propostas para revisão; nenhuma linha d
 - **Contexto compacto** (`1cec286`): os pares `[linha, texto]` preservam todo o conteúdo e o foco passou para depois dos arquivos, o que estabiliza o prefixo do prompt. Sem defeito.
 - **Grupo de exceções** (`c6ace14`): `try`/`except*` com um único tratador resolve os nomes; com vários tratadores, volta ao caminho conservador. Sem defeito.
 - **Relatório adicional de falha** (`1609a7f`): um relatório de falha a mais passa a contar como regressão. Limite: se o tipo da falha muda e o relatório anterior some, o resultado é `inconclusive`, não `regression`; a falha é fechada.
+- **Branch não integrada até `e8b2d9e`** (161 commits sobre `1609a7f`): em `slicing.py` só muda o que vem antes de `_SCOPES`. Matriz de escopos com os rótulos congelados: 71/72, igual à `main`. Fuzzer de corpo de classe (4.000 programas): os mesmos 720 programas com omissão fora da gramática do Achado 2, nenhum novo. Na árvore integrada com `d7cecfb`, a matriz de fatias dá 51/51 e 538 testes de fatia, busca e contexto léxico passam.
+- **Achado 4 — defeito de processo confirmado, avaliador**: `benchmarks/holdout_python.json` entrou em `4aaa1b0` (2026-12-09 00:44), depois dos commits que implementam o que ele avalia (`74cd9fe` a `ecbac32`, ancestrais de `4aaa1b0`), e `holdout_python.md` diz que os rótulos trazem os spans e nomes de dois ensaios públicos anteriores. Funciona como régua de regressão congelada, não como conjunto inédito. As contagens "6 de 6" e "oito de oito" citadas em `66e7f36`, `3c0b853` e `e41cfad` não batem com o manifesto commitado (10 funções, 16 observações) e não puderam ser verificadas. Proposta: renomear para régua de regressão e, para um conjunto inédito, sortear casos novos depois de congelar a implementação, fora do alcance de quem implementa, ou publicar o hash do manifesto antes da execução.
+- **Achado 5 — limitação, avaliador**: `verificar_holdout_python.py` lê o manifesto ao lado do próprio script (linha 14) e só imprime o SHA-256 dele; nada confere o hash esperado. `compare_pytest.py` deixa `--require-phase-evidence` e `--require-distinct-revisions` desligados por padrão, e a distinção compara os textos dos SHA, não as árvores. Proposta: `--expect-manifest-sha256`/`--expect-script-sha256` com saída 2 em divergência e modo estrito por padrão.
 - A integração com a `main` do Codex (`1609a7f`) e com as branches `rsi/24h-*`, `fix/rsi-python-auxiliar-orcamento-20261209` e `exp/rsi-fast-version-4df6ed2` foi simulada com `git merge-tree` depois do ciclo 7: sem conflitos.
 
 ## Reproduzir
