@@ -1,13 +1,19 @@
 """Record complete pytest item outcomes for the local RSI benchmark."""
 from __future__ import annotations
 
+import ast
+from bisect import bisect_right
 from fnmatch import fnmatch
 import hashlib
+import io
 import json
+import os
 from os.path import relpath
 from pathlib import Path, PurePosixPath
 import re
+import stat
 from struct import pack
+import tokenize
 
 import pytest
 
@@ -153,6 +159,80 @@ def _parameter_digest(params: dict) -> str | None:
     return digest.hexdigest()
 
 
+def _assertion_site(root: Path, name: str, line: int, cache: dict) -> str | None:
+    """Fingerprint one unambiguous assertion in bounded Python source under root."""
+    if type(name) is not str or type(line) is not int or line < 1:
+        return None
+    try:
+        path = Path(name)
+        if path.suffix != ".py":
+            return None
+        if path.is_absolute():
+            if not path.is_relative_to(root):
+                return None
+        elif ".." in path.parts:
+            return None
+        else:
+            path = root / path
+        path = path.resolve(strict=True)
+        if not path.is_relative_to(root):
+            return None
+        with path.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            limit = 256 * 1024
+            if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+                return None
+            raw = stream.read(limit + 1)
+            after = os.fstat(stream.fileno())
+        if len(raw) != before.st_size or any(getattr(before, attr) != getattr(after, attr) for attr in
+                                            ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")):
+            return None
+
+        source_hash = hashlib.sha256(raw).digest()
+        indexed = cache.get(path)
+        if indexed is None or indexed[0] != source_hash:
+            tree = ast.parse(raw)
+            semicolons = {token.start[0] for token in tokenize.tokenize(io.BytesIO(raw).readline)
+                          if token.type == tokenize.OP and token.string == ";"}
+            records = []
+            stack = [(tree, ())]
+            while stack:
+                node, location = stack.pop()
+                if isinstance(node, ast.Assert):
+                    records.append((node.lineno, node.end_lineno, location,
+                                    ast.dump(node.test, include_attributes=False)))
+                for field, value in ast.iter_fields(node):
+                    if isinstance(value, ast.AST) and not isinstance(value, ast.expr):
+                        stack.append((value, (*location, (field, None))))
+                    elif isinstance(value, list):
+                        stack.extend((child, (*location, (field, index))) for index, child in enumerate(value)
+                                     if isinstance(child, ast.AST) and not isinstance(child, ast.expr))
+            records.sort(key=lambda record: (record[0], record[1]))
+            indexed = (source_hash, [record[0] for record in records], records, semicolons)
+            if path not in cache and len(cache) >= 8:
+                cache.pop(next(iter(cache)))
+            cache[path] = indexed
+
+        _, starts, records, semicolons = indexed
+        if line in semicolons:
+            return None
+        matches = []
+        index = bisect_right(starts, line)
+        while index:
+            index -= 1
+            record = records[index]
+            if record[1] < line:
+                break
+            matches.append(record)
+        if len(matches) != 1:
+            return None
+        _, _, location, expression = matches[0]
+        identity = ["anaconda-rsi-assertion-site-v1", path.relative_to(root).as_posix(), location, expression]
+        return hashlib.sha256(json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+    except (OSError, ValueError, SyntaxError, UnicodeError, LookupError, tokenize.TokenError, RuntimeError, MemoryError):
+        return None
+
+
 class _OutcomesRecorder:
     def __init__(self, config: pytest.Config, output: Path, revision: str, oracle: Path):
         self.output = output
@@ -172,6 +252,8 @@ class _OutcomesRecorder:
         self.collected: list[str] = []
         self.phases: dict[str, dict[str, str]] = {}
         self.call_failure_kinds: dict[str, str | None] = {}
+        self.assertion_site_digests: dict[str, str | None] = {}
+        self.assertion_site_cache: dict = {}
         self.parameter_digests: dict[str, str | None] = {}
         self.subtests: dict[str, list[tuple[str, str]]] = {}
         self.incomplete = config.getoption("collectonly")
@@ -217,12 +299,19 @@ class _OutcomesRecorder:
         report = result.get_result()
         if type(report) is pytest.TestReport and report.when == "call":
             kind = None
+            site = None
             if _phase_status(report) == "failed" and call.excinfo is not None and call.excinfo.type is AssertionError:
                 kind = "assertion"
+                traceback = call.excinfo.tb
+                while traceback.tb_next is not None:
+                    traceback = traceback.tb_next
+                site = _assertion_site(self.root, traceback.tb_frame.f_code.co_filename,
+                                       traceback.tb_lineno, self.assertion_site_cache)
             elif report.passed and call.excinfo is None and any(
                     state == "failed" for _, state in self.subtests.get(report.nodeid, [])):
                 kind = "subtests"
             self.call_failure_kinds[report.nodeid] = kind
+            self.assertion_site_digests[report.nodeid] = site
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logreport(self, report: pytest.TestReport):
@@ -269,6 +358,10 @@ class _OutcomesRecorder:
                    "outcomes": outcomes, "phase_outcomes": self.phases,
                    "call_failure_kinds": {nodeid: self.call_failure_kinds.get(nodeid)
                                           for nodeid, phases in self.phases.items() if phases.get("call") == "failed"},
+                   "assertion_site_digests": {nodeid: self.assertion_site_digests.get(nodeid)
+                                              for nodeid, phases in self.phases.items()
+                                              if phases.get("call") == "failed"
+                                              and self.call_failure_kinds.get(nodeid) == "assertion"},
                    "parameter_digests": self.parameter_digests,
                    "complete": complete, "exit_code": exit_code,
                    "subtests": {nodeid: [name for name, _ in rows] for nodeid, rows in self.subtests.items()},

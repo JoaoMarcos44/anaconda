@@ -222,6 +222,15 @@ def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) ->
                        for nodeid, value in kinds.items())):
             raise ValueError(f"Tipos de falha de chamada inconsistentes em {receipt.name}.")
         run["call_failure_kinds"] = kinds
+    if "assertion_site_digests" in detail:
+        sites = detail["assertion_site_digests"]
+        kinds = run.get("call_failure_kinds")
+        if (kinds is None or not isinstance(sites, dict)
+                or sites.keys() != {nodeid for nodeid, kind in kinds.items() if kind == "assertion"}
+                or any(digest is not None and (type(digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", digest))
+                       for digest in sites.values())):
+            raise ValueError(f"Identidades de assertiva inconsistentes em {receipt.name}.")
+        run["assertion_site_digests"] = sites
     if "parameter_digests" in detail:
         parameters = detail["parameter_digests"]
         if (not isinstance(parameters, dict) or not parameters.keys() <= items.keys()
@@ -347,13 +356,19 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     shared_failures = sorted(previous & current)
     unconfirmed_call_failures = []
     kind_arms = ["call_failure_kinds" in arm for arm in (reference, candidate)]
+    site_arms = ["assertion_site_digests" in arm for arm in (reference, candidate)]
     if all(phase_arms) and (require_phase_evidence or all(kind_arms)):
         for nodeid in shared_failures:
             old_kind = reference.get("call_failure_kinds", {}).get(nodeid)
             new_kind = candidate.get("call_failure_kinds", {}).get(nodeid)
+            unconfirmed_kind = old_kind is None or old_kind != new_kind
+            if old_kind == new_kind == "assertion" and (require_phase_evidence or all(site_arms)):
+                old_site = reference.get("assertion_site_digests", {}).get(nodeid)
+                new_site = candidate.get("assertion_site_digests", {}).get(nodeid)
+                unconfirmed_kind = old_site is None or old_site != new_site
             if (reference["phase_outcomes"][nodeid].get("call") == "failed"
                     and candidate["phase_outcomes"][nodeid].get("call") == "failed"
-                    and (old_kind is None or old_kind != new_kind)):
+                    and unconfirmed_kind):
                 unconfirmed_call_failures.append(nodeid)
     additional_failure_reports = {}
     for nodeid in shared_failures:
