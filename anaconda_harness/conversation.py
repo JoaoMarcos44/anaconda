@@ -188,16 +188,18 @@ def _symbol_targets(question, path_spans, names, qualified):
             start -= 1
         if start < end:
             names.append((question[start:end], start, call.end()))
+    targets = set()
     for name, start, end in names:
+        previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
+        if previous >= 0 and end <= path_spans[previous][1]:
+            continue
         parts = _JAVA_UNICODE_ESCAPE.split(name)
         if len(parts) > 1 and ((start, end) in qualified
                                or all(is_java_identifier_part(char) for part in parts for char in part)):
-            previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
-            if previous >= 0 and end <= path_spans[previous][1]:
-                continue
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
-    return {name for name, start, end in names
-            if (start, end) in qualified or name.isidentifier() or _java_identifier(name)}
+        if (start, end) in qualified or name.isidentifier() or _java_identifier(name):
+            targets.add(name)
+    return targets
 
 
 def _question_target(question):
@@ -340,10 +342,14 @@ def _targeted_context(index, revision, budget, target):
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    full_text = None
     if not qualified:
         text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
-        if len(text.encode("utf-8")) <= budget:
-            return SourceContext(revision, tuple(files), text)
+        full_bytes = len(text.encode("utf-8"))
+        if full_bytes <= budget:
+            if not (len(filenames) == len(files) == len(functions) == 1 and java_methods):
+                return SourceContext(revision, tuple(files), text)
+            full_text = text
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
         base_context = None
@@ -377,6 +383,10 @@ def _targeted_context(index, revision, budget, target):
             methods = (java_methods or {}).get(path, {})
             rows = _java_excerpt(files, path, methods, functions[0])
             text = render(rows)
+            if full_text is not None:
+                if rows and len(text.encode("utf-8")) < full_bytes:
+                    base_context = SourceContext(revision, (path,), text, tuple(rows))
+                return SourceContext(revision, (path,), full_text, base_context=base_context)
             if rows and methods.get("+") and len(text.encode("utf-8")) <= budget:
                 with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
                 expanded = render(with_helpers, methods["+"])
