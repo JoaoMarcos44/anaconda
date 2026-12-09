@@ -305,6 +305,31 @@ def test_function_preview_keeps_only_proven_qualified_type_checking_groups(prefi
     assert contract_source(source, "calcular", body_size + group_size - 1) == (body_rows, body_size, ["Model"])
 
 
+@pytest.mark.parametrize(("declaration", "keep"), [
+    ("class Patch:\n    t = replacement\n", True),
+    ("class Patch:\n    global t\n    pass\n", True),
+    ("class Patch:\n    def update(self):\n        global t\n        t = replacement\n", True),
+    ("class Patch:\n    global t\n    class Inner:\n        t = replacement\n", True),
+    ("class Patch:\n    global t\n    t = replacement\n", False),
+    ("class Patch:\n    class Inner(Base):\n        global t\n        t = replacement\n", False),
+    ("class Patch(Base):\n    t.TYPE_CHECKING = True\n", False),
+], ids=["local-name", "global-without-write", "method-body", "nested-local", "global-write",
+        "nested-global-write", "attribute-write-in-subclass"])
+def test_function_preview_checks_guards_against_class_body_writes(declaration, keep):
+    head = "import typing as t\n"
+    guard = "if t.TYPE_CHECKING:\n    from .tipos import Model\n"
+    body = "def calcular(valor: Model):\n    return valor\n"
+    module = head + declaration + guard
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+    expected = body_rows
+    if keep:
+        guard_start = len(declaration.splitlines()) + 2
+        expected = {1: head.rstrip("\n"), **dict(enumerate(guard.splitlines(), guard_start)), **body_rows}
+    size = len((body + (head + guard if keep else "")).encode("utf-8"))
+    assert contract_source(source, "calcular", 1000) == (expected, size, ["Model"])
+
+
 @pytest.mark.parametrize(("guarded", "tight", "annotation", "keep"), [
     ("from typing import TYPE_CHECKING, NamedTuple\nif TYPE_CHECKING:\n"
      "    from .models import (\n        Model,\n    )\n    from .other import Other\n", False, ": Model", True),

@@ -32,12 +32,28 @@ def physical_lines(source: str) -> list[str]:
 
 def _module_bindings(tree: ast.Module) -> Counter[str]:
     """Count module-level bindings and direct attribute writes, including conditional ones."""
+    classes = []
+    names, _ = _scope_binding_counts(tree.body, classes)
+    while classes:
+        local, declared_global = _scope_binding_counts(classes.pop().body, classes)
+        for name, count in local.items():
+            # An attribute write can target the module alias through the class lookup.
+            if count and (name in declared_global or name.endswith(".TYPE_CHECKING")):
+                names[name] += count
+    return names
+
+
+def _scope_binding_counts(body, classes):
+    """Count one lexical scope, queuing immediately executed class bodies separately."""
     names = Counter()
-    pending = list(tree.body)
+    declared_global = set()
+    pending = list(body)
     while pending:
         node = pending.pop()
         if isinstance(node, _SCOPES):
             names[node.name] += 1
+            if isinstance(node, ast.ClassDef):
+                classes.append(node)
             outer, _, _ = _definition_header(node)
             pending.extend(expression for expression in outer if expression is not None)
             continue
@@ -58,6 +74,8 @@ def _module_bindings(tree: ast.Module) -> Counter[str]:
         elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
               and isinstance(node.ctx, (ast.Store, ast.Del))):
             names[f"{node.value.id}.{node.attr}"] += 1
+        elif isinstance(node, ast.Global):
+            declared_global.update(node.names)
         elif isinstance(node, ast.Import):
             names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -70,7 +88,7 @@ def _module_bindings(tree: ast.Module) -> Counter[str]:
         elif isinstance(node, ast.MatchMapping) and node.rest:
             names[node.rest] += 1
         pending.extend(ast.iter_child_nodes(node))
-    return names
+    return names, declared_global
 
 
 def _function_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], set[str]]:
