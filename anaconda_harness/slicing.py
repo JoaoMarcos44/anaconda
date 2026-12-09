@@ -32,10 +32,17 @@ def _module_bindings(tree: ast.Module) -> Counter[str]:
     pending = list(tree.body)
     while pending:
         node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(node, _SCOPES):
             names[node.name] += 1
+            outer, _, _ = _definition_header(node)
+            pending.extend(expression for expression in outer if expression is not None)
             continue
-        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        if isinstance(node, ast.Lambda):
+            pending.extend(default for default in (*node.args.defaults, *node.args.kw_defaults) if default is not None)
+            continue
+        if isinstance(node, ast.comprehension):
+            # Iteration targets stay local. Assignment expressions can bind in the enclosing scope.
+            pending.extend((node.iter, *node.ifs))
             continue
         if isinstance(node, ast.AnnAssign) and node.value is None and isinstance(node.target, ast.Name):
             # Keep the declared name for builtin filtering without counting a runtime binding.
