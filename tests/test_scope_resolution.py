@@ -155,3 +155,24 @@ def test_single_exception_group_handler_leaves_room_for_imported_rule(tmp_path):
               "        def aplicar(self, item=taxa):\n            return ajustar(item)\n"
               "    return Caixa\n")
     assert_imported_rule_fits(tmp_path, target)
+
+
+@pytest.mark.parametrize(("suite", "expected"), [
+    ("match entrada:\n    case [taxa]:\n        pass", ["taxa"]),
+    ("match entrada:\n    case taxa:\n        pass", []),
+    ("match taxa:\n    case taxa:\n        pass", ["taxa"]),
+    ("match entrada:\n    case [taxa] if taxa:\n        vista = taxa\n"
+     "    case _:\n        taxa = 4", []),
+    ("match entrada:\n    case [taxa] if aceitar:\n        vista = taxa\n"
+     "    case _:\n        taxa = 4", ["aceitar"]),
+    ("taxa = 2\nmatch entrada:\n    case _:\n        pass", []),
+], ids=["conditional-capture", "irrefutable-capture", "subject-before-capture",
+        "guard-sees-capture", "guard-reads-module", "wildcard-keeps-binding"])
+def test_class_match_keeps_definite_bindings_and_module_reads(suite, expected):
+    source = ("taxa = 7\naceitar = True\nitem = 100\n\ndef calcular(entrada):\n    taxa = 9\n    class Caixa:\n"
+              + indent(suite, " " * 8) + "\n"
+              "        def aplicar(self, item=taxa):\n            return item\n    return Caixa\n")
+    lines, size, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(lines.values()) == source.splitlines()[4:]
+    assert size == len(source.split("\n\n", 1)[1].encode("utf-8"))

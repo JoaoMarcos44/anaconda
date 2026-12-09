@@ -178,6 +178,39 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             return second.copy() if second is not None else None
         return first if second is None else first & second
 
+    def bindings_in_match(stmt: ast.Match, before: set[str]):
+        if not record_read(stmt.subject, before):
+            return None
+        raised = before if isinstance(stmt.subject, ast.Name) and stmt.subject.id not in before else None
+        normal, pending = None, before
+        for case in stmt.cases:
+            if pending is None:
+                break
+            pattern = case.pattern
+            can_fail = isinstance(pattern, ast.MatchSequence)
+            if can_fail:
+                if len(pattern.patterns) != 1:
+                    return None
+                pattern, = pattern.patterns
+                raised = common_bindings(raised, pending)
+            if not isinstance(pattern, ast.MatchAs) or pattern.pattern is not None:
+                return None
+            matched = pending | {pattern.name} if pattern.name is not None else pending
+            next_case = pending if can_fail else None
+            if case.guard is not None:
+                if not record_read(case.guard, matched):
+                    return None
+                if isinstance(case.guard, ast.Name):
+                    raised = common_bindings(raised, matched)
+                next_case = common_bindings(next_case, matched)
+            exits = bindings_after(case.body, matched)
+            if exits is None:
+                return None
+            normal = common_bindings(normal, exits[0])
+            raised = common_bindings(raised, exits[1])
+            pending = next_case
+        return common_bindings(normal, pending), raised
+
     def bindings_in_try(stmt: ast.Try | ast.TryStar, before: set[str]):
         """Resolve the protected block and handlers before running any cleanup."""
         group = isinstance(stmt, ast.TryStar)
@@ -280,6 +313,13 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                     return None
                 bound = common_bindings(body_exit[0], else_exit[0])
                 raised = common_bindings(raised, common_bindings(body_exit[1], else_exit[1]))
+                continue
+            elif isinstance(stmt, ast.Match):
+                match_exit = bindings_in_match(stmt, bound)
+                if match_exit is None:
+                    return None
+                bound, failed = match_exit
+                raised = common_bindings(raised, failed)
                 continue
             elif isinstance(stmt, _TRY):
                 try_exit = bindings_in_try(stmt, bound)
