@@ -11,7 +11,7 @@ from . import claude_code, codex
 from .ledger import patch_attempt, patch_record, patches, transicionar_patch, verificar_patch
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, RespostaPatch, extrair_resposta, montar_pedido
-from .patching import Limites, Validacao, validar_patch
+from .patching import Limites, Validacao, motivos_aplicado, validar_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
 from .sandbox_git import Desfecho, _git, aplicar_patch, com_worktree, executar
@@ -180,6 +180,8 @@ def _green_no_candidato(preparo: Preparo, diff: str, alvos: list[str]) -> tuple[
         aplicado = aplicar_patch(worktree, diff)
         if aplicado.codigo != 0 or aplicado.estourou_prazo:
             return ["git apply --check falhou no worktree descartável"], {"aplicacao": _desfecho(aplicado)}
+        if motivos := motivos_aplicado(worktree, diff):
+            return motivos, {"aplicacao": _desfecho(aplicado)}
         testes = executar(comando, worktree, PRAZO_TESTES_S)
     extras = {"testes": _desfecho(testes, comando)}
     if testes.estourou_prazo:

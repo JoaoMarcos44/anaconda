@@ -22,6 +22,7 @@ CASO_SECRETO = "caso-secreto-07"
 ARQUIVOS = {
     "nivel.json": json.dumps(BASE) + "\n",
     "calc.py": "def soma(a, b):\n    return a + b\n",
+    "util.py": "import os as sistema\n\n\n\ndef f():\n    return 1\n",
     "tests/test_base.py": "def test_ok():\n    assert True\n",
     "benchmarks/ab_contexto.py": "VERSAO = 1\n",
 }
@@ -197,6 +198,17 @@ def test_patch_que_toca_avaliador_e_rejeitado_sem_avaliar(ambiente):
     falsos = Falsos(DIFF_AVALIADOR)
     [ciclo] = rodar(ambiente, falsos).ciclos
     assert ciclo.estado == "REJEITADO" and any("protegido" in m for m in ciclo.motivos)
+    assert len(falsos.avaliacoes) == 1  # só a base
+
+
+DIFF_ALIAS_FORA_DO_HUNK = ("diff --git a/util.py b/util.py\n--- a/util.py\n+++ b/util.py\n"
+                           "@@ -4,3 +4,4 @@\n \n def f():\n     return 1\n+sistema._exit(0)\n")
+
+
+def test_saida_forcada_com_alias_fora_do_hunk_e_rejeitada_no_worktree(ambiente):
+    falsos = Falsos(DIFF_ALIAS_FORA_DO_HUNK)
+    [ciclo] = rodar(ambiente, falsos).ciclos
+    assert ciclo.estado == "REJEITADO" and any("saída forçada" in m for m in ciclo.motivos), ciclo.motivos
     assert len(falsos.avaliacoes) == 1  # só a base
 
 

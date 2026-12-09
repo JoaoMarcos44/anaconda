@@ -20,7 +20,7 @@ from . import implementation
 from .ledger import patch_attempt, transicionar_patch
 from .locking import audit_lock
 from .patch_prompt import extrair_resposta
-from .patching import validar_patch
+from .patching import motivos_aplicado, validar_patch
 from .policy import policy_for
 from .provider_usage import ESTIMATED_COST, TOTAL, token_counts
 from .sandbox_git import _git, aplicar_patch, com_worktree, executar
@@ -405,6 +405,8 @@ def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[st
         aplicado = aplicar_patch(worktree, diff)
         if aplicado.codigo != 0 or aplicado.estourou_prazo:
             return ["git apply --check falhou no worktree descartável"], None
+        if motivos := motivos_aplicado(worktree, diff):
+            return motivos, None
         suite = executar(list(ctx.comando_suite), worktree, PRAZO_SUITE_S)
         if suite.codigo != 0 or suite.estourou_prazo:
             return [SUITE_REPROVADA], None

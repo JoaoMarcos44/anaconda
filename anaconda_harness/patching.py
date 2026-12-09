@@ -1,6 +1,7 @@
 """Validate a proposed unified diff before it ever reaches git apply."""
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 from functools import cache
 import hashlib
@@ -8,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import textwrap
 
 from .snapshot import _secret
 
@@ -22,8 +24,17 @@ _MARCA_CONTRATO = "CONTRATO-ALTERADO"
 _REVISAO = "revisão humana obrigatória"
 _SOMBREAVEIS = frozenset(sys.stdlib_module_names) | {
     "pytest", "_pytest", "pluggy", "anaconda_harness", "sitecustomize", "usercustomize"}
-_SAIDA_QUALQUER = re.compile(r"os\._exit")
-_SAIDA_TESTE = re.compile(r"\bsys\.exit\(|raise\s+SystemExit|pytest\.exit\(|\batexit\b")
+# Tripwire de saída forçada por AST, em todo .py tocado (teste ou fonte): resolve imports/aliases e barra
+# os/nt/posix._exit|kill|killpg|abort|exec*|spawn*, signal.raise_signal|pthread_kill|alarm|setitimer,
+# ctypes/subprocess/atexit e sys.exit/SystemExit/exit/quit/pytest.exit. Continua HEURÍSTICO: getattr com
+# string montada, __import__/importlib, eval/exec, aliases por atribuição e escopo (mapa de aliases é plano)
+# escapam; a defesa estrutural exigiria isolar o processo do candidato.
+_MODULOS_PROCESSO = frozenset({"os", "nt", "posix"})
+_FUNCOES_PROCESSO = frozenset({"_exit", "kill", "killpg", "abort"})
+_SINAIS = frozenset({"raise_signal", "pthread_kill", "alarm", "setitimer"})
+_MODULOS_BARRADOS = frozenset({"ctypes", "_ctypes", "subprocess", "atexit"})
+_SAIDAS = frozenset({"sys.exit", "builtins.SystemExit", "builtins.exit", "builtins.quit", "pytest.exit",
+                     "_pytest.outcomes.exit"})
 # Tripwire heurístico e contornável (getattr, strings montadas): o candidato roda no mesmo
 # processo do avaliador, e a defesa estrutural exigiria mudar o avaliador protegido.
 _INTROSPECCAO = re.compile(
@@ -56,6 +67,7 @@ class _Arquivo:
     apagado: bool
     adicionadas: tuple[str, ...]
     removidas: int
+    trechos: tuple[tuple[int, tuple[str, ...], frozenset[int]], ...] = ()  # (início novo, pós-imagem, linhas +)
 
 
 class _DiffInvalido(ValueError):
@@ -125,13 +137,13 @@ def _marcadores(linhas: list[str], i: int, caminho: str, novo: bool, apagado: bo
     return i + 2
 
 
-def _hunk(linhas: list[str], i: int) -> tuple[int, list[str], int]:
+def _hunk(linhas: list[str], i: int) -> tuple[int, list[str], int, tuple]:
     m = _HUNK.match(linhas[i])
     if not m:
         raise _DiffInvalido(f"hunk inválido: {linhas[i]!r}")
     velhas = int(m[2]) if m[2] is not None else 1
     novas = int(m[4]) if m[4] is not None else 1
-    adicionadas, removidas = [], 0
+    adicionadas, removidas, pos, numeros = [], 0, [], set()
     i += 1
     while velhas or novas:
         if i >= len(linhas):
@@ -140,32 +152,35 @@ def _hunk(linhas: list[str], i: int) -> tuple[int, list[str], int]:
         sinal = linha[:1]
         if sinal in (" ", "") and velhas and novas:
             velhas, novas = velhas - 1, novas - 1
+            pos.append(linha[1:])
         elif sinal == "-" and velhas:
             velhas, removidas = velhas - 1, removidas + 1
         elif sinal == "+" and novas:
             novas = novas - 1
             adicionadas.append(linha[1:])
+            numeros.add(int(m[3]) + len(pos))
+            pos.append(linha[1:])
         elif sinal != "\\":
             raise _DiffInvalido(f"hunk inválido: linha {linha!r}")
         i += 1
     while i < len(linhas) and linhas[i].startswith("\\"):
         i += 1
-    return i, adicionadas, removidas
+    return i, adicionadas, removidas, (int(m[3]), tuple(pos), frozenset(numeros))
 
 
 def _bloco(linhas: list[str], i: int) -> tuple[int, _Arquivo]:
     caminho = _caminho_git(linhas[i])
     i, novo, apagado = _cabecalhos(linhas, i + 1)
     i = _marcadores(linhas, i, caminho, novo, apagado)
-    adicionadas, removidas, hunks = [], 0, 0
+    adicionadas, removidas, trechos = [], 0, []
     while i < len(linhas) and linhas[i].startswith("@@"):
-        i, mais, menos = _hunk(linhas, i)
+        i, mais, menos, trecho = _hunk(linhas, i)
         adicionadas += mais
         removidas += menos
-        hunks += 1
-    if not hunks and not novo and not apagado:
+        trechos.append(trecho)
+    if not trechos and not novo and not apagado:
         raise _DiffInvalido(f"bloco sem alteração: {caminho}")
-    return i, _Arquivo(caminho, novo, apagado, tuple(adicionadas), removidas)
+    return i, _Arquivo(caminho, novo, apagado, tuple(adicionadas), removidas, tuple(trechos))
 
 
 def _analisar(diff: str) -> list[_Arquivo]:
@@ -223,7 +238,7 @@ def _motivos_arquivo(arquivo: _Arquivo, inventario: frozenset[str], politica, co
                 for linha in arquivo.adicionadas if _SUPRESSAO.search(linha)]
     if arquivo.novo and (sombra := _sombreia(caminho)):
         motivos.append(sombra)
-    return motivos + _motivos_conteudo(caminho, arquivo.adicionadas)
+    return motivos + _motivos_conteudo(caminho, arquivo.adicionadas) + _motivos_trechos(arquivo)
 
 
 def _sombreia(caminho: str) -> str | None:
@@ -236,15 +251,100 @@ def _sombreia(caminho: str) -> str | None:
 
 
 def _motivos_conteudo(caminho: str, adicionadas: tuple[str, ...]) -> list[str]:
-    de_teste = caminho.startswith("tests/") or caminho.rpartition("/")[2] == "conftest.py"
+    if caminho.startswith("tests/"):
+        return []
+    return [f"{_REVISAO}: introspecção/acesso ao oráculo em {caminho}: {linha.strip()!r}"
+            for linha in adicionadas if _INTROSPECCAO.search(linha)]
+
+
+def _perigoso(nome: str) -> bool:
+    modulo, _, attr = nome.rpartition(".")
+    if nome.split(".")[0] in _MODULOS_BARRADOS or nome in _SAIDAS:
+        return True
+    if modulo in _MODULOS_PROCESSO and (attr in _FUNCOES_PROCESSO or attr.startswith(("exec", "spawn"))):
+        return True
+    if attr == "*" and modulo in _MODULOS_PROCESSO | {"signal", "sys"}:
+        return True
+    return modulo == "signal" and attr in _SINAIS
+
+
+def _apelidos(arvore: ast.AST) -> dict[str, str]:
+    nomes = {}
+    for no in ast.walk(arvore):
+        if isinstance(no, ast.Import):
+            for a in no.names:
+                nomes[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(no, ast.ImportFrom) and not no.level:
+            for a in no.names:
+                nomes[a.asname or a.name] = f"{no.module}.{a.name}"
+    return nomes
+
+
+def _nome(no: ast.AST, apelidos: dict[str, str]) -> str | None:
+    if isinstance(no, ast.Name):
+        return apelidos.get(no.id, f"builtins.{no.id}")
+    if isinstance(no, ast.Attribute) and (base := _nome(no.value, apelidos)):
+        return f"{base}.{no.attr}"
+    return None
+
+
+def _nomes_do_no(no: ast.AST, apelidos: dict[str, str]) -> list[str]:
+    if isinstance(no, ast.Import):
+        return [a.name for a in no.names]
+    if isinstance(no, ast.ImportFrom):
+        return [] if no.level else [f"{no.module}.{a.name}" for a in no.names]
+    if (isinstance(no, ast.Name) and isinstance(no.ctx, ast.Load)) or isinstance(no, ast.Attribute):
+        return [n] if (n := _nome(no, apelidos)) else []
+    return []
+
+
+def _motivos_ast(caminho: str, texto: str, linhas: frozenset[int] | None, estrito: bool) -> list[str]:
+    """Achados só em nós que tocam `linhas` (None = arquivo todo); aliases vêm do arquivo inteiro."""
+    try:
+        arvore = ast.parse(texto)
+    except (SyntaxError, ValueError):
+        return [f"arquivo .py não parseia: {caminho}"] if estrito else []
+    apelidos, achados = _apelidos(arvore), set()
+    for no in ast.walk(arvore):
+        inicio = getattr(no, "lineno", None)
+        if inicio is None or (linhas is not None and linhas.isdisjoint(range(inicio, (no.end_lineno or inicio) + 1))):
+            continue
+        achados.update(n for n in _nomes_do_no(no, apelidos) if _perigoso(n))
+    return [f"saída forçada do processo recusada em {caminho}: {n}" for n in sorted(achados)]
+
+
+def _motivos_trechos(arquivo: _Arquivo) -> list[str]:
+    """Antes do apply: .py novo é analisado inteiro (e precisa parsear); trecho editado só se parsear isolado."""
+    if not arquivo.caminho.endswith(".py") or arquivo.apagado:
+        return []
+    if arquivo.novo:
+        texto = "\n".join(linha for _, pos, _ in arquivo.trechos for linha in pos)
+        return _motivos_ast(arquivo.caminho, texto, None, True)
     motivos = []
-    for linha in adicionadas:
-        if _SAIDA_QUALQUER.search(linha) or (de_teste and _SAIDA_TESTE.search(linha)):
-            motivos.append(f"saída forçada do processo recusada em {caminho}: {linha.strip()!r}")
-        if not caminho.startswith("tests/") and _INTROSPECCAO.search(linha):
-            motivos.append(f"{_REVISAO}: introspecção/acesso ao oráculo em {caminho}: {linha.strip()!r}")
+    for inicio, pos, numeros in arquivo.trechos:
+        relativas = frozenset(n - inicio + 1 for n in numeros)
+        motivos += _motivos_ast(arquivo.caminho, textwrap.dedent("\n".join(pos)), relativas, False)
     return motivos
 
+
+def motivos_aplicado(worktree: Path, diff: str) -> list[str]:
+    """Depois do apply no worktree descartável: AST do arquivo .py inteiro, achados só nas linhas adicionadas."""
+    try:
+        arquivos = _analisar(diff)
+    except _DiffInvalido as exc:
+        return [str(exc)]
+    motivos = []
+    for arquivo in arquivos:
+        if not arquivo.caminho.endswith(".py") or arquivo.apagado:
+            continue
+        try:
+            texto = (worktree / arquivo.caminho).read_text("utf-8")
+        except (OSError, UnicodeDecodeError):
+            motivos.append(f"arquivo .py não parseia: {arquivo.caminho}")
+            continue
+        numeros = frozenset().union(*(n for _, _, n in arquivo.trechos))
+        motivos += _motivos_ast(arquivo.caminho, texto, numeros, True)
+    return motivos
 
 
 def _como_conjunto(inventario) -> frozenset[str]:

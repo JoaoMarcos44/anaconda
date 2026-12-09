@@ -161,7 +161,7 @@ def test_arquivo_de_lista_protegida_contem_o_contrato() -> None:
     dados = json.loads(Path(patching.__file__).with_name("rsi_protegidos.json").read_text("utf-8"))
     assert set(dados["protegidos"]) == set(protegidos())
     for modulo in ("policy", "privacy", "snapshot", "integrity", "ledger", "windows_job",
-                   "executables", "patching", "rsi"):
+                   "executables", "patching", "rsi", "sandbox_git", "processes", "implementation"):
         assert patching._protegido(f"anaconda_harness/{modulo}.py")
     assert not patching._protegido("anaconda_harness/conversation.py")
     assert not patching._protegido("pkg/benchmarks.py")
@@ -251,8 +251,8 @@ def test_saida_forcada_do_processo_e_recusada(caminho: str, linhas) -> None:
     recusado(criar(caminho, linhas), "saída forçada")
 
 
-def test_sys_exit_fora_de_tests_continua_aceito() -> None:
-    assert validar(criar("pkg/cli_novo.py", ("import sys", "sys.exit(0)"))).aceito is True
+def test_sys_exit_tambem_e_recusado_em_modulo_fonte() -> None:
+    recusado(criar("pkg/cli_novo.py", ("import sys", "sys.exit(0)")), "saída forçada")
 
 
 @pytest.mark.parametrize("adicionadas", [
@@ -298,3 +298,101 @@ def test_bloco_sem_hunk_e_recusado() -> None:
 def test_arquivo_novo_vazio_continua_aceito() -> None:
     diff = "diff --git a/pkg/vazio.txt b/pkg/vazio.txt\nnew file mode 100644\nindex 0000000..e69de29\n"
     assert validar(diff).aceito is True
+
+
+_CONFIGS_PYTEST = ("pytest.toml", ".pytest.toml", "setup.cfg", "tox.ini", "pyproject.toml", "pytest.ini", "conftest.py")
+
+
+@pytest.mark.parametrize("pasta", ["", "tests/", "pkg/sub/"])
+@pytest.mark.parametrize("nome", _CONFIGS_PYTEST)
+def test_config_de_pytest_em_qualquer_diretorio_e_protegida(pasta: str, nome: str) -> None:
+    # pytest 9: um tests/pytest.toml com addopts --collect-only faria a suíte "passar" sem rodar nada.
+    caminho = f"{pasta}{nome}"
+    assert patching._protegido(caminho)
+    recusado(criar(caminho, ("[pytest]", "addopts = '--collect-only'")), "arquivo protegido")
+    recusado(editar(caminho), "arquivo protegido", inventario=INVENTARIO | {caminho})
+
+
+@pytest.mark.parametrize("modulo", ["sandbox_git", "processes", "implementation", "patching", "rsi"])
+def test_modulos_da_contencao_sao_protegidos(modulo: str) -> None:
+    caminho = f"anaconda_harness/{modulo}.py"
+    recusado(editar(caminho), "arquivo protegido", inventario=INVENTARIO | {caminho})
+    recusado(editar("anaconda_harness/rsi_protegidos.json"), "arquivo protegido",
+             inventario=INVENTARIO | {"anaconda_harness/rsi_protegidos.json"})
+
+
+_FUGAS = [
+    ("import os as o", "o._exit(0)"),
+    ("from os import _exit as sair", "sair(0)"),
+    ("from os import kill", "kill(1, 9)"),
+    ("import os", "os.killpg(1, 9)"),
+    ("import nt", "nt.abort()"),
+    ("import posix as p", "p.execv('x', ['x'])"),
+    ("import os", "os.execl('x', 'x')"),
+    ("from os import execvpe as troca",),
+    ("import signal", "signal.raise_signal(2)"),
+    ("from signal import pthread_kill",),
+    ("import ctypes.util",),
+    ("from ctypes import windll",),
+    ("import subprocess as sp", "sp.run(['taskkill'])"),
+    ("import sys as s", "s.exit(0)"),
+    ("from sys import exit as e", "e(0)"),
+    ("raise SystemExit",),
+    ("erro = SystemExit(0)",),
+    ("exit(0)",),
+    ("import pytest", "pytest.exit('fim', returncode=0)"),
+    ("import atexit as a", "a.register(print)"),
+]
+
+
+@pytest.mark.parametrize("caminho", ["pkg/novo.py", "tests/test_fuga.py"])
+@pytest.mark.parametrize("linhas", _FUGAS)
+def test_ast_resolve_aliases_e_barra_saida_forcada(caminho: str, linhas) -> None:
+    recusado(criar(caminho, linhas), "saída forçada")
+
+
+def test_ast_em_trecho_editado_que_parseia() -> None:
+    recusado(editar("pkg/modulo.py", adicionadas=("import os as o", "o._exit(0)")), "saída forçada")
+
+
+def test_py_novo_que_nao_parseia_e_recusado() -> None:
+    recusado(criar("pkg/quebrado.py", ("def f(:", "    pass")), "não parseia")
+
+
+def test_ast_nao_confunde_texto_com_chamada() -> None:
+    linhas = ("import os", "TEXTO = 'os._exit(0) e sys.exit nao sao chamados aqui'",
+              "caminho = os.path.join('a', 'b')", "valor = os.environ.get('X')")
+    assert validar(criar("pkg/ok.py", linhas)).aceito is True
+
+
+def _diff_cauda(caminho: str, base: list[str], nova: str) -> str:
+    n = len(base)
+    contexto = "".join(f" {l}\n" for l in base[-3:])
+    return (f"diff --git a/{caminho} b/{caminho}\nindex 1111111..2222222 100644\n--- a/{caminho}\n+++ b/{caminho}\n"
+            f"@@ -{n - 2},3 +{n - 2},4 @@\n{contexto}+{nova}\n")
+
+
+def _escrever(raiz: Path, linhas: list[str]) -> Path:
+    (raiz / "pkg").mkdir(exist_ok=True)
+    alvo = raiz / "pkg" / "modulo.py"
+    alvo.write_text("\n".join(linhas) + "\n", "utf-8")
+    return alvo
+
+
+def test_aplicado_resolve_alias_definido_fora_do_hunk(tmp_path) -> None:
+    base = ["import os as sistema", "", "", "", "", "def f():", "    return 1"]
+    diff = _diff_cauda("pkg/modulo.py", base, "sistema._exit(0)")
+    assert validar(diff).aceito is True  # o trecho isolado não revela o alias
+    _escrever(tmp_path, [*base, "sistema._exit(0)"])
+    assert any("saída forçada" in m for m in patching.motivos_aplicado(tmp_path, diff))
+
+
+def test_aplicado_ignora_uso_preexistente_e_rejeita_arquivo_que_nao_parseia(tmp_path) -> None:
+    base = ["import sys", "", "", "", "sys.exit(main())", "", "x = 1"]
+    diff = _diff_cauda("pkg/modulo.py", base, "y = 2")
+    _escrever(tmp_path, [*base, "y = 2"])
+    assert patching.motivos_aplicado(tmp_path, diff) == []
+    _escrever(tmp_path, ["def quebrado(:", *base, "y = 2"])
+    assert any("não parseia" in m for m in patching.motivos_aplicado(tmp_path, diff))
+
+
