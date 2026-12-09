@@ -152,10 +152,10 @@ jobs:
           from tempfile import TemporaryDirectory
           from xml.etree import ElementTree
 
+          wheel, = Path("anaconda-wheel").glob("*.whl")
           subprocess.run(
               [sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
-               "--only-binary=:all:", "--no-deps", "tree-sitter==0.25.2", "tree-sitter-typescript==0.23.2",
-               "tree-sitter-go==0.25.0"],
+               "--only-binary=tree-sitter,tree-sitter-go,tree-sitter-typescript", f"{wheel}[typescript,go]"],
               check=True,
           )
           with TemporaryDirectory(prefix="anaconda-native-context-ci-") as temporary:
