@@ -13,7 +13,7 @@ _PARSER = Path(__file__).with_name("JavaScope.java").resolve()
 
 
 def find_methods(sources, names, repo):
-    """Return method and header line spans, or None when the JDK is unavailable."""
+    """Return spans by path, with None for invalid syntax or for an unavailable JDK."""
     windows = os.name == "nt"
     java = select("java.exe" if windows else "java", native_windows=windows, excluded_roots=(repo,))
     if java is None:
@@ -33,11 +33,17 @@ def find_methods(sources, names, repo):
             index, symbol, start, end = row.split("\t")
             offset = int(index)
             first, last = int(start), int(end)
-            if not 0 <= offset < len(paths) or not 1 <= first <= last <= len(sources[paths[offset]]) + 1:
+            if not 0 <= offset < len(paths):
+                raise ValueError("A análise Java retornou um arquivo inesperado.")
+            path = paths[offset]
+            if symbol == "!" and first == last == 0:
+                matches[path] = None
+                continue
+            if not 1 <= first <= last <= len(sources[path]) + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
             if symbol != "-" and symbol not in names:
                 raise ValueError("A análise Java retornou um símbolo inesperado.")
-            matches[paths[offset]].setdefault(symbol, []).append((first, last))
+            matches[path].setdefault(symbol, []).append((first, last))
         return matches
 
     try:

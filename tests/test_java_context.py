@@ -99,6 +99,61 @@ def test_named_java_file_remains_usable_without_a_jdk(java_repo, monkeypatch):
                     confirm=lambda _: True)["selected"] == [PATH]
 
 
+@pytest.fixture
+def java_cli(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    sent = []
+
+    def complete(prompt, model, blue, **kwargs):
+        sent.append(prompt)
+        return "Java.", None
+
+    def run(question):
+        return cli.main(["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile"),
+                         "--authorized", "--format", "json", "--prompt", question])
+
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    return repo, run, sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_blocks_missing_java_method_in_explicit_file(java_cli, capsys):
+    repo, run, sent = java_cli
+    fixture_repository(repo, {PATH: SOURCE}, "Named Java method")
+    assert run(f"Confira ausente() em {PATH}.") == 1
+    assert "ausente" in capsys.readouterr().err
+    assert not sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("reference", ["calcular$total()", "método `calcular$total`"])
+def test_cli_matches_java_method_dollar_as_part_of_name(java_cli, capsys, reference):
+    repo, run, sent = java_cli
+    suffix_path = "src/contas/Sufixo.java"
+    fixture_repository(repo, {PATH: SOURCE.replace("calcular", "calcular$total"),
+                              suffix_path: "class Sufixo { int total() { return 2; } }"}, "Java dollar")
+    assert run(f"Confira {reference}.") == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == [PATH]
+    assert len(sent) == 1
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_does_not_claim_unique_java_method_when_a_candidate_has_syntax_errors(java_cli, capsys):
+    repo, run, sent = java_cli
+    broken = "src/contas/Outro.java"
+    fixture_repository(repo, {PATH: SOURCE, broken: "class Outro { int calcular() { return 2; } int erro = ; }"},
+                       "Java syntax error")
+    assert run("Confira calcular().") == 1
+    assert "sintaxe" in capsys.readouterr().err
+    assert not sent
+    assert run(f"Confira calcular() em {broken}.") == 1
+    assert "sintaxe" in capsys.readouterr().err
+    assert not sent
+    assert run(f"Confira calcular() em {PATH}.") == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == [PATH]
+    assert len(sent) == 1
+
+
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
 def test_java_named_target_matches_declaration_and_keeps_overloads(java_repo, monkeypatch):
     from anaconda_harness.java_context import find_methods

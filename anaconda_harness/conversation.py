@@ -198,7 +198,8 @@ def _question_target(question):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
     functions = {a or b for a, b in re.findall(
-        r"\b(?:função|funcao|function|método|metodo|method)\s+`([^\W\d]\w*)`|\b([^\W\d]\w*)\(\)", question
+        r"\b(?:função|funcao|function|método|metodo|method)\s+`((?:[^\W\d]|\$)[\w$]*)`"
+        r"|(?<![\w$])((?:[^\W\d]|\$)[\w$]*)\(\)", question
     )}
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
@@ -245,6 +246,9 @@ def _targeted_context(index, revision, budget, target):
     java_sources = {p: s for p, s in snapshot.files.items() if p.casefold().endswith(".java")}
     java_methods = find_methods(java_sources, functions, revision.root) if functions and java_sources else {}
     if java_methods:
+        if any(methods is None for methods in java_methods.values()):
+            raise ValueError("Um arquivo Java do lote contém erro de sintaxe. Cite um arquivo válido, "
+                             "corrija o commit ou ajuste /escopo.")
         for path, methods in java_methods.items():
             for name in resolved.keys() & methods.keys():
                 resolved[name].add(path)
@@ -258,11 +262,13 @@ def _targeted_context(index, revision, budget, target):
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
                 resolved[node.name].add(path)
-    if not requested or any(path.casefold().endswith(".py") for path in requested):
+    if not requested or java_methods or any(path.casefold().endswith(".py") for path in requested):
         for paths in resolved.values():
             if not paths or (not filenames and len(paths) != 1):
                 if java_methods is None:
                     raise ValueError("O JDK 17 ou superior é necessário para localizar um método Java. Cite o arquivo para usar a fonte completa.")
+                if filenames and java_methods:
+                    raise ValueError("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
                 raise ValueError("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
             requested.update(paths)
     files = {p: snapshot.files[p] for p in sorted(requested)}

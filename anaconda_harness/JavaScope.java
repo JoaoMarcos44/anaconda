@@ -63,6 +63,8 @@ class JavaScope {
                             output.printf("%d\t%s\t%d\t%d%n", index, span.name(), span.first(), span.last());
                         }
                     }
+                } else {
+                    output.printf("%d\t!\t0\t0%n", index);
                 }
                 index++;
             }
