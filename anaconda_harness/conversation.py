@@ -145,6 +145,7 @@ _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
+_RUST_COMMENT_START = re.compile(r"/\*|(?:^|(?<=\.)|(?<=::)|(?<=\*/))[ \t]*//", re.MULTILINE)
 
 
 def _unquoted_reference_words(question, start, end):
@@ -188,31 +189,41 @@ def _java_identifier(name):
 
 
 def _rust_without_trailing_comments(prefix):
-    if not prefix.endswith("*/"):
-        return prefix
+    trimmed = prefix.rstrip()
+    if not trimmed.endswith("*/") and "//" not in prefix:
+        return trimmed
     first, end = None, 0
-    while (start := prefix.find("/*", end)) >= 0:
+    while (comment := _RUST_COMMENT_START.search(prefix, end)) is not None:
+        start = comment.start()
         if first is None or prefix[end:start].strip():
             first = start
+        if comment[0].endswith("//"):
+            newline = prefix.find("\n", comment.end())
+            if newline < 0:
+                return None
+            end = newline + 1
+            continue
         depth = 1
-        for token in _RUST_BLOCK_DELIMITER.finditer(prefix, start + 2):
+        for token in _RUST_BLOCK_DELIMITER.finditer(prefix, comment.end()):
             depth += 1 if token[0] == "/*" else -1
             if not depth:
                 end = token.end()
                 break
         else:
             return None
-    return prefix[:first].rstrip() if first is not None and not prefix[end:].strip() else prefix
+    return prefix[:first].rstrip() if first is not None and not prefix[end:].strip() else trimmed
 
 
 def _qualified_free_call(question, start, path_spans, rust):
-    prefix = question[:start].rstrip()
+    prefix = question[:start]
     if rust:
         prefix = _rust_without_trailing_comments(prefix)
         if prefix is not None and prefix.endswith(("`", '"', "'")):
-            prefix = _rust_without_trailing_comments(prefix[:-1].rstrip())
+            prefix = _rust_without_trailing_comments(prefix[:-1])
         if prefix is None or re.search(r":\s*:$", prefix):
             return True
+    else:
+        prefix = prefix.rstrip()
     # Unquoted path spans include trailing periods, while quoted spans end at the quote.
     return prefix.endswith(".") and (len(prefix) == start or not any(
         len(prefix) in (path_end, path_end + 1) for _, path_end in path_spans
