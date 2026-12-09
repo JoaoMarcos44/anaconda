@@ -5,7 +5,7 @@ import pytest
 from anaconda_harness import conversation
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
-from anaconda_harness.typescript_context import go_excerpt
+from anaconda_harness.typescript_context import go_excerpt, go_excerpt_variants
 
 
 @pytest.mark.parametrize("reference", [
@@ -112,3 +112,20 @@ func Target() {
     context = conversation._build_context(revision, 1500, target)
     assert context.lines == tuple(range(9, 15))
     assert context.base_context is None
+
+
+@pytest.mark.parametrize(("body", "uses_import"), [
+    ('for fmt := fmt.Sprint(1); false; fmt = "" { _ = fmt }', True),
+    ('switch { case true: fmt := local{}; fmt.Sprint(); default: _ = fmt.Sprint(1) }', True),
+    ('fmt := local{}; func() { fmt.Sprint() }()', False),
+    ('func() (fmt local) { fmt.Sprint(); return }()', False),
+    ('var fmt local; func() { fmt.Sprint() }()', False),
+])
+def test_go_excerpt_keeps_imports_only_when_the_reference_is_outside_shadow(tmp_path, body, uses_import):
+    pytest.importorskip("tree_sitter_go")
+    source = ('package samples\nimport "fmt"\n'
+              'type local struct{}\nfunc (local) Sprint() {}\n'
+              f'func Target() {{ {body} }}\n')
+    core, expanded = go_excerpt_variants(source, "Target", tmp_path)
+    assert tuple(core) == (5,)
+    assert tuple(expanded) == ((2, 5) if uses_import else (5,))
