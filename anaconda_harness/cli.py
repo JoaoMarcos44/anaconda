@@ -355,7 +355,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     mode.add_argument("--verify-evidence", metavar="AUDIT_ID", help="verificar a integridade do relatório")
     parser.add_argument("--evidence-file", type=Path, help="incluir registros de evidência em --claims")
     parser.add_argument("--expected-root", help="comparar a raiz Merkle com uma cópia independente")
-    parser.add_argument("--slice", type=int, metavar="LINHA", help="isolar o contexto de uma linha Python no escopo")
+    parser.add_argument("--slice", type=int, metavar="LINHA", help="isolar o contexto de uma linha Python ou Java no escopo")
     parser.add_argument("--review-bytes", type=int, help="orçamento em bytes de fonte da análise AST")
     parser.add_argument("--rule", choices=BY_ID, action="append", help="restringir regras da análise, repetível")
     parser.add_argument("--test-results", type=Path, help="usar cobertura de testes do mesmo commit na análise")

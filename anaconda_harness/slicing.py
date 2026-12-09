@@ -10,6 +10,7 @@ from collections.abc import Iterable, Iterator
 from itertools import chain, islice
 import warnings
 
+from .java_context import find_methods
 from .privacy import privacy_flags
 from .snapshot import inventory, read_inventory
 
@@ -1000,16 +1001,47 @@ def slice_text(source, line):
             "selected_text_bytes": sum(len(row["text"].encode("utf-8")) for row in selected)}
 
 
+def slice_java_text(source, line, path, repo):
+    lines = physical_lines(source)
+    if type(line) is not int or not 1 <= line <= len(lines):
+        raise ValueError("Linha de fatiamento fora do arquivo.")
+    parsed = find_methods({path: source}, (), repo, all_methods=True)
+    if parsed is None:
+        raise ValueError("O JDK 17 ou superior é necessário para fatiar Java.")
+    methods = parsed[path]
+    if methods is None:
+        raise ValueError("O arquivo não pôde ser analisado como Java.")
+    candidates = [(kind, span) for kind in ("*", "~") for span in methods.get(kind, ())
+                  if span[0] <= line <= span[1]]
+    if len(candidates) != 1:
+        raise ValueError("Escolha uma linha em um único método Java; linha fora ou ambígua.")
+    kind, span = candidates[0]
+    if kind == "~" or methods.get("^"):
+        raise ValueError("O método ou os imports compartilham linha com outro código; não é possível isolá-los.")
+    spans = [*methods.get("-", ()), span]
+    if any(last > len(lines) for _, last in spans):
+        raise ValueError("A análise Java retornou linhas fora do arquivo.")
+    numbers = sorted({number for first, last in spans for number in range(first, last + 1)})
+    selected = [{"line": n, "text": lines[n - 1]} for n in numbers]
+    return {"criterion": line, "lines": selected,
+            "graph": {"nodes": [], "edges": [], "unresolved_names": [],
+                      "approximations": ["java_method_without_dependency_analysis"]},
+            "source_bytes": len(source.encode("utf-8")),
+            "selected_text_bytes": sum(len(row["text"].encode("utf-8")) for row in selected)}
+
+
 def committed_slice(revision, line):
     path = revision.scope
-    if not path.casefold().endswith(".py") or not revision.policy.includes(path):
-        raise ValueError("Selecione um arquivo Python permitido pela política.")
+    if not path.casefold().endswith((".py", ".java")) or not revision.policy.includes(path):
+        raise ValueError("Selecione um arquivo Python ou Java permitido pela política.")
     index = inventory(revision.location, path, permits=revision.policy.includes)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante o fatiamento.")
     if path not in index.entries:
-        raise ValueError("Arquivo Python fora da seleção elegível.")
+        raise ValueError("Arquivo fora da seleção elegível.")
     source = read_inventory(index, [path]).files.get(path)
     if source is None or privacy_flags({path: source}):
         raise ValueError("O arquivo não está disponível para fatiamento após a verificação de privacidade.")
-    return {"path": path, "commit": revision.commit, **slice_text(source, line)}
+    result = (slice_java_text(source, line, path, revision.root) if path.casefold().endswith(".java")
+              else slice_text(source, line))
+    return {"path": path, "commit": revision.commit, **result}

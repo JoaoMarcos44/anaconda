@@ -44,8 +44,9 @@ class JavaScope {
         }
         var names = new HashSet<String>();
         var decoder = Base64.getDecoder();
+        boolean allMethods = args.length == 1 && args[0].equals("*");
         boolean includeHelpers = args.length == 2 && args[0].equals("+");
-        for (int i = includeHelpers ? 1 : 0; i < args.length; i++) {
+        for (int i = includeHelpers ? 1 : 0; !allMethods && i < args.length; i++) {
             names.add(new String(decoder.decode(args[i]), StandardCharsets.UTF_8));
         }
         boolean qualifiedLookup = names.stream().anyMatch(name -> name.indexOf('.') >= 0);
@@ -69,9 +70,21 @@ class JavaScope {
                     var positions = Trees.instance(task).getSourcePositions();
                     var spans = new ArrayList<Span>();
                     Map<String, Integer> owners = qualifiedLookup ? new HashMap<>() : null;
-                    for (Tree declaration : unit.getTypeDecls()) {
-                        if (declaration instanceof ClassTree type) {
-                            methods(unit, type, type.getSimpleName().toString(), names, positions, spans, owners);
+                    if (allMethods) {
+                        new TreeScanner<Void, Void>() {
+                            @Override
+                            public Void visitMethod(MethodTree method, Void unused) {
+                                if (method.getReturnType() != null) {
+                                    addIsolated(unit, method, "*", "~", source, positions, spans);
+                                }
+                                return super.visitMethod(method, unused);
+                            }
+                        }.scan(unit, null);
+                    } else {
+                        for (Tree declaration : unit.getTypeDecls()) {
+                            if (declaration instanceof ClassTree type) {
+                                methods(unit, type, type.getSimpleName().toString(), names, positions, spans, owners);
+                            }
                         }
                     }
                     if (owners != null) {
@@ -87,9 +100,16 @@ class JavaScope {
                         if (includeHelpers && spans.size() == 1) {
                             helpers(unit, source, spans.get(0).name(), positions, spans);
                         }
-                        add(unit, unit.getPackage(), "-", positions, spans);
-                        for (Tree entry : unit.getImports()) {
-                            add(unit, entry, "-", positions, spans);
+                        if (allMethods) {
+                            addIsolated(unit, unit.getPackage(), "-", "^", source, positions, spans);
+                            for (Tree entry : unit.getImports()) {
+                                addIsolated(unit, entry, "-", "^", source, positions, spans);
+                            }
+                        } else {
+                            add(unit, unit.getPackage(), "-", positions, spans);
+                            for (Tree entry : unit.getImports()) {
+                                add(unit, entry, "-", positions, spans);
+                            }
                         }
                         for (Span span : spans) {
                             output.printf("%d\t%s\t%d\t%d%n", index, span.name(), span.first(), span.last());
@@ -235,6 +255,15 @@ class JavaScope {
             }
         }
         return true;
+    }
+
+    private static void addIsolated(CompilationUnitTree unit, Tree tree, String isolated, String shared,
+                                    String source, SourcePositions positions, List<Span> spans) {
+        if (tree != null) {
+            long begin = positions.getStartPosition(unit, tree);
+            long end = positions.getEndPosition(unit, tree);
+            add(unit, tree, isolatedLineEdges(source, begin, end) ? isolated : shared, positions, spans);
+        }
     }
 
     private static void add(CompilationUnitTree unit, Tree tree, String name, SourcePositions positions,

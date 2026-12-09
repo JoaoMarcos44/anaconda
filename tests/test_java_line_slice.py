@@ -1,0 +1,108 @@
+"""Java line selection uses committed source and never widens an ambiguous slice."""
+import shutil
+
+import pytest
+
+from anaconda_harness import cli, conversation, java_context, slicing, terminal
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.policy import set_policy
+
+
+PATH = "src/Conversor.java"
+LINES = [
+    "package amostra;", "", "import java.util.Locale;", "", "final class Conversor {",
+    "    String converter(String texto) {", '        return "café:" + texto.toUpperCase(Locale.ROOT);',
+    "    }", "", "    String converter(int numero) {", '        return "OUTRA" + numero;', "    }", "}",
+]
+SOURCE = "\r\n".join(LINES) + "\r\n"
+
+
+@pytest.fixture
+def java_project(tmp_path):
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    commit = fixture_repository(repo, {
+        PATH: SOURCE,
+        "src/Ambigua.java": "class Ambigua {\n    int a() { return 1; } int a(int n) { return n; }\n}\n",
+        "src/Compacta.java": "class Compacta { int a() { return 1; } }\n",
+        "src/Aninhada.java": ("class Aninhada {\n    void a() {\n        class Local {\n"
+                              "            int b() { return 1; }\n        }\n    }\n}\n"),
+        "src/Bom.java": "\ufeffpackage demo;\nclass Bom {\n    int a() { return 1; }\n}\n",
+        "src/Grande.java": "class Grande {\n    int a() { return 1; }\n}\n" + "// xxxxxxxxxx\n" * 5000,
+        "src/Invalida.java": "class Invalida { void quebrado( }\n",
+        "src/python.py": "def dobro(x):\n    valor = x * 2\n    return valor\n",
+    }, "Java line slice")
+    (repo / PATH).write_text(SOURCE.replace("toUpperCase", "NAO_ENVIAR"), encoding="utf-8")
+    return repo, profile, commit
+
+
+def preview(repo, profile, path, line):
+    payload = []
+    code = cli.main([f"--repo={repo}", f"--scope={path}", f"--ledger-dir={profile}",
+                     "--authorized", f"--slice={line}"], on_json=payload.append)
+    return code, payload[-1] if payload else {}
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_slice_selects_only_overload_from_commit(java_project):
+    repo, profile, commit = java_project
+    for criterion, expected in ((7, [1, 3, 6, 7, 8]), (11, [1, 3, 10, 11, 12])):
+        code, part = preview(repo, profile, PATH, criterion)
+        assert code == 0
+        assert (part["path"], part["commit"], part["criterion"]) == (PATH, commit, criterion)
+        assert part["lines"] == [{"line": n, "text": LINES[n - 1]} for n in expected]
+    code, python = preview(repo, profile, "src/python.py", 3)
+    assert code == 0 and [row["line"] for row in python["lines"]] == [1, 2, 3]
+    code, bom = preview(repo, profile, "src/Bom.java", 3)
+    assert code == 0 and bom["lines"] == [{"line": 1, "text": "\ufeffpackage demo;"},
+                                          {"line": 3, "text": "    int a() { return 1; }"}]
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_slice_rejects_ambiguous_outside_invalid_and_unavailable_parser(java_project, monkeypatch):
+    repo, profile, _ = java_project
+    for path, line in ((PATH, 4), (PATH, 100), ("src/Ambigua.java", 2), ("src/Compacta.java", 1),
+                       ("src/Aninhada.java", 4), ("src/Invalida.java", 1), ("src/Grande.java", 2)):
+        assert preview(repo, profile, path, line)[0] == 1
+    monkeypatch.setattr(java_context, "select", lambda *_args, **_kwargs: None)
+    assert preview(repo, profile, PATH, 7)[0] == 1
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_slice_consent_budget_and_checkpoint(java_project, monkeypatch):
+    repo, profile, _ = java_project
+    sent, confirmed = [], []
+    monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Feito.", None))
+    scope = conversation.GitScope(repo, PATH, profile, 7)
+    with pytest.raises(ValueError, match="cancelado"):
+        conversation.Conversation().ask("Explique esta linha.", conversation.ChatSettings(), scope,
+                                        confirm=lambda _context: False)
+    assert not sent
+    session = terminal.Session(repo=repo, scope=PATH, data_dir=profile)
+    monkeypatch.setattr(session, "confirm_sources", lambda context: confirmed.append(context) or True)
+    session.execute("/fatiar 7")
+    assert session.slice_line == 7
+    session.execute("/perguntar Explique esta linha.")
+    assert len(sent) == len(confirmed) == 1
+    assert confirmed[0].lines == (1, 3, 6, 7, 8)
+    assert "Use Java nas propostas de código." in sent[0]
+    assert "café:" in sent[0] and "OUTRA" not in sent[0] and "NAO_ENVIAR" not in sent[0]
+    with pytest.raises(ValueError, match="orçamento"):
+        conversation._build_context(scope.revision(), 1)
+    session.execute("/checkpoint")
+    restored = terminal.Session(repo=repo, data_dir=profile)
+    restored.execute("/retomar")
+    assert restored.scope == PATH and restored.slice_line == 7 and restored.use_sources
+    restored.execute("/fatiar off")
+    assert restored.slice_line is None
+
+
+def test_java_slice_preserves_policy_and_privacy_checks(java_project, monkeypatch):
+    repo, profile, _ = java_project
+    set_policy(profile, repo, ["src/python.py"], [], False)
+    scope = conversation.GitScope(repo, PATH, profile, 7)
+    with pytest.raises(ValueError, match="política"):
+        slicing.committed_slice(scope.revision(), 7)
+    set_policy(profile, repo, ["src"], [], False)
+    monkeypatch.setattr(slicing, "privacy_flags", lambda _files: [{"rule": "fixture"}])
+    with pytest.raises(ValueError, match="privacidade"):
+        slicing.committed_slice(scope.revision(), 7)
