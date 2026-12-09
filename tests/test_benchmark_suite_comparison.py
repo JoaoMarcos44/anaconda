@@ -542,7 +542,7 @@ def lifecycle(request):
     if mode == "setup_error":
         raise RuntimeError("synthetic setup error")
     yield
-    if mode == "teardown_error":
+    if mode in ("teardown_error", "fail_teardown_error"):
         raise RuntimeError("synthetic teardown error")
 
 
@@ -553,7 +553,7 @@ def test_parametrizado(case, lifecycle):
     mode = state()["mode"]
     if mode == "skip":
         pytest.skip("synthetic skip")
-    assert mode != "fail", "synthetic failure"
+    assert mode != "fail" and mode != "fail_teardown_error", "synthetic failure"
 
 
 def test_sentinela():
@@ -695,6 +695,26 @@ def test_real_pytest_outcomes_match_comparison_contract(real_pytest_run, capsys,
     assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
     if field is not None:
         assert target in output(capsys)[field]
+
+
+@pytest.mark.parametrize(("before", "after", "expected", "additional"), [
+    ("fail", "fail_teardown_error", 1, {"error": 1}),
+    ("fail_teardown_error", "fail", 2, {}),
+    ("fail", "setup_error", 2, {}),
+    ("setup_error", "fail", 2, {}),
+    ("teardown_error", "fail_teardown_error", 1, {"failed": 1}),
+])
+def test_real_pytest_failure_report_transitions(real_pytest_run, capsys, before, after, expected, additional):
+    run = real_pytest_run["run"]
+    left, left_sidecar, left_exit = run("base", REFERENCE, mode=before)
+    right, right_sidecar, right_exit = run("candidato", CANDIDATE, mode=after)
+    target = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    states = {"fail": "failed", "setup_error": "error", "teardown_error": "error", "fail_teardown_error": "error"}
+    assert left_exit == right_exit == 1
+    assert left_sidecar["outcomes"][target] == states[before]
+    assert right_sidecar["outcomes"][target] == states[after]
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
+    assert output(capsys)["additional_failure_reports"] == ({target: additional} if additional else {})
 
 
 @pytest.mark.parametrize(("before", "after", "additional"), [

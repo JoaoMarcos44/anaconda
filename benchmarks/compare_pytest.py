@@ -258,9 +258,11 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     shared_failures = sorted(previous & current)
     additional_failure_reports = {}
     for nodeid in shared_failures:
-        if before[nodeid] != after[nodeid]:
+        previous_reports = reference["failure_reports"][nodeid]
+        current_reports = candidate["failure_reports"][nodeid]
+        if before[nodeid] != after[nodeid] and previous_reports - current_reports:
             continue
-        increases = candidate["failure_reports"][nodeid] - reference["failure_reports"][nodeid]
+        increases = current_reports - previous_reports
         if increases:
             additional_failure_reports[nodeid] = increases
     status = "comparable"
