@@ -239,6 +239,7 @@ class Session:
     ast_cache: AstCache = field(default_factory=AstCache)
     chat: Conversation = field(default_factory=Conversation)
     clear_input_history: Callable[[], None] | None = None
+    revisado: str | None = None
 
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
@@ -640,6 +641,9 @@ class Session:
                 handle_investigate(self, arg, authorized=authorized)
             else:
                 handle_classify(self, arg)
+        elif command in {"/implementar", "/aplicar", "/descartar", "/patches"}:
+            from .patch_ui import handle_patch
+            handle_patch(self, command, arg, authorized=authorized)
         elif command == "/cache":
             self.show_cache()
         elif command == "/limpar":
@@ -825,10 +829,11 @@ class Session:
 def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
-            authorized: bool = False, include_config: bool = False, case_id: str | None = None) -> int:
+            authorized: bool = False, include_config: bool = False, case_id: str | None = None,
+            revisado: str | None = None) -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
     state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
-                    blue=blue, skill=skill, budget=budget, include_config=include_config)
+                    blue=blue, skill=skill, budget=budget, include_config=include_config, revisado=revisado)
     if scope is not None:
         scope = _scope(scope.replace("\\", "/"))
     if repo is not None:

@@ -354,6 +354,22 @@ def _repository_action(args):
         return report
 
 
+def _patch_command(args, command):
+    """Gates of the patch commands: nothing is sent without --authorized, apply never uses it."""
+    name = command[0] if command else None
+    if args.testes and name != "/implementar":
+        raise ValueError("--testes se aplica somente a anaconda implementar.")
+    if args.yes_i_reviewed is not None and (name != "/aplicar"
+                                            or not re.fullmatch(r"patch_[0-9a-f]{32}", args.yes_i_reviewed)):
+        raise ValueError("--yes-i-reviewed se aplica somente a anaconda aplicar e exige o ID completo do patch.")
+    if name == "/implementar" and not args.console:
+        if not args.authorized or args.repo is None or not args.scope:
+            raise ValueError("Para pedir um patch pela CLI, informe --repo, --scope e --authorized. Nada foi enviado.")
+        prefixo = " ".join(f"--testes={alvo}" for alvo in args.testes or ())
+        return name, f"{prefixo} {command[1]}".strip()
+    return command
+
+
 def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
@@ -423,6 +439,10 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     parser.add_argument("--blue", action="store_true", help="solicitar o programa oficial Daybreak Blue")
     parser.add_argument("--authorized", action="store_true",
                         help="confirmar autorização do escopo e, na auditoria online, do envio ao provedor")
+    parser.add_argument("--testes", action="append", metavar="CAMINHO",
+                        help="com implementar: alvo pytest extra a rodar no worktree descartável, repetível")
+    parser.add_argument("--yes-i-reviewed", metavar="PATCH_ID",
+                        help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
     parser.add_argument("--expect-selection", metavar="SHA256",
                         help="enviar somente o lote e destino identificados pela prévia --privacy")
     parser.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"),
@@ -483,6 +503,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             if not command[1].strip():
                 raise ValueError("Use /perguntar TEXTO.")
             question, command = command[1], None
+        command = _patch_command(args, command)
         if args.console or command is not None:
             if (other_mode or repo_action
                     or args.slice is not None or args.expect_selection is not None
@@ -505,7 +526,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
                            skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
                            command=command, keep_open=args.console, authorized=args.authorized,
-                           include_config=args.include_config, case_id=args.case_id)
+                           include_config=args.include_config, case_id=args.case_id,
+                           revisado=args.yes_i_reviewed)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
