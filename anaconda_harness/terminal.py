@@ -23,6 +23,7 @@ from .inspection import audit_markdown, export_report, history, inspect_report, 
 from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
 from .privacy import display_path
+from .provider_usage import TOTAL_INPUT, token_counts
 from .reader import read_source
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
@@ -245,9 +246,13 @@ class Session:
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
         for path in context.paths:
-            print(f"  - {_path_label(path)}")
+            role = " (referência)" if path in context.reference_paths else ""
+            print(f"  - {_path_label(path)}{role}")
         if context.lines:
             print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
+        if context.may_reduce:
+            subset = "parte destas linhas" if context.lines else "parte do arquivo"
+            print(f"O orçamento pode limitar o envio a {subset}.")
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
             "enviar", "sim"}
 
@@ -260,24 +265,41 @@ class Session:
         print_answer(result["answer"])
 
     def show_cache(self):
-        context_bytes = len(self.chat.context.text.encode("utf-8")) if self.chat.context else 0
+        context_bytes = self.chat.context.size_bytes if self.chat.context else 0
         history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
         print(f"Limite local do prompt: {self.budget} bytes UTF-8")
         print(f"Contexto Git em memória: {context_bytes} bytes UTF-8")
+        base_context = getattr(self.chat.context, "base_context", None)
+        if base_context is not None:
+            base_bytes = base_context.size_bytes
+            print(f"Recorte-base Git em memória: {base_bytes} bytes UTF-8 (separado do contexto máximo preparado)")
         print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
         print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
         size = self.chat.last_prompt_bytes
         latest = f"{size} bytes UTF-8" if size is not None else "não informado"
         print(f"Último prompt: {latest}")
-        usage = self.chat.last_usage or {}
-        for keys, label in ((("input_tokens",), "Tokens de entrada"),
+        elapsed = self.chat.last_elapsed_ms
+        print(f"Duração local em ms na última resposta: {elapsed if elapsed is not None else 'não informado'}")
+        usage = {key: value for key, value in (self.chat.last_usage or {}).items() if type(value) is int and value >= 0}
+        provider = self.chat.last_provider or self.provider
+        claude = provider == "claude-code"
+        input_label = "Tokens de entrada sem cache" if claude else "Tokens de entrada"
+        for keys, label in ((("input_tokens",), input_label),
                             (("output_tokens",), "Tokens de saída"),
                             (("cached_input_tokens",), "Tokens lidos do cache"),
                             (("cache_creation_input_tokens", "cache_write_input_tokens"), "Tokens gravados no cache")):
-            value = next((usage[key] for key in keys if type(usage.get(key)) is int and usage[key] >= 0),
-                         "não informado")
+            value = next((usage[key] for key in keys if key in usage), "não informado")
             print(f"{label} na última resposta: {value}")
+        if claude:
+            source = self.chat.last_usage_source
+            total = token_counts(usage, provider)[TOTAL_INPUT] if source == "result" else None
+            value = total if total is not None else "não informado"
+            print(f"Tokens de entrada total na última resposta: {value}")
+            if source == "assistant_message":
+                print("Uso parcial informado pela mensagem do assistente.")
+        elif provider == "codex" and "input_tokens" in usage:
+            print("A entrada do Codex já inclui as leituras do cache.")
 
     def run_cli(self, args: list[str]) -> dict | None:
         return _run([*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"])
@@ -388,6 +410,7 @@ class Session:
                 _show_report(result, self.data_dir)
 
     def configure_review(self, command, arg):
+        previous = self.chat_settings()
         if command == "/provedor":
             if arg:
                 provider = arg.casefold()
@@ -395,6 +418,7 @@ class Session:
                     raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
+                    self.chat.approved = False
             print(f"Destino: {DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")
             capabilities = provider_capabilities(self.provider)
             for key, label in (("conversation", "Conversa"), ("formal_audit", "Auditoria formal")):
@@ -427,6 +451,8 @@ class Session:
                     raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
                 self.budget = int(arg)
             print(f"Orçamento por prompt: {self.budget} unidades (bytes UTF-8).")
+        if command != "/provedor" and self.chat_settings() != previous:
+            self.chat.clear()
 
     def local_analysis(self, command, arg):
         args = [f"--repo={self.repo}", "--authorized", f"--ledger-dir={self.data_dir}"]
@@ -439,7 +465,7 @@ class Session:
                 print("Fatiamento desativado.")
                 return
             if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
-                raise ValueError("Use /fatiar LINHA ou /fatiar off em um arquivo Python.")
+                raise ValueError("Use /fatiar LINHA ou /fatiar off em um arquivo Python ou Java.")
             result = _run([*args, f"--scope={self.scope}", f"--slice={arg}"])
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True
@@ -466,6 +492,8 @@ class Session:
         if result is not None:
             self.audit_id = result["audit_id"]
             print(f"{result['summary']} ID {self.audit_id}")
+            print("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com /escopo "
+                  "e faça a pergunta com /perguntar.")
             if result.get("selection_status") == "partial":
                 print("Seleção parcial. Consulte as omissões na cobertura do relatório.")
             if result.get("omitted_findings"):
@@ -642,10 +670,7 @@ class Session:
             self.use_sources = True
             print(f"Escopo selecionado: {_path_label(self.scope)}")
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
-            previous = (self.provider, self.model, self.blue, self.skill, self.budget)
             self.configure_review(command, arg)
-            if (self.provider, self.model, self.blue, self.skill, self.budget) != previous:
-                self.chat.clear()
         elif command == "/ler":
             self.read_page(arg)
         elif command == "/mais":

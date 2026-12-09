@@ -1,0 +1,161 @@
+"""Resolve named Java declarations using the JDK's syntax parser."""
+from base64 import b64encode
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import time
+from unicodedata import category
+from zipfile import BadZipFile, ZIP_STORED, ZipFile
+
+from .executables import select
+from .processes import capture, temporary_workdir
+from .review import ProviderError
+
+
+_PARSER = Path(__file__).resolve().with_name("JavaScope.java")
+_JAVA_BUNDLE_LIMIT = 256 * 1024
+_JAVA_BUNDLE_MANIFEST = "META-INF/anaconda-java.json"
+_IDENTIFIER_START = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Sc", "Pc"}
+_IDENTIFIER_PART = _IDENTIFIER_START | {"Nd", "Mc", "Mn"}
+
+
+class _MethodSpans(dict):
+    def __init__(self):
+        super().__init__()
+        self.compact_imports = []
+        self.compact_proven = False
+
+
+def _verified_bundle():
+    jar = _PARSER.with_suffix(".jar")
+    try:
+        if jar.resolve(strict=True) != jar or not jar.is_file():
+            return None
+        with jar.open("rb") as stream:
+            data = stream.read(_JAVA_BUNDLE_LIMIT + 1)
+        if len(data) > _JAVA_BUNDLE_LIMIT:
+            return None
+        with ZipFile(BytesIO(data)) as archive:
+            entries = archive.infolist()
+            names = {entry.filename for entry in entries}
+            if (not {"JavaScope.class", _JAVA_BUNDLE_MANIFEST} <= names or len(names) != len(entries)
+                    or sum(entry.file_size for entry in entries) > _JAVA_BUNDLE_LIMIT):
+                return None
+            classes = {}
+            for entry in entries:
+                if entry.compress_type != ZIP_STORED or entry.flag_bits:
+                    return None
+                if entry.filename != _JAVA_BUNDLE_MANIFEST:
+                    if not re.fullmatch(r"JavaScope(?:\$[A-Za-z0-9_$]+)?\.class", entry.filename):
+                        return None
+                    bytecode = archive.read(entry)
+                    if bytecode[:8] != b"\xca\xfe\xba\xbe\x00\x00\x00\x3d":
+                        return None
+                    classes[entry.filename] = sha256(bytecode).hexdigest()
+            expected = {
+                "schema": 2, "release": 17, "source_sha256": sha256(_PARSER.read_bytes()).hexdigest(),
+                "classes": classes,
+            }
+            if json.loads(archive.read(_JAVA_BUNDLE_MANIFEST)) == expected:
+                return data
+    except (BadZipFile, OSError, RuntimeError, ValueError):
+        return None
+
+
+def is_java_identifier_start(char):
+    return category(char) in _IDENTIFIER_START
+
+
+def _identifier_ignorable(char):
+    code = ord(char)
+    return category(char) == "Cf" or code <= 8 or 14 <= code <= 27 or 127 <= code <= 159
+
+
+def is_java_identifier_part(char):
+    return category(char) in _IDENTIFIER_PART or _identifier_ignorable(char)
+
+
+def _method_arguments(paths, original_names, all_methods):
+    if all_methods:
+        return ["--all-methods"], False
+    encoded = [b64encode(name.encode("utf-8")).decode("ascii") for name in original_names]
+    include_helpers = len(paths) == len(original_names) == 1 and "." not in next(iter(original_names))
+    if include_helpers:
+        encoded.insert(0, "+")
+    return encoded, include_helpers
+
+
+def find_methods(sources, names, repo, *, require_bundle=False, all_methods=False):
+    """Return spans by path, or None when the selected Java launcher fails."""
+    windows = os.name == "nt"
+    java = select("java.exe" if windows else "java", native_windows=windows, excluded_roots=(repo,))
+    if java is None:
+        return None
+    paths = list(sources)
+    payload = b"".join(b64encode(sources[path].removeprefix("\ufeff").encode("utf-8")) + b"\n" for path in paths)
+    original_names = {}
+    for name in names:
+        # The JDK omits identifier-ignorable characters from declaration names.
+        declaration_name = "".join(char for char in name if not _identifier_ignorable(char))
+        original_names.setdefault(declaration_name, []).append(name)
+    # Keep names outside the native Windows code page intact in the child process arguments.
+    encoded_names, include_helpers = _method_arguments(paths, original_names, all_methods)
+    platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
+    env = {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
+    compact_imports = not all_methods and len(paths) == len(original_names) == 1
+    if compact_imports:
+        env["ANACONDA_JAVA_IMPORTS"] = "1"
+    matches = {path: _MethodSpans() if compact_imports else {} for path in paths}
+
+    def read(stream):
+        raw = stream.read(96 * 1024 + 1)
+        if len(raw) > 96 * 1024:
+            raise ValueError("A análise Java excedeu o limite de resultados.")
+        for row in raw.decode("utf-8").splitlines():
+            index, symbol, start, end = row.split("\t")
+            offset = int(index)
+            first, last = int(start), int(end)
+            if not 0 <= offset < len(paths):
+                raise ValueError("A análise Java retornou um arquivo inesperado.")
+            path = paths[offset]
+            if symbol == "!" and first == last == 0:
+                matches[path] = None
+                continue
+            # A qualified symbol with no source lines has an ambiguous declaring type.
+            ambiguous_owner = first == last == 0 and "." in symbol and symbol in original_names
+            if not ambiguous_owner and not 1 <= first <= last <= len(sources[path]) + 1:
+                raise ValueError("A análise Java retornou linhas inválidas.")
+            if (symbol != "-" and symbol not in original_names and not (include_helpers and symbol in {"+", "="})
+                    and not (compact_imports and symbol in {"%", "~"})
+                    and not (all_methods and symbol in {"*", "~", "^"})):
+                raise ValueError("A análise Java retornou um símbolo inesperado.")
+            if compact_imports and symbol in {"%", "~"}:
+                methods = matches[path]
+                methods.setdefault("-", []).append((first, last))
+                methods.compact_proven = True
+                if symbol == "%":
+                    methods.compact_imports.append((first, last))
+                continue
+            for name in original_names.get(symbol, (symbol,)):
+                matches[path].setdefault(name, []).append((first, last))
+        return matches
+
+    try:
+        with temporary_workdir(prefix="anaconda-java-") as work:
+            snapshot = Path(work) / "JavaScope.jar"
+            # Java splits classpaths on the platform separator even inside a single argument.
+            bundle = _verified_bundle() if os.pathsep not in str(snapshot) else None
+            if bundle is not None:
+                snapshot.write_bytes(bundle)
+                launcher = ["-cp", str(snapshot), "JavaScope"]
+            elif require_bundle:
+                return None
+            else:
+                launcher = ["--source", "17", str(_PARSER)]
+            argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, *encoded_names]
+            return capture(argv, work, payload, read, time.monotonic() + 20, label="Java", env=env)
+    except (OSError, ProviderError, ValueError):
+        return None

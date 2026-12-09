@@ -262,7 +262,9 @@ def test_console_and_cli_slice_deliver_only_selected_lines_after_consent(project
     result = invoke([*args, "--prompt", "Explique o cálculo", "--format", "json"], capsys)
     assert result["selected"] == ["src/a.py"]
     prompt = transport.call_args.args[0]
-    assert "valor + 2" in prompt and "45678" not in prompt and '"line":7' in prompt
+    _, slice_json, _ = prompt.rsplit("\n", 2)
+    assert json.loads(slice_json)["lines"] == [[row["line"], row["text"]] for row in part["lines"]]
+    assert "valor + 2" in prompt and "45678" not in prompt
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src/a.py\n/fatiar 7\nPor quê?\nsim\n/sair\n"))
     assert terminal.session(data_dir=profile) == 0
     assert "Linhas da fatia: 3, 5, 7" in capsys.readouterr().out

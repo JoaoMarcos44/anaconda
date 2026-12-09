@@ -65,7 +65,7 @@ Cada caso pergunta se **um contrato especificado** é violado. A resposta conté
 
 A taxa de citações literais confere caminho, linha e texto integral visíveis na condição, com tolerância a espaços nas extremidades. A taxa de decisões corretas com evidência exige veredicto correto, todas as citações literais e ao menos uma linha de referência rotulada. A avaliação semântica da explicação continua dependendo de leitura humana. As métricas por grupo exigem todos os casos e repetições previstos. O contraste entre condições exige pares completos e confirmação do mesmo ID solicitado nos metadados do cliente nas duas condições. Incidentes de transporte, recusas e respostas fora do esquema ficam explícitos no diário.
 
-Tokens vêm dos contadores devolvidos pelo provedor. Entradas em cache fazem parte dos tokens de entrada. Campos ausentes permanecem `null`. O diário conserva somas observadas, quantas chamadas informaram o campo e o total quando completo. Tempo de preparação e latência da resposta são medidos separadamente. As amostras locais incluem tempo, pico de alocações Python e pico residente cumulativo do processo do harness. A RAM do serviço remoto e do subprocesso Codex fica fora dessa medição.
+Tokens vêm dos contadores devolvidos pelo provedor. O Codex já inclui leituras de cache na entrada. No Claude Code, a entrada total soma entrada sem cache, leitura e criação de cache. O total de tokens acrescenta a saída à entrada total. Campos ausentes permanecem `null`. O diário conserva a soma observada e a quantidade de chamadas que informaram cada campo. Contadores extraídos apenas da mensagem do assistente entram na soma observada, e o total exige contadores completos em todas as chamadas planejadas. O custo estimado informado pelo provedor, em USD, tem seu próprio agregado. O plano selado identifica a versão dessas métricas para permitir a verificação de diários anteriores. Tempo de preparação e latência da resposta são medidos separadamente. As amostras locais incluem tempo, pico de alocações Python e pico residente cumulativo do processo do harness. A RAM do serviço remoto e do subprocesso Codex fica fora dessa medição.
 
 ## Resultados históricos do desenho anterior
 
@@ -152,7 +152,7 @@ anaconda-experiment audit-evaluate --profile perfil-avaliacao --input julgamento
 
 É possível importar um relatório ainda sem julgamento omitindo `judgment`. Uma tentativa sem relatório usa `case_id` e `attempt_id` em vez de `audit_id`; acrescente `response_sha256` somente se o recibo o informar. Recusas, falhas e tentativas abertas permanecem inconclusivas. Registros incompletos ou sem julgamento, e relatórios que omitiram um dos dois arquivos, não recebem aprovação semântica. A decisão sobre citação literal não demonstra que causa, impacto ou correção estejam certos: `semantic_approval` depende dos campos explícitos, e uma causa incorreta impede aprovação. Uma ausência de achados não recebe aprovação de causa; sua decisão é contada separadamente.
 
-O importador verifica o commit do caso, o escopo, os selos disponíveis, a relação entre relatório e tentativa, a seleção e a igualdade do hash nos registros. Ele compara o hash gravado na auditoria com o fornecido pelo avaliador; o Ledger não conserva o texto bruto da resposta para recalcular esse hash depois. Cada tentativa pode aparecer uma vez por consolidação. Os totais de tempo e tokens só são completos quando todos os recibos informam a medida; somas observadas e quantidade de medições são mostradas separadamente. Rótulos humanos e sintéticos nunca são combinados nas contagens. Respostas simuladas e rótulos de teste não medem desempenho de um modelo real; uma única resposta real também não estabelece precisão, recall ou superioridade comparativa.
+O importador verifica o commit do caso, o escopo, os selos disponíveis, a relação entre relatório e tentativa, a seleção e a igualdade do hash nos registros. Ele compara o hash gravado na auditoria com o fornecido pelo avaliador; o Ledger não conserva o texto bruto da resposta para recalcular esse hash depois. Cada tentativa pode aparecer uma vez por consolidação. Os totais de tempo, tokens e custo estimado só são completos quando todos os recibos informam a medida completa. Contadores parciais de tokens entram na soma observada e na quantidade de medições. Rótulos humanos e sintéticos nunca são combinados nas contagens. Respostas simuladas e rótulos de teste não medem desempenho de um modelo real; uma única resposta real também não estabelece precisão, recall ou superioridade comparativa.
 
 ### Execução real na fixture de desconto
 
@@ -168,7 +168,7 @@ Quatro recibos informaram, em conjunto, 342.264 ms, 12 tokens de entrada, 22.110
 
 ## Comparar duas revisões no ciclo RSI
 
-O operador escolhe o último commit validado e congela a suíte, os resultados esperados, o coletor e o comparador em uma área sob seu controle. Calcula SHA-256 sobre os **bytes que serão usados**. O manifesto `oracle.json` tem esta estrutura, substituindo os valores entre sinais de menor e maior por hashes hexadecimais de 64 caracteres.
+O operador escolhe o último commit validado e congela a suíte, a lista de testes obrigatórios, os resultados esperados, o coletor e o comparador em uma área sob seu controle. Registra também o SHA atual da `main` e o resultado necessário para aprovar a hipótese. Calcula SHA-256 sobre os **bytes que serão usados**. O manifesto `oracle.json` tem esta estrutura, substituindo os valores entre sinais de menor e maior por hashes hexadecimais de 64 caracteres.
 
 ```json
 {
@@ -193,16 +193,34 @@ python -P -m pytest -q -rfE --color=no --confcutdir=. --import-mode=importlib -p
 Repita com `SHA_CANDIDATO` e `candidato.outcomes.json`. O controlador guarda para cada braço os três arquivos de mesmo prefixo: `.outcomes.json` com os identificadores e desfechos, `.log` com o marcador do coletor e o resumo final, e `.json` com `commit`, `tests` (lista dos módulos selecionados), `exit_code`, `elapsed_s`, `log_sha256` e `summary` (última linha não vazia). Em seguida, use a cópia congelada do comparador.
 
 ```shell
-python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --reference SHA_VALIDADO --candidate SHA_CANDIDATO SAIDA/referencia.json SAIDA/candidato.json
+python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --require-phase-evidence --require-distinct-revisions --reference SHA_VALIDADO --candidate SHA_CANDIDATO SAIDA/referencia.json SAIDA/candidato.json
 ```
+
+`--require-distinct-revisions` exige SHAs diferentes para promoção. Para medir a repetibilidade de uma revisão com dois recibos, omita essa opção.
 
 | Saída | Interpretação |
 | --- | --- |
 | 0 | Os braços são comparáveis e nenhuma falha nova foi observada. Falhas compartilhadas continuam no relatório. |
-| 1 | Pelo menos um identificador passou a falhar ou apresentou erro. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
-| 2 | Comparação inconclusiva. Exemplos incluem item removido, renomeado ou desmarcado, aprovação substituída por skip, execução parcial e divergência no manifesto ou nos hashes. |
+| 1 | Um item, subteste ou fase passou a falhar, ou um item que já falhava acumulou novos relatos de falha. O JSON também mostra perdas de cobertura observáveis no mesmo par. |
+| 2 | Comparação inconclusiva. Exemplos incluem item removido, renomeado ou desmarcado, perda de execução do corpo do teste, falha que muda de fase, execução parcial e divergência no manifesto ou nos hashes. |
 
 Uma falha entra em `resolved_failures` quando o mesmo identificador passa, com coleção e evidências verificadas. O relatório registra itens acrescentados e removidos, mudanças de estado e subtestes ausentes quando o pytest informa suas identidades. No pytest 9, uma falha de subteste fica associada ao item que o contém. A remoção de uma etiqueta observada impede certificar a correção desse item. No pytest 8 a visibilidade dos subtestes depende dos relatórios emitidos pelos plugins ativos.
+
+Identificadores de testes parametrizados podem se repetir com valores diferentes. O coletor grava em `parameter_digests` um SHA-256 dos nomes, tipos e valores de cada `callspec.params` na coleta. A codificação aceita `None`, `bool`, `int`, `float`, `str`, `bytes` e tuplas desses tipos, com até 16 níveis e 64 KiB codificados. O campo contém apenas os hashes ou `null` para parâmetros sem evidência comparável. Uma troca comprovada aparece em `changed_parameters`. Se faltar evidência para um item que passou depois de falhar, ele aparece em `unconfirmed_parameter_recoveries`. `unconfirmed_parameter_transitions` lista itens cujo digest existe em um recibo e é `null` no outro. O comparador exclui a recuperação do item afetado e retorna `2` quando não há regressão observada. Recibos anteriores ainda permitem verificar regressões. Para certificar uma recuperação com o coletor atualizado, atualize o hash do coletor no manifesto independente e execute novamente as duas revisões para gerar os recibos, os logs e os arquivos de resultados.
+
+O coletor registra separadamente `setup`, `call` e `teardown`. O modo estrito exige essa evidência nos dois braços. Para releitura histórica, dois recibos antigos podem ser comparados sem a opção, com a granularidade dos dados registrados.
+
+Antes de decidir, o operador confere os hashes da suíte, do coletor e do comparador, a revisão importada em cada braço e a presença dos testes obrigatórios. Em duas worktrees sob o mesmo usuário, esses hashes permitem verificar os arquivos, enquanto permissões distintas são necessárias para impedir que o candidato escreva na área de controle. Use o comparador congelado mesmo quando a hipótese altera o avaliador. Nesse caso, compare o avaliador de referência e o candidato sobre os mesmos recibos congelados e julgue os códigos de saída com um critério externo.
+
+O código `0` estabelece que nenhuma regressão foi observada pelos critérios do comparador. Se a hipótese exige corrigir uma falha específica, inclua `--require-resolved NODEID` para cada teste definido antes do ensaio. Outra falha continua levando ao código `1` quando é uma regressão. Sem regressão observada, a falta de uma correção obrigatória produz código `2` e consta em `unmet_required_resolutions`. Registre o SHA aprovado e submeta-o por PR para revisão. Se a `main` mudar, repita a comparação com a referência atualizada.
+
+Um item pode ter uma asserção falha e um erro na desmontagem da fixture na mesma execução. O pytest então registra `FAILED` e `ERROR` sob o mesmo identificador. Se o desfecho do item continuar sendo `error`, o comparador ainda verifica se aumentou o número de relatos em cada categoria. O campo `additional_failure_reports` mostra o incremento por item. A categoria `failed` inclui relatos de subteste. Quando o item continua com erro após a recuperação da asserção, ele permanece em `shared_failures`. A contagem identifica ocorrências adicionais e deixa a causa de cada falha para investigação.
+
+Com evidência por fase nos dois recibos, `new_phase_failures` lista as fases que passaram a falhar enquanto as fases com falha anterior continuaram falhando. Uma nova falha no corpo do teste entra nesse campo mesmo quando a recuperação de um subteste mantém a contagem de relatos igual. Se uma fase deixa de falhar e outra passa a falhar no mesmo item, a migração entra em `unconfirmed_phase_changes`.
+
+O coletor grava `subtest_outcomes` na mesma ordem das etiquetas de `subtests` em cada item. O comparador associa cada etiqueta ao desfecho antes de comparar as revisões, aceitando reordenações. Se `frete` se recupera e `saldo` passa a falhar sob o mesmo teste pai, o retorno é 1 e `new_subtest_failures` identifica `saldo`. Etiquetas repetidas permitem comprovar um aumento na quantidade de falhas. Se os dados admitem que a falha tenha mudado de ocorrência, o resultado é inconclusivo. O JSON distingue subtestes ausentes, resultados sem confirmação e identidades ambíguas.
+
+Recibos v1 anteriores trazem apenas os nomes dos subtestes. Um pai inteiramente aprovado atesta as ocorrências registradas como aprovadas. Se o pai continuou falhando e os dados antigos impedem determinar qual subteste falhou, o retorno é 2. Os casos reais de troca de falha, reordenação, perda de cobertura e recuperação integral estão em `tests/test_benchmark_suite_comparison.py`.
 
 O operador precisa proteger a escrita nos critérios, no coletor, no comparador e nos recibos arquivados. Os hashes permitem conferir alterações de bytes entre as leituras. A execução usa o SHA de revisão informado pelo controlador. Código com permissão para substituir o avaliador ou forjar os dois registros está fora da garantia. Ao mudar uma asserção ou o avaliador, congele uma nova versão e reavalie ambos os commits. O retorno 0 mede ausência de regressão observada nessa suíte. A aceitação do candidato ainda requer evidência da melhoria proposta.
 

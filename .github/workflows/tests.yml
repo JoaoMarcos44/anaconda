@@ -18,6 +18,32 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
+      - name: Compilar o parser Java para o wheel
+        shell: python
+        run: |
+          import hashlib
+          import json
+          from pathlib import Path
+          import subprocess
+          from tempfile import TemporaryDirectory
+          from zipfile import ZipFile
+
+          source = Path("anaconda_harness/JavaScope.java")
+          digest = hashlib.sha256(source.read_bytes()).hexdigest()
+          with TemporaryDirectory(prefix="anaconda-java-build-") as temporary:
+              subprocess.run(
+                  ["javac", "-J-Xmx160m", "-J-XX:ActiveProcessorCount=2", "--release", "17",
+                   "-encoding", "UTF-8", "-proc:none", "-d", temporary, str(source)],
+                  check=True, timeout=30,
+              )
+              classes = {path.name: path.read_bytes() for path in sorted(Path(temporary).glob("JavaScope*.class"))}
+              with ZipFile(source.with_suffix(".jar"), "w") as archive:
+                  archive.writestr("META-INF/anaconda-java.json", json.dumps({
+                      "schema": 2, "release": 17, "source_sha256": digest,
+                      "classes": {name: hashlib.sha256(data).hexdigest() for name, data in classes.items()},
+                  }))
+                  for name, data in classes.items():
+                      archive.writestr(name, data)
       - name: Construir o wheel da revisão
         run: python -m pip wheel --no-deps --wheel-dir dist .
       - name: Registrar a revisão e o SHA-256 do wheel
@@ -84,6 +110,24 @@ jobs:
           if manifest != {"commit": os.environ["GITHUB_SHA"], "filename": wheel.name, "sha256": sha} or sha != os.environ["EXPECTED_SHA256"]:
               raise SystemExit("O wheel diverge da revisão ou do hash registrado na construção.")
           subprocess.run([sys.executable, "-m", "pip", "install", f"{wheel}[test]"], check=True)
+      - name: Conferir o JDK 17 ou superior e o parser Java instalado
+        working-directory: ${{ runner.temp }}
+        shell: python
+        run: |
+          import re
+          from pathlib import Path
+          import subprocess
+
+          from anaconda_harness.java_context import find_methods
+
+          version = subprocess.check_output(["javac", "-version"], stderr=subprocess.STDOUT, text=True)
+          major = re.match(r"javac\s+(\d+)", version.strip())
+          if not major or int(major[1]) < 17:
+              raise SystemExit(f"JDK 17 ou superior obrigatório. Versão encontrada: {version.strip()}.")
+          sources = {"Probe.java": "class Probe { void sample() {} }\n"}
+          expected = {"Probe.java": {"sample": [(1, 1)]}}
+          if find_methods(sources, {"sample"}, Path.cwd(), require_bundle=True) != expected:
+              raise SystemExit("O JAR verificado do wheel não encontrou o método de prova com o JDK disponível.")
       - name: Testar o pacote instalado
         working-directory: ${{ runner.temp }}
         run: python -m pytest -q --import-mode=importlib "${{ github.workspace }}/tests"
@@ -94,6 +138,40 @@ jobs:
           anaconda --doctor
           anaconda-audit --benchmark-cases
           anaconda-experiment --help
+      - name: Executar os testes nativos de TypeScript e Go
+        working-directory: ${{ runner.temp }}
+        env:
+          TYPESCRIPT_TEST: ${{ github.workspace }}/tests/test_typescript_context.py
+          GO_TEST: ${{ github.workspace }}/tests/test_go_context.py
+          RUST_TEST: ${{ github.workspace }}/tests/test_rust_context.py
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          from tempfile import TemporaryDirectory
+          from xml.etree import ElementTree
+
+          wheel, = Path("anaconda-wheel").glob("*.whl")
+          subprocess.run(
+              [sys.executable, "-m", "pip", "--isolated", "install", "--index-url", "https://pypi.org/simple",
+               "--only-binary=tree-sitter,tree-sitter-go,tree-sitter-rust,tree-sitter-typescript",
+               f"{wheel}[typescript,go,rust]"],
+              check=True,
+          )
+          with TemporaryDirectory(prefix="anaconda-native-context-ci-") as temporary:
+              report = Path(temporary) / "native-context.xml"
+              subprocess.run(
+                  [sys.executable, "-I", "-B", "-m", "pytest", "-q", "--import-mode=importlib",
+                   "-p", "no:cacheprovider", "--basetemp", str(Path(temporary) / "pytest"),
+                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"], os.environ["RUST_TEST"]],
+                  cwd=temporary, check=True,
+              )
+              cases = list(ElementTree.parse(report).iter("testcase"))
+              skipped = sum(case.find("skipped") is not None for case in cases)
+              if not cases or skipped:
+                  raise SystemExit(f"Testes TypeScript, Go e Rust coletados: {len(cases)}. Pulados: {skipped}.")
 
   guardar:
     name: Guardar wheel aprovado

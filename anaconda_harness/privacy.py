@@ -12,18 +12,20 @@ _PRIVATE_KEY = re.compile(
     r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP|ED25519) )?"
     r"PRIVATE KEY(?: BLOCK)?-----"
 )
-_TOKEN_BODY = (
-    r"(?:"
-    r"gh[pousr]_[A-Za-z0-9]{20,255}|"
-    r"github_pat_[A-Za-z0-9_]{20,255}|"
-    r"glpat-[A-Za-z0-9_-]{20,255}|"
-    r"xox[baprs]-[A-Za-z0-9-]{20,255}|"
-    r"sk-(?:proj|svcacct|admin|ant)-[A-Za-z0-9_-]{20,255}|"
-    r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,255}|"  # Do not match the end of words such as task-.
-    r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,255}|"
-    r"(?:AKIA|ASIA)[A-Z0-9]{16}"
-    r")"
+_TOKEN_FORMS = (
+    ("gh", r"[pousr]_[A-Za-z0-9]{20,255}", ""),
+    ("github_pat_", r"[A-Za-z0-9_]{20,255}", ""),
+    ("glpat-", r"[A-Za-z0-9_-]{20,255}", ""),
+    ("xox", r"[baprs]-[A-Za-z0-9-]{20,255}", ""),
+    ("sk-", r"(?:proj|svcacct|admin|ant)-[A-Za-z0-9_-]{20,255}", ""),
+    ("sk-", r"[A-Za-z0-9_-]{20,255}", r"(?<![A-Za-z0-9])"),  # Skip the end of words such as task-.
+    ("sk_", r"(?:live|test)_[A-Za-z0-9]{16,255}", ""),
+    ("rk_", r"(?:live|test)_[A-Za-z0-9]{16,255}", ""),
+    ("AKIA", r"[A-Z0-9]{16}", ""),
+    ("ASIA", r"[A-Z0-9]{16}", ""),
 )
+_TOKEN_PREFIXES = tuple(dict.fromkeys(prefix for prefix, _, _ in _TOKEN_FORMS))
+_TOKEN_BODY = "(?:" + "|".join(guard + re.escape(prefix) + suffix for prefix, suffix, guard in _TOKEN_FORMS) + ")"
 _TOKEN = re.compile(r"(?<![A-Za-z0-9_])" + _TOKEN_BODY + r"(?![A-Za-z0-9_])")
 _PATH_TOKEN = re.compile(_TOKEN_BODY)
 _ASSIGNMENT = re.compile(
@@ -69,12 +71,17 @@ def _placeholder(value: str) -> bool:
     )
 
 
+def _normalize_name(text: str) -> str:
+    return text.lower().replace("_", "").replace("-", "")
+
+
 def _sensitive(name: str) -> bool:
-    normalized = name.lower().replace("_", "").replace("-", "")
-    return normalized.endswith(_SENSITIVE_SUFFIXES)
+    return _normalize_name(name).endswith(_SENSITIVE_SUFFIXES)
 
 
 def _has_token(line: str) -> bool:
+    if not any(prefix in line for prefix in _TOKEN_PREFIXES):
+        return False
     for match in _TOKEN.finditer(line):
         start, end = match.span()
         if start and end < len(line) and line[start - 1] == "<" and line[end] == ">":
@@ -85,7 +92,13 @@ def _has_token(line: str) -> bool:
 
 
 def _has_assignment(line: str, path: str) -> bool:
-    shell = path.lower().endswith((".sh", ".bash")) or line.lstrip().startswith("export ")
+    if ":" not in line and "=" not in line:
+        return False
+    normalized = _normalize_name(line)
+    if not any(suffix in normalized for suffix in _SENSITIVE_SUFFIXES):
+        return False
+    path = path.lower()
+    shell = path.endswith((".sh", ".bash")) or line.lstrip().startswith("export ")
     for match in _ASSIGNMENT.finditer(line):
         if shell and match.group("quote") == "`":
             continue
@@ -97,7 +110,7 @@ def _has_assignment(line: str, path: str) -> bool:
             value = match.group("value")
             if not value.startswith(("$", "`")) and not _placeholder(value):
                 return True
-    if path.lower().endswith((".yaml", ".yml")):
+    if path.endswith((".yaml", ".yml")):
         for match in _YAML_ASSIGNMENT.finditer(line):
             if _sensitive(match.group("name")) and not _placeholder(match.group("value")):
                 return True

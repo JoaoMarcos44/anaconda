@@ -139,11 +139,63 @@ anaconda "Como funciona /plano?"
 anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?" --format json
 ```
 
-O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. Um nome de função requer uma definição de módulo no lote autorizado. Para caminhos com espaços ou pontuação, coloque o caminho completo entre aspas, como `"src\pasta com espaco\nota (final), v1.py"`, ou selecione-o com `/escopo`. Em listas, separe caminhos Windows por vírgula e espaço ou coloque cada caminho entre aspas; após um rótulo de uma letra, use espaço antes das aspas para não parecer uma unidade. Na pergunta, `:12` após um caminho com barras invertidas identifica o arquivo inteiro; para usar a fatia da linha, selecione o arquivo com `/escopo` usando barras `/` e execute `/fatiar 12`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
+O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. A busca por nome em um diretório exige uma declaração no lote autorizado. Para caminhos com espaços ou pontuação, coloque o caminho completo entre aspas, como `"src\pasta com espaco\nota (final), v1.py"`, ou selecione-o com `/escopo`. Em listas, separe caminhos Windows por vírgula e espaço ou coloque cada caminho entre aspas; após um rótulo de uma letra, use espaço antes das aspas para não parecer uma unidade. Na pergunta, `:12` após um caminho com barras invertidas identifica o arquivo inteiro; para usar a fatia da linha, selecione o arquivo com `/escopo` usando barras `/` e execute `/fatiar 12`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
+
+Para linguagens com seleção por arquivo, como Go e Rust, defina `/escopo src/total.go` ou `/escopo src/total.rs` e cite um único `nome()`. O arquivo inteiro do commit entra no contexto quando cabe no orçamento.
 
 `/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico medem cada texto em memória. Se uma pergunta falhar na mesma conversa, a medida anterior continua disponível até que você use `/limpar` ou mude o contexto. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
 
 `/tokens` e o Markdown exportado mostram o uso informado pelo provedor. As contagens de leitura, criação e gravação do cache aparecem separadamente. Quando o provedor informa `reasoning_output_tokens`, a contagem de raciocínio aparece junto à de saída. O valor zero é preservado. No Markdown, um campo ausente ou inválido aparece como “não informado”.
+
+### Investigar código Java
+
+Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o repositório e o escopo selecionados, ou passe a mesma pergunta em `--prompt`. O contexto vem do commit Git autorizado. As propostas de código para esse arquivo são pedidas em Java.
+
+Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem o JDK, indique um arquivo Java que caiba inteiro no orçamento.
+
+Para pedir uma proposta de método ainda inexistente, use um único arquivo Java e marque o nome diretamente. Por exemplo, use ``/perguntar Implemente um novo método normalizar() em src/contas/Total.java`` ou ``/perguntar Implemente um novo método `normalizar` em src/contas/Total.java``. Se `/escopo` já aponta para o arquivo Java existente no commit, basta ``/perguntar Implemente um novo método normalizar()``. Também são aceitas as formas `novo metodo` e `new method`. Os demais métodos citados continuam sendo procurados no commit. Sem outro método existente para orientar um recorte, o arquivo precisa caber inteiro no orçamento e respeitar os limites de captura.
+
+Para uma classe em um novo arquivo, use o nome da classe no pedido e cite as fontes existentes de referência. Por exemplo, use `/perguntar Proponha uma classe Java chamada Validador. Mostre o código.` com o escopo de referência selecionado.
+
+Ao citar um único arquivo e um método pelo nome simples, a conversa pode reutilizar um recorte das linhas já autorizadas se, numa pergunta posterior, o arquivo inteiro exceder o orçamento mesmo depois de descartar o histórico.
+
+Use ``/perguntar Confira o método `Total.Interno.calcular` em src/contas/Total.java`` para selecionar as sobrecargas declaradas em uma classe específica. Escreva a cadeia de classes sem o pacote. Essa forma exige o JDK e recorta a declaração por linhas originais. Se o nome ou a classe for ambíguo, a CLI pede um alvo mais específico antes de enviar. Perguntas com `calcular()` continuam buscando pelo nome simples.
+
+Ao citar um método qualificado e seu arquivo `.java`, você também pode citar um único arquivo `.py` de referência do mesmo escopo autorizado. A prévia identifica o arquivo de referência, que entra inteiro no orçamento junto com o recorte numerado em Java.
+
+Para investigar um arquivo Java entre 48 e 96 KiB, selecione o próprio arquivo com `/escopo` e cite o mesmo caminho junto de um método qualificado. O JDK analisa o blob inteiro localmente. A confirmação mostra o recorte numerado sujeito ao orçamento da conversa e ao limite de 48 KiB.
+
+Em um único arquivo Java, o recorte de um método estático pode incluir declarações auxiliares privadas estáticas da mesma classe quando houver espaço. O campo `auxiliary_candidate_lines` marca os intervalos encontrados por nome e aridade. Confira a compatibilidade dos tipos ao analisar essas chamadas.
+
+Quando o método consiste em retornar diretamente um campo privado, estático e final da mesma classe, o recorte pode incluir a declaração do campo se ela estiver isolada em uma linha e tiver valor literal. O campo `field_candidate_lines` marca a linha da declaração candidata.
+
+As propostas são devolvidas como texto. Inspecione a alteração e use as ferramentas do projeto para compilar e testar.
+
+### Recortar uma função Python
+
+Ao citar uma função com assinaturas contíguas de `typing.overload` e uma única implementação concreta, o recorte mantém as linhas da implementação. Dependendo do orçamento, o recorte ampliado inclui imports e atribuições simples de módulo lidas pela função, como uma tupla de valores padrão ou uma sentinela criada com `object()`. O seletor reconhece referências escritas entre aspas nas anotações de parâmetros e retorno e pode incluir imports em guardas `typing.TYPE_CHECKING` inequívocas.
+
+Uma declaração simples como `V = typing.TypeVar("V")` pode entrar junto do import que identifica `typing`, quando a função usa `V` e há espaço para o grupo inteiro.
+
+Uma tabela literal criada por `types.MappingProxyType` pode entrar junto do import da fábrica. A seleção exige vínculos inequívocos e verifica se o grupo cabe no contexto serializado.
+
+Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo com `/escopo` e pergunte por uma única função. Se o arquivo passar de 48 KiB, o contexto é enviado como um recorte numerado da função, limitado a 48 KiB e sujeito à confirmação e ao orçamento da conversa.
+
+### Recortar uma função TypeScript
+
+No checkout do ANACONDA, execute `python -m pip install ".[typescript]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.ts` ou `.tsx` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.
+
+Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
+
+### Recortar uma função Go
+
+No checkout do ANACONDA, execute `python -m pip install ".[go]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console recorta a função e orienta o provedor a propor código em Go.
+
+O recorte inclui imports vinculados ou um auxiliar direto e inequívoco do mesmo arquivo quando há espaço. Com um orçamento menor, pode enviar só a função alvo. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
+
+### Recortar uma função Rust
+
+No checkout do ANACONDA, execute `python -m pip install ".[rust]"` com um ambiente virtual criado fora do repositório que será analisado. Cite explicitamente um arquivo `.rs` e uma função livre de nível superior, como em `/perguntar Confira copiar() em src/copiar.rs`. Se o arquivo exceder o orçamento, o recorte mantém a função e seus atributos nas linhas originais. Para métodos, funções em módulos internos, alvos ambíguos, sintaxe inválida ou parser indisponível, selecione um arquivo que caiba inteiro ou aumente o orçamento.
 
 ## Configurações versionadas
 

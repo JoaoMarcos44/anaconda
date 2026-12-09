@@ -186,7 +186,10 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
     options = ["--ask-for-approval", "never", "exec", *_CHATGPT_CONFIG,
                "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
                "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent_v2",
+               "--disable", "hooks",
                "-c", "agents.enabled=false", "-c", 'web_search="disabled"', "-c", "include_environment_context=false",
+               "-c", "skills.include_instructions=false", "-c", "project_doc_max_bytes=0",
+               "-c", 'service_tier="default"',
                "--json", "--model", model]
     if blue:
         options.extend(["--cyber-access-program", "daybreak_blue"])

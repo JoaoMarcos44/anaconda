@@ -13,6 +13,7 @@ import subprocess
 from .bounded_io import read_limited
 from .integrity import unique_object, verify_seal
 from .ledger import load, recent_attempts
+from .provider_usage import ESTIMATED_COST, RAW_TOKENS, TOKEN_FIELDS, measurement_totals, token_counts
 from .snapshot import _environment, _git_executable
 
 
@@ -130,13 +131,6 @@ def _measure(value, *, integer=False):
     return value
 
 
-def _totals(values):
-    observed = [value for value in values if value is not None]
-    total = sum(observed) if observed else None
-    return {"observed_sum": total, "reported": len(observed),
-            "total": total if len(observed) == len(values) and values else None}
-
-
 def _summary(rows):
     by_origin = {}
     for origin in ("human", "synthetic"):
@@ -154,14 +148,18 @@ def _summary(rows):
                            "no": sum(x[name] is False for x in items),
                            "unknown": sum(x[name] is None for x in items)}
         by_origin[origin] = group
+    partial = any(row["usage_source"] == "assistant_message" for row in rows)
     return {"states": dict(sorted(Counter(row["state"] for row in rows).items())),
             "categories": dict(sorted(Counter(row["category"] for row in rows if row["category"]).items())),
             "inconclusive_reasons": dict(sorted(Counter(reason for row in rows for reason in row["inconclusive_reasons"]).items())),
             "inconclusive": sum(row["inconclusive"] for row in rows), "by_origin": by_origin,
             "unjudged": sum(row["audit_id"] is not None and row["judgment"] is None for row in rows),
-            "elapsed_ms": _totals([row["elapsed_ms"] for row in rows]),
-            "usage": {key: _totals([row["usage"].get(key) for row in rows])
-                      for key in ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens")}}
+            "elapsed_ms": measurement_totals([row["elapsed_ms"] for row in rows], len(rows), count_key="reported"),
+            "usage": {key: measurement_totals([row["usage"][key] for row in rows], len(rows),
+                                              count_key="reported", partial=partial)
+                      for key in TOKEN_FIELDS},
+            ESTIMATED_COST: measurement_totals([row[ESTIMATED_COST] for row in rows], len(rows),
+                                              count_key="reported")}
 
 
 def evaluate(profile: Path, input_path: Path):
@@ -225,8 +223,8 @@ def evaluate(profile: Path, input_path: Path):
         usage = execution.get("usage")
         if usage is not None and not isinstance(usage, dict):
             raise ValueError("Contadores de uso inválidos no recibo.")
-        usage = {key: _measure((usage or {}).get(key), integer=True)
-                 for key in ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens")}
+        usage = {key: _measure((usage or {}).get(key), integer=True) for key in RAW_TOKENS}
+        provider = attempt.get("provider")
         coverage = report.get("coverage") if report is not None else None
         submitted = coverage.get("submitted") if isinstance(coverage, dict) else None
         complete = (isinstance(submitted, list) and len(submitted) == 2
@@ -251,11 +249,13 @@ def evaluate(profile: Path, input_path: Path):
             approval = None if "incomplete_context" in reasons or "unknown_context" in reasons else approval
         rows.append({"case_id": case, "commit": attempt["commit"], "audit_id": audit_id, "attempt_id": attempt_id,
                      "response_sha256": actual_hash, "state": state, "category": execution.get("category"),
-                     "provider": attempt.get("provider"), "model": attempt.get("model"),
+                     "provider": provider, "model": attempt.get("model"),
                      "reported_model": execution.get("reported_model"), "outcome": execution.get("outcome"),
                      "selection_id": attempt.get("selection_id"), "coverage": coverage,
                      "inconclusive": bool(reasons), "inconclusive_reasons": reasons,
                      "judgment": label, "semantic_approval": approval,
-                     "elapsed_ms": _measure(execution.get("elapsed_ms")), "usage": usage})
+                     "elapsed_ms": _measure(execution.get("elapsed_ms")), "usage": token_counts(usage, provider),
+                     "usage_source": execution.get("usage_source"),
+                     ESTIMATED_COST: _measure(execution.get(ESTIMATED_COST))})
         seen.add(attempt_id)
     return {"protocol": PROTOCOL, "records": rows, "summary": _summary(rows)}
