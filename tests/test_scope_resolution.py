@@ -130,3 +130,28 @@ def test_cleanup_deletion_reads_module_despite_enclosing_homonym():
     assert names == ["taxa"]
     assert lines[9] == "        finally:" and lines[10] == "            del taxa"
     assert size == len(source.split("\n\n", 1)[1].encode("utf-8"))
+
+
+@pytest.mark.parametrize(("suite", "expected"), [
+    ("taxa = 2\ntry:\n    raise grupo\nexcept* ValueError as erro:\n    taxa = 3", []),
+    ("taxa = 2\ntry:\n    raise grupo\nexcept* ValueError as taxa:\n    vista = taxa", ["taxa"]),
+    ("taxa = 2\ntry:\n    try:\n        raise grupo\n    except* ValueError:\n        del taxa\n"
+     "except BaseException:\n    vista = taxa\ntaxa = 3", ["taxa"]),
+], ids=["class-binding", "handler-alias-cleared", "partial-match-escapes"])
+def test_single_exception_group_handler_preserves_class_dependencies(suite, expected):
+    source = ("taxa = 7\n\ndef calcular(grupo):\n    taxa = 9\n    class Caixa:\n"
+              + indent(suite, " " * 8) + "\n"
+              "        def aplicar(self, item=taxa):\n            return item\n    return Caixa\n")
+    rows, size, names = contract_source(source, "calcular", 1000, include_module=False)
+    assert names == expected
+    assert list(rows.values()) == source.splitlines()[2:]
+    assert size == len(source.split("\n\n", 1)[1].encode("utf-8"))
+
+
+def test_single_exception_group_handler_leaves_room_for_imported_rule(tmp_path):
+    target = ("# " + "n" * 512 + "\n\ndef calcular(grupo):\n    from .regras import ajustar\n"
+              "    class Caixa:\n        taxa = 2\n        try:\n            raise grupo\n"
+              "        except* ValueError:\n            taxa = 3\n"
+              "        def aplicar(self, item=taxa):\n            return ajustar(item)\n"
+              "    return Caixa\n")
+    assert_imported_rule_fits(tmp_path, target)

@@ -178,8 +178,12 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             return second.copy() if second is not None else None
         return first if second is None else first & second
 
-    def bindings_in_try(stmt: ast.Try, before: set[str]):
+    def bindings_in_try(stmt: ast.Try | ast.TryStar, before: set[str]):
         """Resolve the protected block and handlers before running any cleanup."""
+        group = isinstance(stmt, ast.TryStar)
+        if group and len(stmt.handlers) != 1:
+            # Several except* handlers can execute in sequence.
+            return None
         attempted = bindings_after(stmt.body, before)
         if attempted is None:
             return None
@@ -208,6 +212,9 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
             completed, failed_in_handler = handled
             normal = common_bindings(normal, completed)
             raised = common_bindings(raised, failed_in_handler)
+            if group:
+                # A completed handler can still leave an unmatched subgroup to propagate.
+                raised = common_bindings(raised, completed)
         return normal, raised
 
     def bindings_in_finally(statements: list[ast.stmt], normal: set[str] | None, raised: set[str] | None):
@@ -274,7 +281,7 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                 bound = common_bindings(body_exit[0], else_exit[0])
                 raised = common_bindings(raised, common_bindings(body_exit[1], else_exit[1]))
                 continue
-            elif isinstance(stmt, ast.Try):
+            elif isinstance(stmt, _TRY):
                 try_exit = bindings_in_try(stmt, bound)
                 if try_exit is not None and stmt.finalbody:
                     try_exit = bindings_in_finally(stmt.finalbody, *try_exit)
