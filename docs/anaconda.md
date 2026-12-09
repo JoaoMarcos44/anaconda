@@ -153,7 +153,9 @@ Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o re
 
 Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem o JDK, indique um arquivo Java que caiba inteiro no orçamento.
 
-Para pedir uma proposta de método ainda inexistente, cite um único arquivo Java e marque o nome diretamente. Por exemplo, use ``/perguntar Implemente um novo método normalizar() em src/contas/Total.java`` ou ``/perguntar Implemente um novo método `normalizar` em src/contas/Total.java``. Também são aceitas as formas `novo metodo` e `new method`. Os demais métodos citados continuam sendo procurados no commit. Sem outro método existente para orientar um recorte, o arquivo precisa caber inteiro no orçamento e respeitar os limites de captura. A CLI devolve a proposta como texto para revisão. A CLI não altera o arquivo.
+Para pedir uma proposta de método ainda inexistente, cite um único arquivo Java e marque o nome diretamente. Por exemplo, use ``/perguntar Implemente um novo método normalizar() em src/contas/Total.java`` ou ``/perguntar Implemente um novo método `normalizar` em src/contas/Total.java``. Também são aceitas as formas `novo metodo` e `new method`. Os demais métodos citados continuam sendo procurados no commit. Sem outro método existente para orientar um recorte, o arquivo precisa caber inteiro no orçamento e respeitar os limites de captura.
+
+Para uma classe em um novo arquivo, use o nome da classe no pedido e cite as fontes existentes de referência. Por exemplo, use `/perguntar Proponha uma classe Java chamada Validador. Mostre o código.` com o escopo de referência selecionado.
 
 Ao citar um único arquivo e um método pelo nome simples, a conversa pode reutilizar um recorte das linhas já autorizadas se, numa pergunta posterior, o arquivo inteiro exceder o orçamento mesmo depois de descartar o histórico.
 

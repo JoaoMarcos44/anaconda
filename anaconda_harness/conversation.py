@@ -269,8 +269,9 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix=""):
         if len(parts) > 1 and ((start, end) in qualified
                                or all(is_java_identifier_part(char) for part in parts for char in part)):
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
-        if (((start, end) in qualified or name.isidentifier() or _java_identifier(name))
-                and not (_java_identifier(name) and start + (question[start:start + 1] == "`") in new_java_methods)):
+        name_start = start + 1 if question.startswith("`", start) else start
+        new_method = name_start in new_java_methods and _java_identifier(name)
+        if not new_method and ((start, end) in qualified or name.isidentifier() or _java_identifier(name)):
             targets.add(name)
     return targets
 
