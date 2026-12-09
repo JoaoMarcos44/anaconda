@@ -57,7 +57,9 @@ Os objetivos são arquivos, pastas, tipos de regra potencialmente aplicáveis e 
 
 Para até 12 objetivos, programação dinâmica por máscara calcula uma seleção de peso máximo dentro do orçamento. Acima disso, o motor escolhe ganho marginal por byte e compara o resultado com o melhor arquivo individual. O relatório identifica a estratégia usada, pesos cobertos e descobertos, custo e ordem de revisão. Tarjan agrupa componentes fortemente conexos. A ordenação topológica dos componentes coloca as dependências antes de seus consumidores. Ciclos permanecem agrupados. `/arquitetura` exibe o mapa, a ordem e os ciclos. O JSON da análise registra também BFS e DFS.
 
-A sessão conserva até 32 ASTs em LRU, por OID Git. A chave da partição inclui raiz, perfil, escopo e política. Inventário, elegibilidade e privacidade são reavaliados em cada análise. A CLI avulsa começa com cache vazio. `/analisar` informa o orçamento usado, quantas ASTs foram preparadas e quantas foram reutilizadas. `/cache` mostra a ocupação do cache local e os tokens de cache informados pelo provedor na última resposta. `/limpar` esvazia o cache. A saída JSON inclui os contadores em `resource_usage`.
+A sessão conserva até 32 ASTs em LRU, por OID Git. A chave da partição inclui raiz, perfil, escopo e política. Inventário, elegibilidade e privacidade são reavaliados em cada análise. A CLI avulsa começa com cache vazio. `/analisar` informa o orçamento usado, quantas ASTs foram preparadas e quantas foram reutilizadas. `/cache` mostra a ocupação do cache local e os tokens de cache informados pelo provedor e a duração local da última consulta, em milissegundos. `/limpar` esvazia o cache. A saída JSON inclui os contadores em `resource_usage`.
+
+Para recortar um método Go, selecione o arquivo com `/escopo` ou cite-o na pergunta. Por exemplo, use `/perguntar Explique o método \`Reader.Read\``. O parser opcional Go localiza um tipo e um método declarados diretamente no mesmo arquivo. Inclui as linhas do tipo e do método e acrescenta imports relevantes quando cabem no orçamento. Casos ambíguos são recusados antes da confirmação.
 
 ## Fatia que pode alimentar uma pergunta
 

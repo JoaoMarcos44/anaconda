@@ -350,7 +350,9 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix="", n
 
 
 def _go_qualified_reference(question, definitions, path_spans):
-    outside_path = lambda match: not any(start <= match.start() and match.end() <= end for start, end in path_spans)
+    def outside_path(match):
+        return not any(start <= match.start() and match.end() <= end for start, end in path_spans)
+
     calls = [match for match in _GO_QUALIFIED_CALL.finditer(question) if outside_path(match)]
     parentheses = [match for match in re.finditer(r"\(\)", question) if outside_path(match)]
     if not definitions and len(calls) == len(parentheses) == 1:
@@ -966,9 +968,10 @@ class Conversation:
         self.history = recent[::-1]
         self.last_usage = usage
         self.last_prompt_bytes = size
-        self.last_usage_source = (metadata.get("provider_execution") or {}).get("usage_source")
+        execution = metadata.get("provider_execution") or {}
+        self.last_usage_source = execution.get("usage_source")
         self.last_provider = settings.provider
-        elapsed = (metadata.get("provider_execution") or {}).get("elapsed_ms")
+        elapsed = execution.get("elapsed_ms")
         self.last_elapsed_ms = elapsed if type(elapsed) is int and elapsed >= 0 else None
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(self.context.paths) if self.context else [],
