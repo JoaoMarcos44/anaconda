@@ -84,14 +84,16 @@ def test_break_through_finally_lets_finally_definition_reach_after_loop():
     source = ("def f(itens):\n    estado = 0\n    for item in itens:\n        try:\n            if item:\n"
               "                break\n        finally:\n            estado = 1\n        estado = 2\n"
               "    return estado\n")
-    assert _lines(source, 10) == [1, 2, 3, 4, 7, 8, 9, 10]
+    # The break skips the line after the try, so its if and break join the slice.
+    assert _lines(source, 10) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 
 def test_continue_through_finally_lets_finally_definition_reach_loop_header():
     source = ("def f(itens):\n    for item in itens:\n        estado = 0\n        try:\n            if item:\n"
               "                continue\n        finally:\n            estado = 1\n        estado = 2\n"
               "    return estado\n")
-    assert _lines(source, 10) == [1, 2, 3, 4, 7, 8, 9, 10]
+    # The continue skips the line after the try, so its if and continue join the slice.
+    assert _lines(source, 10) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 
 def test_finally_with_break_swallows_exception_state():
@@ -152,7 +154,8 @@ def test_nested_function_and_class_bodies_are_not_sources():
 def test_return_state_inside_try_does_not_reach_after_finally():
     source = ("def f(c):\n    x = 0\n    try:\n        if c:\n            x = 1\n            return x\n"
               "        x = 2\n    finally:\n        pass\n    return x\n")
-    assert _lines(source, 10) == [1, 3, 7, 10]
+    # The return skips x = 2, so it joins the slice with its if and the x = 1 it reads; x = 1 never reaches line 10.
+    assert _lines(source, 10) == [1, 3, 4, 5, 6, 7, 10]
 
 
 def test_raising_statement_and_jump_are_not_selected():
@@ -164,7 +167,8 @@ def test_raising_statement_and_jump_are_not_selected():
 def test_code_without_try_or_match_is_unchanged():
     source = ("def f(a, b):\n    x = a\n    for y in b:\n        if y:\n            break\n        x = x + y\n"
               "        if x:\n            continue\n        x = 0\n    return x\n")
-    assert _slice(source, 10) == ([1, 2, 3, 6, 9, 10], ["y"])
+    # The break and the continue skip the statements after them in the loop body, so they join the slice.
+    assert _slice(source, 10) == ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], ["y"])
 
 
 def test_deeply_nested_try_statements_stay_within_flow_limit():

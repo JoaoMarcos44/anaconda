@@ -325,17 +325,25 @@ def _executed(block):
     return result
 
 
-def _escapes(block):
-    """Kinds of return, break and continue statements that leave block; loops nested in it keep their own jumps."""
-    found, pending = set(), [(node, False) for node in block]
+def _jumps(block):
+    """Return, raise, break and continue statements in block that can skip what follows it, at any depth.
+
+    Nested function and class bodies are skipped; break and continue inside a loop nested in block keep their target.
+    """
+    found, pending = [], [(node, False) for node in block]
     while pending:
         node, looped = pending.pop()
-        if isinstance(node, ast.Return) or (isinstance(node, (ast.Break, ast.Continue)) and not looped):
-            found.add(type(node))
+        if isinstance(node, (ast.Return, ast.Raise)) or (isinstance(node, (ast.Break, ast.Continue)) and not looped):
+            found.append(node)
         if not isinstance(node, _SCOPES):
             pending.extend((child, looped or (field == "body" and isinstance(node, _LOOPS)))
                            for field in _BLOCKS for child in getattr(node, field, ()))
     return found
+
+
+def _escapes(block):
+    """Kinds of return, break and continue statements that leave block; loops nested in it keep their own jumps."""
+    return {type(node) for node in _jumps(block)} - {ast.Raise}
 
 
 class StatementGraph:
@@ -357,6 +365,9 @@ class StatementGraph:
         self.previous_case = {}
         self.parent, self.owner, self.reads, self.defs, self.end = {}, {}, {}, {}, {}
         self.parameters = {}
+        # Each statement's previous sibling in its suite (an else suite starts after a pseudo sibling holding the
+        # jumps of the block it follows), and the jump statements each sibling holds, computed on demand.
+        self.previous, self.jumps = {}, {}
         self.approximate = set()
         self.entries = set()
         self.entries.update(self._suite(tree.body, (), None, None, None))
@@ -432,11 +443,18 @@ class StatementGraph:
             return edges, bound.get(name, ())
         return edges, ()
 
-    def _suite(self, body, after, parent, owner, loop):
+    def _suite(self, body, after, parent, owner, loop, skipped=()):
+        """Link body's statements; skipped are the jumps of the block before it that bypass the whole suite."""
         following = after
-        for node in reversed(body):
+        lead = None
+        if skipped:
+            # The pseudo sibling's negative id cannot clash with a statement's; the parent owns one such suite.
+            lead = ~parent
+            self.jumps[lead] = tuple(self.ids[n] for n in skipped)
+        previous = [lead, *(self.ids[n] for n in body[:-1])]
+        for node, before in zip(reversed(body), reversed(previous)):
             i = self.ids[node]
-            self.parent[i], self.owner[i] = parent, owner
+            self.parent[i], self.owner[i], self.previous[i] = parent, owner, before
             self._header(node, i)
             targets = following
             if isinstance(node, _SCOPES):
@@ -445,8 +463,9 @@ class StatementGraph:
                 targets = (*self._suite(node.body, following, i, owner, loop),
                            *self._suite(node.orelse, following, i, owner, loop))
             elif isinstance(node, _LOOPS):
+                broken = [n for n in _jumps(node.body) if not isinstance(n, ast.Continue)] if node.orelse else ()
                 targets = (*self._suite(node.body, (i,), i, owner, (following, (i,))),
-                           *self._suite(node.orelse, following, i, owner, loop))
+                           *self._suite(node.orelse, following, i, owner, loop, broken))
             elif isinstance(node, (ast.With, ast.AsyncWith, ast.ExceptHandler)):
                 targets = self._suite(node.body, following, i, owner, loop)
             elif isinstance(node, _TRY):
@@ -455,7 +474,7 @@ class StatementGraph:
                 jumps = _escapes([*node.body, *node.handlers, *node.orelse]) if node.finalbody and loop else ()
                 resumes = (*(loop[0] if ast.Break in jumps else ()), *(loop[1] if ast.Continue in jumps else ()))
                 tail = self._suite(node.finalbody, (*following, *resumes), i, owner, loop)
-                normal = self._suite(node.orelse, tail, i, owner, loop)
+                normal = self._suite(node.orelse, tail, i, owner, loop, _jumps(node.body) if node.orelse else ())
                 targets = list(self._suite(node.body, normal, i, owner, loop))
                 for handler in node.handlers:
                     targets.extend(self._suite([handler], tail, i, owner, loop))
@@ -485,6 +504,18 @@ class StatementGraph:
             following = (i,)
         return following
 
+    def _skipping(self, target, taken):
+        """Jumps of target's earlier siblings that no earlier call took; taken records the siblings already visited."""
+        found, sibling = [], self.previous.get(target)
+        # A visited sibling had every sibling before it visited too, so the walk stops there.
+        while sibling is not None and sibling not in taken:
+            taken.add(sibling)
+            if sibling not in self.jumps:
+                self.jumps[sibling] = tuple(self.ids[n] for n in _jumps([self.nodes[sibling]]))
+            found.extend(self.jumps[sibling])
+            sibling = self.previous.get(sibling)
+        return found
+
     def _enclosing_origins(self, scope, name, bindings, declarations):
         """Resolve a free name in the functions around scope; class bodies are invisible to nested scopes."""
         hops = 0
@@ -508,6 +539,9 @@ class StatementGraph:
             raise ValueError("Escolha uma linha que contenha uma instrução Python.")
         selected, edges, unresolved = set(), set(), set()
         pending = list(criteria)
+        # Statements that earlier jumps may skip. Scopes selected only to hold their contents, and their ancestors,
+        # are not: a guard outside the function says nothing about running the function's body.
+        armed, examined, taken = set(criteria), set(), set()
         global_defs = defaultdict(set)
         for i, names in self.defs.items():
             if self.owner[i] is None:
@@ -525,6 +559,16 @@ class StatementGraph:
         steps = 0
         while pending:
             target = pending.pop()
+            if target in armed and target not in examined:
+                examined.add(target)
+                # Each jump guards the first statement that reaches it; later siblings inherit it unrecorded.
+                for jump in self._skipping(target, taken):
+                    edges.add((jump, target, "controls"))
+                    armed.add(jump)
+                    pending.append(jump)
+                if self.parent[target] not in (None, self.owner[target]):
+                    armed.add(self.parent[target])
+                    pending.append(self.parent[target])
             if target in selected:
                 continue
             selected.add(target)
@@ -589,6 +633,9 @@ class StatementGraph:
                 for origin in origins:
                     edges.add((origin, target, "data"))
                     pending.append(origin)
+                    # A function that is only the parameter's owner does not run because of what precedes its definition.
+                    if name not in self.parameters.get(origin, ()):
+                        armed.add(origin)
         for target in selected:
             edges.update((p, target, "flow") for p in self.pred[target] if p in selected)
         numbers = {n for i in selected for n in range(self.start[i], self.end[i] + 1)}
