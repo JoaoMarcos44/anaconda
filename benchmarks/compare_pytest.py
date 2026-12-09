@@ -267,10 +267,9 @@ def compare_subtests(reference: dict, candidate: dict) -> dict:
             "unconfirmed_subtests": unconfirmed, "ambiguous_subtests": ambiguous}
 
 
-def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]], list[str], set[str]]:
+def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]], list[str]]:
     regressions = {}
     unconfirmed = []
-    moved_failures = set()
     for nodeid in sorted(before.keys() & after.keys()):
         old, new = before[nodeid], after[nodeid]
         old_failures = {phase for phase, status in old.items() if status in FAILURES}
@@ -278,14 +277,12 @@ def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]]
         added_failures = new_failures - old_failures
         lost_phase = any(status != new.get(phase) and new.get(phase) in UNCONFIRMED for phase, status in old.items())
         lost_call = "call" in old and "call" not in new
-        if added_failures:
-            if old_failures - new_failures:
-                moved_failures.add(nodeid)
-            else:
-                regressions[nodeid] = {phase: new[phase] for phase in sorted(added_failures)}
-        if lost_phase or lost_call or nodeid in moved_failures:
+        moved_failure = bool(added_failures and old_failures - new_failures)
+        if added_failures and not moved_failure:
+            regressions[nodeid] = {phase: new[phase] for phase in sorted(added_failures)}
+        if lost_phase or lost_call or moved_failure:
             unconfirmed.append(nodeid)
-    return regressions, unconfirmed, moved_failures
+    return regressions, unconfirmed
 
 
 def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
@@ -299,9 +296,9 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
         return {**result, "reason": "Recibos agregados sem manifesto independente e resultados por teste."}
 
     phase_arms = ["phase_outcomes" in arm for arm in (reference, candidate)]
-    phase_failures, phase_changes, moved_phase_failures = {}, [], set()
+    phase_failures, phase_changes = {}, []
     if all(phase_arms):
-        phase_failures, phase_changes, moved_phase_failures = compare_phases(
+        phase_failures, phase_changes = compare_phases(
             reference["phase_outcomes"], candidate["phase_outcomes"],
         )
     elif require_phase_evidence or any(phase_arms):
@@ -318,7 +315,7 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     for nodeid in shared_failures:
         previous_reports = reference["failure_reports"][nodeid]
         current_reports = candidate["failure_reports"][nodeid]
-        if nodeid in moved_phase_failures or before[nodeid] != after[nodeid] and previous_reports - current_reports:
+        if before[nodeid] != after[nodeid] and previous_reports - current_reports:
             continue
         increases = current_reports - previous_reports
         if increases:

@@ -738,6 +738,26 @@ def test_real_pytest_failure_report_transitions(real_pytest_run, capsys, before,
     assert output(capsys)["additional_failure_reports"] == ({target: additional} if additional else {})
 
 
+def test_real_pytest_counts_additional_report_alongside_failure_phase_migration(real_pytest_run, capsys):
+    run = real_pytest_run["run"]
+    left, before, left_exit = run("reference", REFERENCE, mode="setup_error")
+    right, after, right_exit = run("candidate", CANDIDATE, mode="fail_teardown_error")
+    target = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    assert left_exit == right_exit == 1
+    assert before["outcomes"][target] == after["outcomes"][target] == "error"
+    assert before["phase_outcomes"][target] == {"setup": "failed", "teardown": "passed"}
+    assert after["phase_outcomes"][target] == {"setup": "passed", "call": "failed", "teardown": "failed"}
+    assert before["terminal_counts"]["error"] == after["terminal_counts"]["error"] == 1
+    assert before["terminal_counts"].get("failed", 0) == 0
+    assert after["terminal_counts"]["failed"] == 1
+
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == 1
+    verdict = output(capsys)
+    assert verdict["new_phase_failures"] == {}
+    assert verdict["unconfirmed_phase_changes"] == [target]
+    assert verdict["additional_failure_reports"] == {target: {"failed": 1}}
+
+
 @pytest.mark.parametrize(("before", "after", "status", "exit_code", "expected"), [
     ("teardown_skip", "setup_skip", "skipped", 0, 2),
     ("teardown_xfail", "setup_xfail", "xfailed", 0, 2),
