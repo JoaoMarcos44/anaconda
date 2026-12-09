@@ -44,6 +44,54 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     assert names == ["os", "sys"]
 
 
+@pytest.mark.parametrize("binding", [
+    "LIMITE = 3\n",
+    'LIMITE = (\n    "valor", b"unidade", None,\n)\n',
+    "LIMITE = object()\n",
+], ids=["scalar", "tuple", "sentinel"])
+def test_function_preview_includes_simple_module_binding_when_it_fits(binding):
+    body = "def calcular(valor=LIMITE):\n    return valor is LIMITE\n"
+    source = binding + "# " + "z" * 1500 + "\n" + body
+    module_rows = dict(enumerate(binding.splitlines(), 1))
+    body_rows = dict(enumerate(body.splitlines(), len(module_rows) + 2))
+    budget = len((binding + body).encode("utf-8"))
+
+    assert contract_source(source, "calcular", budget, include_module=False) == (
+        body_rows, len(body.encode("utf-8")), ["LIMITE"],
+    )
+    assert contract_source(source, "calcular", budget) == (
+        {**module_rows, **body_rows}, budget, ["LIMITE"],
+    )
+    assert slicing.contract_source_variants(source, "calcular", budget - 1) == (
+        body_rows, body_rows, ["LIMITE"],
+    )
+
+
+@pytest.mark.parametrize("module", [
+    "LIMITE = 1\nLIMITE = 2\n",
+    "if ativo:\n    LIMITE = 1\n",
+    "LIMITE = OUTRO = 1\n",
+    "LIMITE, OUTRO = (1, 2)\n",
+    "LIMITE = 1; OUTRO = 2\n",
+    "OUTRO = 2; LIMITE = 1\n",
+    "LIMITE = (\n    1,\n); OUTRO = 2\n",
+    "LIMITE = (1, outro)\n",
+    "LIMITE = [1, 2]\n",
+    "LIMITE = object(1)\n",
+    "LIMITE = object(valor=1)\n",
+    "LIMITE = object()\nobject = outra_coisa\n",
+    "from pacote import *\nLIMITE = object()\n",
+], ids=["rebound", "conditional", "multiple-targets", "unpacked-target", "shared-start", "shared-end",
+        "shared-multiline-end", "dynamic-tuple", "mutable-list", "positional-argument", "keyword-argument",
+        "shadowed-object", "unknown-object"])
+def test_function_preview_omits_other_module_assignments(module):
+    body = "def calcular(valor=LIMITE):\n    return valor is LIMITE\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+
+    assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), ["LIMITE"])
+
+
 @pytest.mark.parametrize(("overload_import", "decorator"), [
     ("import typing", "typing.overload"),
     ("import typing as t", "t.overload"),
