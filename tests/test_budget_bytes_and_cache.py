@@ -307,6 +307,98 @@ def test_cache_retains_accepted_measurement_after_failures_and_clears_with_conte
     assert "Tokens de saída na última resposta: não informado" in output
 
 
+@pytest.mark.parametrize("first_provider,next_provider,outcome", [
+    ("claude-code", "codex", "decline"),
+    ("codex", "claude-code", "transport"),
+    ("claude-code", "claude-code", "missing"),
+])
+def test_cache_retains_last_response_when_rebinding_fails(project, monkeypatch, capsys,
+                                                          first_provider, next_provider, outcome):
+    repo, profile, _ = project
+    usage = {"input_tokens": 11, "output_tokens": 3, "cached_input_tokens": 7,
+             "cache_creation_input_tokens": 13}
+    source = "result" if first_provider == "claude-code" else None
+    submit = Mock(side_effect=[("Resposta local.", usage, {"provider_execution": {"usage_source": source}}),
+                               ValueError("falha de transporte")])
+    consent = Mock(side_effect=[True, outcome != "decline"])
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = Session(repo=repo, scope="src", data_dir=profile, use_sources=True,
+                      provider=first_provider, model=DEFAULT_MODELS[first_provider])
+    monkeypatch.setattr(session, "confirm_sources", consent)
+
+    def reported_cache():
+        capsys.readouterr()
+        session.execute("/cache")
+        fields = ("Último prompt:", "Tokens ", "A entrada do Codex", "Uso parcial")
+        return [line for line in capsys.readouterr().out.splitlines() if line.startswith(fields)]
+
+    session.ask("Explique src/cost.py.")
+    before = reported_cache()
+    previous_context = session.chat.context
+    if first_provider != next_provider:
+        session.execute("/provedor " + next_provider)
+        assert not session.chat.approved
+    question = "Explique src/ausente.py." if outcome == "missing" else "Explique src/price.py."
+    message = {"decline": "cancelado", "transport": "falha de transporte", "missing": "Arquivo citado"}[outcome]
+    with pytest.raises(ValueError, match=message):
+        session.ask(question)
+
+    assert reported_cache() == before
+    assert session.chat.last_usage is usage and session.chat.last_usage_source == source
+    assert not session.chat.approved and not session.chat.history
+    assert session.chat.context is not previous_context
+    assert consent.call_count == (1 if outcome == "missing" else 2)
+    assert submit.call_count == (2 if outcome == "transport" else 1)
+
+
+@pytest.mark.parametrize("first_provider", ["codex", "claude-code"])
+def test_cache_switches_attribution_after_a_new_success(project, monkeypatch, capsys, first_provider):
+    repo, profile, _ = project
+    next_provider = "claude-code" if first_provider == "codex" else "codex"
+    usage = {"codex": {"input_tokens": 211, "output_tokens": 29, "cached_input_tokens": 73},
+             "claude-code": {"input_tokens": 11, "output_tokens": 3, "cached_input_tokens": 7,
+                             "cache_creation_input_tokens": 13}}
+    submit = Mock(side_effect=[("Primeira resposta.", usage[first_provider], {}),
+                               ("Nova resposta.", usage[next_provider],
+                                {"provider_execution": {"usage_source": "result"}})])
+    consent = Mock(return_value=True)
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = Session(repo=repo, scope="src", data_dir=profile, use_sources=True,
+                      provider=first_provider, model=DEFAULT_MODELS[first_provider])
+    monkeypatch.setattr(session, "confirm_sources", consent)
+    session.ask("Explique src/cost.py.")
+    session.execute("/provedor " + next_provider)
+    session.ask("Reveja src/cost.py.")
+    capsys.readouterr()
+    session.execute("/cache")
+    output = capsys.readouterr().out
+    if next_provider == "claude-code":
+        assert "Tokens de entrada sem cache na última resposta: 11" in output
+        assert "Tokens de entrada total na última resposta: 31" in output
+        assert "A entrada do Codex" not in output
+    else:
+        assert "Tokens de entrada na última resposta: 211" in output
+        assert "A entrada do Codex já inclui as leituras do cache." in output
+        assert "Tokens de entrada sem cache" not in output
+    assert session.chat.last_usage is usage[next_provider]
+    assert consent.call_count == 2 and submit.call_count == 2
+    assert session.chat.history == [("Reveja src/cost.py.", "Nova resposta.")]
+
+
+def test_cache_clears_last_response_after_explicit_context_change(project, monkeypatch, capsys):
+    repo, profile, _ = project
+    monkeypatch.setattr(conversation.Prompt, "submit", Mock(return_value=("Resposta local.", {"input_tokens": 11}, {})))
+    session = Session(repo=repo, scope="src", data_dir=profile, use_sources=True)
+    session.ask("Explique src/cost.py.", authorized=True)
+    session.execute("/contexto off")
+    capsys.readouterr()
+    session.execute("/cache")
+    output = capsys.readouterr().out
+    assert "Último prompt: não informado" in output
+    assert "Tokens de entrada na última resposta: não informado" in output
+    assert not session.chat.history and not session.chat.approved and session.chat.context is None
+
+
 @pytest.mark.parametrize("field", ["cache_creation_input_tokens", "cache_write_input_tokens"])
 @pytest.mark.parametrize("value", [None, 0, 37], ids=["absent", "zero", "reported"])
 def test_cache_preserves_each_reported_write_spelling(capsys, field, value):

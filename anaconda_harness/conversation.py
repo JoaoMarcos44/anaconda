@@ -779,14 +779,17 @@ class Conversation:
     last_usage: dict | None = None
     last_prompt_bytes: int | None = None
     last_usage_source: str | None = None
+    last_provider: str | None = None
 
-    def clear(self) -> None:
+    def clear(self, *, preserve_last_response: bool = False) -> None:
         self.binding = None
         self.target = ((), ())
         self.context = None
-        self.last_usage = None
-        self.last_prompt_bytes = None
-        self.last_usage_source = None
+        if not preserve_last_response:
+            self.last_usage = None
+            self.last_prompt_bytes = None
+            self.last_usage_source = None
+            self.last_provider = None
         self.history.clear()
         self.approved = False
 
@@ -802,7 +805,9 @@ class Conversation:
         paths, symbols = target
         repeats_approved_symbols = self.approved and not paths and bool(symbols) and symbols == self.target[1]
         if self.binding != binding or (any(target) and target != self.target and not repeats_approved_symbols):
-            self.clear()
+            previous = self.binding[0] if self.binding else settings
+            preserve = previous == settings or previous.provider != settings.provider
+            self.clear(preserve_last_response=preserve)
             self.binding = binding
         else:
             target = self.target
@@ -867,6 +872,7 @@ class Conversation:
         self.last_usage = usage
         self.last_prompt_bytes = size
         self.last_usage_source = (metadata.get("provider_execution") or {}).get("usage_source")
+        self.last_provider = settings.provider
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(self.context.paths) if self.context else [],
                 "prompt_bytes": size, "provider_usage": usage, **metadata}

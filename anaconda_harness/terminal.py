@@ -280,7 +280,7 @@ class Session:
         latest = f"{size} bytes UTF-8" if size is not None else "não informado"
         print(f"Último prompt: {latest}")
         usage = {key: value for key, value in (self.chat.last_usage or {}).items() if type(value) is int and value >= 0}
-        provider = self.chat.binding[0].provider if self.chat.binding else self.provider
+        provider = self.chat.last_provider or self.provider
         claude = provider == "claude-code"
         input_label = "Tokens de entrada sem cache" if claude else "Tokens de entrada"
         for keys, label in ((("input_tokens",), input_label),
