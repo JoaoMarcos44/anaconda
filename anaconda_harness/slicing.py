@@ -446,6 +446,21 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     original_lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n|$)", source)
     body_size = sum(len(line.encode("utf-8")) for line in original_lines[start - 1:node.end_lineno])
     if slicing and body_size <= budget:
+        if include_module and external:
+            needed = set(external)
+            imports = {}
+            for statement in tree.body:
+                if not isinstance(statement, (ast.Import, ast.ImportFrom)) or not any(
+                    (alias.asname or alias.name.partition(".")[0]) in needed for alias in statement.names
+                ):
+                    continue
+                added = [line for line in range(statement.lineno, statement.end_lineno + 1) if line not in imports]
+                evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
+                if body_size + evidence_size <= budget:
+                    imports.update((line, full[line]) for line in added)
+                    body_size += evidence_size
+            if imports:
+                body = dict(sorted({**imports, **body}.items()))
         return body, body_size, external
     return {}, 0, external
 

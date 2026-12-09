@@ -11,6 +11,36 @@ from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.slicing import contract_source
 
 
+def test_function_preview_includes_relevant_module_import_when_it_fits():
+    dependency = "from importlib.resources import (\n    files as recursos,\n)\n"
+    padding = "from math import sqrt\n" + "# contexto pouco relevante\n" * 140
+    body = "def calcular():\n    return recursos(__package__).joinpath('ação.txt')\n"
+    source = (dependency + padding + body).replace("\n", "\r\n")
+    budget = len((dependency + body).replace("\n", "\r\n").encode("utf-8"))
+    lines, size, names = contract_source(source, "calcular", budget)
+    final = len(source.splitlines())
+    assert names == ["recursos"]
+    assert size == budget
+    assert list(lines) == [1, 2, 3, final - 1, final]
+    assert list(lines.values()) == dependency.splitlines() + body.splitlines()
+
+    for limit, options in [(budget - 1, {}), (budget, {"include_module": False})]:
+        rows, _, external = contract_source(source, "calcular", limit, **options)
+        assert external == names
+        assert list(rows.values()) == body.splitlines()
+
+
+def test_function_preview_charges_module_imports_on_the_same_line_once():
+    imports = "import os; import sys\n"
+    body = "def calcular():\n    return os.name, sys.version\n"
+    source = imports + "# detalhe\n" * 140 + body
+    budget = len((imports + body).encode("utf-8")) + 5
+    lines, size, names = contract_source(source, "calcular", budget)
+    assert list(lines.values()) == (imports + body).splitlines()
+    assert size == budget - 5
+    assert names == ["os", "sys"]
+
+
 @pytest.mark.parametrize(("source", "expected"), [
     ('aliquota = 2\n\ndef calcular(lancamentos):\n    return [linha * aliquota for linha in lancamentos if linha > 0]\n', ['aliquota']),
     ('sum = lambda valores: 0\naliquota = 2\n\ndef calcular(lancamentos):\n    return sum(linha * aliquota for linha in lancamentos)\n', ['aliquota', 'sum']),
