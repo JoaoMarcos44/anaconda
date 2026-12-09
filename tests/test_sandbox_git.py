@@ -4,10 +4,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
 
+from anaconda_harness import sandbox_git
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.sandbox_git import (
     TETO_SAIDA, Desfecho, ambiente_minimo, aplicar_patch, com_worktree, executar,
@@ -118,4 +120,93 @@ def test_ambiente_minimo_filtra_por_nome_mesmo_na_lista():
     ambiente = ambiente_minimo(origem, "C:/tmp/x")
     assert ambiente["PATH"] == "p" and ambiente["SystemRoot"] == "r"
     assert ambiente["TEMP"] == ambiente["TMP"] == ambiente["TMPDIR"] == "C:/tmp/x"
-    assert "GITHUB_TOKEN" not in ambiente and "HOME" not in ambiente
+    assert "GITHUB_TOKEN" not in ambiente and ambiente["HOME"] == "C:/tmp/x"
+
+
+so_windows = pytest.mark.skipif(os.name != "nt", reason="Teto de recursos via Job Object do Windows.")
+
+
+@so_windows
+def test_teto_de_memoria_encerra_o_comando(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox_git, "TETO_RAM_SANDBOX", 64 * 2**20, raising=False)
+    desfecho = executar([sys.executable, "-c", "b = bytearray(256 * 2**20)"], tmp_path, 30)
+    assert desfecho.codigo != 0 and not desfecho.estourou_prazo
+
+
+@so_windows
+def test_teto_de_processos_recusa_neto(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox_git, "MAX_PROCESSOS_SANDBOX", 2, raising=False)
+    filho = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)"
+    desfecho = executar([sys.executable, "-c", filho], tmp_path, 30)
+    assert desfecho.codigo != 0 and not desfecho.estourou_prazo
+
+
+def test_ambiente_minimo_deterministico_e_sem_home_do_usuario():
+    origem = {"HOME": "C:/x", "USERPROFILE": "C:/x", "PYTHONHASHSEED": "random", "PATH": "p"}
+    ambiente = ambiente_minimo(origem, "T")
+    assert ambiente["HOME"] == ambiente["USERPROFILE"] == "T"
+    assert ambiente["PYTHONHASHSEED"] == "0" and ambiente["PYTHONNOUSERSITE"] == "1"
+    assert ambiente["GIT_CONFIG_NOSYSTEM"] == "1" and ambiente["GIT_TERMINAL_PROMPT"] == "0"
+    assert "GIT_ALLOW_PROTOCOL" not in ambiente and "GIT_DIR" not in ambiente
+
+
+def test_comando_roda_sem_aleatoriedade_de_hash(tmp_path):
+    desfecho = executar([sys.executable, "-c", "import sys; print(sys.flags.hash_randomization)"], tmp_path, 20)
+    assert desfecho.codigo == 0 and desfecho.saida.strip() == "0"
+
+
+def _git_com_remove(monkeypatch, chamadas, remove):
+    real = sandbox_git._git
+
+    def falso(repo, args, entrada=None):
+        chamadas.append(list(args))
+        if args[:2] == ["worktree", "remove"]:
+            return remove()
+        return real(repo, args, entrada)
+
+    monkeypatch.setattr(sandbox_git, "_git", falso)
+
+
+def test_prune_roda_mesmo_se_remove_levanta(repositorio, monkeypatch):
+    repo, commit = repositorio
+    chamadas = []
+
+    def levanta():
+        raise OSError("git sumiu")
+
+    _git_com_remove(monkeypatch, chamadas, levanta)
+    with pytest.raises(OSError):
+        with com_worktree(repo, commit):
+            pass
+    assert ["worktree", "prune"] in chamadas
+    assert _worktrees(repo) == [repo.resolve()]
+
+
+def test_remove_que_falha_vira_erro_sem_mascarar_o_original(repositorio, monkeypatch):
+    repo, commit = repositorio
+    chamadas = []
+    _git_com_remove(monkeypatch, chamadas, lambda: Desfecho(1, "locked", 0, False))
+    with pytest.raises(RuntimeError, match="não foi removido"):
+        with com_worktree(repo, commit):
+            pass
+    with pytest.raises(ValueError, match="corpo") as erro:
+        with com_worktree(repo, commit):
+            raise ValueError("corpo")
+    assert any("não foi removido" in nota for nota in getattr(erro.value, "__notes__", []))
+    assert ["worktree", "prune"] in chamadas
+    assert _worktrees(repo) == [repo.resolve()]
+
+
+def test_worktree_orfao_de_processo_morto_e_varrido(repositorio, tmp_path, monkeypatch):
+    repo, commit = repositorio
+    temporario = tmp_path / "tempdir"
+    temporario.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporario))
+    orfao = temporario / "anaconda-worktree-999999-x" / "wt"
+    subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(orfao), commit],
+                   env=_environment(), check=True, capture_output=True)
+    assert orfao.resolve() in _worktrees(repo)
+    with com_worktree(repo, commit):
+        pass
+    assert _worktrees(repo) == [repo.resolve()]
+    assert not orfao.parent.exists()

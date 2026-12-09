@@ -86,7 +86,7 @@ def _checked(result, function, arguments):
 
 
 @contextmanager
-def _job_for(pid):
+def _job_for(pid, limites=None):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     handle, dword, boolean = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
     signatures = (
@@ -110,6 +110,11 @@ def _job_for(pid):
     try:
         limits = _ExtendedLimits()
         limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if limites is not None:
+            # JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS; the launcher counts too.
+            limits.BasicLimitInformation.LimitFlags |= 0x200 | 0x8
+            limits.JobMemoryLimit = limites.memoria_bytes
+            limits.BasicLimitInformation.ActiveProcessLimit = limites.max_processos
         kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
         process = kernel.OpenProcess(0x0100 | 0x0001, False, pid)  # SET_QUOTA | TERMINATE
         try:
@@ -127,6 +132,12 @@ def _job_for(pid):
 @contextmanager
 def job_process(argv, *, interactive=False, **options):
     # The trusted launcher waits on the pipe. No provider code can run before assignment.
+    limites = options.pop("limites", None)
+
+    def job(pid):
+        # Without limits, keep the one-argument call that callers and tests rely on.
+        return _job_for(pid) if limites is None else _job_for(pid, limites)
+
     base = getattr(sys, "_base_executable", None)
     if not isinstance(base, str) or not Path(base).is_absolute():
         raise OSError("Não foi possível localizar o interpretador Python base para o processo isolado.")
@@ -147,7 +158,7 @@ def job_process(argv, *, interactive=False, **options):
             launcher.extend(["--ready-handle", str(handle), *argv])
             with subprocess.Popen(launcher, **options) as process:
                 try:
-                    with _job_for(process.pid):
+                    with job(process.pid):
                         os.write(write_fd, b"\0")
                         yield process
                 finally:
@@ -161,7 +172,7 @@ def job_process(argv, *, interactive=False, **options):
     options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
     with subprocess.Popen(launcher, **options) as process:
         try:
-            with _job_for(process.pid):
+            with job(process.pid):
                 process.stdin.write(b"\0")
                 process.stdin.flush()
                 yield process

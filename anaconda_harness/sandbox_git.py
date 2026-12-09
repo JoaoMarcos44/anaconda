@@ -2,20 +2,30 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import sys
+import tempfile
 from threading import Thread
 import time
 from typing import Iterator, Mapping
+import warnings
 
-from .processes import owned_process, temporary_workdir
+from .processes import LimitesProcesso, owned_process, temporary_workdir
 from .snapshot import _environment, _git_executable
 
 
 TETO_SAIDA = 64_000
 PRAZO_GIT_S = 60.0
+TETO_RAM_SANDBOX = 2 * 2**30
+MAX_PROCESSOS_SANDBOX = 32  # O launcher `python -I -S windows_job.py` conta no limite.
+_PREFIXO_WORKTREE = "anaconda-worktree-"
+_ORFAO = re.compile(r"anaconda-worktree-(\d+)-")
 _MARCA_TRUNCADA = "\n[saída truncada]\n"
 _NOMES_PERMITIDOS = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL", "TZ"})
 _TRECHOS_PROIBIDOS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
@@ -41,6 +51,11 @@ def ambiente_minimo(origem: Mapping[str, str], temporario: str) -> dict[str, str
         if nome.upper() in _NOMES_PERMITIDOS and not _proibido(nome)
     }
     ambiente.update(TEMP=temporario, TMP=temporario, TMPDIR=temporario)
+    # Sem perfil do usuário e com hash fixo: ruído de ordem de set/dict não vira "melhora".
+    ambiente.update(
+        HOME=temporario, USERPROFILE=temporario, PYTHONNOUSERSITE="1", PYTHONHASHSEED="0",
+        GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+    )
     return ambiente
 
 
@@ -58,20 +73,102 @@ def _git(repo: Path, args: list[str], entrada: bytes | None = None) -> Desfecho:
     return Desfecho(resultado.returncode, saida, time.monotonic() - inicio, False)
 
 
+def _processo_vivo(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    # Nunca os.kill(pid, 0) no Windows: lá ele termina o processo.
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() != 87  # Parâmetro inválido: morto; acesso negado: vivo.
+    try:
+        codigo = wintypes.DWORD()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(codigo)):
+            return True
+        return codigo.value == 259  # STILL_ACTIVE
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _varrer_orfaos(repo: Path) -> None:
+    """Remove worktrees descartáveis deixados por um processo que morreu sem limpar."""
+    listagem = _git(repo, ["worktree", "list", "--porcelain"])
+    if listagem.codigo != 0 or listagem.estourou_prazo:
+        warnings.warn("Não foi possível listar worktrees para varrer órfãos.", RuntimeWarning, stacklevel=3)
+        return
+    raiz_temp = Path(tempfile.gettempdir()).resolve()
+    varreu = False
+    for linha in listagem.saida.splitlines():
+        if not linha.startswith("worktree "):
+            continue
+        caminho = Path(linha[len("worktree "):]).resolve()
+        pai = caminho.parent
+        casado = _ORFAO.match(pai.name)
+        if pai.parent != raiz_temp or not casado:
+            continue
+        pid = int(casado.group(1))
+        if pid == os.getpid() or _processo_vivo(pid):
+            continue
+        varreu = True
+        if caminho.exists():
+            removido = _git(repo, ["worktree", "remove", "--force", str(caminho)])
+            if removido.codigo != 0 or removido.estourou_prazo:
+                warnings.warn(f"Worktree órfão não foi removido: {caminho}", RuntimeWarning, stacklevel=3)
+        try:
+            shutil.rmtree(pai)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            warnings.warn(f"Pasta de worktree órfão não foi apagada: {pai} ({exc})", RuntimeWarning, stacklevel=3)
+    if varreu:
+        _git(repo, ["worktree", "prune"])
+
+
+def _remover_worktree(repo: Path, destino: Path) -> None:
+    em_curso = sys.exc_info()[1]
+    try:
+        removido = _git(repo, ["worktree", "remove", "--force", str(destino)])
+    except OSError as exc:
+        if em_curso is None:
+            raise
+        em_curso.add_note(f"Worktree descartável não foi removido: {exc}")
+        return
+    if removido.codigo != 0 or removido.estourou_prazo:
+        mensagem = f"Worktree descartável não foi removido: {removido.saida.strip()[:500]}"
+        if em_curso is None:
+            raise RuntimeError(mensagem)
+        em_curso.add_note(mensagem)
+
+
 @contextmanager
 def com_worktree(repo: Path, commit: str) -> Iterator[Path]:
     if not commit or commit.startswith("-"):
         raise ValueError("Commit inválido para o worktree descartável.")
-    with temporary_workdir(prefix="anaconda-worktree-") as base:
-        destino = Path(base) / "wt"
-        try:
-            criado = _git(repo, ["worktree", "add", "--detach", str(destino), commit])
-            if criado.codigo != 0:
-                raise ValueError("O Git não criou o worktree descartável.")
-            yield destino
-        finally:
-            _git(repo, ["worktree", "remove", "--force", str(destino)])
-            _git(repo, ["worktree", "prune"])
+    _varrer_orfaos(repo)
+    try:
+        with temporary_workdir(prefix=f"{_PREFIXO_WORKTREE}{os.getpid()}-") as base:
+            destino = Path(base) / "wt"
+            try:
+                criado = _git(repo, ["worktree", "add", "--detach", str(destino), commit])
+                if criado.codigo != 0:
+                    raise ValueError("O Git não criou o worktree descartável.")
+                yield destino
+            finally:
+                _remover_worktree(repo, destino)
+    finally:
+        # Depois de apagar a pasta, o prune também limpa .git/worktrees de uma remoção que falhou.
+        _git(repo, ["worktree", "prune"])
 
 
 def aplicar_patch(worktree: Path, diff: str) -> Desfecho:
@@ -97,8 +194,9 @@ def executar(cmd: list[str], cwd: Path, prazo_s: float) -> Desfecho:
     partes: list[bytes] = []
     with temporary_workdir(prefix="anaconda-sandbox-tmp-") as temporario:
         ambiente = ambiente_minimo(os.environ, temporario)
+        limites = LimitesProcesso(TETO_RAM_SANDBOX, MAX_PROCESSOS_SANDBOX)
         with owned_process(list(cmd), cwd=str(cwd), env=ambiente, stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as processo:
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, limites=limites) as processo:
             processo.stdin.close()
             leitor = Thread(target=_ler_limitado, args=(processo.stdout, partes), daemon=True)
             leitor.start()

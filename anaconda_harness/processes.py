@@ -1,5 +1,6 @@
 """Contain the lifetime of local non-interactive provider processes."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import errno
 import os
 import signal
@@ -32,13 +33,22 @@ def temporary_workdir(*, prefix):
                 time.sleep(min(0.05, remaining))
 
 
+@dataclass(frozen=True)
+class LimitesProcesso:
+    memoria_bytes: int
+    max_processos: int
+
+
 @contextmanager
-def owned_process(argv, **options):
+def owned_process(argv, *, limites=None, **options):
     if os.name == "nt":
         from .windows_job import job_process
+        if limites is not None:
+            options["limites"] = limites
         with job_process(argv, **options) as process:
             yield process
         return
+    # POSIX keeps the current behaviour: `limites` is accepted but not enforced here.
     with subprocess.Popen(argv, start_new_session=True, **options) as process:
         try:
             yield process
