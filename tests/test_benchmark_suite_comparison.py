@@ -87,6 +87,7 @@ def receipt(
         "files": dict(FILES),
         "collected": list(outcomes),
         "outcomes": outcomes,
+        "parameter_digests": {},
         "complete": True,
         "exit_code": exit_code,
     }
@@ -554,7 +555,7 @@ def lifecycle(request):
         pytest.xfail("synthetic teardown limitation")
 
 
-@pytest.mark.parametrize("case", state()["cases"])
+@pytest.mark.parametrize("case", state()["cases"], ids=[pytest.HIDDEN_PARAM] if state()["hide_id"] else state()["ids"])
 def test_parametrizado(case, lifecycle):
     if case != "alvo":
         return
@@ -617,10 +618,10 @@ class TestPai(unittest.TestCase):
             ):
                 sys.modules.pop(name, None)
 
-    def run(name, commit, *, mode="pass", cases=("alvo", "outro"), subtest="absent", prices=None,
+    def run(name, commit, *, mode="pass", cases=("alvo", "outro"), ids=None, hide_id=False, subtest="absent", prices=None,
             distinct_prices=False, extra_args=(), plugins=()):
         state_file.write_bytes(json.dumps({
-            "mode": mode, "cases": list(cases), "subtest": subtest,
+            "mode": mode, "cases": list(cases), "ids": ids, "hide_id": hide_id, "subtest": subtest,
             "prices": prices, "distinct_prices": distinct_prices,
         }).encode("utf-8"))
         spec = importlib.util.spec_from_file_location("_rsi_live_collector", collector_path)
@@ -686,6 +687,92 @@ class TestPai(unittest.TestCase):
         return record, json.loads(sidecar_bytes), code
 
     return {"run": run, "oracle": oracle, "module": module}
+
+
+@pytest.mark.parametrize(("case", "mode", "expected"), [
+    ("alvo", "pass", 0),
+    ("substituto", "pass", 2),
+    ("substituto", "strict_xpass_additional", 1),
+])
+@pytest.mark.parametrize("hide_id", [False, True])
+def test_real_pytest_requires_same_parameter_under_explicit_id(real_pytest_run, capsys, case, mode, expected, hide_id):
+    run = real_pytest_run["run"]
+    left, before, _ = run("base", REFERENCE, mode="fail", cases=("alvo",), ids=["id-estavel"], hide_id=hide_id)
+    right, after, _ = run("candidato", CANDIDATE, mode=mode, cases=(case,), ids=["id-estavel"], hide_id=hide_id)
+    module = real_pytest_run["module"].name
+    target = module + "::test_parametrizado" + ("" if hide_id else "[id-estavel]")
+    assert before["outcomes"][target] == "failed"
+    assert after["outcomes"][target] == "passed"
+    assert main([
+        "--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(real_pytest_run["oracle"]),
+        "--require-resolved", target, str(left), str(right),
+    ]) == expected
+    result = output(capsys)
+    assert result["resolved_failures"] == ([target] if expected == 0 else [])
+    assert result["unmet_required_resolutions"] == ([] if expected == 0 else [target])
+    assert result["changed_parameters"] == ([target] if case != "alvo" else [])
+    if expected == 1:
+        assert result["new_failures"] == [module + "::test_sentinela"]
+
+
+@pytest.mark.parametrize(("before", "after"), [(None, None), (None, "a" * 64), ("a" * 64, None)])
+def test_parameter_recovery_requires_digest_from_both_arms(tmp_path, oracle, capsys, before, after):
+    target = FAILED + "[id-estavel]"
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={target: "failed"},
+                   sidecar_overrides={"parameter_digests": {target: before}})
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle, outcomes={target: "passed"},
+                    sidecar_overrides={"parameter_digests": {target: after}})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+    result = output(capsys)
+    assert result["unconfirmed_parameter_recoveries"] == [target]
+    assert result["resolved_failures"] == []
+
+
+@pytest.mark.parametrize("missing", ["reference", "candidate", "both"])
+@pytest.mark.parametrize("regression", [False, True])
+def test_legacy_receipts_cannot_prove_recovery_even_without_parameter_suffix(tmp_path, oracle, capsys,
+                                                                             missing, regression):
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "failed", PASSED: "passed"},
+                   drop_sidecar_fields=("parameter_digests",) if missing != "candidate" else ())
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle,
+                    outcomes={FAILED: "passed", PASSED: "failed" if regression else "passed"},
+                    drop_sidecar_fields=("parameter_digests",) if missing != "reference" else ())
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == (1 if regression else 2)
+    result = output(capsys)
+    assert result["unconfirmed_parameter_recoveries"] == [FAILED]
+    assert result["resolved_failures"] == []
+    assert result["new_failures"] == ([PASSED] if regression else [])
+
+
+@pytest.mark.parametrize("parameters", [None, {FAILED: "raw value"}, {FAILED: False}, {"foreign": None}])
+def test_rejects_malformed_parameter_evidence(tmp_path, oracle, parameters):
+    left = receipt(tmp_path, "base", REFERENCE, oracle)
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle,
+                    sidecar_overrides={"parameter_digests": parameters})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
+
+
+def test_parameter_digest_preserves_types_and_tuple_boundaries():
+    fingerprint = runpy.run_path(str(Path(__file__).resolve().parents[1] / "benchmarks/pytest_outcomes.py"))[
+        "_parameter_digest"]
+
+    class Opaque(str):
+        def __repr__(self):
+            raise AssertionError("arbitrary repr")
+
+        def encode(self, *args, **kwargs):
+            raise AssertionError("arbitrary encoder")
+
+    assert fingerprint({"a": (b"\xff", ("\ud800", None)), "b": True}) == fingerprint(
+        {"b": True, "a": (b"\xff", ("\ud800", None))})
+    samples = (True, 1, 1.0, "1", b"1", ("1",), ("1", ()), ("ab", "c"), ("a", "bc"), 0.0, -0.0)
+    digests = {fingerprint({"p": value}) for value in samples}
+    assert len(digests) == len(samples) and None not in digests
+    nested = ()
+    for _ in range(20):
+        nested = (nested,)
+    for opaque in (Opaque("value"), ([1],), nested, 1 << (64 * 1024 * 8), b"*" * (64 * 1024)):
+        assert fingerprint({"p": opaque}) is None
 
 
 @pytest.mark.parametrize(("before", "after", "expected", "field"), [

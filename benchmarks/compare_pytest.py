@@ -211,6 +211,13 @@ def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) ->
     run["failure_reports"] = check_terminal(lines, run["counts"], items, detail)
     if "phase_outcomes" in detail:
         run["phase_outcomes"] = check_phases(detail, items, run["failure_reports"])
+    if "parameter_digests" in detail:
+        parameters = detail["parameter_digests"]
+        if (not isinstance(parameters, dict) or not parameters.keys() <= items.keys()
+                or any(digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest))
+                       for digest in parameters.values())):
+            raise ValueError(f"Identidades de parâmetros inconsistentes em {receipt.name}.")
+        run["parameter_digests"] = parameters
     return {**run, "outcomes_sha256": digest, "outcomes": items, "subtests": subtests,
             "failed": sorted(n for n, s in items.items() if s in FAILURES)}
 
@@ -286,6 +293,19 @@ def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]]
     return regressions, unconfirmed
 
 
+def compare_parameters(reference: dict, candidate: dict, recoveries: set[str]) -> tuple[set[str], set[str]]:
+    old, new = reference.get("parameter_digests"), candidate.get("parameter_digests")
+    if old is None or new is None:
+        # pytest.HIDDEN_PARAM can omit the parameter suffix entirely.
+        return set(), recoveries
+
+    shared = reference["outcomes"].keys() & candidate["outcomes"].keys()
+    changed = {n for n in shared if (n in old) != (n in new) or
+               (old.get(n) is not None and new.get(n) is not None and old[n] != new[n])}
+    unconfirmed = {n for n in recoveries - changed if n in old and (old[n] is None or new[n] is None)}
+    return changed, unconfirmed
+
+
 def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
             oracle_path: Path | None = None, *, require_phase_evidence: bool = False,
             required_resolutions: tuple[str, ...] = (), require_distinct_revisions: bool = False) -> dict:
@@ -323,13 +343,16 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
         increases = current_reports - previous_reports
         if increases:
             additional_failure_reports[nodeid] = increases
-    unverified = subtests["missing_subtests"].keys() | subtests["ambiguous_subtests"].keys()
-    resolved = sorted(n for n in previous if after.get(n) == "passed" and n not in unverified)
+    recoveries = {n for n in previous if after.get(n) == "passed"}
+    changed_parameters, unconfirmed_parameters = compare_parameters(reference, candidate, recoveries)
+    unverified = (subtests["missing_subtests"].keys() | subtests["ambiguous_subtests"].keys()
+                  | changed_parameters | unconfirmed_parameters)
+    resolved = sorted(recoveries - unverified)
     unmet = sorted(set(required_resolutions) - set(resolved))
     status = "comparable"
     if new_failures or phase_failures or additional_failure_reports or subtests["new_subtest_failures"]:
         status = "regression"
-    elif (removed or lost or phase_changes or unmet or any(subtests.values())
+    elif (removed or lost or phase_changes or unmet or changed_parameters or unconfirmed_parameters or any(subtests.values())
           or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
           or all(s in UNCONFIRMED for s in before.values()) or all(s in UNCONFIRMED for s in after.values())):
         status = "inconclusive"
@@ -338,6 +361,8 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
             "new_phase_failures": phase_failures,
             "additional_failure_reports": additional_failure_reports,
             "resolved_failures": resolved, "unmet_required_resolutions": unmet,
+            "changed_parameters": sorted(changed_parameters),
+            "unconfirmed_parameter_recoveries": sorted(unconfirmed_parameters),
             "removed_tests": removed, "added_tests": sorted(after.keys() - before.keys()),
              "outcome_changes": changes, "unconfirmed_changes": lost, "unconfirmed_phase_changes": phase_changes, **subtests,
             "removed_test_modules": sorted(set(reference["tests"]) - set(candidate["tests"])),

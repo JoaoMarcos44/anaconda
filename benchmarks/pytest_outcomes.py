@@ -7,6 +7,7 @@ import json
 from os.path import relpath
 from pathlib import Path, PurePosixPath
 import re
+from struct import pack
 
 import pytest
 
@@ -100,6 +101,58 @@ def _item_status(phases: dict[str, str], subtests: list[str]) -> str | None:
     return "passed"
 
 
+def _parameter_digest(params: dict) -> str | None:
+    """Fingerprint bounded, exact builtins without invoking parameter methods."""
+    digest = hashlib.sha256(b"anaconda-rsi-pytest-parameters-v1\0")
+    budget = 64 * 1024
+
+    def write(tag: bytes, length: int, payload: bytes = b""):
+        nonlocal budget
+        budget -= 5 + len(payload)
+        if budget < 0:
+            raise ValueError
+        digest.update(tag + length.to_bytes(4, "big"))
+        digest.update(payload)
+
+    def encode(value, depth=0):
+        kind = type(value)
+        if depth > 16:
+            raise ValueError
+        if value is None:
+            tag, payload = b"n", b""
+        elif kind is bool:
+            tag, payload = b"b", bytes([value])
+        elif kind is int:
+            size = (value.bit_length() + 8) // 8
+            if size > budget:
+                raise ValueError
+            tag, payload = b"i", value.to_bytes(size, "big", signed=True)
+        elif kind is float:
+            tag, payload = b"f", pack("!d", value)
+        elif kind is str and len(value) <= budget:
+            tag, payload = b"s", value.encode("utf-8", "surrogatepass")
+        elif kind is bytes:
+            tag, payload = b"y", value
+        elif kind is tuple and len(value) <= budget // 5:
+            write(b"t", len(value))
+            for entry in value:
+                encode(entry, depth + 1)
+            return
+        else:
+            raise ValueError
+        write(tag, len(payload), payload)
+
+    if type(params) is not dict or len(params) > budget // 10 or any(type(name) is not str for name in params):
+        return None
+    try:
+        for name in sorted(params):
+            encode(name)
+            encode(params[name])
+    except ValueError:
+        return None
+    return digest.hexdigest()
+
+
 class _OutcomesRecorder:
     def __init__(self, config: pytest.Config, output: Path, revision: str, oracle: Path):
         self.output = output
@@ -118,6 +171,7 @@ class _OutcomesRecorder:
         }
         self.collected: list[str] = []
         self.phases: dict[str, dict[str, str]] = {}
+        self.parameter_digests: dict[str, str | None] = {}
         self.subtests: dict[str, list[tuple[str, str]]] = {}
         self.incomplete = config.getoption("collectonly")
 
@@ -140,6 +194,9 @@ class _OutcomesRecorder:
         for item in session.items:
             module = item.nodeid.partition("::")[0]
             modules.add(module)
+            callspec = getattr(item, "callspec", None) if isinstance(item, pytest.Function) else None
+            if callspec is not None:
+                self.parameter_digests[item.nodeid] = _parameter_digest(callspec.params)
             if module not in self.expected_files or session.config.rootpath / module != item.path:
                 self.incomplete = True
         if len(self.phases) != len(self.collected) or not self.expected_modules <= modules:
@@ -196,6 +253,7 @@ class _OutcomesRecorder:
         payload = {"version": 1, "commit": self.revision, "oracle_sha256": self.oracle_hash,
                    "collector_sha256": collector, "files": files, "collected": self.collected,
                    "outcomes": outcomes, "phase_outcomes": self.phases,
+                   "parameter_digests": self.parameter_digests,
                    "complete": complete, "exit_code": exit_code,
                    "subtests": {nodeid: [name for name, _ in rows] for nodeid, rows in self.subtests.items()},
                    "subtest_outcomes": {nodeid: [state for _, state in rows] for nodeid, rows in self.subtests.items()}}
