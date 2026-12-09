@@ -59,6 +59,33 @@ def test_cli_sends_java_evidence_and_keeps_original_file(java_repo, monkeypatch)
     assert (repo / PATH).read_text(encoding="utf-8") == SOURCE
 
 
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_suggests_java_method_when_file_exceeds_budget(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    source = SOURCE + "// comentário fora do método\n" * 120
+    fixture_repository(repo, {PATH: source}, "Java prompt budget")
+    sent = []
+
+    def complete(prompt, model, blue, **kwargs):
+        sent.append(prompt)
+        return "Proposta Java.", None
+
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    args = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile"),
+            "--budget-bytes", "2600", "--format", "json"]
+    assert cli.main([*args, "--authorized", "--prompt", f"Confira calcular em {PATH}."]) == 1
+    assert not sent
+    assert "nomeDoMetodo()" in capsys.readouterr().err
+
+    question = ["--prompt", f"Confira calcular() em {PATH}."]
+    assert cli.main([*args, *question]) == 1
+    assert not sent
+    assert cli.main([*args, "--authorized", *question]) == 0
+    prompt, = sent
+    assert len(prompt.encode("utf-8")) <= 2600
+    assert "return BigDecimal.ONE;" in prompt and "comentário fora do método" not in prompt
+
+
 def test_named_java_file_remains_usable_without_a_jdk(java_repo, monkeypatch):
     repo, profile = java_repo
     monkeypatch.setattr(conversation, "find_methods", lambda *_: None)

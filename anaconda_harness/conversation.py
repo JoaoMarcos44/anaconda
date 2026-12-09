@@ -283,6 +283,10 @@ def _targeted_context(index, revision, budget, target):
                 {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
         if rows and len(text.encode("utf-8")) <= budget:
             return SourceContext(revision, (path,), text, tuple(rows))
+    if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
+        raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
+                         "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
+                         "Você também pode aumentar /orcamento.")
     raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
 
 
