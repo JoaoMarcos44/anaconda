@@ -1,10 +1,12 @@
 """Exercise optional TypeScript context on committed sources without a provider."""
+import hashlib
 import os
 
 import pytest
 
-from anaconda_harness import conversation, typescript_context
+from anaconda_harness import conversation, processes, typescript_context
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.policy import ScopePolicy
 
 
@@ -68,14 +70,14 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
     def unexpected_parser(*args):
         pytest.fail("The parser must run only for one explicit over-budget file with one symbol")
 
-    monkeypatch.setattr(conversation, "typescript_excerpt", unexpected_parser)
+    monkeypatch.setattr(conversation, "typescript_excerpt_variants", unexpected_parser)
     assert conversation._build_context(revision, 16_000, target).paths == (path,)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, ((path,), ()))
     with pytest.raises(ValueError, match="ausente ou ambíguo"):
         conversation._build_context(revision, 1024, ((), ("render",)))
 
-    monkeypatch.setattr(conversation, "typescript_excerpt", typescript_context.typescript_excerpt)
+    monkeypatch.setattr(conversation, "typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
     monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, target)
@@ -117,3 +119,90 @@ def test_typescript_excerpt_from_commit(tmp_path, suffix, source, lines):
     else:
         with pytest.raises(ValueError, match="excede o orçamento"):
             conversation._build_context(revision, 1024, target)
+
+
+def _declaration_text(path, source, lines):
+    return conversation._numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
+        {"path": path, "lines": [[line, source.splitlines()[line - 1]] for line in lines],
+         "omitted": "restante do arquivo"})
+
+
+def _prompt_text(revision, path, text, question, history=()):
+    context = conversation.SourceContext(revision, (path,), text)
+    return conversation.Prompt(conversation.ChatSettings().instructions, context,
+                               conversation._messages(history, question)).text
+
+
+def test_typescript_followup_reuses_approved_declarations_when_imports_no_longer_fit(tmp_path, monkeypatch):
+    path = "src/formatar.ts"
+    source = (
+        'import { format } from "./locale/arquivo-com-nome-comprido";\n'
+        'import type { Locale } from "./shared"; export function render(value: number): string;\n'
+        'export function render(value: string, locale?: Locale): string;\n'
+        'export function render(value: number | string) { return format(String(value)); }\n'
+    )
+    revision = _revision(tmp_path, path, source)
+    if not typescript_context._parser_path(revision.root):
+        pytest.skip("Extra typescript indisponível")
+    scope = conversation.GitScope(revision.root, revision.scope, revision.profile)
+    revision = scope.revision()
+    first = f"Confira render() em {path}."
+    follow = "Explique quais valores são aceitos, como são convertidos e onde ficaria a formatação. 🌱"
+    expanded = _declaration_text(path, source, (1, 2, 3, 4))
+    base = _declaration_text(path, source, (2, 3, 4))
+    first_wire = _prompt_text(revision, path, expanded, first)
+    next_wire = _prompt_text(revision, path, base, follow)
+    budget = len(first_wire.encode())
+    assert len(next_wire.encode()) <= budget < len(_prompt_text(revision, path, expanded, follow).encode())
+    assert len(_prompt_text(revision, path, base, follow, ((first, "Simulado."),)).encode()) > budget
+    sent, confirms, parses = [], [], []
+    capture = processes.capture
+
+    def capture_once(argv, work, data, read, deadline, **kwargs):
+        if kwargs.get("label") == "TypeScript":
+            parses.append(data)
+        return capture(argv, work, data, read, deadline, **kwargs)
+
+    def complete(prompt, *_args, **_kwargs):
+        sent.append(prompt)
+        return "Simulado.", None
+
+    def confirm(context):
+        confirms.append(context.lines)
+        return True
+
+    monkeypatch.setattr(processes, "capture", capture_once)
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    chat = conversation.Conversation()
+    settings = conversation.ChatSettings(budget=budget)
+    first_result = chat.ask(first, settings, scope, confirm=confirm)
+    next_result = chat.ask(follow, settings, scope, confirm=confirm)
+
+    assert sent == [first_wire, next_wire]
+    assert confirms == [(1, 2, 3, 4)]
+    assert len(parses) == 1 and parses[0].startswith(source.encode())
+    assert chat.history == [(follow, "Simulado.")]
+    for result, wire, text in ((first_result, first_wire, expanded), (next_result, next_wire, base)):
+        assert result["selected"] == [path] and result["prompt_bytes"] == len(wire.encode())
+        receipt, = recent_attempts(revision.profile, result["attempt_id"])
+        assert receipt["selection_id"] == hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_typescript_jsx_declaration_fits_first_question_without_imports(tmp_path):
+    path = "src/card.tsx"
+    source = (
+        'import type { Options } from "./components/options";\r\n'
+        'export const render = ({ label }: Options) => (\r\n'
+        '    <main>🌱 {label}</main>\r\n'
+        ');\r\n'
+    )
+    revision = _revision(tmp_path, path, source)
+    if not typescript_context._parser_path(revision.root):
+        pytest.skip("Extra typescript indisponível")
+    target = conversation._question_target(f"Confira render() em {path}.")
+    budget = len(_declaration_text(path, source, (2, 3, 4)).encode())
+    context = conversation._build_context(revision, budget, target)
+
+    assert context.paths == (path,) and context.lines == (2, 3, 4)
+    assert context.text == _declaration_text(path, source, (2, 3, 4))
+    assert context.base_context is None

@@ -163,7 +163,7 @@ As propostas são devolvidas como texto. Inspecione a alteração e use as ferra
 
 Ao instalar a partir do checkout, use `python -m pip install ".[typescript]"` para habilitar o parser opcional. Cite um arquivo `.ts` ou `.tsx` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`.
 
-Se o arquivo exceder o orçamento, o recorte mantém imports, sobrecargas e a declaração do commit com as linhas originais. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
+Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
 
 ## Configurações versionadas
 
