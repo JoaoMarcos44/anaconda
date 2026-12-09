@@ -227,8 +227,10 @@ def _source_json(files, header):
     return header + "\n" + _json(files)
 
 
-def _java_excerpt(files, path, methods, name):
+def _java_excerpt(files, path, methods, name, *, include_helpers=False):
     spans = [*methods.get("-", ()), *methods.get(name, ())]
+    if include_helpers:
+        spans.extend(methods.get("+", ()))
     if not methods.get(name):
         return {}
     original = physical_lines(files[path])
@@ -306,9 +308,18 @@ def _targeted_context(index, revision, budget, target):
             text = _numbered_source("Função do commit",
                 {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
         else:
-            rows = _java_excerpt(files, path, (java_methods or {}).get(path, {}), functions[0])
-            text = _numbered_source("Método Java do commit. Use Java nas propostas de código.",
-                {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
+            def render(lines):
+                return _numbered_source("Método Java do commit. Use Java nas propostas de código.",
+                    {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
+
+            methods = (java_methods or {}).get(path, {})
+            rows = _java_excerpt(files, path, methods, functions[0])
+            text = render(rows)
+            if rows and methods.get("+") and len(text.encode("utf-8")) <= budget:
+                with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
+                expanded = render(with_helpers)
+                if with_helpers and len(expanded.encode("utf-8")) <= budget:
+                    rows, text = with_helpers, expanded
         if rows and len(text.encode("utf-8")) <= budget:
             return SourceContext(revision, (path,), text, tuple(rows))
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
