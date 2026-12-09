@@ -145,7 +145,12 @@ _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
-_RUST_COMMENT_START = re.compile(r"/\*|(?:^|(?<=\.)|(?<=::)|(?<=\*/))[ \t]*//", re.MULTILINE)
+# Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
+_RUST_SPACE_WITHOUT_LF = "\t\v\f\r \x85\u200e\u200f\u2028\u2029"
+_RUST_WHITESPACE = "\n" + _RUST_SPACE_WITHOUT_LF
+_RUST_COMMENT_START = re.compile(
+    rf"/\*|(?:^|(?<=\.)|(?<=::)|(?<=\*/))[{re.escape(_RUST_SPACE_WITHOUT_LF)}]*//", re.MULTILINE
+)
 
 
 def _unquoted_reference_words(question, start, end):
@@ -189,13 +194,13 @@ def _java_identifier(name):
 
 
 def _rust_without_trailing_comments(prefix):
-    trimmed = prefix.rstrip()
+    trimmed = prefix.rstrip(_RUST_WHITESPACE)
     if not trimmed.endswith("*/") and "//" not in prefix:
         return trimmed
     first, end = None, 0
     while (comment := _RUST_COMMENT_START.search(prefix, end)) is not None:
         start = comment.start()
-        if first is None or prefix[end:start].strip():
+        if first is None or prefix[end:start].strip(_RUST_WHITESPACE):
             first = start
         if comment[0].endswith("//"):
             newline = prefix.find("\n", comment.end())
@@ -211,7 +216,9 @@ def _rust_without_trailing_comments(prefix):
                 break
         else:
             return None
-    return prefix[:first].rstrip() if first is not None and not prefix[end:].strip() else trimmed
+    if first is not None and not prefix[end:].strip(_RUST_WHITESPACE):
+        return prefix[:first].rstrip(_RUST_WHITESPACE)
+    return trimmed
 
 
 def _qualified_free_call(question, start, path_spans, rust):

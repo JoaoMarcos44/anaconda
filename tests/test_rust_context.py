@@ -36,6 +36,8 @@ def test_rust_block_comments_preserve_free_function_references(question):
 @pytest.mark.parametrize("reference", [
     "writer. // receiver\ncopy()",
     "private:: // module\r\ncopy()",
+    "writer.\f// receiver\ncopy()",
+    "private::\f// module\r\ncopy()",
     "writer./* first */ // second\n// third\ncopy()",
     "private:: // module\n/* before name */r#copy()",
 ])
