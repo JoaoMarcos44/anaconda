@@ -1,0 +1,310 @@
+{
+  "version": 1,
+  "projects": {
+    "pallets/click": {
+      "url": "https://github.com/pallets/click.git",
+      "commit": "1d038f270701498433cb432f54db89f95f07a845",
+      "files": {
+        "src/click/utils.py": {
+          "git_blob": "beae26f761607f0a7a617d4ce8789bf49bb99b6b",
+          "sha256": "8025287b0740840f902c15141f1acb878ba3ea6ed3d568d964c34fbd1d08ed80"
+        }
+      }
+    },
+    "psf/requests": {
+      "url": "https://github.com/psf/requests.git",
+      "commit": "b25c87d7cb8d6a18a37fa12442b5f883f9e41741",
+      "files": {
+        "src/requests/sessions.py": {
+          "git_blob": "731550de88aceb59747460faf519c2277e300e87",
+          "sha256": "0a5d5da449ce7f0af3ccf6e4bbe7a67a935e37846dff4ff9f08cb6c7e2464e6f"
+        }
+      }
+    },
+    "pallets/itsdangerous": {
+      "url": "https://github.com/pallets/itsdangerous.git",
+      "commit": "672971d66a2ef9f85151e53283113f33d642dabd",
+      "files": {
+        "src/itsdangerous/encoding.py": {
+          "git_blob": "f5ca80f905c9bb29b993c437a89174e668704658",
+          "sha256": "c304f3e6aff7ccb71a01dba793afef4a84adc06a9859edf4ed997f53ceda4453"
+        },
+        "src/itsdangerous/signer.py": {
+          "git_blob": "e324dc03da90d9002200b68088f501df62777cd6",
+          "sha256": "60ed0257b341bc703a8f9e3d4441c91548d4a23c36a47ab0714a509d4ef23584"
+        }
+      }
+    },
+    "pypa/packaging": {
+      "url": "https://github.com/pypa/packaging.git",
+      "commit": "425291b989abca4e01e429e6ff08c8cc378b6a66",
+      "files": {
+        "src/packaging/utils.py": {
+          "git_blob": "bc31b32e1b13e55d8dd3c45b8df5b10d4198d186",
+          "sha256": "8773e7b9e7a9edb162dfc197336f7eb5ccd683acf985e6cab8025c01c4adce9c"
+        },
+        "src/packaging/_manylinux.py": {
+          "git_blob": "30dcde4fc595e41c0d7e74a4a5522a849d809f2e",
+          "sha256": "f82a68151c0f950ef235e04045f4a476a0909fb32385fb75f570930f69110486"
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "pallets/click:echo",
+      "cohort": "click-requests",
+      "project": "pallets/click",
+      "path": "src/click/utils.py",
+      "function": "echo",
+      "budget": 16000,
+      "external": [
+        "WIN",
+        "_default_text_stderr",
+        "_default_text_stdout",
+        "_find_binary_writer",
+        "auto_wrap_for_ansi",
+        "resolve_color_default",
+        "should_strip_ansi",
+        "strip_ansi",
+        "t"
+      ],
+      "body_span": [
+        222,
+        322
+      ],
+      "exclude": [
+        "os",
+        "sys",
+        "cabc",
+        "open_stream"
+      ]
+    },
+    {
+      "id": "pallets/click:format_filename",
+      "cohort": "click-requests",
+      "project": "pallets/click",
+      "path": "src/click/utils.py",
+      "function": "format_filename",
+      "budget": 9000,
+      "external": [
+        "os",
+        "sys"
+      ],
+      "body_span": [
+        407,
+        446
+      ],
+      "exclude": [
+        "WIN",
+        "t",
+        "should_strip_ansi"
+      ]
+    },
+    {
+      "id": "psf/requests:merge_setting",
+      "cohort": "click-requests",
+      "project": "psf/requests",
+      "path": "src/requests/sessions.py",
+      "function": "merge_setting",
+      "budget": 9000,
+      "external": [
+        "Mapping",
+        "OrderedDict",
+        "to_key_val_list"
+      ],
+      "body_span": [
+        61,
+        88
+      ],
+      "exclude": [
+        "HTTPAdapter",
+        "default_headers",
+        "merge_hooks"
+      ]
+    },
+    {
+      "id": "psf/requests:merge_hooks",
+      "cohort": "click-requests",
+      "project": "psf/requests",
+      "path": "src/requests/sessions.py",
+      "function": "merge_hooks",
+      "budget": 9000,
+      "external": [
+        "OrderedDict",
+        "merge_setting"
+      ],
+      "body_span": [
+        91,
+        103
+      ],
+      "exclude": [
+        "Mapping",
+        "HTTPAdapter",
+        "default_hooks"
+      ]
+    },
+    {
+      "id": "pallets/itsdangerous:want_bytes",
+      "cohort": "itsdangerous-packaging",
+      "project": "pallets/itsdangerous",
+      "path": "src/itsdangerous/encoding.py",
+      "function": "want_bytes",
+      "budget": 700,
+      "external": [],
+      "body_span": [
+        11,
+        17
+      ],
+      "unconditional_import_spans": [],
+      "guarded_annotation_spans": []
+    },
+    {
+      "id": "pallets/itsdangerous:base64_decode",
+      "cohort": "itsdangerous-packaging",
+      "project": "pallets/itsdangerous",
+      "path": "src/itsdangerous/encoding.py",
+      "function": "base64_decode",
+      "budget": 700,
+      "external": [
+        "BadData",
+        "base64",
+        "want_bytes"
+      ],
+      "body_span": [
+        28,
+        38
+      ],
+      "unconditional_import_spans": [
+        [
+          3,
+          3
+        ],
+        [
+          8,
+          8
+        ]
+      ],
+      "guarded_annotation_spans": []
+    },
+    {
+      "id": "pallets/itsdangerous:_make_keys_list",
+      "cohort": "itsdangerous-packaging",
+      "project": "pallets/itsdangerous",
+      "path": "src/itsdangerous/signer.py",
+      "function": "_make_keys_list",
+      "budget": 750,
+      "external": [
+        "cabc",
+        "want_bytes"
+      ],
+      "body_span": [
+        67,
+        73
+      ],
+      "unconditional_import_spans": [
+        [
+          3,
+          3
+        ],
+        [
+          11,
+          11
+        ]
+      ],
+      "guarded_annotation_spans": []
+    },
+    {
+      "id": "pypa/packaging:canonicalize_version",
+      "cohort": "itsdangerous-packaging",
+      "project": "pypa/packaging",
+      "path": "src/packaging/utils.py",
+      "function": "canonicalize_version",
+      "budget": 2200,
+      "external": [
+        "InvalidVersion",
+        "Version"
+      ],
+      "body_span": [
+        156,
+        199
+      ],
+      "unconditional_import_spans": [
+        [
+          13,
+          13
+        ]
+      ],
+      "guarded_annotation_spans": []
+    },
+    {
+      "id": "pypa/packaging:_parse_elf",
+      "cohort": "itsdangerous-packaging",
+      "project": "pypa/packaging",
+      "path": "src/packaging/_manylinux.py",
+      "function": "_parse_elf",
+      "budget": 800,
+      "external": [
+        "ELFFile",
+        "Generator",
+        "contextlib"
+      ],
+      "body_span": [
+        35,
+        41
+      ],
+      "unconditional_import_spans": [
+        [
+          6,
+          6
+        ],
+        [
+          14,
+          14
+        ]
+      ],
+      "guarded_annotation_spans": [
+        [
+          12,
+          12
+        ],
+        [
+          16,
+          18
+        ]
+      ]
+    },
+    {
+      "id": "pypa/packaging:_get_manylinux_module",
+      "cohort": "itsdangerous-packaging",
+      "project": "pypa/packaging",
+      "path": "src/packaging/_manylinux.py",
+      "function": "_get_manylinux_module",
+      "budget": 800,
+      "external": [
+        "functools",
+        "types"
+      ],
+      "body_span": [
+        186,
+        196
+      ],
+      "unconditional_import_spans": [
+        [
+          7,
+          7
+        ]
+      ],
+      "guarded_annotation_spans": [
+        [
+          12,
+          12
+        ],
+        [
+          16,
+          18
+        ]
+      ]
+    }
+  ]
+}
