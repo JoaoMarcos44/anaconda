@@ -51,8 +51,23 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     ("import math as valor\nimport sys\n", "    def auxiliar(valor):\n        return valor\n", (1, 2)),
     ("import math as valor\nvalor: object\nimport sys\n", "", (1, 3)),
     ("import math as valor\nfrom .padrao import *\nimport sys\n", "", ()),
+    ("import math as valor\n[(valor := x) for x in (1,)]\nimport sys\n", "", (3,)),
+    ("import math as valor\n[[(valor := x) for x in linhas] for linhas in ((1,),)]\nimport sys\n", "", (3,)),
+    ("import math as valor\ng = (x for x in (1,) if (valor := x))\nimport sys\n", "", (3,)),
+    ("import math as valor\n[valor for valor in (1,)]\nimport sys\n", "", (1, 3)),
+    ("import math as valor\n[(lambda: (valor := x))() for x in (1,)]\nimport sys\n", "", (1, 3)),
+    ("import math as valor\ndef auxiliar():\n    [(valor := x) for x in (1,)]\nimport sys\n", "", (1, 4)),
+    ("import math as valor\n(lambda k=(valor := 7): k)\nimport sys\n", "", (3,)),
+    ("import math as valor\ndef auxiliar(k=(valor := 7)):\n    return k\nimport sys\n", "", (4,)),
+    ("import math as valor\ndef identidade(f):\n    return f\n@(valor := identidade)\n"
+     "def auxiliar():\n    pass\nimport sys\n", "", (7,)),
+    ("import math as valor\ndef identidade(f):\n    return f\n@(valor := identidade)\n"
+     "class Auxiliar:\n    pass\nimport sys\n", "", (7,)),
 ], ids=["overwritten", "previous-assignment", "conditional-assignment", "conditional-import",
-        "shared-line", "shared-statement", "local-only", "annotation-only", "wildcard"])
+        "shared-line", "shared-statement", "local-only", "annotation-only", "wildcard",
+        "walrus-list", "walrus-nested-list", "walrus-generator-filter", "walrus-iteration-target-control",
+        "walrus-lambda-body", "walrus-function-body", "walrus-lambda-default", "walrus-function-default",
+        "walrus-function-decorator", "walrus-class-decorator"])
 def test_function_preview_includes_only_imports_with_unambiguous_module_bindings(module, body_start, expected_imports):
     body = "def calcular():\n" + body_start + "    return valor, sys\n"
     source = module + "# " + "z" * 1500 + "\n" + body
