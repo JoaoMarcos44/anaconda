@@ -151,6 +151,8 @@ Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o re
 
 Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem o JDK, indique um arquivo Java que caiba inteiro no orçamento.
 
+Ao citar um único arquivo e um método pelo nome simples, a conversa pode reutilizar um recorte das linhas já autorizadas se, numa pergunta posterior, o arquivo inteiro exceder o orçamento mesmo depois de descartar o histórico.
+
 Use ``/perguntar Confira o método `Total.Interno.calcular` em src/contas/Total.java`` para selecionar as sobrecargas declaradas em uma classe específica. Escreva a cadeia de classes sem o pacote. Essa forma exige o JDK e recorta a declaração por linhas originais. Se o nome ou a classe for ambíguo, a CLI pede um alvo mais específico antes de enviar. Perguntas com `calcular()` continuam buscando pelo nome simples.
 
 Em um único arquivo Java, o recorte de um método estático pode incluir declarações auxiliares privadas estáticas da mesma classe quando houver espaço. O campo `auxiliary_candidate_lines` marca os intervalos encontrados por nome e aridade. Confira a compatibilidade dos tipos ao analisar essas chamadas.
@@ -161,7 +163,7 @@ As propostas são devolvidas como texto. Inspecione a alteração e use as ferra
 
 Ao instalar a partir do checkout, use `python -m pip install ".[typescript]"` para habilitar o parser opcional. Cite um arquivo `.ts` ou `.tsx` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`.
 
-Se o arquivo exceder o orçamento, o recorte mantém imports, sobrecargas e a declaração do commit com as linhas originais. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
+Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
 
 ## Configurações versionadas
 

@@ -26,7 +26,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
-from .typescript_context import typescript_excerpt
+from .typescript_context import typescript_excerpt_variants
 
 
 MAX_PAIRS = 8
@@ -188,16 +188,18 @@ def _symbol_targets(question, path_spans, names, qualified):
             start -= 1
         if start < end:
             names.append((question[start:end], start, call.end()))
+    targets = set()
     for name, start, end in names:
+        previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
+        if previous >= 0 and end <= path_spans[previous][1]:
+            continue
         parts = _JAVA_UNICODE_ESCAPE.split(name)
         if len(parts) > 1 and ((start, end) in qualified
                                or all(is_java_identifier_part(char) for part in parts for char in part)):
-            previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
-            if previous >= 0 and end <= path_spans[previous][1]:
-                continue
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
-    return {name for name, start, end in names
-            if (start, end) in qualified or name.isidentifier() or _java_identifier(name)}
+        if (start, end) in qualified or name.isidentifier() or _java_identifier(name):
+            targets.add(name)
+    return targets
 
 
 def _question_target(question):
@@ -340,10 +342,14 @@ def _targeted_context(index, revision, budget, target):
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    full_text = None
     if not qualified:
         text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
-        if len(text.encode("utf-8")) <= budget:
-            return SourceContext(revision, tuple(files), text)
+        full_bytes = len(text.encode("utf-8"))
+        if full_bytes <= budget:
+            if not (len(filenames) == len(files) == len(functions) == 1 and java_methods):
+                return SourceContext(revision, tuple(files), text)
+            full_text = text
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
         base_context = None
@@ -361,9 +367,20 @@ def _targeted_context(index, revision, budget, target):
                     base_context = SourceContext(revision, (path,), text, tuple(rows))
                     rows, text = with_imports, expanded
         elif len(filenames) == 1 and path.casefold().endswith((".ts", ".tsx")):
-            rows = typescript_excerpt(source, path, functions[0], revision.root)
-            text = _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
-                {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
+            rows, with_imports = typescript_excerpt_variants(source, path, functions[0], revision.root)
+
+            def render_typescript(lines):
+                return _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
+                    {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
+
+            text = render_typescript(rows)
+            if rows != with_imports:
+                expanded = render_typescript(with_imports)
+                expanded_size = len(expanded.encode("utf-8"))
+                if expanded_size <= budget:
+                    if len(text.encode("utf-8")) < expanded_size:
+                        base_context = SourceContext(revision, (path,), text, tuple(rows))
+                    rows, text = with_imports, expanded
         else:
             def render(lines, candidates=()):
                 payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
@@ -377,6 +394,10 @@ def _targeted_context(index, revision, budget, target):
             methods = (java_methods or {}).get(path, {})
             rows = _java_excerpt(files, path, methods, functions[0])
             text = render(rows)
+            if full_text is not None:
+                if rows and len(text.encode("utf-8")) < full_bytes:
+                    base_context = SourceContext(revision, (path,), text, tuple(rows))
+                return SourceContext(revision, (path,), full_text, base_context=base_context)
             if rows and methods.get("+") and len(text.encode("utf-8")) <= budget:
                 with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
                 expanded = render(with_helpers, methods["+"])
@@ -452,13 +473,28 @@ class Prompt:
             return size
         # JSON escapes embedded newlines, so each serialized message occupies one line.
         prefix, *lines = self.text.rsplit("\n", len(self.messages))
-        dropped = 0
-        while history and size > budget:
-            size -= sum(len(line.encode("utf-8")) + 1 for line in lines[dropped:dropped + 2])
-            dropped += 2
-            history.pop(0)
-        self.messages = self.messages[dropped:]
-        self.text = "\n".join([prefix, *lines[dropped:]])
+        removed_sizes = []
+        for start in range(0, 2 * len(history), 2):
+            if size <= budget:
+                break
+            pair_size = sum(len(line.encode("utf-8")) + 1 for line in lines[start:start + 2])
+            removed_sizes.append(pair_size)
+            size -= pair_size
+        dropped = len(removed_sizes)
+        if size > budget and self.sources and self.sources.base_context:
+            base = self.sources.base_context
+            size += len(base.text.encode("utf-8")) - len(self.sources.text.encode("utf-8"))
+            self.sources = base
+            prefix = "\n".join((self.system, base.text))
+            # The smaller source can leave room for the newest discarded pairs.
+            for pair_size in reversed(removed_sizes):
+                if size + pair_size > budget:
+                    break
+                dropped -= 1
+                size += pair_size
+        del history[:dropped]
+        self.messages = self.messages[2 * dropped:]
+        self.text = "\n".join([prefix, *lines[2 * dropped:]])
         return size
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
@@ -540,10 +576,6 @@ class Conversation:
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
         size = prompt.fit_history(history, settings.budget)
-        if size > settings.budget and self.context and self.context.base_context:
-            history = self.history.copy()
-            prompt = Prompt(settings.instructions, self.context.base_context, _messages(history, question))
-            size = prompt.fit_history(history, settings.budget)
         if size > settings.budget:
             raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
         if privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
