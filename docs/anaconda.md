@@ -183,6 +183,10 @@ No checkout do ANACONDA, execute `python -m pip install ".[go]"` com um ambiente
 
 O recorte inclui imports vinculados ou um auxiliar direto e inequívoco do mesmo arquivo quando há espaço. Com um orçamento menor, pode enviar só a função alvo. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
 
+### Recortar uma função Rust
+
+No checkout do ANACONDA, execute `python -m pip install ".[rust]"` com um ambiente virtual criado fora do repositório que será analisado. Cite explicitamente um arquivo `.rs` e uma função livre de nível superior, como em `/perguntar Confira copiar() em src/copiar.rs`. Se o arquivo exceder o orçamento, o recorte mantém a função e seus atributos nas linhas originais. Para métodos, funções em módulos internos, alvos ambíguos, sintaxe inválida ou parser indisponível, selecione um arquivo que caiba inteiro ou aumente o orçamento.
+
 ## Configurações versionadas
 
 ```shell
