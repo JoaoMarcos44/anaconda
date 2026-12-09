@@ -291,12 +291,15 @@ def test_capture_uses_one_deadline_for_metadata_and_contents(repo, monkeypatch):
     write(repo, "a.py", "a")
     commit(repo)
     original_run = snapshot._run
-    deadlines = []
+    calls = []
 
     def record_deadline(repo_path, args, env, deadline, data=None):
-        deadlines.append(deadline)
+        calls.append((tuple(args), deadline))
         return original_run(repo_path, args, env, deadline, data)
 
     monkeypatch.setattr(snapshot, "_run", record_deadline)
     assert snapshot.capture(repo, ".").files == {"a.py": "a"}
-    assert len(deadlines) >= 4 and len(set(deadlines)) == 1
+    commands = {args for args, _ in calls}
+    assert ("cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)") in commands
+    assert ("cat-file", "--batch") in commands
+    assert len({deadline for _, deadline in calls}) == 1
