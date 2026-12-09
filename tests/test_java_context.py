@@ -630,7 +630,7 @@ class Alvo {
     scope = conversation.GitScope(repo, "src", profile)
     first = "Confira calcular() em Alvo.java."
     follow = "Na mesma análise, explique o valor retornado quando a operação termina normalmente."
-    settings = conversation.ChatSettings(budget=2422)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha
+    settings = conversation.ChatSettings(budget=2488)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha, +66 do guia de patches
     chat = conversation.Conversation()
     confirms = []
     session = terminal.Session(data_dir=profile)

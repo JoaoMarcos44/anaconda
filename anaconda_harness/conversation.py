@@ -191,6 +191,8 @@ _ADJACENT_BEFORE = re.compile(
 _ADJACENT_AFTER = re.compile(
     r"\s*\)?\s*(?:[,:—–-]\s*)?(?:(?:a|o|the)\s+)?(?:(?:fun[çc][ãa]o|function|m[ée]todo|method)\s+)?", re.IGNORECASE)
 _QUALIFIER_AFTER = re.compile(r"\s*(?:\.|::)\s*[^\W\d]")
+_LINE_SUFFIX = re.compile(r"(?::\d+){1,2}$")
+_LINE_AFTER = re.compile(r"(?::\d+){1,2}(?![\w:/])")
 _GO_QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 # Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
@@ -447,6 +449,24 @@ def _adjacent_target(question, path_spans, suffix):
     return _preferred_method(question, name, path_spans), explicit
 
 
+class _Frame(str):
+    """A path cited as a trace frame (`path:line`, line already dropped): used only if it names one scoped file."""
+
+
+def _frame_file(frame, available):
+    """The one scoped file a frame names by its longest matching component suffix, else None."""
+    parts = frame.split("/")
+    if re.match(r"^[A-Za-z]:", frame) or frame.startswith("//") or ".." in parts:
+        return None
+    parts = [part for part in parts if part not in ("", ".")]
+    for start in range(len(parts)):
+        tail = "/".join(parts[start:])
+        matches = {p for p in available if p == tail or p.endswith("/" + tail)}
+        if matches:
+            return matches.pop() if len(matches) == 1 else None
+    return None
+
+
 def _question_target(question, *, java_scope="", go_scope=""):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     definitions = list(_NAMED_DEFINITION.finditer(question))
@@ -470,6 +490,10 @@ def _question_target(question, *, java_scope="", go_scope=""):
                 name = name.rstrip(".?:!,")
             name = re.sub(r":\d+$", "", name)
         name = name.replace("\\", "/")
+        if not windows and (_LINE_SUFFIX.search(name) if quoted else _LINE_AFTER.match(question, end)):
+            stripped = _LINE_SUFFIX.sub("", name)
+            if PurePosixPath(stripped).suffix.casefold() in _SOURCE_SUFFIXES:
+                name = _Frame(stripped)
         suffix = PurePosixPath(name).suffix.casefold()
         named_file = start > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, start - 20):start], re.I)
         parts = re.split(r"[/?:*<>|,']", name) if windows else ()
@@ -973,6 +997,22 @@ def _question_focus(context, index, path, source, name, question):
                          context.base_context, lines_by_path=tuple((p, tuple(focus.rows[p])) for p in paths))
 
 
+def _cited_scope(filename):
+    return None if isinstance(filename, _Frame) else _scope(filename)
+
+
+def _without_frames(target, available):
+    """Frames become the scoped file they name or vanish; a target made only of ignored frames is no target."""
+    filenames, functions = target
+    if not any(isinstance(name, _Frame) for name in filenames):
+        return target
+    resolved = {name if not isinstance(name, _Frame) else _frame_file(name, available) for name in filenames}
+    resolved.discard(None)
+    if not resolved:
+        return (), ()
+    return tuple(sorted(resolved)), functions
+
+
 def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False, question=""):
     filenames, functions = target
     adjacent = isinstance(functions, _AdjacentNames)
@@ -1079,15 +1119,16 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         return _slice_context(revision, budget)
     filenames, functions = target
     exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
-                    and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
+                    and (not filenames or len(filenames) == 1 and _cited_scope(filenames[0]) == revision.scope))
     exact_java = (not scoped_java and len(filenames) == len(functions) == 1 and "." in functions[0]
-                  and revision.scope.casefold().endswith(".java") and _scope(filenames[0]) == revision.scope)
+                  and revision.scope.casefold().endswith(".java") and _cited_scope(filenames[0]) == revision.scope)
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes,
                       include_config=revision.include_config, exact_python=exact_python, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     if scoped_java and index.scope not in index.entries:
         raise ValueError("O arquivo Java selecionado está ausente ou fora dos limites de captura.")
+    target = _without_frames(target, index.entries)
     if any(target):
         return _targeted_context(index, revision, budget, target, exact_java=exact_java, scoped_java=scoped_java,
                                  question=question)
