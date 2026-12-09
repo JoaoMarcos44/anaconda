@@ -115,3 +115,26 @@ def test_followup_drops_only_the_helper_then_the_module_without_reparsing(contex
     assert parsed.call_count == 1 and numbered.call_count == 3
     assert chat.builds == 1 and chat.hits == 2
     confirm.assert_called_once_with(chat.context)
+
+
+@pytest.mark.parametrize("target", ["module", "body"])
+def test_history_keeps_newest_turn_after_multiple_source_fallbacks(monkeypatch, target):
+    body = SourceContext(None, (PATH,), "corpo 🌱")
+    module = SourceContext(None, body.paths, body.text + " módulo λ" * 40, base_context=body)
+    helper = SourceContext(None, body.paths, module.text + " auxiliar á" * 40, base_context=module)
+    chosen = {"module": module, "body": body}[target]
+    richer = {"module": helper, "body": module}[target]
+    history = [("anterior", "resposta antiga"), ("nova", "resposta nova")]
+    question = "Continuar?"
+    system = ChatSettings().instructions
+    expected = Prompt(system, chosen, conversation._messages(history[-1:], question)).text
+    budget = len(expected.encode("utf-8"))
+    assert budget < Prompt(system, richer, conversation._messages([], question)).size()
+    prompt = Prompt(system, helper, conversation._messages(history, question))
+    serialized = Mock(wraps=conversation._json)
+    monkeypatch.setattr(conversation, "_json", serialized)
+
+    assert prompt.fit_history(history, budget) == budget
+    assert prompt.sources is chosen and prompt.text == expected
+    assert history == [("nova", "resposta nova")]
+    assert serialized.call_count == 5
