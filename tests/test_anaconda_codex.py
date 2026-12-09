@@ -52,6 +52,7 @@ class CodexTests(unittest.TestCase):
         for event in ({"type": "turn.failed"}, {"type": "error"},
                       {"type": "item.started", "item": {"type": "command_execution"}},
                       {"type": "item.completed", "item": {"type": "mcp_tool_call"}},
+                      {"type": "item.completed", "item": {"type": "error", "message": "fixture"}},
                       {"type": "item.updated", "item": None}, []):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 codex.check_events(events(event, {"type": "turn.completed"}))
@@ -85,3 +86,16 @@ class CodexTests(unittest.TestCase):
               patch.object(codex, "_login_status", return_value=True),
               self.assertRaisesRegex(ValueError, "ausente")):
             codex.native("# teste", "fixture", False, schema=codex.SCHEMA)
+
+    def test_text_runner_uses_explicit_settings_for_text_review(self):
+        with (patch.object(codex, "verified_binary", return_value=([sys.executable], "a" * 64)),
+              patch.object(codex, "_login_status", return_value=True),
+              patch.object(codex, "capture", return_value=True) as capture,
+              self.assertRaisesRegex(ValueError, "ausente")):
+            codex.native("pergunta sintética", "fixture", False)
+        argv = capture.call_args.args[0]
+        disabled = {value for flag, value in zip(argv, argv[1:]) if flag == "--disable"}
+        self.assertTrue({"hooks", "shell_tool", "plugins"} <= disabled)
+        settings = {value for flag, value in zip(argv, argv[1:]) if flag == "-c"}
+        self.assertTrue({'service_tier="default"', "skills.include_instructions=false",
+                         "project_doc_max_bytes=0"} <= settings)
