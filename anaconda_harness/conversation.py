@@ -25,7 +25,7 @@ from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
-from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
+from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 from .typescript_context import typescript_excerpt_variants
 
 
@@ -398,7 +398,8 @@ def _targeted_context(index, revision, budget, target):
     paths = sorted(requested) if requested else [
         p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
     ]
-    snapshot = read_inventory(index, paths)
+    oversized = paths == [index.scope] and available[index.scope].size > MAX_FILE_BYTES
+    snapshot = read_inventory(index, paths, exact_python=True) if oversized else read_inventory(index, paths)
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
     if qualified and not filenames and set(paths) - snapshot.files.keys():
@@ -408,7 +409,9 @@ def _targeted_context(index, revision, budget, target):
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
     full_text, full_bytes = None, 0
-    if not qualified:
+    if oversized:
+        budget = min(budget, MAX_FILE_BYTES)
+    if not qualified and not oversized:
         text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
         full_bytes = len(text.encode("utf-8"))
         if full_bytes <= budget:
@@ -458,7 +461,11 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
         if len(text.encode("utf-8")) > budget:
             raise ValueError("A fatia excede o orçamento de contexto. Ajuste /orcamento.")
         return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
-    index = inventory(revision.location, revision.scope, permits=revision.policy.includes, include_config=revision.include_config)
+    filenames, functions = target
+    exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
+                    and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
+    index = inventory(revision.location, revision.scope, permits=revision.policy.includes,
+                      include_config=revision.include_config, exact_python=exact_python)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     if any(target):

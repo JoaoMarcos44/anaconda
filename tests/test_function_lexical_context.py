@@ -66,6 +66,22 @@ def test_large_python_blob_rejects_numbered_context_over_48k(tmp_path, monkeypat
                            confirm=lambda _: pytest.fail("unexpected preview"))
 
 
+def test_python_blob_at_the_ordinary_limit_can_still_send_the_full_file(tmp_path, monkeypatch):
+    path = "src/grande.py"
+    body = "def calcular():\n    return 1\n"
+    source = "# " + "x" * (48 * 1024 - len(body) - 3) + "\n" + body
+    fixture_repository(tmp_path / "repo", {path: source}, "Arquivo Python no limite ordinário")
+    scope = GitScope(tmp_path / "repo", path, tmp_path / "profile")
+    previewed = []
+    monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask("Confira calcular().", ChatSettings(budget=160 * 1024), scope,
+                           confirm=lambda preview: previewed.append(preview) or False)
+    context, = previewed
+    assert context.lines == ()
+    assert json.loads(context.text.split("\n", 1)[1]) == {path: source}
+
+
 def test_function_preview_includes_relevant_module_import_when_it_fits():
     dependency = "from importlib.resources import (\n    files as recursos,\n)\n"
     padding = "from math import sqrt\n" + "# contexto pouco relevante\n" * 140
