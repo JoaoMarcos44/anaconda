@@ -25,6 +25,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
+from .typescript_context import typescript_excerpt
 
 
 MAX_PAIRS = 8
@@ -227,8 +228,10 @@ def _source_json(files, header):
     return header + "\n" + _json(files)
 
 
-def _java_excerpt(files, path, methods, name):
+def _java_excerpt(files, path, methods, name, *, include_helpers=False):
     spans = [*methods.get("-", ()), *methods.get(name, ())]
+    if include_helpers:
+        spans.extend(methods.get("+", ()))
     if not methods.get(name):
         return {}
     original = physical_lines(files[path])
@@ -305,10 +308,28 @@ def _targeted_context(index, revision, budget, target):
             rows, _, external = contract_source(source, functions[0], budget, include_module=False)
             text = _numbered_source("Função do commit",
                 {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
-        else:
-            rows = _java_excerpt(files, path, (java_methods or {}).get(path, {}), functions[0])
-            text = _numbered_source("Método Java do commit. Use Java nas propostas de código.",
+        elif len(filenames) == 1 and path.casefold().endswith((".ts", ".tsx")):
+            rows = typescript_excerpt(source, path, functions[0], revision.root)
+            text = _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
                 {"path": path, "lines": list(rows.items()), "omitted": "restante do arquivo"})
+        else:
+            def render(lines, candidates=()):
+                payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
+                note = ""
+                if candidates:
+                    payload["auxiliary_candidate_lines"] = candidates
+                    note = ("As linhas em auxiliary_candidate_lines são declarações candidatas por nome e aridade. "
+                            "Verifique a compatibilidade dos tipos antes de concluir a vinculação.\n")
+                return note + _numbered_source("Método Java do commit. Use Java nas propostas de código.", payload)
+
+            methods = (java_methods or {}).get(path, {})
+            rows = _java_excerpt(files, path, methods, functions[0])
+            text = render(rows)
+            if rows and methods.get("+") and len(text.encode("utf-8")) <= budget:
+                with_helpers = _java_excerpt(files, path, methods, functions[0], include_helpers=True)
+                expanded = render(with_helpers, methods["+"])
+                if with_helpers and len(expanded.encode("utf-8")) <= budget:
+                    rows, text = with_helpers, expanded
         if rows and len(text.encode("utf-8")) <= budget:
             return SourceContext(revision, (path,), text, tuple(rows))
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):

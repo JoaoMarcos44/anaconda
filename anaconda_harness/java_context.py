@@ -43,6 +43,9 @@ def find_methods(sources, names, repo):
         original_names.setdefault(declaration_name, []).append(name)
     # Keep names outside the native Windows code page intact in the child process arguments.
     encoded_names = [b64encode(name.encode("utf-8")).decode("ascii") for name in original_names]
+    include_helpers = len(paths) == len(original_names) == 1
+    if include_helpers:
+        encoded_names.insert(0, "+")
     platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
     env = {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
     argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", "--source", "17", str(_PARSER), *encoded_names]
@@ -64,7 +67,7 @@ def find_methods(sources, names, repo):
                 continue
             if not 1 <= first <= last <= len(sources[path]) + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
-            if symbol != "-" and symbol not in original_names:
+            if symbol != "-" and symbol not in original_names and not (include_helpers and symbol == "+"):
                 raise ValueError("A análise Java retornou um símbolo inesperado.")
             for name in original_names.get(symbol, (symbol,)):
                 matches[path].setdefault(name, []).append((first, last))

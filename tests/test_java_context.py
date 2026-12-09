@@ -108,12 +108,108 @@ def java_cli(tmp_path, monkeypatch):
         sent.append(prompt)
         return "Java.", None
 
-    def run(question):
+    def run(question, budget=32000):
         return cli.main(["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile"),
-                         "--authorized", "--format", "json", "--prompt", question])
+                         "--authorized", "--format", "json", "--budget-bytes", str(budget), "--prompt", question])
 
     monkeypatch.setattr(conversation.codex, "complete", complete)
     return repo, run, sent
+
+
+@pytest.fixture
+def java_helpers(java_cli):
+    repo, run, sent = java_cli
+    source = """package contas;
+class Total {
+    public static int calcular() {
+        // comentario()
+        String exemplo = "literal()";
+        return auxiliar() + Outra.externo() + duplicado();
+    }
+    private static int auxiliar() {
+        // {padding}
+        return segundoNivel();
+    }
+    private static int segundoNivel() { return 901; }
+    private static int comentario() { return 902; }
+    private static int literal() { return 903; }
+    private static int externo() { return 904; }
+    private static int duplicado() { return 905; }
+    private static int duplicado(int valor) { return valor; }
+}
+class Outra {
+    static int externo() { return 906; }
+    private static int auxiliar() { return 907; }
+}
+""".replace("{padding}", "contexto auxiliar " * 24)
+    fixture_repository(repo, {PATH: source + "// fora do recorte\n" * 180}, "Direct Java method dependencies")
+    return run, sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_excerpt_includes_only_unambiguous_direct_local_helper(java_helpers, capsys):
+    run, sent = java_helpers
+    assert run(f"Confira calcular() em {PATH}.", 3500) == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == [PATH]
+    prompt, = sent
+    assert "private static int auxiliar()" in prompt and "return segundoNivel();" in prompt
+    assert all(f"return {value};" not in prompt for value in range(901, 908))
+    assert "fora do recorte" not in prompt
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_excerpt_keeps_primary_method_when_helper_exceeds_budget(java_helpers, capsys):
+    run, sent = java_helpers
+    assert run(f"Confira calcular() em {PATH}.", 2400) == 0
+    assert json.loads(capsys.readouterr().out)["prompt_bytes"] <= 2400
+    prompt, = sent
+    assert "return auxiliar() + Outra.externo() + duplicado();" in prompt
+    assert "private static int auxiliar()" not in prompt
+    assert "auxiliary_candidate_lines" not in prompt
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("argument", ["7", '"sete"'])
+def test_java_excerpt_marks_candidates_regardless_of_argument_type(java_cli, argument):
+    repo, run, sent = java_cli
+    source = f"""class Total {{
+    public static int calcular() {{
+        return auxiliar({argument});
+    }}
+    private static int auxiliar(String entrada) {{
+        return entrada.length();
+    }}
+}}
+"""
+    fixture_repository(repo, {PATH: source + "// fora do recorte\n" * 180}, "Java candidate types")
+    assert run(f"Confira calcular() em {PATH}.", 3500) == 0
+    prompt, = sent
+    assert json.loads(prompt.splitlines()[-2])["auxiliary_candidate_lines"] == [[5, 7]]
+    assert "declarações candidatas por nome e aridade" in prompt
+    assert "Verifique a compatibilidade dos tipos" in prompt
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("declaration", [
+    "    static int vizinha = 42; private static int auxiliar() { return 1; }",
+    "    private static int auxiliar() { return 1; } static int vizinha = 42;",
+])
+def test_java_excerpt_omits_candidates_sharing_a_line_with_other_code(java_cli, declaration):
+    repo, run, sent = java_cli
+    source = f"""class Total {{
+    public static int calcular() {{
+        return auxiliar() + limpa();
+    }}
+{declaration}
+    private static int limpa() {{ return 2; }}
+}}
+"""
+    fixture_repository(repo, {PATH: source + "// fora do recorte\n" * 180}, "Java shared helper line")
+    assert run(f"Confira calcular() em {PATH}.", 3500) == 0
+    prompt, = sent
+    assert "private static int limpa()" in prompt and "vizinha = 42" not in prompt
+    assert "private static int auxiliar()" not in prompt
+    assert json.loads(prompt.splitlines()[-2])["auxiliary_candidate_lines"] == [[6, 6]]
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")

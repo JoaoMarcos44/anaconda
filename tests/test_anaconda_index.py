@@ -209,6 +209,73 @@ def test_repository_root_does_not_require_a_commit_or_inventory(repo, monkeypatc
     assert commands == [["rev-parse", "--show-toplevel"]]
 
 
+_COMBINED_REVISION = ["rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"]
+_ROOT = ["rev-parse", "--show-toplevel"]
+_HEAD = ["rev-parse", "--verify", "HEAD^{commit}"]
+
+
+@pytest.fixture
+def revision_calls(monkeypatch):
+    original_run = snapshot._run
+    calls = []
+
+    def observe(location, args, env, deadline, data=None):
+        calls.append((location, args, env, deadline))
+        return original_run(location, args, env, deadline, data)
+
+    monkeypatch.setattr(snapshot, "_run", observe)
+    return calls
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_repository_revision_uses_one_git_and_reads_the_current_head(repo, revision_calls, linked):
+    write(repo, "src/a.py", "first\n")
+    first = commit(repo)
+    location = repo
+    if linked:
+        location = repo.parent / "linked worktree"
+        git(repo, "worktree", "add", "--detach", "-q", str(location))
+        assert (location / ".git").is_file()
+    assert snapshot.repository_revision(location) == (location.resolve(), first)
+    write(location, "src/a.py", "second\n")
+    second = commit(location)
+    assert second != first
+    assert snapshot.repository_revision(location) == (location.resolve(), second)
+    assert [(path, args) for path, args, _, _ in revision_calls] == [(location.resolve(), _COMBINED_REVISION)] * 2
+
+
+def test_repository_revision_from_subdirectory_does_not_try_combined_command(repo, revision_calls):
+    write(repo, "src/a.py", "source\n")
+    head = commit(repo)
+    location = repo / "src"
+    assert snapshot.repository_revision(location) == (repo.resolve(), head)
+    assert [(path, args) for path, args, _, _ in revision_calls] == [(location.resolve(), _ROOT), (repo.resolve(), _HEAD)]
+
+
+@pytest.mark.parametrize("inner_committed", [False, True])
+def test_repository_revision_rechecks_outer_head_for_custom_worktree(repo, revision_calls, inner_committed):
+    write(repo, "src/a.py", "outer\n")
+    outer_head = commit(repo)
+    nested = repo / "nested"
+    nested.mkdir()
+    git(nested, "init", "-q")
+    if inner_committed:
+        write(nested, "src/a.py", "inner\n")
+        assert commit(nested) != outer_head
+    git(nested, "config", "core.worktree", repo.as_posix())
+    assert snapshot.repository_revision(nested) == (repo.resolve(), outer_head)
+    assert [(path, args) for path, args, _, _ in revision_calls] == [
+        (nested.resolve(), _COMBINED_REVISION), (nested.resolve(), _ROOT), (repo.resolve(), _HEAD),
+    ]
+    assert len({(id(env), deadline) for _, _, env, deadline in revision_calls}) == 1
+
+
+def test_repository_revision_rejects_unborn_head_after_fallback(repo, revision_calls):
+    with pytest.raises(ValueError, match="Git command failed"):
+        snapshot.repository_revision(repo)
+    assert [args for _, args, _, _ in revision_calls] == [_COMBINED_REVISION, _ROOT, _HEAD]
+
+
 def test_repository_root_and_missing_scope(repo):
     write(repo, "src/a.py", "a")
     commit(repo)

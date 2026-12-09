@@ -41,6 +41,43 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     assert names == ["os", "sys"]
 
 
+@pytest.mark.parametrize(("guarded", "tight", "annotation", "keep"), [
+    ("from typing import TYPE_CHECKING, NamedTuple\nif TYPE_CHECKING:\n"
+     "    from .models import (\n        Model,\n    )\n    from .other import Other\n", False, ": Model", True),
+    ("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .models import Model\n",
+     True, ": Model", False),
+    ("from typing import TYPE_CHECKING\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from .models import Model\n",
+     False, ": Model", False),
+    ("from .typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .models import Model\n",
+     False, ": Model", False),
+    ("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .models import Model\nelse:\n    pass\n",
+     False, ": Model", False),
+    ("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .models import Model\n    model = 0\n",
+     False, ": Model", False),
+    ("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .models import Model\nModel = object\n",
+     False, ": Model", False),
+    ("from typing import TYPE_CHECKING; flag = 0\nif TYPE_CHECKING:\n    from .models import Model\n",
+     False, ": Model", False),
+    ("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .models import Model\n",
+     False, "", False),
+], ids=["complete-group", "one-byte-short", "shadowed-guard", "noncanonical-guard", "else-branch",
+        "nonimport-statement", "rebound-type", "shared-guard-line", "runtime-only"])
+def test_function_preview_type_checking_import_groups(guarded, tight, annotation, keep):
+    direct = "import os\n"
+    body = f"def calcular(modelo{annotation}):\n    return os.name, {('modelo' if annotation else 'Model')}\n"
+    source = direct + guarded + "# " + "z" * 1500 + "\n" + body
+    original = source.splitlines(keepends=True)
+    body_rows = list(range(len(original) - 1, len(original) + 1))
+    expected_lines = [1, *range(2, len(guarded.splitlines()) + 2), *body_rows] if keep else [1, *body_rows]
+    expected = {line: original[line - 1].rstrip("\n") for line in expected_lines}
+    budget = len((direct + guarded + body).encode("utf-8")) - int(tight)
+    size = sum(len(original[line - 1].encode("utf-8")) for line in expected_lines)
+    assert contract_source(source, "calcular", budget) == (expected, size, ["Model", "os"])
+    assert contract_source(source, "calcular", budget, include_module=False) == (
+        dict(zip(body_rows, body.splitlines())), len(body.encode("utf-8")), ["Model", "os"],
+    )
+
+
 @pytest.mark.parametrize(("module", "body_start", "expected_imports"), [
     ("import math as valor\nvalor = 7\nimport sys\n", "", (3,)),
     ("valor = 7\nimport math as valor\nimport sys\n", "", (3,)),

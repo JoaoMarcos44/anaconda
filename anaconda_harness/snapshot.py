@@ -373,13 +373,18 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
     return files
 
 
-def _repository(repo: Path, env: dict[str, str], deadline: float) -> tuple[Path, Path]:
+def _repository_location(repo: Path) -> Path:
     try:
         location = Path(repo).resolve(strict=True)
     except (OSError, TypeError, RuntimeError):
         raise ValueError("invalid repository path") from None
     if not location.is_dir():
         raise ValueError("invalid repository path")
+    return location
+
+
+def _repository(repo: Path, env: dict[str, str], deadline: float) -> tuple[Path, Path]:
+    location = _repository_location(repo)
     root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
     try:
         root = Path(root_bytes.decode("utf-8").rstrip("\n")).resolve(strict=True)
@@ -406,7 +411,20 @@ def _head(root: Path, env: dict[str, str], deadline: float) -> str:
 def repository_revision(repo: Path) -> tuple[Path, str]:
     """Resolve the current Git root and commit without opening any blobs."""
     env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
-    _, root = _repository(repo, env, deadline)
+    location = _repository_location(repo)
+    marker = location / ".git"
+    try:
+        if marker.is_dir() or marker.is_file():
+            raw = _run(location, ["rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"], env, deadline)
+            root_bytes, _, oid = raw[:-1].rpartition(b"\n")
+            if raw.endswith(b"\n") and root_bytes and _OBJECT_ID.fullmatch(oid):
+                root = Path(root_bytes.decode("utf-8").rstrip("\n"))
+                # core.worktree can report a root whose own Git directory has a different HEAD.
+                if root.is_absolute() and str(root.resolve(strict=True)) == str(location):
+                    return location, oid.decode("ascii")
+    except (OSError, RuntimeError, ValueError):
+        pass
+    _, root = _repository(location, env, deadline)
     return root, _head(root, env, deadline)
 
 
