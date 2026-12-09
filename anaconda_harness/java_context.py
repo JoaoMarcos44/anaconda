@@ -25,7 +25,7 @@ _IDENTIFIER_PART = _IDENTIFIER_START | {"Nd", "Mc", "Mn"}
 def _verified_bundle():
     jar = _PARSER.with_suffix(".jar")
     try:
-        if jar.resolve(strict=True) != jar:
+        if jar.resolve(strict=True) != jar or not jar.is_file():
             return None
         with jar.open("rb") as stream:
             data = stream.read(_JAVA_BUNDLE_LIMIT + 1)
@@ -37,15 +37,21 @@ def _verified_bundle():
             if (not {"JavaScope.class", _JAVA_BUNDLE_MANIFEST} <= names or len(names) != len(entries)
                     or sum(entry.file_size for entry in entries) > _JAVA_BUNDLE_LIMIT):
                 return None
+            classes = {}
             for entry in entries:
                 if entry.compress_type != ZIP_STORED or entry.flag_bits:
                     return None
                 if entry.filename != _JAVA_BUNDLE_MANIFEST:
                     if not re.fullmatch(r"JavaScope(?:\$[A-Za-z0-9_$]+)?\.class", entry.filename):
                         return None
-                    if archive.read(entry)[:8] != b"\xca\xfe\xba\xbe\x00\x00\x00\x3d":
+                    bytecode = archive.read(entry)
+                    if bytecode[:8] != b"\xca\xfe\xba\xbe\x00\x00\x00\x3d":
                         return None
-            expected = {"schema": 1, "release": 17, "source_sha256": sha256(_PARSER.read_bytes()).hexdigest()}
+                    classes[entry.filename] = sha256(bytecode).hexdigest()
+            expected = {
+                "schema": 2, "release": 17, "source_sha256": sha256(_PARSER.read_bytes()).hexdigest(),
+                "classes": classes,
+            }
             if json.loads(archive.read(_JAVA_BUNDLE_MANIFEST)) == expected:
                 return data
     except (BadZipFile, OSError, RuntimeError, ValueError):
