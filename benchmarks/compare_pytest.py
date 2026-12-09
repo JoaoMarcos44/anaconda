@@ -258,7 +258,7 @@ def compare_subtests(reference: dict, candidate: dict) -> dict:
             unknown = new[None] or old[None] and (new_failed or new_unconfirmed)
             mixed_failures = new_failed and old_failed and (old_failed < old_count or new_count > old_count)
             # A passing occurrence can replace a failed one while preserving a repeated label.
-            ambiguous_recovery = old_failed and old["passed"] and new_count >= old_count and new["passed"] == new_count
+            ambiguous_recovery = old_failed and new_count >= max(2, old_count) and new["passed"] == new_count
             old_unconfirmed = sum(old[state] for state in UNCONFIRMED)
             mixed_coverage = new_unconfirmed and not lost and old_count > 1 and old_count > old_unconfirmed
             if unknown or mixed_failures or mixed_coverage or ambiguous_recovery:

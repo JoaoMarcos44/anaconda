@@ -572,10 +572,12 @@ class TestPai(unittest.TestCase):
     def test_unittest(self):
         data = state()
         if data["prices"] is not None:
-            expected = {"freight": 15, "discount": 4, "tax": 6}
+            expected = {"freight": 15, "discount": 4, "tax": 6, "insurance": 8}
             for name, amount in data["prices"]:
                 label = name if data["distinct_prices"] else "price in cents"
                 with self.subTest(label=label):
+                    if amount is None:
+                        self.skipTest("synthetic price unavailable")
                     self.assertEqual(amount, expected[name])
             return
         subtest = data["subtest"]
@@ -937,9 +939,13 @@ def test_real_pytest_subtest_coverage_under_a_failing_parent(real_pytest_run, be
 
 @pytest.mark.parametrize(("before", "after", "distinct", "required", "expected"), [
     ([('freight', 12), ('tax', 6)], [('discount', 4), ('tax', 6)], False, True, 2),
+    ([('freight', 12), ('tax', 5)], [('discount', 4), ('insurance', 8)], False, True, 2),
+    ([('freight', 12), ('tax', None)], [('discount', 4), ('insurance', 8)], False, True, 2),
+    ([('freight', 12)], [('discount', 4), ('tax', 6)], False, True, 2),
     ([('freight', 12), ('tax', 6)], [('freight', 15), ('tax', 6)], True, True, 0),
     ([('freight', 15), ('tax', 6)], [('freight', 15), ('tax', 6)], False, False, 0),
-], ids=["substituted-case", "distinct-cases-fixed", "stable-duplicate-labels"])
+], ids=["substituted-case", "both-failures-substituted", "failure-and-skip-substituted", "duplicated-label-on-candidate",
+        "distinct-cases-fixed", "stable-duplicate-labels"])
 def test_real_pytest_required_recovery_of_dynamic_subtests(real_pytest_run, capsys, before, after, distinct,
                                                            required, expected):
     if int(pytest.__version__.split(".", 1)[0]) < 9:
@@ -951,18 +957,21 @@ def test_real_pytest_required_recovery_of_dynamic_subtests(real_pytest_run, caps
     assert left_code == int(required) and right_code == 0
     assert before_detail["complete"] and after_detail["complete"]
     labels = before_detail["subtests"][parent]
-    assert labels == after_detail["subtests"][parent]
-    assert len(labels) == 2 and len(set(labels)) == (2 if distinct else 1)
+    candidate_labels = after_detail["subtests"][parent]
+    assert len(labels) == len(before) and len(candidate_labels) == len(after)
+    assert set(labels) == set(candidate_labels)
+    assert len(set(labels)) == (len(before) if distinct else 1)
 
     args = ["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(real_pytest_run["oracle"]),
             "--require-phase-evidence", str(left), str(right)]
     if required:
         args.extend(["--require-resolved", parent])
-    assert main(args) == expected
+    exit_code = main(args)
     result = output(capsys)
+    resolved = [parent] if required and expected == 0 else []
+    assert (exit_code, result["resolved_failures"]) == (expected, resolved)
     assert result["ambiguous_subtests"] == ({parent: labels[:1]} if expected == 2 else {})
     assert result["unmet_required_resolutions"] == ([parent] if expected == 2 else [])
-    assert result["resolved_failures"] == ([parent] if required and expected == 0 else [])
     assert result["missing_subtests"] == {}
 
 
