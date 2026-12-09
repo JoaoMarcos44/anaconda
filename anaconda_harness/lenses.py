@@ -70,6 +70,7 @@ class Lente:
     hipoteses_humanas: tuple[str, ...]
     fontes: tuple[tuple[str, tuple[re.Pattern, ...]], ...]
     sinks: tuple[tuple[str, tuple[re.Pattern, ...]], ...]
+    compostos: tuple[tuple[str, tuple[tuple[re.Pattern, re.Pattern], ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -109,14 +110,22 @@ def _padroes(valor, campo: str, vazio_ok: bool) -> tuple[re.Pattern, ...]:
         raise ValueError(f"lenses.json inválido: regex inválida em {campo}") from None
 
 
-def _sinais(valor, ident: str) -> tuple[tuple, tuple]:
+def _compostos(valor, campo: str) -> tuple[tuple[re.Pattern, re.Pattern], ...]:
+    _exigir(isinstance(valor, list) and all(isinstance(c, dict) and set(c) == {"sink", "exige"} for c in valor),
+            f"{campo} deve ser lista de {{sink, exige}}")
+    return tuple((_padroes([c["sink"]], campo, False)[0], _padroes([c["exige"]], campo, False)[0]) for c in valor)
+
+
+def _sinais(valor, ident: str) -> tuple[tuple, tuple, tuple]:
     _exigir(isinstance(valor, dict) and set(valor) == set(LINGUAGENS.values()), f"{ident}: sinais por linguagem")
-    fontes, sinks = {}, {}
+    fontes, sinks, compostos = {}, {}, {}
     for linguagem, grupo in sorted(valor.items()):
-        _exigir(isinstance(grupo, dict) and set(grupo) == {"fontes", "sinks"}, f"{ident}.{linguagem}: chaves")
+        _exigir(isinstance(grupo, dict) and {"fontes", "sinks"} <= set(grupo) <= {"fontes", "sinks", "compostos"},
+                f"{ident}.{linguagem}: chaves")
         fontes[linguagem] = _padroes(grupo["fontes"], f"{ident}.{linguagem}.fontes", True)
         sinks[linguagem] = _padroes(grupo["sinks"], f"{ident}.{linguagem}.sinks", False)
-    return tuple(fontes.items()), tuple(sinks.items())
+        compostos[linguagem] = _compostos(grupo.get("compostos", []), f"{ident}.{linguagem}.compostos")
+    return tuple(fontes.items()), tuple(sinks.items()), tuple(compostos.items())
 
 
 def _checklist(valor, ident: str) -> tuple[Item, ...]:
@@ -135,12 +144,12 @@ def _lente(dados) -> Lente:
     cwes = dados["cwes"]
     _exigir(isinstance(cwes, list) and cwes and all(type(c) is int and c > 0 for c in cwes)
             and len(set(cwes)) == len(cwes), f"{ident}: cwes")
-    fontes, sinks = _sinais(dados["sinais"], ident)
+    fontes, sinks, compostos = _sinais(dados["sinais"], ident)
     resumo = _textos([dados["resumo"]], f"{ident}.resumo")[0]
     _exigir(len(resumo) <= MAX_RESUMO, f"{ident}: resumo longo")
     return Lente(ident, _textos([dados["titulo"]], f"{ident}.titulo")[0], resumo, dados["prioridade"], tuple(cwes),
                  _checklist(dados["checklist"], ident), _textos(dados["controles"], f"{ident}.controles"),
-                 _textos(dados["hipoteses_humanas"], f"{ident}.hipoteses_humanas"), fontes, sinks)
+                 _textos(dados["hipoteses_humanas"], f"{ident}.hipoteses_humanas"), fontes, sinks, compostos)
 
 
 def validar(dados) -> tuple[Lente, ...]:
@@ -207,7 +216,10 @@ def _casa(padroes, linhas: list[str], i: int, logica: tuple[str, int]) -> bool:
 
 
 def _achados(lente_: Lente, linguagem: str, caminho: str, linhas: list[str], logicas) -> list[Sinal]:
-    grupos = (("sink", dict(lente_.sinks)[linguagem]), ("source", dict(lente_.fontes)[linguagem]))
+    """Line signals; a composite sink counts only when its 'exige' pattern occurs in the same file."""
+    texto = "\n".join(linhas)
+    contextuais = tuple(sink for sink, exige in dict(lente_.compostos).get(linguagem, ()) if exige.search(texto))
+    grupos = (("sink", dict(lente_.sinks)[linguagem] + contextuais), ("source", dict(lente_.fontes)[linguagem]))
     return [Sinal(caminho, i + 1, papel)
             for i in range(len(linhas))
             for papel, padroes in grupos

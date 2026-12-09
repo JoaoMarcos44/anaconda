@@ -129,7 +129,8 @@
       "(?<![\\w.])runIn(?:New|This)?Context\\(",
       "\\$where\\b",
       "\\.find(?:One)?\\(\\s*req\\.(?:body|query)",
-      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']",
+      "\\bset(?:Timeout|Interval|Immediate)\\(\\s*(?:`[^`]*\\$\\{|[\\\"'][^\\\"']*[\\\"']\\s*\\+)"
      ]
     },
     "rust": {
@@ -145,7 +146,8 @@
       "\\b(?:sqlx::)?query(?:_as)?\\(\\s*&?format!\\(",
       "\\.(?:execute|query)\\(\\s*&?format!\\(",
       "format!\\(\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
-      "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\.to_(?:string|owned)\\(\\))?\\s*\\+"
+      "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\.to_(?:string|owned)\\(\\))?\\s*\\+",
+      "\\.(?:execute|query|query_row|query_map|prepare|prepare_cached|execute_batch)\\(\\s*&(?:sql|query|consulta|q|stmt|comando|cmd)\\w*\\s*[,)]"
      ]
     },
     "go": {
@@ -361,7 +363,13 @@
       "__dict__\\.update\\(",
       "\\bvars\\(\\s*\\w+\\s*\\)\\.update\\(",
       "\\bsetattr\\(\\s*[\\w.]+\\s*,\\s*(?![\\s\"\\'])[a-z_]\\w*\\s*,",
-      "\\(\\s*\\*\\*\\s*(?:request\\.|json\\.loads\\()"
+      "\\(\\s*\\*\\*\\s*(?:request\\.|json\\.loads\\()",
+      "(?i)\\w+\\[\\s*[\\w.]+\\[\\s*[\\\"'](?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)[\\\"']\\s*\\]\\s*\\]\\s*\\)?\\s*\\(",
+      "\\b(?:joblib|torch|cloudpickle)\\.load\\(",
+      "\\b(?:pd|pandas)\\.read_pickle\\(",
+      "\\b(?:np|numpy)\\.load\\([^)]*allow_pickle\\s*=\\s*True",
+      "\\bgetattr\\(\\s*[\\w.]+\\s*,\\s*[\\w.]+\\[\\s*[\\\"']",
+      "\\bglobals\\(\\)\\[\\s*(?![\\s\\\"'])"
      ]
     },
     "java": {
@@ -378,12 +386,15 @@
       "\\b(?:enable|activate)DefaultTyping\\(",
       "\\bnew\\s+XStream\\(",
       "\\.fromXML\\(",
-      "@JsonTypeInfo\\([^)]*Id\\.CLASS",
+      "@JsonTypeInfo\\([^)]*Id\\.(?:MINIMAL_)?CLASS",
       "\\bSerializationUtils\\.deserialize\\(",
       "\\bBeanUtils\\.(?:populate|copyProperties)\\(",
       "\\bgetDeclaredField\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\.getWriteMethod\\(\\)",
-      "\\bnew\\s+Yaml\\("
+      "\\bnew\\s+Yaml\\(",
+      "(?i)\\w+\\[\\s*[\\w.]+\\[\\s*[\\\"'](?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)[\\\"']\\s*\\]\\s*\\]\\s*\\)?\\s*\\(",
+      "\\bClass\\.forName\\(\\s*(?![\\s\\\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "\\.readClassAndObject\\(|\\bHessian2?Input\\(|setAutoTypeSupport\\(\\s*true|LaissezFaireSubTypeValidator|Feature\\.SupportAutoType"
      ]
     },
     "typescript": {
@@ -400,7 +411,16 @@
       "\\bObject\\.assign\\(\\s*(?!\\{)[\\w$.]+\\s*,\\s*(?![\\s{\"\\'\\[])",
       "\\b[\\w$]+\\[\\s*([\\w$]+)\\s*\\]\\s*=\\s*[\\w$.]+\\[\\s*\\1\\s*\\]",
       "\\bv8\\.deserialize\\(",
-      "[\"\\']node-serialize[\"\\']"
+      "[\"\\']node-serialize[\"\\']",
+      "(?i)\\w+\\[\\s*[\\w.]+\\[\\s*[\\\"'](?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)[\\\"']\\s*\\]\\s*\\]\\s*\\)?\\s*\\(",
+      "(?i)\\w+\\[\\s*[\\w.]+\\.(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\s*\\]\\s*\\)?\\s*\\(",
+      "\\b(?:yaml|jsyaml|jsYaml|YAML)\\.(?:load|loadAll|unsafeLoad)\\((?![^)]*(?:JSON_SCHEMA|FAILSAFE_SCHEMA|CORE_SCHEMA))",
+      "\\beval\\(\\s*[\\\"'`]\\(\\s*[\\\"'`]\\s*\\+",
+      "\\bnew\\s+Function\\(\\s*[\\\"'`]return\\b",
+      "\\b(?:_|lodash)\\.(?:merge|mergeWith|defaultsDeep|set|setWith|zipObjectDeep)\\(",
+      "\\b(?:deepmerge|deepMerge|mergeDeep|defaultsDeep)\\(",
+      "\\b\\w+\\[\\s*\\w+\\s*\\]\\s*(?:\\?\\?|\\|\\|)?=\\s*(?:\\{\\s*\\}|\\w+\\[\\s*\\w+\\s*\\]\\s*(?:\\?\\?|\\|\\|)\\s*\\{\\s*\\})",
+      "\\bconstructor\\s*\\]?\\s*\\.?\\s*\\[?\\s*[\\\"']?prototype\\b|\\[\\s*[\\\"']constructor[\\\"']\\s*\\]"
      ]
     },
     "rust": {
@@ -419,7 +439,14 @@
       "(?<![\\w])transmute(?:::<[^>]*>)?\\(",
       "\\bas\\s+\\*(?:const|mut)\\s+[A-Z]\\w*",
       "\\bptr::read(?:_unaligned|_volatile)?\\(",
-      "\\bslice::from_raw_parts(?:_mut)?\\("
+      "\\bslice::from_raw_parts(?:_mut)?\\(",
+      "(?i)\\w+\\[\\s*[\\w.]+\\[\\s*[\\\"'](?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)[\\\"']\\s*\\]\\s*\\]\\s*\\)?\\s*\\(",
+      "\\bbincode::[^;]*\\bdeserialize\\w*\\(",
+      "\\bron::(?:from_str|from_bytes|de::)",
+      "\\blibloading::Library::new\\(",
+      "\\btypetag::|\\berased_serde::",
+      "(?:\\[\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\"\\s*\\]|\\.get\\(\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\"\\s*\\))\\s*\\.(?:as_str\\(\\)|and_then\\()",
+      "\\bmatch\\s+[\\w.]+\\.get\\(\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\""
      ]
     },
     "go": {
@@ -434,7 +461,16 @@
       "\"encoding/gob\"",
       "\\.(?:Bind|BindJSON|ShouldBind|ShouldBindJSON)\\(\\s*&",
       "\\breflect\\.ValueOf\\([^)]*\\)\\.Elem\\(\\)",
-      "\\.FieldByName\\(\\s*(?![\\s\"`)]|[A-Z_][A-Z0-9_]*\\s*[,)])"
+      "\\.FieldByName\\(\\s*(?![\\s\"`)]|[A-Z_][A-Z0-9_]*\\s*[,)])",
+      "(?i)\\w+\\[\\s*[\\w.]+\\[\\s*[\\\"'](?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)[\\\"']\\s*\\]\\s*\\]\\s*\\)?\\s*\\(",
+      "\\w+\\[\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\"\\s*\\]\\.\\(\\s*string\\s*\\)",
+      "\\.MethodByName\\(\\s*(?![\\s\\\"`)])"
+     ],
+     "compostos": [
+      {
+       "sink": "\\byaml\\.Unmarshal\\(",
+       "exige": "var\\s+\\w+\\s+(?:interface\\{\\}|any\\b)|map\\[string\\](?:interface\\{\\}|any\\b)"
+      }
      ]
     }
    }
@@ -504,7 +540,8 @@
       "(?<![\\w.])(?:redirect|HttpResponseRedirect|HttpResponsePermanentRedirect|RedirectResponse)\\(\\s*(?![\\s\"\\')]|url_for\\()",
       "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
       "(?i)location:\\s*(?:\\{|%s|%v)",
-      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
+      "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)"
      ]
     },
     "java": {
@@ -532,7 +569,8 @@
       "\\.location\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\bHttpHeaders\\.LOCATION\\b",
       "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
-      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
+      "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)"
      ]
     },
     "typescript": {
@@ -549,7 +587,12 @@
       "\\blocation\\.(?:assign|replace)\\(\\s*(?![\\s\"\\'])",
       "\\bLocation\\s*:\\s*(?![\\s\"\\'`])",
       "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
-      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
+      "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
+      "\\b(?:ctx|reply|response)\\.(?:redirect|location)\\(\\s*(?![\\s\\\"'])",
+      "\\bres\\.location\\(\\s*(?![\\s\\\"'])",
+      "\\bgot\\.(?:get|post|put|patch|delete|head|stream)\\(\\s*(?![\\s\\\"'])",
+      "\\b(?:superagent|needle|undici)\\.(?:get|post|put|request|fetch)\\(\\s*(?![\\s\\\"'])"
      ]
     },
     "rust": {
@@ -567,7 +610,10 @@
       "\\bheader::LOCATION\\b",
       "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
       "(?i)location:\\s*(?:\\{|%s|%v)",
-      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
+      "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
+      "\\.uri\\(\\s*&?(?![\\s\\\"])",
+      "\\b(?:surf|isahc|attohttpc)::(?:get|post)\\(\\s*(?![\\s\\\"])"
      ]
     },
     "go": {
@@ -587,7 +633,8 @@
       "\\bhttputil\\.(?:NewSingleHostReverseProxy|ReverseProxy)\\b",
       "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
       "(?i)location:\\s*(?:\\{|%s|%v)",
-      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]"
+      "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
+      "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)"
      ]
     }
    }
@@ -644,21 +691,39 @@
       "\\binput\\("
      ],
      "sinks": [
-      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*(?::\\s*\\w+\\s*)?=\\s*[rbu]?[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}[\"\\']",
-      "(?i)[\"\\']\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*[\"\\']\\s*:\\s*[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}[\"\\']",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*(?::\\s*\\w+\\s*)?=\\s*[rbu]?[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}[\"\\']",
+      "(?i)[\"\\']\\b\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*[\"\\']\\s*:\\s*[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}[\"\\']",
       "(?i)\\b(?:os\\.environ\\.get|os\\.getenv|getenv)\\(\\s*[\"\\'][^\"\\']*(?:SECRET|KEY|TOKEN|PASS|CRED)[^\"\\']*[\"\\']\\s*,\\s*[\"\\'](?![{$%<])[^\"\\'`\\s]{4,}",
       "(?i)\\b\\w*key\\w*\\s*=\\s*b[\"\\'][^\"\\']{4,}[\"\\']",
       "\\bhmac\\.new\\(\\s*b?[\"\\']",
       "\\bjwt\\.(?:encode|decode)\\([^)]*,\\s*[\"\\'][^\"\\'\\s]{4,}[\"\\']",
-      "(?i)\\b(?:logging|logger|log|_log)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+%{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
-      "(?i)(?<![\\w.])print\\((?:[^()]|\\([^()]*\\))*(?:[,+%{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)\\b(?:logging|logger|log|_log)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+%{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|senha|segredo|credencial|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)(?<![\\w.])print\\((?:[^()]|\\([^()]*\\))*(?:[,+%{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|senha|segredo|credencial|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
       "\\b(?:logging|logger|log|print)\\b[\\w.]*\\([^;]*[,(%]\\s*request\\.(?:headers|cookies|form|json|values|environ)\\b",
       "\\btraceback\\.(?:format_exc|print_exc|format_exception|print_exception)\\(",
       "(?:jsonify|Response|JSONResponse|make_response|send_error|abort|\\.write|HTTPException)\\((?:[^()]|\\([^()]*\\))*\\b(?:str|repr)\\(\\s*(?:e|ex|err|erro|exc|error|exception)\\s*\\)",
       "[\"\\'](?:erro|error|detail|detalhe|message|mensagem)[\"\\']\\s*:\\s*(?:str|repr)\\(\\s*(?:e|ex|err|erro|exc|error|exception)\\s*\\)",
-      "(?:jsonify|json\\.dumps|JSONResponse|Response)\\((?:[^()]|\\([^()]*\\))*(?:__dict__|\\bvars\\(|\\basdict\\()",
       "-----BEGIN [A-Z ]*PRIVATE KEY-----",
-      "\\bAKIA[0-9A-Z]{16}\\b"
+      "\\bAKIA[0-9A-Z]{16}\\b",
+      "(?i)[\\\"']?\\b\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*[\\\"']?\\s*:\\s*&?[\\w.]*?(?:\\.|\\[\\s*[\\\"'])\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)^(?!.*\\b(?:select|insert|update|delete|where)\\b).*\\{\\s*[\\w.]*\\.\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?:[!:][^}]*)?\\}",
+      "(?i)^(?!.*\\b(?:select|insert|update|delete|where)\\b).*[\\\"']\\s*\\+\\s*(?:this\\.|\\w+\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\b\\s*(?:\\(\\s*\\))?\\s*(?:\\+|;|\\)|$)",
+      "(?i)(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?\\s*(?:===?|!==?)",
+      "(?i)(?:===?|!==?)\\s*[\\w.]*(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?(?![\\w(])",
+      "(?i)(?:\\.|[(,]\\s*)(?:password|passwd|senha|pwd)\\s*=\\s*(?:request|dados|data|form|payload|body|corpo|entrada|params)\\b[\\w.]*[\\[.(]",
+      "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+     ],
+     "compostos": [
+      {
+       "sink": "(?:jsonify|json\\.dumps|JSONResponse|Response)\\((?:[^()]|\\([^()]*\\))*(?:__dict__|\\bvars\\(|\\basdict\\()",
+       "exige": "(?im)^\\s*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
+      },
+      {
+       "sink": "(?:jsonify|json\\.dumps|JSONResponse|Response|return)\\b[^#]*\\.(?:model_dump|dict|to_dict)\\(\\s*\\)",
+       "exige": "(?im)^\\s*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
+      }
      ]
     },
     "java": {
@@ -668,21 +733,35 @@
       "\\.getHeader\\("
      ],
      "sinks": [
-      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*=\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
-      "(?i)\\.(?:put|setProperty|addProperty)\\(\\s*\"[^\"]*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))[^\"]*\"\\s*,\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*=\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\.(?:put|setProperty|addProperty)\\(\\s*\"[^\"]*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))[^\"]*\"\\s*,\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
       "(?i)(?:getOrDefault|getProperty)\\(\\s*\"[^\"]*(?:SECRET|KEY|TOKEN|PASS|CRED)[^\"]*\"\\s*,\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
       "(?i)requireNonNullElse\\([^,]*(?:SECRET|KEY|TOKEN|PASS|CRED)[^,]*,\\s*\"",
       "\\bnew\\s+SecretKeySpec\\(\\s*\"",
       "(?i)\\b\\w*(?:key|secret)\\w*\\s*=\\s*\"[^\"]{4,}\"\\s*\\.getBytes\\(",
-      "(?i)\\b(?:log|logger|_log)\\.(?:trace|debug|info|warn|error|fatal|log)\\((?:[^()]|\\([^()]*\\))*(?:[,+{]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
-      "(?i)\\bSystem\\.(?:out|err)\\.print\\w*\\((?:[^()]|\\([^()]*\\))*(?:[,+{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)\\b(?:log|logger|_log)\\.(?:trace|debug|info|warn|error|fatal|log)\\((?:[^()]|\\([^()]*\\))*(?:[,+{]\\s*)[\\w.]*?(?:pass(?:wd|word)|senha|segredo|credencial|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)\\bSystem\\.(?:out|err)\\.print\\w*\\((?:[^()]|\\([^()]*\\))*(?:[,+{(]\\s*)[\\w.]*?(?:pass(?:wd|word)|senha|segredo|credencial|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
       "\\b(?:log|logger|LOG|LOGGER)\\.\\w+\\([^;]*[,+]\\s*(?:request|req|headers)\\s*[,)]",
       "\\.printStackTrace\\(",
       "\\bExceptionUtils\\.getStackTrace\\(",
       "(?:\\.write|\\.print\\w*|\\.body|\\.entity|\\.sendError|ResponseEntity\\.\\w+)\\((?:[^()]|\\([^()]*\\))*\\b(?:e|ex|err|erro|exc|error|exception)\\.(?:toString|getStackTrace)\\(",
       "\\.(?:writeValueAsString|toJson)\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
       "-----BEGIN [A-Z ]*PRIVATE KEY-----",
-      "\\bAKIA[0-9A-Z]{16}\\b"
+      "\\bAKIA[0-9A-Z]{16}\\b",
+      "(?i)\\.put\\(\\s*\\\"\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\\"\\s*,\\s*[\\w.]*?\\.(?:get)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)^(?!.*\\b(?:select|insert|update|delete|where)\\b).*[\\\"']\\s*\\+\\s*(?:this\\.|\\w+\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\b\\s*(?:\\(\\s*\\))?\\s*(?:\\+|;|\\)|$)",
+      "(?i)\\.get(?:password|passwd|senha)\\(\\)\\s*\\.equals(?:IgnoreCase)?\\(",
+      "(?i)\\.equals(?:IgnoreCase)?\\(\\s*[\\w.]*\\.get(?:password|passwd|senha)\\(\\)\\s*\\)",
+      "(?i)\\.set(?:password|passwd|senha)\\(\\s*(?:\\w+\\.get(?:password|passwd|senha|parameter)\\(|request\\.)",
+      "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+     ],
+     "compostos": [
+      {
+       "sink": "(?i)^\\s*private\\s+[\\w<>\\[\\]]+\\s+\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?:=[^;]*)?;",
+       "exige": "(?s)\\A(?!.*@JsonIgnore)(?=.*(?:@RestController|@ResponseBody|writeValueAsString|toJson\\(|ResponseEntity))"
+      }
      ]
     },
     "typescript": {
@@ -691,16 +770,30 @@
       "\\bprocess\\.argv\\b"
      ],
      "sinks": [
-      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*[\"\\']?\\s*[:=]\\s*[\"\\'`](?![{$%<])[^\"\\'`\\s]{4,}[\"\\'`]",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*[\"\\']?\\s*[:=]\\s*[\"\\'`](?![{$%<])[^\"\\'`\\s]{4,}[\"\\'`]",
       "(?i)process\\.env(?:\\.|\\[\\s*[\"\\'])\\w*(?:SECRET|KEY|TOKEN|PASS|CRED)\\w*(?:[\"\\']\\s*\\])?\\s*(?:\\|\\||\\?\\?)\\s*[\"\\'`][^\"\\'`\\s]{4,}",
-      "(?i)\\b(?:console|logger|log)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+{(]\\s*|\\$\\{\\s*)[\\w.$]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)\\b(?:console|logger|log)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+{(]\\s*|\\$\\{\\s*)[\\w.$]*?(?:pass(?:wd|word)|senha|segredo|credencial|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
       "\\b(?:console|logger|log)\\.\\w+\\([^;]*[,+(]\\s*(?:req|request)(?:\\.(?:headers|body|cookies))?\\s*[,)]",
       "\\berr(?:or)?\\.stack\\b",
       "\\bres\\.(?:status\\(\\s*\\d+\\s*\\)\\.)?(?:send|json|end|write)\\(\\s*(?:String\\()?(?:e|err|error|ex)\\s*\\)?\\s*\\)",
       "\\bres\\.(?:json|send)\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
       "(?:end|write|send)\\(\\s*JSON\\.stringify\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
       "-----BEGIN [A-Z ]*PRIVATE KEY-----",
-      "\\bAKIA[0-9A-Z]{16}\\b"
+      "\\bAKIA[0-9A-Z]{16}\\b",
+      "(?i)[\\\"']?\\b\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*[\\\"']?\\s*:\\s*&?[\\w.]*?(?:\\.|\\[\\s*[\\\"'])\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)^(?!.*\\b(?:select|insert|update|delete|where)\\b).*\\$\\{\\s*[\\w.?]*\\.\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*\\}",
+      "(?i)^(?!.*\\b(?:select|insert|update|delete|where)\\b).*[\\\"']\\s*\\+\\s*(?:this\\.|\\w+\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\b\\s*(?:\\(\\s*\\))?\\s*(?:\\+|;|\\)|$)",
+      "(?i)(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?\\s*(?:===?|!==?)",
+      "(?i)(?:===?|!==?)\\s*[\\w.]*(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?(?![\\w(])",
+      "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+     ],
+     "compostos": [
+      {
+       "sink": "(?i)^\\s*(?:(?:public|private|protected|readonly)\\s+)*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\??\\s*:\\s*(?:string|number|Buffer)\\b",
+       "exige": "JSON\\.stringify\\(\\s*\\w+\\s*\\)|res\\.(?:json|send)\\(\\s*\\w+\\s*\\)"
+      }
      ]
     },
     "rust": {
@@ -710,14 +803,31 @@
       "\\bextract::(Query|Path|Json)\\b"
      ],
      "sinks": [
-      "(?i)\\b(?:const|static|let)\\s+(?:mut\\s+)?\\w*(?:password|passwd|secret|api_?key|token)\\w*\\s*(?::[^=]+)?=\\s*\"[^\"\\s]{4,}\"",
-      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*:\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\b(?:const|static|let)\\s+(?:mut\\s+)?\\w*(?:password|passwd|senha|segredo|credencial|chave|secret|api_?key|token)\\w*\\s*(?::[^=]+)?=\\s*\"[^\"\\s]{4,}\"",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*:\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
       "(?i)env::var\\(\\s*\"[^\"]*(?:SECRET|KEY|TOKEN|PASS|CRED)[^\"]*\"\\s*\\)\\s*\\.unwrap_or(?:_else)?\\((?:[^()]|\\([^()]*\\))*\"[^\"\\s]{4,}\"",
       "(?i)\\b(?:const|static|let)\\s+(?:mut\\s+)?\\w*(?:key|secret)\\w*[^=]*=\\s*b\"",
-      "(?i)\\b(?:println|print|eprintln|eprint|info|debug|warn|error|trace|log)!\\((?:[^()]|\\([^()]*\\))*(?:[,{]\\s*)[\\w.&]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)\\b(?:println|print|eprintln|eprint|info|debug|warn|error|trace|log)!\\((?:[^()]|\\([^()]*\\))*(?:[,{]\\s*)[\\w.&]*?(?:pass(?:wd|word)|senha|segredo|credencial|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
       "(?:format|write|writeln)!\\([^;]*\\{:#?\\?\\}[^;]*,\\s*&?(?:e|err|error)\\s*\\)",
       "-----BEGIN [A-Z ]*PRIVATE KEY-----",
-      "\\bAKIA[0-9A-Z]{16}\\b"
+      "\\bAKIA[0-9A-Z]{16}\\b",
+      "(?i)[\\\"']?\\b\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*[\\\"']?\\s*:\\s*&?[\\w.]*?(?:\\.|\\[\\s*[\\\"'])\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?\\s*(?:===?|!==?)",
+      "(?i)(?:===?|!==?)\\s*[\\w.]*(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?(?![\\w(])",
+      "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)",
+      "(?i)include_(?:str|bytes)!\\(\\s*\\\"[^\\\"]*(?:secret|segredo|senha|key|chave|token|cred|\\.pem|\\.env|id_rsa|\\.p12|\\.pfx)"
+     ],
+     "compostos": [
+      {
+       "sink": "(?i)^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*[^,()]+,\\s*$",
+       "exige": "(?s)#\\[derive\\([^)]*\\bDebug\\b.*\\{:#?\\?\\}"
+      },
+      {
+       "sink": "(?i)^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*[^,()]+,\\s*$",
+       "exige": "(?s)\\A(?!.*serde\\(\\s*skip)(?=.*#\\[derive\\([^)]*\\bSerialize\\b)(?=.*(?:serde_json::to_|serde_yaml::to_|\\bJson\\(|json!\\())"
+      }
      ]
     },
     "go": {
@@ -728,15 +838,28 @@
       "\\bc\\.(Query|Param|PostForm)\\("
      ],
      "sinks": [
-      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*(?::=|=)\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
-      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*:\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*(?::=|=)\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
+      "(?i)\\b\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*:\\s*\"(?![{$%<])[^\"\\'`\\s]{4,}\"",
       "(?i)\\b\\w*(?:key|secret)\\w*\\s*(?::=|=)\\s*\\[\\]byte\\(\\s*\"",
-      "(?i)\\b(?:log|fmt|logger|slog)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+]\\s*)[\\w.&]*?(?:pass(?:wd|word)|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)\\b(?:log|fmt|logger|slog)\\.\\w+\\((?:[^()]|\\([^()]*\\))*(?:[,+]\\s*)[\\w.&]*?(?:pass(?:wd|word)|senha|segredo|credencial|secret|api_?key|apikey|credential|creds\\b|authorization|cookie|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
       "\\b(?:log|fmt|logger|slog)\\.\\w+\\([^;]*,\\s*&?(?:r|req|request)(?:\\.(?:Header|Form|PostForm))?\\s*\\)",
       "\\bjson\\.NewEncoder\\(\\s*w\\s*\\)\\.Encode\\(\\s*&?\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
       "\\bjson\\.Marshal\\(\\s*&?\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
       "-----BEGIN [A-Z ]*PRIVATE KEY-----",
-      "\\bAKIA[0-9A-Z]{16}\\b"
+      "\\bAKIA[0-9A-Z]{16}\\b",
+      "(?i)[\\\"']?\\b\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*[\\\"']?\\s*:\\s*&?[\\w.]*?(?:\\.|\\[\\s*[\\\"'])\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
+      "(?i)(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?\\s*(?:===?|!==?)",
+      "(?i)(?:===?|!==?)\\s*[\\w.]*(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?(?![\\w(])",
+      "(?i)\\b\\w*(?:password|passwd|senha|pwd)\\s*:\\s*r\\.(?:FormValue|PostFormValue)\\(",
+      "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+     ],
+     "compostos": [
+      {
+       "sink": "^\\s*(?=[A-Z])\\w*(?i:(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b)))\\w*\\s+(?:string|\\[\\]byte|int\\w*|\\*?[\\w.]+)\\b(?!.*json:\\\"-\\\")",
+       "exige": "%\\+v|%#v|json\\.Marshal|json\\.NewEncoder|\\.(?:JSON|IndentedJSON)\\("
+      }
      ]
     }
    }
