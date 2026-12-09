@@ -314,6 +314,30 @@ def _irrefutable(case):
     return False
 
 
+def _executed(block):
+    """Statements, except clauses and case clauses run in block's scope; nested function and class bodies are skipped."""
+    result, pending = [], list(block)
+    while pending:
+        node = pending.pop()
+        result.append(node)
+        if not isinstance(node, _SCOPES):
+            pending.extend(child for field in _BLOCKS for child in getattr(node, field, ()))
+    return result
+
+
+def _escapes(block):
+    """Kinds of return, break and continue statements that leave block; loops nested in it keep their own jumps."""
+    found, pending = set(), [(node, False) for node in block]
+    while pending:
+        node, looped = pending.pop()
+        if isinstance(node, ast.Return) or (isinstance(node, (ast.Break, ast.Continue)) and not looped):
+            found.add(type(node))
+        if not isinstance(node, _SCOPES):
+            pending.extend((child, looped or (field == "body" and isinstance(node, _LOOPS)))
+                           for field in _BLOCKS for child in getattr(node, field, ()))
+    return found
+
+
 class StatementGraph:
     def __init__(self, tree, lines=()):
         items = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.stmt, ast.ExceptHandler, ast.match_case))),
@@ -325,6 +349,10 @@ class StatementGraph:
         self.pred = defaultdict(set)
         # Failure edges of case clauses: the case's captures may or may not be bound along them.
         self.weak = set()
+        # Exception flow into an except clause or finally block, indexed by name: (None or the statements inside
+        # the finally block whose reads may follow it, name -> statements of the try that may raise after binding
+        # it, the try statement). Every predecessor of those statements is another of them or the try statement.
+        self.raises = {}
         # Each case clause's immediately preceding case of the same match, which must fail first.
         self.previous_case = {}
         self.parent, self.owner, self.reads, self.defs, self.end = {}, {}, {}, {}, {}
@@ -372,6 +400,38 @@ class StatementGraph:
         self.defs[i] = captures | _header_bindings(guard)
         self.end[i] = _span(case)[2]
 
+    def _bound(self, sources):
+        """Index statements by the names they bind."""
+        result = defaultdict(set)
+        for s in sources:
+            for name in self.defs[s]:
+                result[name].add(s)
+        return dict(result)
+
+    def _exception_edges(self, node, i):
+        """Let every statement run by the try body, at any depth, raise into the handlers and the finally block."""
+        body = [self.ids[n] for n in _executed(node.body)]
+        bound = self._bound(body)
+        for handler in node.handlers:
+            self.raises[self.ids[handler]] = (None, bound, i)
+        if node.finalbody:
+            # After an exception the finally block re-raises, so only reads inside it see that state, unless
+            # the block returns or jumps away and swallows the exception.
+            inside = None if _escapes(node.finalbody) else frozenset(self.ids[n] for n in _executed(node.finalbody))
+            sources = body + [self.ids[n] for n in _executed([*node.handlers, *node.orelse])]
+            self.raises[self.ids[node.finalbody[0]]] = (inside, self._bound(sources), i)
+
+    def _incoming(self, node, target, name):
+        """Predecessors of node with whether each edge is weak, and the definitions of name raised into node."""
+        edges = [(p, (p, node) in self.weak) for p in self.pred[node]]
+        inside, bound, header = self.raises.get(node, (False, {}, None))
+        if inside is None or (inside and target in inside):
+            # Exception edges are weak, so a walk through them reaches every raising statement and then the try.
+            if header not in self.pred[node]:
+                edges.append((header, False))
+            return edges, bound.get(name, ())
+        return edges, ()
+
     def _suite(self, body, after, parent, owner, loop):
         following = after
         for node in reversed(body):
@@ -391,11 +451,15 @@ class StatementGraph:
                 targets = self._suite(node.body, following, i, owner, loop)
             elif isinstance(node, _TRY):
                 self.approximate.add("exception_flow")
-                tail = self._suite(node.finalbody, following, i, owner, loop)
+                # A break or continue of an enclosing loop runs the finally block before reaching its target.
+                jumps = _escapes([*node.body, *node.handlers, *node.orelse]) if node.finalbody and loop else ()
+                resumes = (*(loop[0] if ast.Break in jumps else ()), *(loop[1] if ast.Continue in jumps else ()))
+                tail = self._suite(node.finalbody, (*following, *resumes), i, owner, loop)
                 normal = self._suite(node.orelse, tail, i, owner, loop)
                 targets = list(self._suite(node.body, normal, i, owner, loop))
                 for handler in node.handlers:
                     targets.extend(self._suite([handler], tail, i, owner, loop))
+                self._exception_edges(node, i)
             elif isinstance(node, ast.Match):
                 self.approximate.add("match_guards")
                 cases = [self.ids[case] for case in node.cases]
@@ -474,13 +538,14 @@ class StatementGraph:
                 pending.append(self.previous_case[target])
             for name in sorted(self.reads[target]):
                 origins, visited = set(), set()
-                previous = [(node, target) for node in self.pred[target]]
+                previous, raised = self._incoming(target, target, name)
+                origins.update(raised)
                 entry = target in self.entries or not previous
                 while previous:
-                    node, successor = previous.pop()
-                    # A definition reached along a case failure edge may not have happened: walk through it.
+                    node, weak = previous.pop()
+                    # A definition reached along a weak edge (case failure, exception) may not have happened.
                     passes = (name not in self.defs[node] or isinstance(self.nodes[node], (ast.For, ast.AsyncFor))
-                              or (node, successor) in self.weak)
+                              or weak)
                     if (node, True) in visited or (node, passes) in visited:
                         continue
                     visited.add((node, passes))
@@ -490,8 +555,10 @@ class StatementGraph:
                     if name in self.defs[node]:
                         origins.add(node)
                     if passes:
-                        entry |= node in self.entries or not self.pred[node]
-                        previous.extend((p, node) for p in self.pred[node])
+                        incoming, raised = self._incoming(node, target, name)
+                        origins.update(raised)
+                        entry |= node in self.entries or not incoming
+                        previous.extend(incoming)
                 owner = self.owner[target]
                 if entry and owner is not None:
                     kind, declared = declarations.get((owner, name), (None, ()))
