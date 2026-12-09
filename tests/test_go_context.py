@@ -129,3 +129,23 @@ def test_go_excerpt_keeps_imports_only_when_the_reference_is_outside_shadow(tmp_
     core, expanded = go_excerpt_variants(source, "Target", tmp_path)
     assert tuple(core) == (5,)
     assert tuple(expanded) == ((2, 5) if uses_import else (5,))
+
+
+@pytest.mark.parametrize(("body", "uses_helper"), [
+    ("return helper(n) + helper(n)", True),
+    ("helper := helper(n); return helper", True),
+    ("{ helper := func(int) int { return 0 }; _ = helper(n) }; return helper(n)", True),
+    ("return func() int { return helper(n) }()", False),
+    ("helper := func(int) int { return 0 }; return helper(n)", False),
+])
+def test_go_excerpt_recovers_one_direct_helper_with_lexical_evidence(tmp_path, body, uses_helper):
+    pytest.importorskip("tree_sitter_go")
+    source = (
+        "package sample\n"
+        f"func Target(n int) int {{ {body} }}\n"
+        "func helper(n int) int { return leaf(n) + 1 }\n"
+        "func leaf(n int) int { return n * 2 }\n"
+    )
+    core, expanded = go_excerpt_variants(source, "Target", tmp_path)
+    assert tuple(core) == (2,)
+    assert tuple(expanded) == ((2, 3) if uses_helper else (2,))
