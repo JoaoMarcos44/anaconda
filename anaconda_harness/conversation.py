@@ -143,6 +143,7 @@ _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 _NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
+_NEW_JAVA_METHOD_PREFIX = re.compile(r"\b(?:novo\s+m[eé]todo|new\s+method)\s+`?", re.IGNORECASE)
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 # Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
@@ -239,6 +240,8 @@ def _qualified_free_call(question, start, path_spans, rust):
 
 def _symbol_targets(question, path_spans, names, qualified, *, file_suffix=""):
     rust = file_suffix == ".rs"
+    new_java_methods = ({match.end() for match in _NEW_JAVA_METHOD_PREFIX.finditer(question)}
+                        if file_suffix == ".java" else set())
     for call in re.finditer(r"\(\)", question):
         start = end = call.start()
         while start:
@@ -266,7 +269,8 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix=""):
         if len(parts) > 1 and ((start, end) in qualified
                                or all(is_java_identifier_part(char) for part in parts for char in part)):
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
-        if (start, end) in qualified or name.isidentifier() or _java_identifier(name):
+        if (((start, end) in qualified or name.isidentifier() or _java_identifier(name))
+                and not (_java_identifier(name) and start + (question[start:start + 1] == "`") in new_java_methods)):
             targets.add(name)
     return targets
 
