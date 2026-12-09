@@ -156,7 +156,7 @@ _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 _NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
-_JAVA_SIGNATURE_ARGUMENTS = re.compile(r"\(([^)\r\n]*)\)")
+_JAVA_SIGNATURE_ARGUMENTS = re.compile(r"\(([^)]*)\)")
 _JAVA_SIGNATURE_LABEL = re.compile(r"\b(?:m[eé]todo|method)\s+[`\"']?$", re.IGNORECASE)
 _JAVA_PRIMITIVE_TYPES = {"boolean", "byte", "char", "short", "int", "long", "float", "double"}
 _NEW_JAVA_METHOD_PREFIX = re.compile(r"\b(?:novo\s+m[eé]todo|new\s+method)\s+`?", re.IGNORECASE)
@@ -241,7 +241,7 @@ def _java_signature(question):
     quoted_files = [(match.start(), match.end()) for match in _QUOTED_REFERENCE.finditer(question)
                     if PurePosixPath(next(part for part in match.groups() if part).replace("\\", "/"))
                     .suffix.casefold() in _SOURCE_SUFFIXES]
-    for match in _JAVA_SIGNATURE_ARGUMENTS.finditer(question):
+    for match in _JAVA_SIGNATURE_ARGUMENTS.finditer(question, 0, question.rfind(")") + 1):
         name, start = _java_signature_name(question, match.start())
         if not name or not match[1].strip():
             continue
