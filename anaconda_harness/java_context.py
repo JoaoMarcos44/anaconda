@@ -73,7 +73,7 @@ def is_java_identifier_part(char):
 
 def _method_arguments(paths, original_names, all_methods):
     if all_methods:
-        return ["*"], False
+        return ["--all-methods"], False
     encoded = [b64encode(name.encode("utf-8")).decode("ascii") for name in original_names]
     include_helpers = len(paths) == len(original_names) == 1 and "." not in next(iter(original_names))
     if include_helpers:

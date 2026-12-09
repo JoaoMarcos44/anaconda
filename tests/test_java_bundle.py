@@ -3,6 +3,8 @@ import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
+import subprocess
 from zipfile import ZipFile
 
 import pytest
@@ -79,3 +81,28 @@ def test_java_bundle_launch_policy(tmp_path, monkeypatch, bundle_state, strict, 
     results = java_context.find_methods({"Probe.java": "class Probe {}"}, {"sample"}, repo, require_bundle=strict)
     assert results == ({"Probe.java": {"sample": [(1, 1)]}} if launcher else None)
     assert len(calls) == bool(launcher)
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="JDK indisponível")
+def test_compiled_java_bundle_selects_all_methods_without_wildcard_expansion(tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    package.mkdir()
+    parser = package / "JavaScope.java"
+    parser.write_bytes(java_context._PARSER.read_bytes())
+    subprocess.run([shutil.which("javac"), "-J-Xmx160m", "-J-XX:ActiveProcessorCount=2", "--release", "17",
+                    "-encoding", "UTF-8", "-proc:none", "-d", str(package), str(parser)],
+                   cwd=tmp_path, check=True, timeout=30)
+    classes = {path.name: path.read_bytes() for path in sorted(package.glob("JavaScope*.class"))}
+    with ZipFile(parser.with_suffix(".jar"), "w") as archive:
+        archive.writestr("META-INF/anaconda-java.json", json.dumps({
+            "schema": 2, "release": 17, "source_sha256": hashlib.sha256(parser.read_bytes()).hexdigest(),
+            "classes": {name: hashlib.sha256(data).hexdigest() for name, data in classes.items()},
+        }))
+        for name, data in classes.items():
+            archive.writestr(name, data)
+    monkeypatch.setattr(java_context, "_PARSER", parser)
+    repo = tmp_path / "reviewed"
+    repo.mkdir()
+    source = "package demo;\nclass Exemplo {\n    int a() { return 1; }\n    int a(int n) { return n; }\n}\n"
+    result = java_context.find_methods({"Exemplo.java": source}, (), repo, require_bundle=True, all_methods=True)
+    assert result == {"Exemplo.java": {"*": [(3, 3), (4, 4)], "-": [(1, 1)]}}

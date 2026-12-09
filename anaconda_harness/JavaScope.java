@@ -44,7 +44,7 @@ class JavaScope {
         }
         var names = new HashSet<String>();
         var decoder = Base64.getDecoder();
-        boolean allMethods = args.length == 1 && args[0].equals("*");
+        boolean allMethods = args.length == 1 && args[0].equals("--all-methods");
         boolean includeHelpers = args.length == 2 && args[0].equals("+");
         for (int i = includeHelpers ? 1 : 0; !allMethods && i < args.length; i++) {
             names.add(new String(decoder.decode(args[i]), StandardCharsets.UTF_8));
