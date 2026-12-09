@@ -461,9 +461,12 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
         assert payload == {"src/contas.py": source} and context.lines == ()
     else:
         assert payload["external_names"] == ["cadastro", "coluna", "planilha", "taxa"]
-        assert payload["lines"] == [[6, "def calcular(valores):"],
-                                    [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
-        assert context.lines == (6, 7)
+        body = [[6, "def calcular(valores):"],
+                [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
+        assert payload["lines"] == [[1, "cadastro = None"], [3, "coluna = 'total'"], [4, "taxa = 2"], *body]
+        assert context.lines == (1, 3, 4, 6, 7)
+        assert context.base_context.lines == (6, 7)
+        assert json.loads(context.base_context.text.split("\n", 1)[1])["lines"] == body
 
 
 def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp_path, monkeypatch):

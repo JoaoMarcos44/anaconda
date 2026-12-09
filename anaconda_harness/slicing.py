@@ -494,6 +494,33 @@ def _type_checking_import_groups(
                 yield chain(guard_import, range(statement.lineno, statement.end_lineno + 1))
 
 
+def _module_constant_spans(
+    tree: ast.Module, module_bindings: Counter[str], external: list[str]
+) -> Iterator[range]:
+    """Yield safe, stand-alone assignments that explain an external name."""
+    needed = {name for name in external if module_bindings[name] == 1}
+    if not needed or "*" in module_bindings:
+        return
+    for index, statement in enumerate(tree.body):
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if name in needed:
+                pass
+            case _:
+                continue
+        if statement.col_offset or any(node.lineno == statement.end_lineno for node in tree.body[index + 1:index + 2]):
+            continue
+        match value:
+            case ast.Constant():
+                pass
+            case ast.Tuple(elts=items) if all(isinstance(item, ast.Constant) for item in items):
+                pass
+            case ast.Call(func=ast.Name(id="object"), args=[], keywords=[]) if not module_bindings["object"]:
+                pass
+            case _:
+                continue
+        yield range(statement.lineno, statement.end_lineno + 1)
+
+
 def _is_placeholder(node):
     """Recognize a function body containing only a docstring, pass or ellipsis."""
     body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
@@ -587,7 +614,8 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     if include_module:
         imports = {}
         spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
-                      _type_checking_import_groups(tree, module_bindings, annotation_names))
+                      _type_checking_import_groups(tree, module_bindings, annotation_names),
+                      _module_constant_spans(tree, module_bindings, external))
         for span in spans:
             added = [line for line in span if line not in imports]
             evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
