@@ -7,7 +7,7 @@ import re
 import symtable
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
-from itertools import chain, islice
+from itertools import accumulate, chain, islice
 import warnings
 
 from .privacy import privacy_flags
@@ -30,12 +30,22 @@ def physical_lines(source: str) -> list[str]:
     return normalized.removesuffix("\n").split("\n") if normalized else []
 
 
-def _module_bindings(tree: ast.Module) -> Counter[str]:
+def _module_bindings(tree: ast.Module, lines: list[str]) -> Counter[str]:
     """Count module-level bindings and direct attribute writes, including conditional ones."""
     classes = []
     names, _ = _scope_binding_counts(tree.body, classes)
+    if not classes:
+        return names
+    # Unicode can normalize to an ASCII identifier. Keep all such lines on the AST path.
+    suspicious = list(accumulate(
+        (not line.isascii() or "global" in line or "TYPE_CHECKING" in line for line in lines), initial=0,
+    ))
     while classes:
-        local, declared_global = _scope_binding_counts(classes.pop().body, classes)
+        node = classes.pop()
+        start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+        if suspicious[start - 1] == suspicious[node.end_lineno]:
+            continue
+        local, declared_global = _scope_binding_counts(node.body, classes)
         for name, count in local.items():
             # An attribute write can target the module alias through the class lookup.
             if count and (name in declared_global or name.endswith(".TYPE_CHECKING")):
@@ -666,7 +676,7 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     tree = parse_source(source)
     definitions = [n for n in tree.body
                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
-    module_bindings = _module_bindings(tree)
+    module_bindings = _module_bindings(tree, lines)
     node = _concrete_definition(tree, definitions, module_bindings)
     if node is None:
         raise ValueError("Informe uma função Python de módulo com definição única.")
