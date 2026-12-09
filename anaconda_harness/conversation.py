@@ -467,7 +467,7 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
     return None
 
 
-def _targeted_context(index, revision, budget, target):
+def _targeted_context(index, revision, budget, target, *, exact_java=False):
     filenames, functions = target
     cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
     qualified = any("." in name for name in functions)
@@ -491,7 +491,8 @@ def _targeted_context(index, revision, budget, target):
         p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
     ]
     oversized = paths == [index.scope] and available[index.scope].size > MAX_FILE_BYTES
-    snapshot = read_inventory(index, paths, exact_python=True) if oversized else read_inventory(index, paths)
+    snapshot = (read_inventory(index, paths, exact_python=not exact_java, exact_java=exact_java)
+                if oversized else read_inventory(index, paths))
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
     if qualified and not filenames and set(paths) - snapshot.files.keys():
@@ -560,12 +561,14 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
     filenames, functions = target
     exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
                     and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
+    exact_java = (len(filenames) == len(functions) == 1 and "." in functions[0]
+                  and revision.scope.casefold().endswith(".java") and _scope(filenames[0]) == revision.scope)
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes,
-                      include_config=revision.include_config, exact_python=exact_python)
+                      include_config=revision.include_config, exact_python=exact_python, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     if any(target):
-        return _targeted_context(index, revision, budget, target)
+        return _targeted_context(index, revision, budget, target, exact_java=exact_java)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
 
