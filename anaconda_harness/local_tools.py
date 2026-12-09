@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from importlib import metadata
+from importlib import metadata as metadata
 import hashlib
 import json
 import os
@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from . import claude_code, codex
+from ._version import package_version as package_version
 from .bounded_io import read_limited, regular_input as regular_input
 from .calibration import score_calibration
 from .review import provider_capabilities, unique_object
@@ -20,13 +21,6 @@ from .snapshot import _git_executable
 
 MAX_BENCHMARK_BYTES = 4 * 1024 * 1024
 CORPUS = Path(__file__).with_name("corpus-v1.json")
-
-
-def package_version() -> str | None:
-    try:
-        return metadata.version("anaconda-research-harness")
-    except metadata.PackageNotFoundError:
-        return None
 
 
 def doctor() -> dict[str, Any]:

@@ -24,15 +24,17 @@ from .experiment_data import BASELINE, PROTOCOL, SCHEMA, case_repository, cases,
 from .experiment_models import api_inventory, catalog, codex_version, submit
 from .experiment_offline import offline
 from .experiment_resources import measured, peak_rss
-from .experiment_score import adjudicate, summarize
+from .experiment_score import LEGACY_TOKEN_FIELDS, adjudicate, summarize
 from .integrity import merkle
 from .bounded_io import regular_input
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
 from .provenance import Reply, begin, failure_category, finish, identity, require_identity
+from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS
 from .review import AUDIT_PROVIDERS, ProviderError, unique_object
 
 
 CONTEXT_VERSION = "whole-function-v1"
+METRICS_VERSION = "provider-usage-v2"
 ARMS = ("conventional", "anaconda")
 MAX_JOURNAL_BYTES = 64 * 1024 * 1024
 
@@ -49,6 +51,7 @@ def plan(inventory, requested, split, repetitions, seed, budget, *, context_abla
     design = {
         "protocol": PROTOCOL,
         "context_version": CONTEXT_VERSION,
+        "metrics_version": METRICS_VERSION,
         "baseline": BASELINE,
         "version": package_version(),
         "split": split,
@@ -83,7 +86,7 @@ def schedule(design):
                 yield {"case": case, "model": model, "arm": arm, "repetition": rep}
 
 
-def _contrast(arms, finished, reference, count):
+def _contrast(arms, finished, reference, count, *, legacy):
     keys = finished[reference].keys() & finished["anaconda"].keys()
     mismatches = sum(
         finished[reference][key].get("reported_model") != finished["anaconda"][key].get("reported_model")
@@ -96,9 +99,12 @@ def _contrast(arms, finished, reference, count):
         for field in ("precision", "recall", "f1", "fp", "correct_with_evidence_rate"):
             left, right = baseline["metrics"][field], treatment["metrics"][field]
             delta[field] = right - left if left is not None and right is not None else None
-        for field in ("input_tokens", "output_tokens", "cached_input_tokens"):
+        for field in LEGACY_TOKEN_FIELDS if legacy else TOKEN_FIELDS:
             left, right = baseline["tokens"][field]["total"], treatment["tokens"][field]["total"]
             delta[field] = right - left if left is not None and right is not None else None
+        if not legacy:
+            left, right = baseline[ESTIMATED_COST]["total"], treatment[ESTIMATED_COST]["total"]
+            delta[ESTIMATED_COST] = right - left if left is not None and right is not None else None
     return {
         "complete_pairs": len(keys),
         "reported_model_mismatches": mismatches,
@@ -110,9 +116,11 @@ def trial_seal(row):
     return merkle([{"kind": "native-trial-v1"}, {k: v for k, v in row.items() if k not in {"type", "trial_integrity"}}])
 
 
-def results(design, rows):
+def results(design, rows, *, legacy=False):
     if design.get("design_sha256") != digest({key: value for key, value in design.items() if key != "design_sha256"}):
         raise ValueError("O digest do protocolo experimental não corresponde ao seu conteúdo.")
+    if design.get("metrics_version", METRICS_VERSION) != METRICS_VERSION:
+        raise ValueError("Versão de métricas experimentais desconhecida.")
     seen, trial_ids, invocations, sessions = set(), set(), set(), set()
     origin = None
     for row in rows:
@@ -151,15 +159,16 @@ def results(design, rows):
         finished = {}
         for arm in design["arms"]:
             group = [row for row in rows if row["model"] == model and row["arm"] == arm]
-            arms[arm] = summarize(group, count)
+            arms[arm] = summarize(group, count, legacy=legacy)
             elapsed = [r["provider_elapsed_ms"] for r in group if r["status"] == "scored"]
             arms[arm]["median_scored_provider_ms"] = statistics.median(elapsed) if elapsed else None
             finished[arm] = {(r["case"], r["repetition"]): r for r in group if r["status"] == "scored"}
         groups[model] = arms
-        paired[model] = _contrast(arms, finished, "conventional", count)
+        paired[model] = _contrast(arms, finished, "conventional", count, legacy=legacy)
         if "without_slice" in arms:
             paired[model]["ablations"] = {
-                name: _contrast(arms, finished, name, count) for name in ("without_slice", "without_planning")
+                name: _contrast(arms, finished, name, count, legacy=legacy)
+                for name in ("without_slice", "without_planning")
             }
     return {"groups": groups, "paired": paired}
 
@@ -224,7 +233,7 @@ def verify_journal(path, expected_root=None, *, max_bytes=MAX_JOURNAL_BYTES):
             calls = sum(row["transport_invoked"] for row in rows)
             if calls != summary.get("transport_calls") or calls > manifest["max_calls"]:
                 raise ValueError("A contagem de chamadas diverge do diário ou excede o limite.")
-        groups = results(design, rows)
+        groups = results(design, rows, legacy="metrics_version" not in design)
     except (KeyError, TypeError, AttributeError):
         raise ValueError("O diário não contém os metadados exigidos pelo protocolo.") from None
     if any(summary.get(key) != value for key, value in groups.items()):
@@ -236,6 +245,8 @@ def verify_journal(path, expected_root=None, *, max_bytes=MAX_JOURNAL_BYTES):
 def run(design, folder, journal, limit, *, transport=submit):
     if design.get("context_version") != CONTEXT_VERSION:
         raise ValueError("Para executar o protocolo atual, gere um novo plano de contexto.")
+    if design.get("metrics_version", METRICS_VERSION) != METRICS_VERSION:
+        raise ValueError("Versão de métricas experimentais desconhecida.")
     if limit <= 0 or not design["models"]:
         raise ValueError("O ensaio exige ao menos um modelo elegível e um limite de chamadas positivo.")
     if transport is submit and "codex" in design["models"].values():
@@ -382,7 +393,7 @@ def run(design, folder, journal, limit, *, transport=submit):
             "attempted": len(rows),
             "transport_calls": transport_calls,
             "unattempted": design["planned_trials"] - len(rows),
-            **results(design, rows),
+            **results(design, rows, legacy="metrics_version" not in design),
         }
         end["run_integrity"] = _journal_root(record_digests, end)
         record("summary", end)

@@ -13,10 +13,26 @@ from anaconda_harness.processes import owned_process
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows process ownership")
 @pytest.mark.parametrize("interrupt", [False, True])
-def test_cancel_stops_entire_tree_without_searching_for_a_helper(tmp_path, monkeypatch, interrupt):
+@pytest.mark.parametrize("transient_permission_error", [False, True])
+def test_cancel_stops_entire_tree_without_searching_for_a_helper(
+    tmp_path, monkeypatch, interrupt, transient_permission_error,
+):
     import _winapi
 
     ready = tmp_path / "ready.json"
+    permission_denied = False
+    if transient_permission_error:
+        read_text = Path.read_text
+
+        def deny_first_ready_read(path, *args, **kwargs):
+            nonlocal permission_denied
+            if path == ready and not permission_denied:
+                permission_denied = True
+                raise PermissionError("synthetic sharing violation while reading ready.json")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", deny_first_ready_read)
+
     fixture = tmp_path / "provider.py"
     fixture.write_text(
         "import json, os, pathlib, subprocess, sys, time\n"
@@ -35,13 +51,23 @@ def test_cancel_stops_entire_tree_without_searching_for_a_helper(tmp_path, monke
                 while not ready.is_file() and time.monotonic() < deadline:
                     time.sleep(0.025)
                 assert ready.is_file()
-                for pid in json.loads(ready.read_text()):
+                while True:
+                    try:
+                        payload = ready.read_text()
+                        break
+                    except PermissionError:
+                        # Windows can briefly deny access after the provider publishes the file.
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.025)
+                for pid in json.loads(payload):
                     handle = _winapi.OpenProcess(0x00100000, False, pid)
                     stack.callback(_winapi.CloseHandle, handle)
                     handles.append(handle)
                 if interrupt:
                     raise KeyboardInterrupt
                 raise subprocess.TimeoutExpired("synthetic provider", 1)
+        assert permission_denied == transient_permission_error
         assert len(handles) == 2
         assert all(_winapi.WaitForSingleObject(handle, 0) == 0 for handle in handles)
 

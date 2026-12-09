@@ -14,18 +14,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+go = ["tree-sitter==0.25.2", "tree-sitter-go==0.25.0"]
+rust = ["tree-sitter==0.25.2", "tree-sitter-rust==0.24.2"]
 test = ["pytest>=8.4,<10"]
+typescript = ["tree-sitter==0.25.2", "tree-sitter-typescript==0.23.2"]
 
 [project.scripts]
-anaconda = "anaconda_harness.cli:main"
-anaconda-audit = "anaconda_harness.cli:main"
+anaconda = "anaconda_harness.launcher:main"
+anaconda-audit = "anaconda_harness.launcher:main"
 anaconda-experiment = "anaconda_harness.experiment:main"
 
 [tool.setuptools.packages.find]
 include = ["anaconda_harness*"]
 
 [tool.setuptools.package-data]
-anaconda_harness = ["schema.json", "corpus-v1.json", "experiment-*.json"]
+anaconda_harness = ["schema.json", "corpus-v1.json", "experiment-*.json", "JavaScope.java", "JavaScope.jar"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

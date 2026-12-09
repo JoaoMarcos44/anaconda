@@ -10,6 +10,7 @@ import pytest
 
 from anaconda_harness import cli, conversation, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import set_policy
 
 
@@ -114,6 +115,50 @@ def test_changed_context_during_confirmation_aborts_send(git_scope, codex, chang
     assert not chat.history and chat.context is None and not chat.approved
 
 
+def test_head_changed_during_confirmation_retains_last_response(git_scope, monkeypatch, capsys):
+    repo = git_scope.location
+    (repo / "src" / "outro.py").write_text("outro_valor = 2\n", encoding="utf-8")
+    commit(repo)
+    usage = {"input_tokens": 11, "output_tokens": 3, "cached_input_tokens": 7,
+             "cache_creation_input_tokens": 13}
+    submit = Mock(return_value=("Resposta anterior.", usage,
+                                {"provider_execution": {"usage_source": "result", "elapsed_ms": 43}}))
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = terminal.Session(repo=repo, scope="src", data_dir=git_scope.profile, use_sources=True,
+                               provider="claude-code", model=conversation.DEFAULT_MODELS["claude-code"])
+
+    def confirm(context):
+        if context.paths == ("src/outro.py",):
+            assert not session.chat.history and not session.chat.approved
+            (repo / "fora.py").write_text("updated_outside_scope = 2\n", encoding="utf-8")
+            commit(repo)
+        return True
+
+    consent = Mock(side_effect=confirm)
+    monkeypatch.setattr(session, "confirm_sources", consent)
+
+    def reported_cache():
+        capsys.readouterr()
+        session.execute("/cache")
+        fields = ("Último prompt:", "Duração local em ms", "Tokens ", "A entrada do Codex", "Uso parcial")
+        return [line for line in capsys.readouterr().out.splitlines() if line.startswith(fields)]
+
+    session.ask("Explique src/contador.py.")
+    before = reported_cache()
+    size = session.chat.last_prompt_bytes
+    assert "Tokens de entrada total na última resposta: 31" in before
+    assert "Duração local em ms na última resposta: 43" in before
+    with pytest.raises(ValueError, match="O contexto mudou"):
+        session.ask("Explique src/outro.py.")
+
+    assert reported_cache() == before
+    assert session.chat.last_usage is usage and session.chat.last_prompt_bytes == size
+    assert session.chat.last_usage_source == "result" and session.chat.last_provider == "claude-code"
+    assert session.chat.binding is None and session.chat.context is None
+    assert not session.chat.history and not session.chat.approved
+    assert consent.call_count == 2 and submit.call_count == 1
+
+
 def test_denied_send_and_subsequent_policy_change_discard_prior_scope(git_scope, codex):
     chat, settings = Conversation(), ChatSettings()
     with pytest.raises(ValueError, match="cancelado"):
@@ -186,6 +231,17 @@ def test_failed_or_unsafe_turn_does_not_poison_history_or_reach_provider(codex):
     assert chat.history == [("início", "resposta válida"), ("continuar", "depois")]
     assert codex.call_count == 4 and chat.last_usage is None
     assert all(word not in codex.call_args.args[0] for word in ("falha do serviço", "resposta vazia", "fixture-sensivel"))
+
+
+def test_sensitive_assignment_in_seeded_history_stops_before_provider(codex):
+    history = [("início", 'const LOCAL-A_P_I_K_E_Y: str = "inert-marker-value"')]
+    settings = ChatSettings()
+    chat = Conversation(history=history.copy(), binding=(settings, None))
+    with pytest.raises(ValueError, match="possível segredo") as error:
+        chat.ask("continuar", settings)
+    assert "inert-marker-value" not in str(error.value)
+    assert chat.history == history
+    codex.assert_not_called()
 
 
 @pytest.mark.parametrize(("exitcode", "message"), [(0, "confirmado"), (1, "não confirmou")])
@@ -306,6 +362,84 @@ def test_explicit_target_gets_priority_and_changing_it_renews_consent(git_scope,
     with pytest.raises(ValueError, match="escopo"):
         chat.ask("Confira fora.py", ChatSettings(), git_scope, confirm=confirm)
     assert codex.call_count == 3
+
+
+@pytest.mark.parametrize(("suffix", "source"), [
+    (".go", 'package contas\nfunc calcular() string { return "rótulo" }\n'),
+    (".rs", 'fn calcular() -> &\'static str { "rótulo" }\n'),
+])
+def test_symbol_uses_exact_generic_file_scope(tmp_path, codex, suffix, source):
+    repo = tmp_path / "repo"
+    path = f"src/total{suffix}"
+    head = fixture_repository(repo, {path: source, f"src/vizinho{suffix}": "// vizinho\n"}, "Escopo de arquivo")
+    (repo / path).write_bytes(b"// alteracao local\n")
+    scope = GitScope(repo, path, tmp_path / "profile")
+    confirm = Mock(return_value=True)
+    settings = ChatSettings()
+
+    result = Conversation().ask("Explique calcular().", settings, scope, confirm=confirm)
+
+    confirm.assert_called_once()
+    codex.assert_called_once()
+    preview, = confirm.call_args.args
+    assert preview.paths == (path,) and preview.lines == ()
+    assert result["selected"] == [path] and result["commit"] == preview.revision.commit == head
+    assert "Use a linguagem do arquivo alvo ao propor código." in preview.text.splitlines()[0]
+    assert json.loads(preview.text.splitlines()[-1]) == {path: source}
+    prompt = codex.call_args.args[0]
+    assert preview.text in prompt and "alteracao local" not in prompt and "vizinho" not in prompt
+    assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= settings.budget
+
+
+@pytest.fixture
+def repeated_symbol_scope(git_scope):
+    folder = git_scope.location / "src"
+    (folder / "alvo.py").write_text("def calcular():\n    return 17\n\ndef revisar():\n    return 23\n",
+                                  encoding="utf-8")
+    (folder / "outro.py").write_text("def calcular():\n    return 99\n", encoding="utf-8")
+    commit(git_scope.location)
+    return git_scope
+
+
+@pytest.mark.parametrize(("symbols", "repeat"), [
+    ("calcular()", "E calcular()?"),
+    ("calcular() e revisar()", "E revisar() e calcular()?"),
+])
+def test_repeating_same_symbols_keeps_approved_file_and_receipt(repeated_symbol_scope, codex, symbols, repeat):
+    scope = repeated_symbol_scope
+    chat, settings = Conversation(), ChatSettings()
+    confirm = Mock(return_value=True)
+    first = f"Confira {symbols} em src/alvo.py."
+    initial = chat.ask(first, settings, scope, confirm=confirm)
+    follow_up = chat.ask(repeat, settings, scope, confirm=confirm)
+
+    assert initial["selected"] == follow_up["selected"] == ["src/alvo.py"]
+    assert (chat.builds, chat.hits, confirm.call_count, codex.call_count) == (1, 1, 1, 2)
+    assert chat.history == [(first, initial["answer"]), (repeat, follow_up["answer"])]
+    prompt = codex.call_args.args[0]
+    assert "return 17" in prompt and "return 99" not in prompt
+    assert len(prompt.encode("utf-8")) == follow_up["prompt_bytes"]
+    first_receipt, = cli.recent_attempts(scope.profile, initial["attempt_id"])
+    last_receipt, = cli.recent_attempts(scope.profile, follow_up["attempt_id"])
+    assert first_receipt["selection_id"] == last_receipt["selection_id"]
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_repeating_subset_or_unapproved_symbols_resolves_again(repeated_symbol_scope, codex, approve):
+    scope = repeated_symbol_scope
+    chat, settings = Conversation(), ChatSettings()
+    confirm = Mock(return_value=approve)
+    if approve:
+        chat.ask("Confira calcular() e revisar() em src/alvo.py.", settings, scope, confirm=confirm)
+    else:
+        with pytest.raises(ValueError, match="cancelado"):
+            chat.ask("Confira calcular() em src/alvo.py.", settings, scope, confirm=confirm)
+
+    with pytest.raises(ValueError, match="ausente ou ambíguo"):
+        chat.ask("E calcular()?", settings, scope, confirm=confirm)
+
+    assert not chat.history and chat.hits == 0
+    assert confirm.call_count == 1 and codex.call_count == int(approve)
 
 
 def test_history_uses_utf8_budget_and_omits_sensitive_responses(codex, monkeypatch):

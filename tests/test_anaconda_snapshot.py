@@ -329,17 +329,20 @@ def test_capture_pins_head_before_it_moves(repo: Path, monkeypatch: pytest.Monke
     write(repo, "safe.py", "first commit\n")
     first = commit(repo)
     original_run = snapshot._run
+    next_commit = None
 
     def run_and_advance(repo_path, args, env, deadline, data=None):
+        nonlocal next_commit
         result = original_run(repo_path, args, env, deadline, data)
-        if args == ["rev-parse", "--verify", "HEAD^{commit}"]:
+        if args[0] == "rev-parse" and args[-2:] == ["--verify", "HEAD^{commit}"]:
             write(repo, "safe.py", "second commit\n")
-            commit(repo)
+            next_commit = commit(repo)
         return result
 
     monkeypatch.setattr(snapshot, "_run", run_and_advance)
     result = snapshot.capture(repo, ".")
 
+    assert next_commit is not None and next_commit != first
     assert result.commit == first
     assert result.files == {"safe.py": "first commit\n"}
 

@@ -6,7 +6,7 @@ import socket
 import unittest
 from unittest.mock import patch
 
-from anaconda_harness import claude_code, codex
+from anaconda_harness import claude_code, codex, privacy
 from anaconda_harness.privacy import privacy_flags
 
 
@@ -44,6 +44,24 @@ class PrivacyTests(unittest.TestCase):
             [flag("src/sample.txt", line, "recognized_token") for line in range(1, 8)],
         )
 
+    def test_ordinary_lines_skip_token_and_assignment_regexes(self):
+        source = '# Relatório de revisão 🌱\napoio_local = "evidência auxiliar"'
+        with patch.object(privacy, "_TOKEN") as token, patch.object(privacy, "_ASSIGNMENT") as assignment:
+            self.assertEqual(privacy_flags({"source.py": source}), [])
+            token.finditer.assert_not_called()
+            assignment.finditer.assert_not_called()
+
+    def test_token_prefilter_preserves_case_and_path_boundaries(self):
+        payload = "SYNTHETIC0123456789abcdefghij"
+        generic = "s" + "k-" + payload
+        specific = "s" + "k-proj-" + payload
+        self.assertEqual(
+            privacy_flags({"source.py": f"{generic.upper()}\n<{generic}>\n{generic}\nmodel{specific}"}),
+            [flag("source.py", 3, "recognized_token")],
+        )
+        self.assertEqual(privacy.display_path(f"model{generic}.py"), f"model{generic}.py")
+        self.assertEqual(privacy.display_path(f"model{specific}.py"), "[caminho oculto]")
+
     def test_sensitive_string_literals_cover_common_source_syntaxes(self):
         files = {
             "examples.py": "\n".join([
@@ -65,6 +83,17 @@ class PrivacyTests(unittest.TestCase):
         expected += [flag("examples.sh", line, "sensitive_assignment") for line in (1, 2)]
         expected += [flag("examples.yaml", 1, "sensitive_assignment")]
         self.assertEqual(privacy_flags(files), expected)
+
+    def test_assignment_prefilter_preserves_case_and_name_separators(self):
+        files = {
+            "example.py": "const $App-CrEdEnTiA_LS: str = 'inert-marker-value'",
+            "example.SH": "APP_A_U_T_H_K_E_Y=inert-marker-value",
+            "example.YML": "- API-_K-E-Y: inert-marker-value",
+        }
+        self.assertEqual(
+            privacy_flags(files),
+            [flag(path, 1, "sensitive_assignment") for path in sorted(files)],
+        )
 
     def test_environment_references_placeholders_and_unrelated_names_are_safe(self):
         source = "\n".join([

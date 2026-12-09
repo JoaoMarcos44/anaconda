@@ -20,7 +20,7 @@ from .review import validate_settings
 def _validate(scope: str, budget_tokens: int, audit_id: str | None, slice_line: int | None) -> str:
     scope = snapshot._scope(scope)
     if slice_line is not None and (type(slice_line) is not int or not 1 <= slice_line < 2**63
-                                   or not scope.casefold().endswith(".py")):
+                                   or not scope.casefold().endswith((".py", ".java"))):
         raise ValueError("invalid checkpoint slice")
     if type(budget_tokens) is not int or not 0 <= budget_tokens < 2**63:
         raise ValueError("budget must be a nonnegative SQLite integer")
