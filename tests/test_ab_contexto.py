@@ -162,7 +162,8 @@ def test_anaconda_devolve_apenas_as_linhas_do_metodo_alvo_em_java(tmp_path):
     caso, = ab.carregar_casos(raiz)
     selecao = ab.selecionar_anaconda(caso, ORCAMENTO, tmp_path / "trabalho")
     numeros = {numero for _, numero in selecao.linhas}
-    assert set(range(primeira, primeira + 4)) <= numeros and len(numeros) < 12
+    # C4: a `}` sozinha do fim do método não é enviada.
+    assert set(range(primeira, primeira + 3)) <= numeros and len(numeros) < 12
     assert ab.calcular_metricas(selecao, caso, len)["completo"] is True
 
 

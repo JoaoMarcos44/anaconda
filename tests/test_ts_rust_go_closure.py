@@ -54,8 +54,9 @@ def test_typescript_method_brings_class_shell_fields_constructor_siblings_and_fi
     pytest.importorskip("tree_sitter_typescript")
     rows, relevant, widest = typescript_excerpt_variants(TS_CLASS, "src/carrinho.ts", "Carrinho.total", tmp_path,
                                                          relevant=True)
-    assert _lines(rows) == (17, 30, 31, 32, 33, 34, 37)
-    expected = (1, 4, 5, 7, 8, 9, 11, 13, 14, 15, 17, 18, 19, 22, 23, 24, 26, 27, 28, 30, 31, 32, 33, 34, 37)
+    # C4: class shell is its header line only; the constructor keeps its signature and the read-field write.
+    assert _lines(rows) == (17, 30, 31, 32, 33, 34)
+    expected = (1, 4, 5, 7, 8, 9, 11, 13, 14, 15, 17, 18, 19, 22, 23, 26, 27, 28, 30, 31, 32, 33, 34)
     assert _lines(relevant) == expected
     assert set(widest) == set(expected) | {2}
 
@@ -143,15 +144,17 @@ impl fmt::Display for Agenda {
 def test_rust_method_brings_impl_shell_types_order_impls_uses_consts_and_helpers(tmp_path):
     pytest.importorskip("tree_sitter_rust")
     rows = rust_excerpt(RUST_SOURCE, "Agenda.proximo", tmp_path)
-    expected = (1, 2, 5, 7, 8, 9, 10, *range(12, 17), *range(18, 23), 24, 25, 26, 28, 29, 30,
-                32, 33, 34, 35, 37, 38, 39, *range(41, 47), 49)
+    # C4: impl shells keep the `impl ... {` line, order impls only cmp/partial_cmp, the owner struct only
+    # the fields read, and the constructor only its signature and the read-field initializer.
+    expected = (1, 2, 5, 7, 8, 9, 10, *range(12, 16), *range(18, 22), 24, 25, 28, 29, 30,
+                32, 33, 34, 37, 38, 39, *range(41, 47))
     assert _lines(rows) == expected
 
 
 def test_rust_trait_method_keeps_its_trait_impl_shell(tmp_path):
     pytest.importorskip("tree_sitter_rust")
     rows = set(rust_excerpt(RUST_SOURCE, "Evento.cmp", tmp_path))
-    assert {1, 7, 8, 9, 10, 12, 13, 14, 15, 16} <= rows
+    assert {1, 7, 8, 9, 12, 13, 14, 15} <= rows and not rows & {10, 16}
     assert not rows & {24, 32, 41}
 
 
@@ -222,8 +225,10 @@ func (e *Estoque) Reservar(nome string, n int) error {
 def test_go_method_brings_constructor_siblings_helpers_field_types_and_package_values(tmp_path):
     pytest.importorskip("tree_sitter_go")
     core, expanded = go_excerpt_variants(GO_SOURCE, "Estoque.Reservar", tmp_path)
-    assert _lines(core) == (*range(19, 23), *range(38, 46))
-    assert _lines(expanded) == (4, 5, 8, 10, 12, *range(14, 18), *range(19, 23), 24, 25, 26, 28, 30,
+    # C4: the owner struct keeps its header and the fields read (`limite` is not); the constructor keeps
+    # its signature and the literal that initializes them.
+    assert _lines(core) == (19, 20, *range(38, 46))
+    assert _lines(expanded) == (4, 5, 8, 10, 12, *range(14, 18), 19, 20, 24, 25, 28, 30,
                                 34, 35, 36, *range(38, 46))
 
 

@@ -6,7 +6,8 @@ import shutil
 
 import pytest
 
-from anaconda_harness import conversation, typescript_context
+from anaconda_harness import conversation, cross_file, typescript_context
+from anaconda_harness.slicing import physical_lines
 from anaconda_harness.conversation import Revision, SourceContext
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
@@ -34,6 +35,19 @@ def _excerpt(revision, path, question, budget=16_000):
 def _full(context, path, source):
     assert context.lines == () and context.lines_by_path == ((path, None),)
     assert json.loads(context.text.splitlines()[-1]) == {path: source}
+
+
+def _lean_full(context, path, source):
+    """Recuo integral enxuto (C4): o arquivo inteiro, numerado, sem linhas só de estrutura e imports sem uso;
+    se nada sai, o JSON integral (mais barato) continua."""
+    lines = physical_lines(source)
+    # C4: recuo integral mantém comentários
+    rows = cross_file.lean_rows(path, source, dict(enumerate(lines, 1)), keep_comments=True)
+    if len(rows) == len(lines):
+        _full(context, path, source)
+        return
+    assert context.lines == tuple(rows) and context.lines_by_path == ((path, tuple(rows)),)
+    assert "Arquivo citado inteiro do commit" in context.text
 
 
 def _rows(context):
@@ -70,14 +84,14 @@ def test_python_excerpt_larger_than_the_file_sends_the_file(tmp_path):
     path = "src/curto.py"
     source = "def calcular():\n    return 1\n"
     revision = _revision(tmp_path, {path: source})
-    _full(_excerpt(revision, path, f"Explique calcular() em `{path}`."), path, source)
+    _lean_full(_excerpt(revision, path, f"Explique calcular() em `{path}`."), path, source)
 
 
 def test_python_unprovable_target_falls_back_to_the_whole_file(tmp_path):
     path = "src/duplo.py"
     source = "def calcular():\n    return 1\n" + PY_FILLER + "def calcular():\n    return 2\n"
     revision = _revision(tmp_path, {path: source})
-    _full(_excerpt(revision, path, f"Explique calcular() em `{path}`."), path, source)
+    _lean_full(_excerpt(revision, path, f"Explique calcular() em `{path}`."), path, source)
 
 
 def test_python_multiple_targets_keep_the_whole_file(tmp_path):
@@ -119,7 +133,7 @@ def test_java_without_jdk_keeps_the_whole_file(tmp_path, monkeypatch):
     path = "src/Conta.java"
     revision = _revision(tmp_path, {path: JAVA})
     monkeypatch.setattr(conversation, "find_methods", lambda *_: None)
-    _full(_excerpt(revision, path, f"Explique saldo() em `{path}`."), path, JAVA)
+    _lean_full(_excerpt(revision, path, f"Explique saldo() em `{path}`."), path, JAVA)
 
 
 TYPESCRIPT = ('import { formatar } from "./formato";\nimport { outro } from "./outro";\n'
@@ -133,7 +147,8 @@ def test_typescript_symbol_sends_excerpt_with_used_imports_under_a_loose_budget(
     if not _has_parser(revision):
         pytest.skip("Extra typescript indisponível")
     context = _excerpt(revision, path, f"Explique render() em `{path}`.")
-    assert context.lines == (1, 2, 3) and context.lines_by_path == ((path, (1, 2, 3)),)
+    # C4: `outro` não aparece nas linhas enviadas, então seu import não vai.
+    assert context.lines == (1, 3) and context.lines_by_path == ((path, (1, 3)),)
     assert "formatar" in context.text and "FORA_DO_RECORTE" not in context.text and "vizinha" not in context.text
 
 
@@ -141,7 +156,7 @@ def test_typescript_without_parser_keeps_the_whole_file(tmp_path, monkeypatch):
     path = "src/render.ts"
     revision = _revision(tmp_path, {path: TYPESCRIPT})
     monkeypatch.setattr(typescript_context, "_parser_path", lambda *_: None)
-    _full(_excerpt(revision, path, f"Explique render() em `{path}`."), path, TYPESCRIPT)
+    _lean_full(_excerpt(revision, path, f"Explique render() em `{path}`."), path, TYPESCRIPT)
 
 
 def test_typescript_general_question_keeps_the_whole_file(tmp_path):

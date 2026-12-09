@@ -865,8 +865,8 @@ def _closure_rows(source, name):
     return rows, used
 
 
-def _closure_parts(source, name):
-    """Closure rows, external names, module tree, bindings, target node and its class (or None)."""
+def _parsed(source):
+    """Physical lines, module tree, bindings and symbol table; unproven with a wildcard import."""
     lines = physical_lines(source)
     tree = parse_source(source)
     bindings = _module_bindings(tree, lines)
@@ -876,8 +876,14 @@ def _closure_parts(source, name):
         warnings.simplefilter("ignore", SyntaxWarning)
         warnings.simplefilter("ignore", DeprecationWarning)
         table = symtable.symtable(source.removeprefix("﻿"), "<closure>", "exec")
+    return lines, tree, bindings, table
+
+
+def _closure_parts(source, name):
+    """Closure rows, external names, module tree, bindings, target node and its class (or None)."""
+    lines, tree, bindings, table = _parsed(source)
     owner, _, member = name.rpartition(".")
-    closure = _ModuleClosure(tree, bindings)
+    closure = _ModuleClosure(tree, bindings, lines)
     if owner:
         index, klass = _unique_class(tree, bindings, owner)
         position, method = _unique_member(klass, member)
@@ -990,8 +996,8 @@ def _mutated_roots(statement):
 class _ModuleClosure:
     """Collect module statements: transitive for state and initializers, depth one for called definitions."""
 
-    def __init__(self, tree, bindings):
-        self.tree, self.bindings, self.skip = tree, bindings, None
+    def __init__(self, tree, bindings, lines):
+        self.tree, self.bindings, self.lines, self.skip = tree, bindings, lines, None
         self.rows, self.resolved = set(), set()
         self.defining, self.mutating = defaultdict(list), defaultdict(list)
         for index, statement in enumerate(tree.body):
@@ -1029,11 +1035,33 @@ class _ModuleClosure:
         return _load_names(statement)
 
 
-def _class_header_lines(klass):
-    first = klass.body[0]
-    body_start = min([first.lineno, *(decorator.lineno for decorator in getattr(first, "decorator_list", ()))])
-    start = _node_lines(klass).start
-    return range(start, max(klass.lineno, body_start - 1) + 1)
+_BODY_FIELDS = ("body", "orelse", "handlers", "finalbody", "cases")
+_OPENING = re.compile(r"(?:else|finally)\s*:")
+
+
+def _start(node):
+    return node.pattern.lineno if isinstance(node, ast.match_case) else _node_lines(node).start
+
+
+def _opening(start, end, lines):
+    """Header lines start..end without the blank or comment-only lines that trail them."""
+    while end > start and lines[end - 1].strip()[:1] in ("", "#"):
+        end -= 1
+    return range(start, end + 1)
+
+
+def _header_parts(node, lines):
+    """Header lines of a compound node (definition, block, handler or case) and the expressions in them."""
+    first = next(block for field in _BODY_FIELDS if (block := getattr(node, field, None)))[0]
+    line = node.pattern.lineno if isinstance(node, ast.match_case) else node.lineno
+    rows = _opening(_start(node), max(line, _start(first) - 1), lines)
+    values = [value for field, value in ast.iter_fields(node) if field not in _BODY_FIELDS]
+    return rows, [item for value in values for item in (value if isinstance(value, list) else [value])
+                  if isinstance(item, ast.AST)]
+
+
+def _header_lines(node, lines):
+    return _header_parts(node, lines)[0]
 
 
 def _receiver_attributes(klass, method):
@@ -1058,21 +1086,58 @@ def _attribute_writers(klass, attributes, position):
                              if index != position], attributes)
 
 
-def _method_closure(closure, klass, position, method, class_scope):
-    """Class header, members the method reaches through its receiver, field initializers and module context."""
-    if _standalone_span(closure.tree.body, closure.skip) is None:
-        raise _Unproven
+def _writes(node, receiver, attributes):
+    return any(isinstance(item, ast.Attribute) and isinstance(item.ctx, (ast.Store, ast.Del))
+               and isinstance(item.value, ast.Name) and item.value.id == receiver and item.attr in attributes
+               for item in ast.walk(node))
+
+
+def _keyword_line(block, lines):
+    """The `else:`/`finally:` line that opens a block, when it stands alone above the block."""
+    for number in range(_start(block[0]) - 1, 0, -1):
+        text = lines[number - 1].strip()
+        if _OPENING.match(text):
+            return [(range(number, number + 1), [])]
+        if text and not text.startswith("#"):
+            break
+    return []
+
+
+def _write_parts(nodes, receiver, attributes, lines):
+    """Statements writing the attributes, whole, with the header of every block around them."""
+    for node in nodes:
+        if not _writes(node, receiver, attributes):
+            continue
+        if not any(getattr(node, field, None) for field in _BODY_FIELDS):
+            yield _node_lines(node), [node]
+            continue
+        yield _header_parts(node, lines)
+        for field in _BODY_FIELDS:
+            block = getattr(node, field, None)
+            if block and field in ("orelse", "finalbody") and _writes(ast.Module(block, []), receiver, attributes):
+                yield from _keyword_line(block, lines)
+            yield from _write_parts(block or (), receiver, attributes, lines)
+
+
+def _lean_writer(method, attributes, lines):
+    """Signature rows of a writer plus its statements writing the attributes, and the names those read."""
+    rows, names = set(_header_lines(method, lines)), set()
+    for part_rows, nodes in _write_parts(method.body, method.args.args[0].arg, attributes, lines):
+        rows.update(part_rows)
+        names.update(name for node in nodes for name in _load_names(node))
+    return rows, names
+
+
+def _member_state(closure, klass, class_scope, attributes, position):
+    """Class members the attributes name, whole; methods writing the instance ones reduced to those writes."""
     members = _member_bindings(klass)
-    closure.rows.update(_class_header_lines(klass))
-    closure.rows.update(_isolated_lines(klass.body, position))
-    attributes = _receiver_attributes(klass, method)
     instance = {name for name in attributes if name not in members}
-    initializers = {index for name in attributes for index in members.get(name, ())}
-    if instance:
-        initializers.update(members.get("__init__", ()))
-        initializers.update(_attribute_writers(klass, instance, position))
-    initializers.discard(position)
-    for index in sorted(initializers):
+    whole = {index for name in attributes for index in members.get(name, ())}
+    lean = set(_attribute_writers(klass, instance, position)) if instance else set()
+    for index in members.get("__init__", ()) if instance else ():
+        (lean if _written_attributes(klass.body[index]) & instance else whole).add(index)
+    whole.discard(position)
+    for index in sorted(whole):
         node = klass.body[index]
         closure.rows.update(_isolated_lines(klass.body, index))
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1081,11 +1146,54 @@ def _method_closure(closure, klass, position, method, class_scope):
         closure.resolve(_signature_names(node) - members.keys())
         # Constructors initialize fields: follow them like state. Other members are called: depth one.
         closure.resolve(_global_names(_child_scope(class_scope, node)), state_only=node.name != "__init__")
+    for index in sorted(lean - whole - {position}):
+        node = klass.body[index]
+        _isolated_lines(klass.body, index)
+        rows, names = _lean_writer(node, instance, closure.lines)
+        closure.rows.update(rows)
+        closure.resolve(_signature_names(node) - members.keys())
+        closure.resolve(names & _global_names(_child_scope(class_scope, node)), state_only=node.name != "__init__")
+    return members
+
+
+def _method_closure(closure, klass, position, method, class_scope):
+    """Class header, members the method reaches through its receiver, field writes and module context."""
+    if _standalone_span(closure.tree.body, closure.skip) is None:
+        raise _Unproven
+    closure.rows.update(_header_lines(klass, closure.lines))
+    closure.rows.update(_isolated_lines(klass.body, position))
+    members = _member_state(closure, klass, class_scope, _receiver_attributes(klass, method), position)
     header = _signature_names(klass)
     signature = _signature_names(method) - members.keys()
     used = _global_names(_child_scope(class_scope, method))
     closure.resolve(header | signature | used)
     return header | signature | used
+
+
+def _member_rows(source, owner, names):
+    """Class header plus only the named members: methods with their closure, attributes by what defines them."""
+    lines, tree, bindings, table = _parsed(source)
+    index, klass = _unique_class(tree, bindings, owner)
+    closure = _ModuleClosure(tree, bindings, lines)
+    closure.skip = index
+    class_scope = _child_scope(table, klass)
+    members = _member_bindings(klass)
+    written = set().union(*map(_written_attributes, klass.body))
+    methods = {name for name in names if any(isinstance(klass.body[i], (ast.FunctionDef, ast.AsyncFunctionDef))
+                                             for i in members.get(name, ()))}
+    attributes = names - methods
+    if any(name not in members and name not in written for name in attributes):
+        raise _Unproven
+    for name in sorted(methods):
+        position, method = _unique_member(klass, name)
+        _method_closure(closure, klass, position, method, class_scope)
+    if attributes:
+        if _standalone_span(tree.body, index) is None:
+            raise _Unproven
+        closure.rows.update(_header_lines(klass, lines))
+        closure.resolve(_signature_names(klass))
+        _member_state(closure, klass, class_scope, attributes, None)
+    return {line: lines[line - 1] for line in sorted(closure.rows)}
 
 
 _CLOSURE_ERRORS = (_Unproven, SyntaxError, ValueError, RecursionError, OverflowError)
@@ -1100,14 +1208,28 @@ def target_closure_dependencies(source, name):
         return None
 
 
-def dependency_rows(source, name):
-    """A function, Classe.metodo, class or module constant with its same-file closure; {} when unproven."""
+def dependency_rows(source, name, membros: frozenset[str] | None = None):
+    """A function, Classe.membro, class (only `membros` when given and proven) or module constant with its
+    same-file closure; {} when unproven."""
     if "." in name:
-        return (_target_closure(source, name) or ({},))[0]
+        rows = (_target_closure(source, name) or ({},))[0]
+        owner, _, member = name.rpartition(".")
+        return rows or _proven_members(source, owner, frozenset({member})) or {}
+    if membros:
+        rows = _proven_members(source, name, frozenset(membros))
+        if rows:
+            return rows
     try:
         return _definition_rows(source, name)
     except _CLOSURE_ERRORS:
         return {}
+
+
+def _proven_members(source, owner, names):
+    try:
+        return _member_rows(source, owner, names)
+    except _CLOSURE_ERRORS:
+        return None
 
 
 def _definition_rows(source, name):
@@ -1116,7 +1238,7 @@ def _definition_rows(source, name):
     bindings = _module_bindings(tree, lines)
     if "*" in bindings or not name.isidentifier() or not bindings[name] or name in _import_origins(tree):
         return {}
-    closure = _ModuleClosure(tree, bindings)
+    closure = _ModuleClosure(tree, bindings, lines)
     defining = [tree.body[index] for index in closure.defining.get(name, ())]
     if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) for item in defining):
         return (_target_closure(source, name) or ({},))[0]

@@ -227,7 +227,7 @@ def test_typescript_real_closure_follows_relative_import(tmp_path):
              + FILLER.replace("#", "//"), "src/tipos/index.ts": "export interface Item {\n  valor: number;\n}\n"}
     context = _context(_script_revision(tmp_path, files), f"Explique total() em `{cited}`.")
     assert context.paths == (cited, "src/tipos/index.ts", "src/app/util.ts")
-    assert dict(context.lines_by_path)["src/app/util.ts"] == (1, 2, 3)
+    assert dict(context.lines_by_path)["src/app/util.ts"] == (1, 2)  # C4: a `}` sozinha não vai
     _consistent(context)
 
 

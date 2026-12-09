@@ -40,7 +40,7 @@ def _names(unresolved):
 def test_typescript_method_reports_imported_names_with_original_name_and_origin(tmp_path):
     pytest.importorskip("tree_sitter_typescript")
     rows, unresolved = target_with_unresolved("src/caixa.ts", TS, "Caixa.fechar", repo=tmp_path)
-    assert {17, 18, 20, 21, 22, 23, 24, 25} <= set(rows)
+    assert {17, 18, 20, 21, 22, 23, 24} <= set(rows)  # C4: no class closing brace
     assert _names(unresolved) == {
         ("formatar", "chamada", "./fmt"),
         ("Pedido", "tipo", "../tipos"),
@@ -143,7 +143,7 @@ fn solto() -> u32 {
 def test_rust_method_reports_use_origins_calls_paths_and_consts_without_locals(tmp_path):
     pytest.importorskip("tree_sitter_rust")
     rows, unresolved = target_with_unresolved("src/tarefa.rs", RUST, "Tarefa.atrasada", repo=tmp_path)
-    assert {10, 11, 19, 20} <= set(rows)
+    assert {10, 11, 19} <= set(rows)  # C4: impl shell without its closing brace
     assert _names(unresolved) == {
         ("Endereco", "tipo", "crate::modelo::Endereco"),
         ("Cliente", "tipo", "crate::modelo::Cliente"),

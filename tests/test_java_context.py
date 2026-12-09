@@ -219,6 +219,9 @@ def test_java_full_file_fallback_scope(tmp_path, monkeypatch, question, has_jdk,
     assert context.base_context is None
     if ".calcular" in question or question == "Confira calcular().":
         assert context.lines == (2,)
+    elif context.lines:
+        # C4: recuo integral mantém comentários; só a `}` sozinha não vai.
+        assert context.lines == (1, 2, *range(4, 4 + padding)) and "Arquivo citado inteiro" in context.text
     else:
         assert json.loads(context.text.splitlines()[-1])[path] == source
 
@@ -592,7 +595,7 @@ class Total {
 
     chat.ask(question, settings, scope, confirm=confirm)
     expanded, = previews
-    assert expanded.lines == (1, 2, 3, 4, 5, 6)
+    assert expanded.lines == (1, 2, 3, 4, 5)  # C4: a `}` sozinha não vai
     assert expanded.text in sent[0]
     data = json.loads(expanded.text.splitlines()[-1])
     assert data["field_candidate_lines"] == [[3, 3]]
@@ -627,7 +630,7 @@ class Alvo {
     scope = conversation.GitScope(repo, "src", profile)
     first = "Confira calcular() em Alvo.java."
     follow = "Na mesma análise, explique o valor retornado quando a operação termina normalmente."
-    settings = conversation.ChatSettings(budget=2359)
+    settings = conversation.ChatSettings(budget=2422)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha
     chat = conversation.Conversation()
     confirms = []
     session = terminal.Session(data_dir=profile)
@@ -639,7 +642,7 @@ class Alvo {
 
     assert chat.ask(first, settings, scope, confirm=confirm)["prompt_bytes"] == settings.budget
     expanded = chat.context
-    assert confirms == [(1, 2, 3, 4, 5, 6, 7, 8)]
+    assert confirms == [(1, 2, 3, 4, 6, 7)]
     assert "auxiliary_candidate_lines" in sent[0]
     assert "O orçamento pode limitar o envio a parte destas linhas." in capsys.readouterr().out
 
@@ -668,7 +671,7 @@ class Alvo {
 
     with pytest.raises(ValueError, match="cancelado"):
         chat.ask("Confira auxiliar() em Alvo.java.", settings, scope, confirm=lambda context: confirms.append(context.lines))
-    assert confirms[-1] == (1, 2, 6, 7, 8) and len(sent) == 3
+    assert confirms[-1] == (1, 2, 6, 7) and len(sent) == 3
     set_policy(profile, repo, ["src"], [], False)
     with pytest.raises(ValueError, match="política"):
         chat.ask(follow, settings, scope, confirm=confirm)

@@ -740,7 +740,9 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
     assert context.revision.commit == revision and context.paths == ("src/contas.py",)
     payload = json.loads(context.text.split("\n", 1)[1])
     if whole_file:
-        assert payload == {"src/contas.py": source} and context.lines == ()
+        # C4: o arquivo inteiro vai numerado, sem linhas em branco.
+        assert context.lines == tuple(n for n, _ in payload["lines"]) and "Arquivo citado inteiro" in context.text
+        assert [n for n, text in enumerate(source.splitlines(), 1) if text.strip()] == list(context.lines)
     else:
         assert payload["external_names"] == ["cadastro", "coluna", "planilha", "taxa"]
         body = [[6, "def calcular(valores):"],

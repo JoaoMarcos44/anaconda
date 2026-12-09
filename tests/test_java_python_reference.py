@@ -52,8 +52,8 @@ def test_mixed_reference_preview_and_exact_utf8_budget(mixed_repo, monkeypatch, 
     assert preview.revision.commit == commit
     assert preview.paths == (JAVA_PATH, PYTHON_PATH)
     assert preview.reference_paths == (PYTHON_PATH,)
-    assert preview.lines == (1, 2, 3, 4, 5)
-    assert objects == [{"path": JAVA_PATH, "lines": [[n, JAVA.splitlines()[n - 1]] for n in (1, 2, 3, 4, 5)],
+    assert preview.lines == (1, 2, 3, 4)  # C4: a `}` sozinha não vai
+    assert objects == [{"path": JAVA_PATH, "lines": [[n, JAVA.splitlines()[n - 1]] for n in (1, 2, 3, 4)],
                         "omitted": "restante do arquivo"}, {PYTHON_PATH: PYTHON}]
     assert "Use Java nas propostas de código." in preview.text
     assert "referência" in preview.text.casefold() and "referência" in capsys.readouterr().out.casefold()

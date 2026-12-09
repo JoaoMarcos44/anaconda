@@ -3,11 +3,19 @@ import com.sun.source.tree.AnnotationTree;
 import com.sun.source.tree.ArrayAccessTree;
 import com.sun.source.tree.AssignmentTree;
 import com.sun.source.tree.BlockTree;
+import com.sun.source.tree.CaseTree;
+import com.sun.source.tree.CatchTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.CompoundAssignmentTree;
+import com.sun.source.tree.DoWhileLoopTree;
+import com.sun.source.tree.EnhancedForLoopTree;
+import com.sun.source.tree.ExpressionStatementTree;
+import com.sun.source.tree.ForLoopTree;
 import com.sun.source.tree.IdentifierTree;
+import com.sun.source.tree.IfTree;
 import com.sun.source.tree.ImportTree;
+import com.sun.source.tree.LabeledStatementTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.LiteralTree;
 import com.sun.source.tree.MemberSelectTree;
@@ -17,10 +25,14 @@ import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.ParameterizedTypeTree;
 import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.ReturnTree;
+import com.sun.source.tree.SwitchTree;
+import com.sun.source.tree.SynchronizedTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.TryTree;
 import com.sun.source.tree.TypeParameterTree;
 import com.sun.source.tree.UnaryTree;
 import com.sun.source.tree.VariableTree;
+import com.sun.source.tree.WhileLoopTree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreeScanner;
@@ -37,11 +49,15 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Predicate;
 import javax.lang.model.element.Modifier;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
@@ -132,7 +148,7 @@ class JavaScope {
                         boolean proven = closure == null
                                 || Closure.collect(unit, source, positions, targets, chains, closure, closureSpans);
                         var relevant = target == null || !proven ? null
-                                : relevantImports(unit, target, closure, source, positions);
+                                : relevantImports(unit, target, closure, source, positions, true);
                         String symbol = relevant == null ? "-" : "%";
                         if (!proven) {
                             spans.add(new Span("-", 1, unit.getLineMap().getLineNumber(Math.max(0, source.length() - 1))));
@@ -229,7 +245,7 @@ class JavaScope {
     }
 
     private static Set<Tree> relevantImports(CompilationUnitTree unit, Tree target, List<Tree> closure,
-                                             String source, SourcePositions positions) {
+                                             String source, SourcePositions positions, boolean scanTarget) {
         var headers = new ArrayList<Tree>();
         if (unit.getPackage() != null) {
             headers.add(unit.getPackage());
@@ -248,7 +264,9 @@ class JavaScope {
                 return super.visitIdentifier(identifier, unused);
             }
         };
-        references.scan(target, null);
+        if (scanTarget) {
+            references.scan(target, null);
+        }
         if (closure != null) {
             closure.forEach(tree -> references.scan(tree, null));
         }
@@ -410,6 +428,7 @@ class JavaScope {
         private enum Mode { TARGET, LEAF, INIT }
 
         private static final int MAX_FIELD_WRITERS = 6;
+        private static final int SMALL_TYPE_LINES = 15;
         private static final Set<String> MUTATORS = Set.of(
                 "add", "addAll", "addFirst", "addLast", "append", "clear", "compute", "computeIfAbsent",
                 "computeIfPresent", "delete", "insert", "merge", "offer", "poll", "pop", "push", "put", "putAll",
@@ -445,6 +464,9 @@ class JavaScope {
         private final Set<ClassTree> ancestry = new HashSet<>();
         private final Set<Tree> included = new LinkedHashSet<>();
         private final Set<ClassTree> headers = new LinkedHashSet<>();
+        // Members sent only in part: the lines that go out and, for state writers, the fields they write.
+        private final Map<Tree, TreeSet<Long>> partial = new HashMap<>();
+        private final Map<Tree, Set<String>> writes = new HashMap<>();
         private final ArrayDeque<Work> pending = new ArrayDeque<>();
 
         private Closure(CompilationUnitTree unit, String source, SourcePositions positions) {
@@ -507,9 +529,18 @@ class JavaScope {
             }
             var rows = new ArrayList<String>();
             var targets = new ArrayList<Span>();
-            roots.forEach(root -> add(unit, root, "@", positions, targets));
+            for (Tree root : roots) {
+                var lines = closure.partial.get(root);
+                if (lines == null) {
+                    add(unit, root, "@", positions, targets);
+                } else {
+                    ranges("@", lines, targets);
+                    closure.identifiers(root, lines, trees);
+                }
+            }
             spans.forEach(span -> targets.add(new Span("+", span.first(), span.last())));
-            var relevant = relevantImports(unit, roots.get(0), trees, source, positions);
+            boolean whole = !closure.partial.containsKey(roots.get(0));
+            var relevant = relevantImports(unit, roots.get(0), trees, source, positions, whole);
             add(unit, unit.getPackage(), "%", positions, targets);
             for (Tree entry : unit.getImports()) {
                 if (relevant == null || relevant.contains(entry)) {
@@ -566,6 +597,10 @@ class JavaScope {
                 ancestry.addAll(chain.subList(0, chain.size() - 1));
                 roots.add(type);
                 included.add(type);
+                var outline = outline(type);
+                if (outline != null) {
+                    partial.put(type, outline);
+                }
                 pending.add(new Work(type, type, Mode.LEAF));
             } else if (classes.isEmpty() && fields.size() == 1) {
                 var chain = fields.get(0).chain();
@@ -708,27 +743,28 @@ class JavaScope {
                 }
             }
             var read = reads(target, fields);
-            var found = new ArrayList<MethodTree>();
+            var found = new LinkedHashMap<MethodTree, Set<String>>();
             int count = 0;
             for (Tree member : type.getMembers()) {
                 if (!(member instanceof MethodTree method) || method == target || method.getReturnType() == null
                         || method.getBody() == null) {
                     continue;
                 }
-                var written = written(method, fields);
+                var written = written(method.getBody(), fields, locals(method));
                 if (!written.isEmpty()) {
                     count++;
-                    if (!Collections.disjoint(written, read)) {
-                        found.add(method);
+                    written.retainAll(read);
+                    if (!written.isEmpty()) {
+                        found.put(method, written);
                     }
                 }
             }
             if (count <= MAX_FIELD_WRITERS) {
-                found.forEach(method -> include(method, type, Mode.LEAF));
+                found.forEach((method, names) -> includeWriter(method, type, Mode.LEAF, names));
             }
         }
 
-        private static Set<String> locals(MethodTree method) {
+        private static Set<String> locals(Tree method) {
             var names = new HashSet<String>();
             new TreeScanner<Void, Void>() {
                 @Override
@@ -765,8 +801,7 @@ class JavaScope {
             return names;
         }
 
-        private static Set<String> written(MethodTree method, Set<String> fields) {
-            var shadowed = locals(method);
+        private static Set<String> written(Tree body, Set<String> fields, Set<String> shadowed) {
             var names = new HashSet<String>();
             new TreeScanner<Void, Void>() {
                 @Override
@@ -806,7 +841,7 @@ class JavaScope {
                         names.add(field);
                     }
                 }
-            }.scan(method.getBody(), null);
+            }.scan(body, null);
             return names;
         }
 
@@ -838,9 +873,241 @@ class JavaScope {
         }
 
         private void include(Tree tree, ClassTree context, Mode mode) {
-            if (included.add(tree)) {
+            if (included.add(tree) || partial.remove(tree) != null) {
+                writes.remove(tree);
                 pending.add(new Work(tree, context, mode));
             }
+        }
+
+        // A state writer goes out as its signature plus the statements that write the wanted fields.
+        private void includeWriter(Tree tree, ClassTree context, Mode mode, Set<String> fields) {
+            if (included.contains(tree) && !writes.containsKey(tree)) {
+                return;
+            }
+            var wanted = new HashSet<>(writes.getOrDefault(tree, Set.of()));
+            if (!wanted.addAll(fields)) {
+                return;
+            }
+            var lines = writerLines(tree, wanted);
+            if (lines != null) {
+                included.add(tree);
+                writes.put(tree, wanted);
+                partial.put(tree, lines);
+                pending.add(new Work(tree, context, mode));
+            }
+        }
+
+        // A referenced type goes out as its declaration; its used members join on their own.
+        private void reference(ClassTree type) {
+            if (included.contains(type)) {
+                return;
+            }
+            var lines = header(type);
+            if (lines == null) {
+                include(type, type, Mode.LEAF);
+                return;
+            }
+            included.add(type);
+            partial.put(type, lines);
+            pending.add(new Work(type, type, Mode.LEAF));
+        }
+
+        private TreeSet<Long> header(ClassTree type) {
+            long begin = positions.getStartPosition(unit, type);
+            long brace = bodyStart(begin);
+            if (begin < 0 || brace < 0) {
+                return null;
+            }
+            var lines = new TreeSet<Long>();
+            range(lines, line(begin), line(brace));
+            return lines;
+        }
+
+        // A large type target goes out as its declaration, field declarations and constructor signatures.
+        private TreeSet<Long> outline(ClassTree type) {
+            if (size(type) <= SMALL_TYPE_LINES) {
+                return null;
+            }
+            var lines = header(type);
+            if (lines == null) {
+                return null;
+            }
+            for (Tree member : type.getMembers()) {
+                if (member instanceof VariableTree field) {
+                    range(lines, line(start(field)), line(positions.getEndPosition(unit, field) - 1));
+                } else if (member instanceof MethodTree method && method.getReturnType() == null
+                        && method.getBody() != null) {
+                    range(lines, line(start(method)), line(start(method.getBody())));
+                }
+            }
+            return lines;
+        }
+
+        private long size(Tree tree) {
+            return line(positions.getEndPosition(unit, tree) - 1) - line(start(tree)) + 1;
+        }
+
+        private long start(Tree tree) {
+            return positions.getStartPosition(unit, tree);
+        }
+
+        private static void range(Set<Long> lines, long first, long last) {
+            for (long number = first; number <= last; number++) {
+                lines.add(number);
+            }
+        }
+
+        private static void ranges(String name, TreeSet<Long> lines, List<Span> spans) {
+            Long first = null;
+            long last = 0;
+            for (long number : lines) {
+                if (first != null && number != last + 1) {
+                    spans.add(new Span(name, first, last));
+                    first = null;
+                }
+                if (first == null) {
+                    first = number;
+                }
+                last = number;
+            }
+            if (first != null) {
+                spans.add(new Span(name, first, last));
+            }
+        }
+
+        private TreeSet<Long> writerLines(Tree tree, Set<String> wanted) {
+            BlockTree body = tree instanceof MethodTree method ? method.getBody()
+                    : tree instanceof BlockTree block ? block : null;
+            ClassTree type = owner.get(tree);
+            if (body == null || type == null || start(tree) < 0 || start(body) < 0) {
+                return null;
+            }
+            var fields = new HashSet<String>();
+            for (Tree member : type.getMembers()) {
+                if (member instanceof VariableTree field) {
+                    fields.add(field.getName().toString());
+                }
+            }
+            var shadowed = locals(tree);
+            boolean constructor = tree instanceof MethodTree method && method.getReturnType() == null;
+            Predicate<Tree> keep = statement -> !Collections.disjoint(written(statement, fields, shadowed), wanted)
+                    || constructor && delegation(statement);
+            var lines = new TreeSet<Long>();
+            if (!slice(body, keep, lines)) {
+                return null;
+            }
+            range(lines, line(start(tree)), line(start(body)));
+            return lines;
+        }
+
+        private static boolean delegation(Tree statement) {
+            return statement instanceof ExpressionStatementTree expression
+                    && expression.getExpression() instanceof MethodInvocationTree invocation
+                    && invocation.getMethodSelect() instanceof IdentifierTree select
+                    && select.getName().contentEquals("this");
+        }
+
+        // Kept statements go out whole, wrapped by the header lines of the control blocks around them.
+        private boolean slice(Tree tree, Predicate<Tree> keep, TreeSet<Long> lines) {
+            if (tree instanceof BlockTree block) {
+                boolean found = false;
+                for (Tree statement : block.getStatements()) {
+                    found |= slice(statement, keep, lines);
+                }
+                return found;
+            }
+            var parts = parts(tree);
+            if (parts == null || parts.isEmpty()) {
+                if (!keep.test(tree)) {
+                    return false;
+                }
+                range(lines, line(start(tree)), line(positions.getEndPosition(unit, tree) - 1));
+                return true;
+            }
+            boolean found = false;
+            for (Tree part : parts) {
+                if (slice(part, keep, lines)) {
+                    found = true;
+                    lines.add(line(start(part)));
+                }
+            }
+            if (!found && !keep.test(tree)) {
+                return false;
+            }
+            var first = parts.get(0);
+            long last = first instanceof BlockTree ? line(start(first))
+                    : Math.max(line(start(tree)), line(start(first)) - 1);
+            range(lines, line(start(tree)), last);
+            if (tree instanceof DoWhileLoopTree) {
+                lines.add(line(positions.getEndPosition(unit, tree) - 1));
+            }
+            return true;
+        }
+
+        private static List<Tree> parts(Tree tree) {
+            var parts = new ArrayList<Tree>();
+            if (tree instanceof IfTree branch) {
+                parts.add(branch.getThenStatement());
+                parts.add(branch.getElseStatement());
+            } else if (tree instanceof WhileLoopTree loop) {
+                parts.add(loop.getStatement());
+            } else if (tree instanceof DoWhileLoopTree loop) {
+                parts.add(loop.getStatement());
+            } else if (tree instanceof ForLoopTree loop) {
+                parts.add(loop.getStatement());
+            } else if (tree instanceof EnhancedForLoopTree loop) {
+                parts.add(loop.getStatement());
+            } else if (tree instanceof LabeledStatementTree labeled) {
+                parts.add(labeled.getStatement());
+            } else if (tree instanceof SynchronizedTree guarded) {
+                parts.add(guarded.getBlock());
+            } else if (tree instanceof TryTree attempt) {
+                parts.add(attempt.getBlock());
+                parts.addAll(attempt.getCatches());
+                parts.add(attempt.getFinallyBlock());
+            } else if (tree instanceof CatchTree handler) {
+                parts.add(handler.getBlock());
+            } else if (tree instanceof SwitchTree choice) {
+                parts.addAll(choice.getCases());
+            } else if (tree instanceof CaseTree option) {
+                if (option.getStatements() != null) {
+                    parts.addAll(option.getStatements());
+                } else {
+                    parts.add(option.getBody());
+                }
+            } else {
+                return null;
+            }
+            parts.removeIf(Objects::isNull);
+            return parts;
+        }
+
+        private boolean visible(Tree tree, TreeSet<Long> lines) {
+            if (lines == null || tree == null) {
+                return true;
+            }
+            long begin = start(tree);
+            long end = positions.getEndPosition(unit, tree);
+            if (begin < 0 || end <= begin) {
+                return true;
+            }
+            Long next = lines.ceiling(line(begin));
+            return next != null && next <= line(end - 1);
+        }
+
+        private void identifiers(Tree tree, TreeSet<Long> lines, List<Tree> trees) {
+            new TreeScanner<Void, Void>() {
+                @Override
+                public Void scan(Tree node, Void unused) {
+                    return visible(node, lines) ? super.scan(node, unused) : null;
+                }
+
+                @Override
+                public Void visitIdentifier(IdentifierTree identifier, Void unused) {
+                    trees.add(identifier);
+                    return null;
+                }
+            }.scan(tree, null);
         }
 
         private void process(Work work) {
@@ -859,12 +1126,22 @@ class JavaScope {
                 }
             }.scan(work.tree(), null);
             Mode callees = work.mode() == Mode.INIT ? Mode.INIT : Mode.LEAF;
+            var lines = partial.get(work.tree());
+            var slice = writes.get(work.tree());
             new TreeScanner<Void, Void>() {
+                @Override
+                public Void scan(Tree tree, Void unused) {
+                    return visible(tree, lines) ? super.scan(tree, unused) : null;
+                }
+
                 @Override
                 public Void visitIdentifier(IdentifierTree identifier, Void unused) {
                     String name = identifier.getName().toString();
-                    if (!name(name, work.context()) && tracking && !skipped.contains(identifier)
-                            && !variables.containsKey(name) && !unknown.contains(name)) {
+                    boolean local = variables.containsKey(name) || unknown.contains(name);
+                    if (local && !(work.tree() instanceof ClassTree)) {
+                        return null;
+                    }
+                    if (!name(name, work.context()) && tracking && !skipped.contains(identifier) && !local) {
                         missingName(name);
                     }
                     return null;
@@ -904,7 +1181,7 @@ class JavaScope {
                         skipped.add(invocation.getMethodSelect());
                     }
                     if (work.mode() != Mode.LEAF) {
-                        call(invocation, work.context(), variables, unknown, callees);
+                        call(invocation, work.context(), variables, unknown, callees, slice);
                     }
                     return super.visitMethodInvocation(invocation, unused);
                 }
@@ -912,11 +1189,12 @@ class JavaScope {
                 @Override
                 public Void visitNewClass(NewClassTree creation, Void unused) {
                     String type = simpleType(creation.getIdentifier());
-                    if (work.mode() != Mode.LEAF && type != null) {
-                        for (ClassTree candidate : named(type)) {
-                            if (ancestry.contains(candidate)) {
-                                methods(List.of(candidate), "<init>", creation.getArguments().size(), callees);
-                            }
+                    for (ClassTree candidate : type == null ? List.<ClassTree>of() : named(type)) {
+                        boolean inner = ancestry.contains(candidate);
+                        if (!inner && size(candidate) <= SMALL_TYPE_LINES) {
+                            include(candidate, candidate, Mode.LEAF);
+                        } else if (work.mode() != Mode.LEAF) {
+                            methods(List.of(candidate), "<init>", creation.getArguments().size(), callees);
                         }
                     }
                     return super.visitNewClass(creation, unused);
@@ -925,12 +1203,19 @@ class JavaScope {
         }
 
         private void call(MethodInvocationTree invocation, ClassTree context, Map<String, String> variables,
-                          Set<String> unknown, Mode mode) {
+                          Set<String> unknown, Mode mode, Set<String> slice) {
             int arity = invocation.getArguments().size();
             Tree select = invocation.getMethodSelect();
             if (select instanceof IdentifierTree identifier) {
                 String name = identifier.getName().toString();
-                if (name.equals("this")) {
+                if (name.equals("this") && slice != null) {
+                    for (Tree member : context.getMembers()) {
+                        if (member instanceof MethodTree method && method.getName().contentEquals("<init>")
+                                && compatible(method, arity)) {
+                            includeWriter(method, context, mode, slice);
+                        }
+                    }
+                } else if (name.equals("this")) {
                     methods(List.of(context), "<init>", arity, mode);
                 } else if (name.equals("super")) {
                     methods(supers(context), "<init>", arity, mode);
@@ -1021,7 +1306,7 @@ class JavaScope {
             var types = named(name);
             for (ClassTree type : types) {
                 if (!ancestry.contains(type)) {
-                    include(type, type, Mode.LEAF);
+                    reference(type);
                 }
             }
             return found || !types.isEmpty();
@@ -1047,7 +1332,7 @@ class JavaScope {
                         && method.getName().contentEquals("<init>");
                 if (member instanceof BlockTree || constructor && !isStatic) {
                     if (mentions(member, name) || constructor && delegates(member)) {
-                        include(member, type, Mode.INIT);
+                        includeWriter(member, type, Mode.INIT, Set.of(name));
                     }
                 }
             }
@@ -1196,6 +1481,12 @@ class JavaScope {
                 trees.addAll(type.getPermitsClause());
             }
             for (Tree tree : included) {
+                var lines = partial.get(tree);
+                if (lines != null) {
+                    ranges("", lines, spans);
+                    identifiers(tree, lines, trees);
+                    continue;
+                }
                 long begin = positions.getStartPosition(unit, tree);
                 long end = positions.getEndPosition(unit, tree);
                 if (begin < 0 || end <= begin || end > source.length()) {

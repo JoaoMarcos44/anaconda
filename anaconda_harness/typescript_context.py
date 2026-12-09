@@ -35,6 +35,43 @@ def _isolated_node_lines(source, node, starts, *, first=None, trailing=("comment
     return () if source[end:after_line].strip() else lines
 
 
+def _line(node, starts):
+    return bisect_right(starts, node.start_byte)
+
+
+_STATEMENT_PARENTS = {"statement_block", "block", "statement_list", "match_arm", "expression_case", "default_case",
+                      "type_case", "communication_case", "switch_case", "switch_default"}
+
+
+def _statement_of(node, body):
+    """Smallest enclosing statement: the unit sent whole when it writes a field the target reads."""
+    while node.parent is not None and node.parent != body and node.parent.type not in _STATEMENT_PARENTS:
+        node = node.parent
+    return node
+
+
+def _signature_lines(function, starts):
+    return set(range(_line(function, starts), _line(function.child_by_field_name("body"), starts) + 1))
+
+
+def _write_lines(function, units, starts):
+    """Signature, each writing unit and the opening line of every construct enclosing it."""
+    body, lines = function.child_by_field_name("body"), _signature_lines(function, starts)
+    for unit in units:
+        lines.update(_lines_for_node(unit, starts))
+        node = unit.parent
+        while node is not None and node != body:
+            if node.type != "statement_list":
+                lines.add(_line(node, starts))
+            node = node.parent
+    return lines
+
+
+def _partial_seeds(function, lines, starts):
+    """Subtrees fully shown by a partial function: only their names join the closure."""
+    return [(part, False) for part in _covered(function, lines, starts, ())]
+
+
 # Exact paths with known package declarations. Unknown implicit names are left out.
 _GO_STANDARD_NAMES = {
     path: path.rsplit(b"/", 1)[-1]
@@ -157,9 +194,9 @@ _GO_FUNCTIONS = {"function_declaration", "method_declaration"}
 _GO_SPECS = {"type_spec", "type_alias", "const_spec", "var_spec"}
 
 
-def _closure(seeds, references, definitions):
+def _closure(seeds, references, definitions, skip=()):
     """Expand seeds with same-file definitions; only nodes allowed to call pull in functions."""
-    seen, included, pending = {node.id for node, _ in seeds}, [], list(seeds)
+    seen, included, pending = {node.id for node, _ in seeds} | set(skip), [], list(seeds)
     while pending:
         node, calls = pending.pop()
         for name in references(node):
@@ -215,27 +252,53 @@ def _go_definitions(root):
     definitions = {}
     for node in root.named_children:
         if node.type == "function_declaration":
-            names, function = node.children_by_field_name("name"), True
+            entries = [(name, node, True) for name in node.children_by_field_name("name")]
         elif node.type in {"type_declaration", "const_declaration", "var_declaration"}:
             specs = [spec for spec in _named_nodes(node) if spec.type in _GO_SPECS
                      and node in (spec.parent, spec.parent.parent)]
-            names, function = [name for spec in specs for name in spec.children_by_field_name("name")], False
+            entries = [(name, _go_definition_node(node, specs, spec), False)
+                       for spec in specs for name in spec.children_by_field_name("name")]
         else:
             continue
-        for name in names:
-            definitions.setdefault(name.text, []).append((node, function))
+        for name, definition, function in entries:
+            definitions.setdefault(name.text, []).append((definition, function))
     return definitions
 
 
-def _go_closure_lines(source, root, starts, seeds):
-    included = [node for node, _ in seeds] + _closure(seeds, _go_references, _go_definitions(root))
+def _go_definition_node(declaration, specs, spec):
+    """A grouped spec stands alone unless an implicit const value repeats an earlier one."""
+    if len(specs) == 1 or (declaration.type == "const_declaration"
+                           and any(item.child_by_field_name("value") is None for item in specs)):
+        return declaration
+    return spec
+
+
+def _go_top(node):
+    while node.parent is not None and node.parent.parent is not None:
+        node = node.parent
+    return node
+
+
+def _go_node_lines(source, node, starts):
+    if node.type not in _GO_SPECS or node.parent.type == "source_file":
+        return _isolated_node_lines(source, node, starts)
+    declaration = _go_top(node)
+    span = _isolated_node_lines(source, node, starts)
+    return {*span, _line(declaration, starts)} if span else _isolated_node_lines(source, declaration, starts)
+
+
+def _go_closure_lines(source, root, starts, seeds, *, hidden=(), skip=()):
+    """Lines of seeds and their same-file closure; `hidden` seeds only lend their names (their lines come apart)."""
+    closure = _closure([*seeds, *hidden], _go_references, _go_definitions(root), skip)
+    included = [node for node, _ in seeds] + closure
     lines = set()
     for node in included:
-        span = _isolated_node_lines(source, node, starts)
+        span = _go_node_lines(source, node, starts)
         if not span:
             return None
         lines.update(span)
-    imports = _go_import_matches(root, {name for node in included for name in _go_packages(node)})
+    named = included + [node for node, _ in hidden]
+    imports = _go_import_matches(root, {name for node in named for name in _go_packages(node)})
     lines.update(line for nodes in imports.values() if len(nodes) == 1
                  for line in _isolated_node_lines(source, nodes[0], starts))
     return lines
@@ -277,20 +340,53 @@ def _go_field_base(expression, receiver):
     return None
 
 
+def _go_part_writes(part, receiver):
+    """Receiver fields one statement-level part writes."""
+    if part.type in {"assignment_statement", "inc_statement", "dec_statement"}:
+        targets = part.child_by_field_name("left") or part.named_children[0]
+        expressions = targets.named_children if targets.type == "expression_list" else [targets]
+        return {_go_field_base(expression, receiver) for expression in expressions} - {None}
+    if part.type == "call_expression" and part.child_by_field_name("function").text in _GO_WRITING_BUILTINS:
+        arguments = part.child_by_field_name("arguments").named_children
+        return {_go_field_base(arguments[0], receiver)} - {None} if arguments else set()
+    return set()
+
+
 def _go_written_fields(node):
     receiver, body = _receiver_variable(node), node.child_by_field_name("body")
     if receiver is None or body is None:
         return set()
-    written = set()
+    return {field for part in _named_nodes(body) for field in _go_part_writes(part, receiver)}
+
+
+def _go_write_units(node, fields):
+    body, receiver = node.child_by_field_name("body"), _receiver_variable(node)
+    return [_statement_of(part, body) for part in _named_nodes(body) if _go_part_writes(part, receiver) & fields]
+
+
+def _go_assigned_fields(part):
+    """Fields assigned through any variable, as constructors do on the value they build."""
+    if part.type not in {"assignment_statement", "inc_statement", "dec_statement"}:
+        return set()
+    targets = part.child_by_field_name("left") or part.named_children[0]
+    return {expression.child_by_field_name("field").text for expression in (
+        targets.named_children if targets.type == "expression_list" else [targets])
+        if expression.type == "selector_expression"}
+
+
+def _go_constructor_units(node, owner, fields):
+    body, units = node.child_by_field_name("body"), []
     for part in _named_nodes(body):
-        if part.type in {"assignment_statement", "inc_statement", "dec_statement"}:
-            targets = part.child_by_field_name("left") or part.named_children[0]
-            expressions = targets.named_children if targets.type == "expression_list" else [targets]
-            written.update(_go_field_base(expression, receiver) for expression in expressions)
-        elif part.type == "call_expression" and part.child_by_field_name("function").text in _GO_WRITING_BUILTINS:
-            arguments = part.child_by_field_name("arguments").named_children
-            written.add(_go_field_base(arguments[0], receiver) if arguments else None)
-    return written - {None}
+        if _go_assigned_fields(part) & fields:
+            units.append(_statement_of(part, body))
+        elif part.type == "composite_literal" and (kind := part.child_by_field_name("type")) is not None \
+                and kind.text == owner:
+            elements = part.child_by_field_name("body").named_children
+            if any(element.type != "keyed_element" for element in elements):
+                units.append(_statement_of(part, body))
+            units += [element for element in elements if element.type == "keyed_element"
+                      and element.named_children[0].text in fields]
+    return units
 
 
 def _bounded_writers(writers, read):
@@ -301,12 +397,18 @@ def _bounded_writers(writers, read):
     return [node for node, fields in writers if fields & read]
 
 
+def _go_receiver_reads(node):
+    receiver, body = _receiver_variable(node), node.child_by_field_name("body")
+    if receiver is None or body is None:
+        return set()
+    return {part.child_by_field_name("field").text for part in _named_nodes(body)
+            if part.type == "selector_expression" and part.child_by_field_name("operand").text == receiver}
+
+
 def _go_field_writers(root, owner, target):
-    receiver = _receiver_variable(target)
-    if receiver is None:
+    if _receiver_variable(target) is None:
         return []
-    read = {node.child_by_field_name("field").text for node in _named_nodes(target.child_by_field_name("body"))
-            if node.type == "selector_expression" and node.child_by_field_name("operand").text == receiver}
+    read = _go_receiver_reads(target)
     methods = [node for node in root.named_children if node.type == "method_declaration" and node != target
                and _go_receiver_name(node) == owner]
     return _bounded_writers([(node, _go_written_fields(node)) for node in methods], read)
@@ -453,17 +555,57 @@ def _selected_go_method_lines(source, root, declarations, symbol, starts):
     method_lines = _isolated_node_lines(source, node, starts)
     if not type_lines or not method_lines:
         return [], []
-    core = sorted(set(type_lines).union(method_lines))
     called = _go_called_methods(root, node)
+    whole = [*_go_sibling_methods(root, owner, node), *(called or ())]
+    read = set().union(*(_go_receiver_reads(method) for method in [node, *whole] if _go_receiver_name(method) == owner))
+    lean = _go_kept_fields(source, declaration, underlying, read, starts)
+    core = sorted(set(method_lines) | (set(type_lines) if lean is None else lean[0]))
     if called is None:
         return core, []
-    seeds = [(node, True), (declaration, True), *((sibling, False) for sibling in _go_sibling_methods(root, owner, node)),
-             *((writer, False) for writer in _go_field_writers(root, owner, node)),
-             *((constructor, False) for constructor in _go_constructors(root, owner)),
-             *((method, False) for method in called)]
-    expanded = _go_closure_lines(source, root, starts, seeds)
+    partial = _go_partial_writers(source, root, owner, node, whole, read, starts)
+    if partial is None:
+        return core, []
+    type_seeds = [(declaration, True)] if lean is None else [(field, True) for field in lean[1]]
+    seeds = [(node, True), *type_seeds, *((method, False) for method in whole)]
+    hidden = [seed for function, lines in partial for seed in _partial_seeds(function, lines, starts)]
+    expanded = _go_closure_lines(source, root, starts, seeds, hidden=hidden,
+                                 skip=() if lean is None else (declaration.id,))
     # A proven method whose closure cannot be isolated reports no expansion, never a partial one.
-    return core, [] if expanded is None else sorted(expanded)
+    if expanded is None:
+        return core, []
+    return core, sorted(expanded.union(core, *(lines for _, lines in partial)))
+
+
+def _go_kept_fields(source, declaration, underlying, read, starts):
+    """Struct header lines plus the fields read (and embedded ones); None when they are not on lines of their own."""
+    if underlying.type != "struct_type" or not underlying.named_children:
+        return None
+    fields = underlying.named_children[0]
+    if any(_line(field, starts) <= _line(fields, starts) for field in fields.named_children):
+        return None
+    kept = [field for field in fields.named_children if field.type == "field_declaration" and (
+        not (names := field.children_by_field_name("name")) or any(name.text in read for name in names))]
+    spans = [_isolated_node_lines(source, field, starts) for field in kept]
+    if not all(spans):
+        return None
+    header = range(_line(declaration, starts), _line(fields, starts) + 1)
+    return {*header, *(line for span in spans for line in span)}, kept
+
+
+def _go_partial_writers(source, root, owner, target, whole, read, starts):
+    """Writers and constructors not sent whole, as `(function, lines)`; None when one shares its lines."""
+    shown = {method.id for method in whole}
+    found = [(writer, _go_write_units(writer, read)) for writer in _go_field_writers(root, owner, target)
+             if writer.id not in shown]
+    found += [(function, _go_constructor_units(function, owner, read)) for function in _go_constructors(root, owner)]
+    partial = []
+    for function, units in found:
+        if not units:
+            continue
+        if not _isolated_node_lines(source, function, starts):
+            return None
+        partial.append((function, _write_lines(function, units, starts)))
+    return partial
 
 
 def _selected_go_lines(source, symbol):
@@ -568,7 +710,7 @@ def _rust_first(node):
 
 def _rust_item_lines(source, node, starts):
     return _isolated_node_lines(source, node, starts, first=_rust_first(node),
-                                trailing=("line_comment", "block_comment", ";"))
+                                trailing=("line_comment", "block_comment", ";", ","))
 
 
 def _rust_impl_shell(source, impl, starts):
@@ -580,7 +722,7 @@ def _rust_impl_shell(source, impl, starts):
     if (opening == closing or source[body.start_byte + 1:line_end].strip()
             or source[starts[closing - 1]:body.end_byte - 1].strip()):
         return ()
-    return (*range(bisect_right(starts, _rust_first(impl).start_byte), opening + 1), closing)
+    return tuple(range(bisect_right(starts, _rust_first(impl).start_byte), opening + 1))
 
 
 def _rust_impls(root, owner):
@@ -621,15 +763,38 @@ def _rust_self_field(expression):
     return None
 
 
+def _rust_part_write(part):
+    if part.type in _RUST_ASSIGNMENTS:
+        return _rust_self_field(part.child_by_field_name("left"))
+    if part.type == "call_expression" and (function := part.child_by_field_name("function")).type == \
+            "field_expression" and function.child_by_field_name("field").text in _MUTATING_METHODS:
+        return _rust_self_field(function.child_by_field_name("value"))
+    return None
+
+
 def _rust_written_fields(node):
-    written = set()
-    for part in _named_nodes(node):
-        if part.type in _RUST_ASSIGNMENTS:
-            written.add(_rust_self_field(part.child_by_field_name("left")))
-        elif part.type == "call_expression" and (function := part.child_by_field_name("function")).type == \
-                "field_expression" and function.child_by_field_name("field").text in _MUTATING_METHODS:
-            written.add(_rust_self_field(function.child_by_field_name("value")))
-    return written - {None}
+    return {_rust_part_write(part) for part in _named_nodes(node)} - {None}
+
+
+def _rust_write_units(member, fields):
+    body = member.child_by_field_name("body")
+    return [_statement_of(part, body) for part in _named_nodes(body) if _rust_part_write(part) in fields]
+
+
+def _rust_initializer_field(field):
+    if field.type == "field_initializer":
+        return field.child_by_field_name("field").text
+    return field.named_children[0].text if field.type == "shorthand_field_initializer" else None
+
+
+def _rust_constructor_units(member, owner, fields):
+    """Initializers of read fields in owner literals, plus self-field writes."""
+    units = _rust_write_units(member, fields)
+    for part in _named_nodes(member.child_by_field_name("body")):
+        if part.type == "struct_expression" and _rust_type_name(part.child_by_field_name("name")) in {owner, b"Self"}:
+            units += [field for field in part.child_by_field_name("body").named_children
+                      if _rust_initializer_field(field) in fields]
+    return units
 
 
 def _rust_read_fields(target):
@@ -768,15 +933,38 @@ def _rust_called_methods(root, target, owner):
     return called
 
 
-def _rust_closure(root, seeds, owners):
-    definitions = _rust_definitions(root)
+_RUST_ORDER_METHODS = {b"Ord": b"cmp", b"PartialOrd": b"partial_cmp"}
+
+
+def _rust_order_methods(impl, lean):
+    """The comparison method of an Ord/PartialOrd impl whose shell stands on its own lines, else None."""
+    method = _RUST_ORDER_METHODS.get(_rust_type_name(impl.child_by_field_name("trait")))
+    if method is None or lean is None or not _rust_impl_shell(lean[0], impl, lean[1]):
+        return None
+    return [member for member in impl.child_by_field_name("body").named_children
+            if member.type == "function_item" and _rust_name(member) == method]
+
+
+def _rust_closure(root, seeds, owners, *, skip=(), lean=None):
+    """Closure nodes, plus the order impl shells and methods kept apart when `lean=(source, starts)`."""
+    definitions, shells, methods, handled = _rust_definitions(root), [], [], set(skip)
     while True:
-        nodes = [node for node, _ in seeds] + _closure(seeds, _rust_references, definitions)
-        seen = {node.id for node in nodes}
-        extra = [node for node in _rust_order_impls(root, nodes, owners) if node.id not in seen]
+        nodes = [node for node, _ in seeds] + _closure(seeds, _rust_references, definitions, skip)
+        seen = {node.id for node in nodes} | handled
+        extra = [node for node in _rust_order_impls(root, nodes + methods, owners) if node.id not in seen]
         if not extra:
-            return nodes + [node for node, _ in definitions.get(b"*", ()) if node.id not in seen]
-        seeds = seeds + [(node, False) for node in extra]
+            nodes += [node for node, _ in definitions.get(b"*", ()) if node.id not in seen]
+            return nodes, shells, methods
+        for impl in extra:
+            handled.add(impl.id)
+            kept = _rust_order_methods(impl, lean)
+            if kept is None:
+                seeds = seeds + [(impl, False)]
+                continue
+            shells.append(impl)
+            methods += kept
+            header = [part for part in (impl.child_by_field_name("type"), impl.child_by_field_name("trait")) if part]
+            seeds = seeds + [(part, False) for part in [*header, *kept]]
 
 
 def _rust_lines(source, starts, nodes, shells):
@@ -813,23 +1001,63 @@ def _selected_rust_method_lines(source, root, symbol, starts):
     if called is None:
         return [], []
     seen = {member.id for _, member in siblings}
-    for container, member in [*_rust_field_writers(members, target), *_rust_constructors(members, target, owner),
-                              *called]:
+    for container, member in called:
         if member.id not in seen:
             seen.add(member.id)
             siblings.append((container, member))
-    shells = {impl.id: impl, **{container.id: container for container, _ in siblings}}
+    partial = _rust_partial_members(members, target, owner, seen, starts)
+    own = {member.id for _, member in members}
+    struct = _rust_lean_struct(source, root, owner, [target, *(member for _, member in siblings if member.id in own
+                                                                and member.type == "function_item")], starts)
+    shells = {impl.id: impl, **{container.id: container for container, _ in siblings},
+              **{container.id: container for container, _, _ in partial}}
     header = [part for shell in shells.values()
               for part in (shell.child_by_field_name("type"), shell.child_by_field_name("trait")) if part]
     seeds = [(target, True), *((part, True) for part in header),
-             *((member, member.type != "function_item") for _, member in siblings)]
-    nodes = _rust_closure(root, seeds, {owner})
-    members_seen = {member.id for _, member in [*members, *siblings]}
-    expanded = _rust_lines(source, starts, [node for node in nodes if node.id in members_seen or node.parent == root],
-                           shells.values())
+             *((member, member.type != "function_item") for _, member in siblings),
+             *(seed for _, member, lines in partial for seed in _partial_seeds(member, lines, starts))]
+    skip, lean_lines = (), set()
+    if struct is not None:
+        item, kept, lean_lines = struct
+        seeds, skip = seeds + [(field, True) for field in kept], (item.id,)
+    nodes, order_shells, order_methods = _rust_closure(root, seeds, {owner}, skip=skip, lean=(source, starts))
+    shown = {member.id for _, member in [*members, *siblings]} - {member.id for _, member, _ in partial}
+    shown |= {method.id for method in order_methods}
+    expanded = _rust_lines(source, starts, [node for node in nodes if node.id in shown or node.parent == root],
+                           [*shells.values(), *order_shells])
     if core is None or expanded is None:
         return [], []
-    return sorted(core), sorted(expanded)
+    return sorted(core), sorted(expanded.union(core, lean_lines, *(lines for _, _, lines in partial)))
+
+
+def _rust_partial_members(members, target, owner, whole, starts):
+    """Writers and constructors not sent whole, as `(impl, function, lines)` keeping only the read-field writes."""
+    read, partial, seen = _rust_read_fields(target), [], set(whole)
+    found = [*((container, member, _rust_write_units(member, read))
+               for container, member in _rust_field_writers(members, target)),
+             *((container, member, _rust_constructor_units(member, owner, read))
+               for container, member in _rust_constructors(members, target, owner))]
+    for container, member, units in found:
+        if units and member.id not in seen:
+            seen.add(member.id)
+            partial.append((container, member, _write_lines(member, units, starts)))
+    return partial
+
+
+def _rust_lean_struct(source, root, owner, functions, starts):
+    """`(struct, kept fields, lines)`: header plus the fields the functions read; None when not reducible."""
+    items = [node for node in root.named_children if node.type == "struct_item" and _rust_name(node) == owner]
+    body = items[0].child_by_field_name("body") if len(items) == 1 else None
+    if body is None or body.type != "field_declaration_list" or not _rust_item_lines(source, items[0], starts) or any(
+            _line(field, starts) <= _line(body, starts) for field in body.named_children):
+        return None
+    read = set().union(*(_rust_read_fields(function) for function in functions))
+    kept = [field for field in body.named_children if field.type == "field_declaration" and _rust_name(field) in read]
+    spans = [_rust_item_lines(source, field, starts) for field in kept]
+    if not all(spans):
+        return None
+    header = range(_line(_rust_first(items[0]), starts), _line(body, starts) + 1)
+    return items[0], kept, {*header, *(line for span in spans for line in span)}
 
 
 def _selected_rust_lines(source, symbol):
@@ -862,8 +1090,10 @@ def _selected_rust_lines(source, symbol):
     seeds = [(node, True), *((part, True) for part in header), *((member, False) for _, member in called)]
     members = {member.id for _, member in called}
     core = _rust_lines(source, starts, [node], ())
-    expanded = _rust_lines(source, starts, [item for item in _rust_closure(root, seeds, set())
-                                            if item.parent == root or item.id in members], shells.values())
+    nodes, order_shells, order_methods = _rust_closure(root, seeds, set(), lean=(source, starts))
+    members |= {method.id for method in order_methods}
+    expanded = _rust_lines(source, starts, [item for item in nodes if item.parent == root or item.id in members],
+                           [*shells.values(), *order_shells])
     if not core or expanded is None:
         return [], []
     return sorted(core), sorted(expanded)
@@ -928,22 +1158,54 @@ def _ts_this_field(expression):
     return None
 
 
+def _ts_part_write(part):
+    if part.type in {"assignment_expression", "augmented_assignment_expression"}:
+        return _ts_this_field(part.child_by_field_name("left"))
+    if part.type == "update_expression" or part.type == "unary_expression" and part.children[0].text == b"delete":
+        return _ts_this_field(part.child_by_field_name("argument"))
+    if part.type == "call_expression" and (function := part.child_by_field_name("function")).type == \
+            "member_expression" and function.child_by_field_name("property").text in _MUTATING_METHODS:
+        return _ts_this_field(function.child_by_field_name("object"))
+    return None
+
+
 def _ts_written_fields(node):
-    written = set()
-    for part in _named_nodes(node):
-        if part.type in {"assignment_expression", "augmented_assignment_expression"}:
-            written.add(_ts_this_field(part.child_by_field_name("left")))
-        elif part.type == "update_expression" or part.type == "unary_expression" and part.children[0].text == b"delete":
-            written.add(_ts_this_field(part.child_by_field_name("argument")))
-        elif part.type == "call_expression" and (function := part.child_by_field_name("function")).type == \
-                "member_expression" and function.child_by_field_name("property").text in _MUTATING_METHODS:
-            written.add(_ts_this_field(function.child_by_field_name("object")))
-    return written - {None}
+    return {_ts_part_write(part) for part in _named_nodes(node)} - {None}
 
 
 def _ts_field_writers(members, target, read):
     methods = [member for member in members if member.type == "method_definition" and member != target]
     return _bounded_writers([(member, _ts_written_fields(member)) for member in methods], read)
+
+
+def _ts_write_units(method, fields):
+    body = method.child_by_field_name("body")
+    return [_statement_of(part, body) for part in _named_nodes(body) if _ts_part_write(part) in fields]
+
+
+def _ts_parameter_fields(method):
+    """Fields declared by constructor parameter properties (`private x`, `readonly y`)."""
+    parameters = method.child_by_field_name("parameters")
+    return {name.text for parameter in (parameters.named_children if parameters else ())
+            if any(child.type in {"accessibility_modifier", "readonly", "override_modifier"} for child in parameter.children)
+            and (name := parameter.child_by_field_name("pattern")) is not None}
+
+
+def _ts_partial_methods(members, target, picked, used, fields, starts):
+    """Writers and the constructor not sent whole, as `(method, lines)` with only the read-field writes."""
+    shown, partial = {member.id for member in picked}, []
+    writers = _ts_field_writers(members, target, used)
+    if fields:
+        writers += [member for member in members if member.type == "method_definition"
+                    and member.child_by_field_name("name").text == b"constructor"]
+    for method in writers:
+        if method.id in shown or method.child_by_field_name("body") is None:
+            continue
+        shown.add(method.id)
+        units = _ts_write_units(method, used)
+        if units or _ts_parameter_fields(method) & fields:
+            partial.append((method, _write_lines(method, units, starts)))
+    return partial
 
 
 def _ts_class_target(root, symbol, starts):
@@ -965,17 +1227,13 @@ def _ts_class_target(root, symbol, starts):
     methods = {member.child_by_field_name("name").text for member in members if member.type in _TS_METHODS}
     picked = [member for member in members if member != target
               and member.child_by_field_name("name").text in used]
-    picked += [writer for writer in _ts_field_writers(members, target, used)
-               if writer.id not in {member.id for member in picked}]
-    if used - methods:
-        picked += [member for member in members if member.type == "method_definition"
-                   and member.child_by_field_name("name").text == b"constructor" and member not in picked]
+    partial = _ts_partial_methods(members, target, picked, used, used - methods, starts)
     header = [part for part in node.named_children if part != body]
     seeds = [(target, True), *((part, True) for part in header),
-             *((member, member.type not in _TS_METHODS) for member in picked)]
-    lines = {*range(bisect_right(starts, statement.start_byte), bisect_right(starts, body.start_byte) + 1),
-             *_lines_for_node(target, starts), bisect_right(starts, body.end_byte - 1)}
-    return lines, seeds, owner
+             *((member, member.type not in _TS_METHODS) for member in picked),
+             *(seed for method, lines in partial for seed in _partial_seeds(method, lines, starts))]
+    lines = {*range(_line(statement, starts), _line(body, starts) + 1), *_lines_for_node(target, starts)}
+    return lines, seeds, owner, {line for _, span in partial for line in span}
 
 
 def _ts_target(root, symbol, starts):
@@ -1005,17 +1263,17 @@ def _ts_target(root, symbol, starts):
     if implementations != 1:
         return None
     lines = {line for declaration in declarations for line in _lines_for_node(declaration, starts)}
-    return lines, [(declaration, True) for declaration in declarations], None
+    return lines, [(declaration, True) for declaration in declarations], None, set()
 
 
 def _ts_closure(root, found, starts):
-    core, seeds, owner = found
+    core, seeds, owner, extra = found
     definitions = _ts_definitions(root)
     definitions.pop(owner, None)
     imports = [statement for statement in root.named_children
                if (node := _ts_declaration(statement)) is not None and node.type == "import_statement"]
     nodes = [node for node, _ in seeds] + _closure(seeds, _ts_references, definitions)
-    closure = core | {line for node in nodes if node.parent.type in {"program", "class_body"}
+    closure = core | extra | {line for node in nodes if node.parent.type in {"program", "class_body"}
                       for line in _lines_for_node(node, starts)}
     return core, nodes, closure, imports
 
@@ -1191,14 +1449,63 @@ def _ts_unresolved(nodes, root):
             yield parent.child_by_field_name(field[parent.type]).text, _ts_kind(parent), origin, part.start_byte
 
 
-def _ts_dependency_rows(root, symbol, starts):
+def _typed_or_plain(plain, typed, symbol, members):
+    """Explicit members, or a dotted `Type.member` no plain target matches, select a type header and those members."""
+    if members:
+        return typed(symbol, members) or plain(symbol)
+    found = plain(symbol)
+    owner, dot, member = symbol.partition(b".")
+    if found or not dot or not owner or not member or b"." in member:
+        return found
+    return typed(owner, {member}) or found
+
+
+_TS_BODIES = {"class_body", "interface_body", "object_type", "enum_body"}
+
+
+def _ts_member_name(member):
+    if member.type == "property_identifier":
+        return member.text
+    name = member.child_by_field_name("name")
+    return None if name is None else name.text
+
+
+def _ts_type_members(root, symbol, members, starts):
+    entries = [(statement, node) for statement in root.named_children
+               if (node := _ts_declaration(statement)) is not None and node.type in _TS_TYPES
+               and (name := node.child_by_field_name("name")) is not None and name.text == symbol]
+    if len(entries) != 1:
+        return None
+    statement, node = entries[0]
+    body = node.child_by_field_name("body") or node.child_by_field_name("value")
+    if body is None or body.type not in _TS_BODIES:
+        return None
+    found = [member for member in body.named_children if _ts_member_name(member) in members]
+    if {_ts_member_name(member) for member in found} != members:
+        return None
+    lines = {*range(_line(statement, starts), _line(body, starts) + 1),
+             *(line for member in found for line in _lines_for_node(member, starts))}
+    seeds = [*((part, True) for part in node.named_children if part != body),
+             *((member, member.type not in _TS_METHODS) for member in found)]
+    return lines, seeds, symbol, set()
+
+
+def _ts_found(root, symbol, starts):
     found = _ts_target(root, symbol, starts)
+    if found is not None:
+        return found
+    entries = _ts_definitions(root).get(symbol, [])
+    if b"." in symbol or len(entries) != 1 or entries[0][1]:
+        return None
+    statement = entries[0][0]
+    return set(_lines_for_node(statement, starts)), [(statement, True)], None, set()
+
+
+def _ts_dependency_rows(root, symbol, starts, members=frozenset()):
+    found = _typed_or_plain(lambda name: _ts_found(root, name, starts),
+                            lambda name, wanted: _ts_type_members(root, name, wanted, starts), symbol, members)
     if found is None:
-        entries = _ts_definitions(root).get(symbol, [])
-        if b"." in symbol or len(entries) != 1 or entries[0][1]:
-            return set()
-        statement = entries[0][0]
-        found = set(_lines_for_node(statement, starts)), [(statement, True)], None
+        return set()
     _, nodes, closure, imports = _ts_closure(root, found, starts)
     used = {name for node in nodes for name in _ts_references(node)}
     return closure | {line for statement in imports
@@ -1255,11 +1562,42 @@ def _go_unresolved(nodes, root):
                     yield part.named_children[-1].text, _go_kind(part), origins[package.text], part.start_byte
 
 
-def _go_dependency_rows(source, root, symbol, starts):
+def _go_type_members(source, root, symbol, members, starts):
+    types = [(declaration, spec) for declaration in root.named_children if declaration.type == "type_declaration"
+             for spec in declaration.named_children if spec.type == "type_spec"
+             and spec.child_by_field_name("name").text == symbol]
+    if len(types) != 1:
+        return None
+    declaration, spec = types[0]
+    kind = spec.child_by_field_name("type")
+    if kind is None or kind.type not in {"struct_type", "interface_type"}:
+        return None
+    container = kind.named_children[0] if kind.type == "struct_type" and kind.named_children else kind
+    parts = [part for part in container.named_children if part.type in {"field_declaration", "method_elem"}
+             and {name.text for name in part.children_by_field_name("name")} & members]
+    methods = [method for method in root.named_children if method.type == "method_declaration"
+               and _go_receiver_name(method) == symbol and method.child_by_field_name("name").text in members]
+    names = {name.text for part in parts for name in part.children_by_field_name("name")}
+    if not members <= names | {method.child_by_field_name("name").text for method in methods}:
+        return None
+    seeds = [*((part, True) for part in parts), *((method, False) for method in methods)]
+    lines = _go_closure_lines(source, root, starts, seeds, skip=(declaration.id,))
+    if lines is None:
+        return None
+    return lines | set(range(_line(spec, starts), _line(container, starts) + 1)) | {_line(declaration, starts)}
+
+
+def _go_plain_rows(source, root, symbol, starts):
     entries = [] if b"." in symbol else _go_definitions(root).get(symbol, [])
     if len(entries) == 1 and not entries[0][1]:
         return _go_closure_lines(source, root, starts, [(entries[0][0], True)]) or set()
     return set(_selected_go_lines(source, symbol)[1])
+
+
+def _go_dependency_rows(source, root, symbol, starts, members=frozenset()):
+    return _typed_or_plain(lambda name: _go_plain_rows(source, root, name, starts),
+                           lambda name, wanted: _go_type_members(source, root, name, wanted, starts),
+                           symbol, members) or set()
 
 
 _RUST_EXTERNAL = {b"std", b"core", b"alloc"}
@@ -1345,47 +1683,101 @@ def _rust_unresolved(nodes, root):
             yield *entry, part.start_byte
 
 
-def _rust_dependency_rows(source, root, symbol, starts):
+def _rust_type_members(source, root, symbol, members, starts):
+    items = [node for node in root.named_children if node.type in {"struct_item", "enum_item", "union_item", "trait_item"}
+             and _rust_name(node) == symbol]
+    body = items[0].child_by_field_name("body") if len(items) == 1 else None
+    if body is None:
+        return None
+    parts = [part for part in body.named_children if part.type in {
+        "field_declaration", "enum_variant", "function_signature_item", *_RUST_MEMBERS} and _rust_name(part) in members]
+    owned = [(impl, member) for impl in _rust_impls(root, symbol) for member in impl.child_by_field_name("body").named_children
+             if member.type in _RUST_MEMBERS and _rust_name(member) in members]
+    if not members <= {_rust_name(part) for part in parts} | {_rust_name(member) for _, member in owned}:
+        return None
+    shells = {impl.id: impl for impl, _ in owned}
+    header = [part for impl in shells.values()
+              for part in (impl.child_by_field_name("type"), impl.child_by_field_name("trait")) if part]
+    seeds = [*((part, True) for part in [*parts, *header]),
+             *((member, member.type != "function_item") for _, member in owned)]
+    nodes, order_shells, order_methods = _rust_closure(root, seeds, {symbol}, skip=(items[0].id,), lean=(source, starts))
+    shown = {part.id for part in parts} | {member.id for _, member in owned} | {method.id for method in order_methods}
+    lines = _rust_lines(source, starts, [node for node in nodes if node.id in shown or node.parent == root],
+                        [*shells.values(), *order_shells])
+    if lines is None:
+        return None
+    return lines | set(range(_line(_rust_first(items[0]), starts), _line(body, starts) + 1))
+
+
+def _rust_plain_rows(source, root, symbol, starts):
     entries = [] if b"." in symbol or b"::" in symbol else _rust_definitions(root).get(symbol, [])
     if len(entries) != 1 or entries[0][1] or entries[0][0].type == "use_declaration":
         return set(_selected_rust_lines(source, symbol)[1])
     impls = [node for node in _rust_impls(root, symbol) if node.child_by_field_name("trait") is None
              or _rust_type_name(node.child_by_field_name("trait")) in _RUST_ORDER_TRAITS]
     seeds = [(entries[0][0], True), *((impl, True) for impl in impls)]
-    nodes = [node for node in _rust_closure(root, seeds, {symbol}) if node.parent == root]
+    nodes = [node for node in _rust_closure(root, seeds, {symbol})[0] if node.parent == root]
     return _rust_lines(source, starts, nodes, ()) or set()
 
 
-def _dependencies(source, suffix, symbol):
-    """Closure rows plus names it uses but the file does not define, as `[name, kind, origin]`."""
+def _rust_dependency_rows(source, root, symbol, starts, members=frozenset()):
+    return _typed_or_plain(lambda name: _rust_plain_rows(source, root, name, starts),
+                           lambda name, wanted: _rust_type_members(source, root, name, wanted, starts),
+                           symbol, members) or set()
+
+
+def _dependency_parser(suffix):
     from tree_sitter import Language, Parser
 
     if suffix == ".go":
         from tree_sitter_go import language
-        grammar, rows, unresolved = language(), _go_dependency_rows, _go_unresolved
-    elif suffix == ".rs":
+        return Parser(Language(language())), _go_dependency_rows, _go_unresolved
+    if suffix == ".rs":
         from tree_sitter_rust import language
-        grammar, rows, unresolved = language(), _rust_dependency_rows, _rust_unresolved
-    else:
-        from tree_sitter_typescript import language_tsx, language_typescript
-        grammar = language_tsx() if suffix == ".tsx" else language_typescript()
-        rows, unresolved = (lambda _, root, name, starts: _ts_dependency_rows(root, name, starts)), _ts_unresolved
-    root, starts = Parser(Language(grammar)).parse(source).root_node, _line_starts(source)
-    selected = set() if root.has_error else rows(source, root, symbol, starts)
+        return Parser(Language(language())), _rust_dependency_rows, _rust_unresolved
+    from tree_sitter_typescript import language_tsx, language_typescript
+    grammar = language_tsx() if suffix == ".tsx" else language_typescript()
+    return Parser(Language(grammar)), (lambda _, *args: _ts_dependency_rows(*args)), _ts_unresolved
+
+
+def _target_dependencies(source, suffix, root, starts, symbol, members, kinds):
+    rows, unresolved = kinds
+    selected = set() if root.has_error else rows(source, root, symbol, starts, frozenset(members))
     if not selected:
         return {"rows": [], "unresolved": []}
     nodes = list(_covered(root, selected, starts, _SKIPPED.get(suffix, {"import_statement"})))
     return {"rows": sorted(selected), "unresolved": _unresolved_entries(unresolved(nodes, root))}
 
 
-def _dependency_batch(entries):
+def _dependencies(source, suffix, symbol, members=()):
+    """Closure rows plus names it uses but the file does not define, as `[name, kind, origin]`."""
+    parser, rows, unresolved = _dependency_parser(suffix)
+    root, starts = parser.parse(source).root_node, _line_starts(source)
+    return _target_dependencies(source, suffix, root, starts, symbol, members, (rows, unresolved))
+
+
+_EMPTY_DEPENDENCIES = {"rows": [], "unresolved": []}
+
+
+def _dependency_group(suffix, source, targets):
+    """Parse one source once and resolve each `[name, members]` target in it."""
+    try:
+        parser, rows, unresolved = _dependency_parser(suffix)
+        root, starts = parser.parse(source).root_node, _line_starts(source)
+    except (ValueError, RecursionError):
+        return [_EMPTY_DEPENDENCIES] * len(targets)
     results = []
-    for suffix, symbol, source in entries:
+    for name, members in targets:
         try:
-            results.append(_dependencies(source.encode("utf-8"), suffix, symbol.encode("utf-8")))
+            results.append(_target_dependencies(source, suffix, root, starts, name.encode("utf-8"),
+                                                [member.encode("utf-8") for member in members], (rows, unresolved)))
         except (ValueError, RecursionError):
-            results.append({"rows": [], "unresolved": []})
+            results.append(_EMPTY_DEPENDENCIES)
     return results
+
+
+def _dependency_batch(groups):
+    return [_dependency_group(suffix, source.encode("utf-8"), targets) for suffix, source, targets in groups]
 
 
 def _parser_path(repo, grammar="tree_sitter_typescript"):
@@ -1510,56 +1902,73 @@ def _dependency_result(result, lines):
     return {line: lines[line - 1] for line in sorted(set(rows))}, tuple(tuple(entry) for entry in unresolved)
 
 
+def _dependency_entry(entry):
+    """`(path, source, name[, members])` -> `(suffix, source, name, members)`."""
+    path, source, name, *rest = entry
+    return _dependency_suffix(path), source, name, tuple(rest[0] or ()) if rest else ()
+
+
 def dependency_batch(entries, *, repo=None):
-    """Resolve `(path, source, name)` targets in one parser process; failures become `({}, ())`."""
+    """Resolve `(path, source, name[, members])` targets in one parser process; failures become `({}, ())`.
+
+    Members (names a caller uses from a type) reduce a type target to its header and those members.
+    """
     from .processes import capture, temporary_workdir
     from .review import ProviderError
     from .slicing import physical_lines
     from .snapshot import MAX_FILE_BYTES
 
-    entries = [(_dependency_suffix(path), source, name) for path, source, name in entries]
-    repo = Path(__file__).resolve().parents[1] if repo is None else Path(repo)
-    paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[suffix] for suffix, _, _ in entries}}
-    accepted = [index for index, (suffix, source, _) in enumerate(entries)
-                if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
+    entries = [_dependency_entry(entry) for entry in entries]
     results = [({}, ())] * len(entries)
-    if not accepted:
-        return results
-    lines = {index: physical_lines(entries[index][1]) for index in accepted}
-    payload = json.dumps([[entries[index][0], entries[index][2], entries[index][1]] for index in accepted])
-    payload = payload.encode("utf-8")
-
-    def read(stream):
-        limit = 64 * len(payload) + 4096
-        raw = stream.read(limit + 1)
-        decoded = json.loads(raw) if len(raw) <= limit else None
-        if not isinstance(decoded, list) or len(decoded) != len(accepted):
-            raise ValueError("Dependências inválidas.")
-        return [_dependency_result(result, lines[index]) for index, result in zip(accepted, decoded)]
-
-    env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
-    argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
-            *sorted({path for path in paths.values() if path})]
+    repo = Path(__file__).resolve().parents[1] if repo is None else Path(repo)
     try:
+        paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[entry[0]] for entry in entries}}
+        accepted = [index for index, (suffix, source, _, _) in enumerate(entries)
+                    if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
+        if not accepted:
+            return results
+        groups = {}
+        for index in accepted:
+            groups.setdefault(entries[index][:2], []).append(index)
+        lines = {key: physical_lines(key[1]) for key in groups}
+        payload = json.dumps([[suffix, source, [[entries[index][2], list(entries[index][3])] for index in indices]]
+                              for (suffix, source), indices in groups.items()]).encode("utf-8")
+
+        def read(stream):
+            limit = 64 * len(payload) * max(map(len, groups.values())) + 4096
+            raw = stream.read(limit + 1)
+            decoded = json.loads(raw) if len(raw) <= limit else None
+            if not isinstance(decoded, list) or len(decoded) != len(groups) or any(
+                not isinstance(found, list) or len(found) != len(indices)
+                for found, indices in zip(decoded, groups.values())
+            ):
+                raise ValueError("Dependências inválidas.")
+            return {index: _dependency_result(result, lines[key])
+                    for (key, indices), found in zip(groups.items(), decoded) for index, result in zip(indices, found)}
+
+        env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
+        argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
+                *sorted({path for path in paths.values() if path})]
         with temporary_workdir(prefix="anaconda-dependencias-") as work:
             found = capture(argv, work, payload, read, time.monotonic() + 5 + len(accepted), label="Dependências",
                             env=env)
     except (OSError, ProviderError, ValueError, RecursionError):
         return results
-    for index, result in zip(accepted, found):
-        results[index] = result
-    return results
+    return [found.get(index, result) for index, result in enumerate(results)]
 
 
-def target_with_unresolved(path, source, name, *, repo=None):
-    """Return the target closure rows and the `(name, kind, origin)` it uses from other files."""
-    result, = dependency_batch([(path, source, name)], repo=repo)
+def target_with_unresolved(path, source, name, *, repo=None, members=None):
+    """Return the target closure rows and the `(name, kind, origin)` it uses from other files.
+
+    `members`, when given for a type, keeps only its header and those members.
+    """
+    result, = dependency_batch([(path, source, name, members)], repo=repo)
     return result
 
 
-def dependency_rows(path, source, name, *, repo=None):
+def dependency_rows(path, source, name, *, repo=None, members=None):
     """Return the rows of a function, method, type or constant with its same-file closure."""
-    rows, _ = target_with_unresolved(path, source, name, repo=repo)
+    rows, _ = target_with_unresolved(path, source, name, repo=repo, members=members)
     return rows
 
 

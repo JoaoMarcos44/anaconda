@@ -6,10 +6,16 @@ Only exact keys of the authorized inventory are candidates and contents come onl
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
+from hashlib import sha256
 from importlib import import_module
+import io
 from pathlib import PurePosixPath
 import re
+import tokenize
 
 from .architecture import _aliases, _module, _relative_base
 from .privacy import privacy_flags
@@ -120,9 +126,13 @@ def _python(cited, item):
         if path.casefold().endswith(".py"):
             for alias in _aliases(_module(path), scope):
                 modules.setdefault(alias, []).append(path)
-    options = tuple((path, ".".join(parts[split:]))
-                    for split in range(len(parts) - 1, minimum - 1, -1)
-                    for path in modules.get(".".join(parts[:split]), ()) if path != cited.path)
+    splits = [[path for path in modules.get(".".join(parts[:split]), ()) if path != cited.path]
+              for split in range(len(parts) - 1, minimum - 1, -1)]
+    if any(path[:-3] + "/__init__.py" in paths for paths in splits for path in paths):
+        # `x.py` beside `x/__init__.py`: the import alone does not prove which one Python loads.
+        return AMBIGUOUS
+    options = tuple((path, ".".join(parts[len(parts) - 1 - offset:]))
+                    for offset, paths in enumerate(splits) for path in paths)
     return options or OUTSIDE
 
 
@@ -280,7 +290,8 @@ def collect(index, path, source, unresolved, root):
             proofs[number].append((stage, option, rows))
     selected, names = {}, {}
     for item, candidates, reason in zip(found, proofs, reasons):
-        first = [entry for entry in candidates if entry[0] == min(stage for stage, _, _ in candidates)]
+        # The best stage among all inventory candidates decides; an unproven best one hides the rest.
+        first = [entry for entry in candidates if entry[0] == min(item.stages)]
         if len(first) != 1:
             omitted.append(Omission(item.name, item.kind, AMBIGUOUS if first else reason))
             continue
@@ -290,9 +301,40 @@ def collect(index, path, source, unresolved, root):
             continue
         selected[option] = {**selected.get(option, {}), **rows}
         names[option] = [*names.get(option, ()), (item.name, item.kind)]
-    dependencies = tuple(Dependency(option, tuple(sorted(selected[option].items())), tuple(names[option]))
-                         for option in selected)
+    dependencies = tuple(Dependency(option, tuple(sorted(lean_rows(option, files[option], selected[option]).items())),
+                                    tuple(names[option])) for option in selected)
     return dependencies, omitted
+
+
+_FAMILIES = {".py": (".py",), ".ts": (".ts", ".tsx"), ".tsx": (".ts", ".tsx"), ".rs": (".rs",),
+             ".go": (".go",), ".java": (".java",)}
+_CACHE: ContextVar[dict | None] = ContextVar("cross_file_cache", default=None)
+
+
+def has_candidates(path, entries):
+    """Another inventory file of the same language must exist before any target analysis pays off."""
+    family = _FAMILIES.get(PurePosixPath(path).suffix.casefold())
+    return bool(family) and any(other != path and other.casefold().endswith(family) for other in entries)
+
+
+@contextmanager
+def question_cache():
+    """Within one question, the same (source, name) is analyzed once."""
+    token = _CACHE.set({})
+    try:
+        yield
+    finally:
+        _CACHE.reset(token)
+
+
+def _cached(kind, path, source, name, compute):
+    cache = _CACHE.get()
+    if cache is None:
+        return compute()
+    key = (kind, PurePosixPath(path).suffix.casefold(), sha256(source.encode("utf-8")).hexdigest(), name)
+    if key not in cache:
+        cache[key] = compute()
+    return cache[key]
 
 
 def _language(module):
@@ -300,11 +342,69 @@ def _language(module):
     return import_module(f".{module}", __package__)
 
 
-def _python_rows(source, name):
+def _python_rows(source, name, members=None):
+    def compute():
+        slicing = _language("slicing")
+        return slicing.dependency_rows(source, name, members) if members else slicing.dependency_rows(source, name)
+
     try:
-        return _language("slicing").dependency_rows(source, name)
+        return _cached("rows", ".py", source, (name, members), compute)
     except _PARSE_ERRORS:
         return {}
+
+
+def _type_members(chosen):
+    """For each (path, source, name): (type, members) when `Tipo.membro` names of that file share the type."""
+    groups = {}
+    for path, _, name in chosen:
+        head, dot, member = name.partition(".")
+        if dot and "." not in member:
+            groups.setdefault((path, head), set()).add(member)
+    found = []
+    for path, _, name in chosen:
+        head, _, member = name.partition(".")
+        members = groups.get((path, head)) if "." not in member else None
+        found.append((head, frozenset(members)) if members else None)
+    return found
+
+
+def _python_batch(chosen):
+    """Types bring their header and only the used members; an unproven grouping falls back to the plain name."""
+    rows = []
+    for (_, source, name), grouped in zip(chosen, _type_members(chosen)):
+        reduced = _python_rows(source, *grouped) if grouped else {}
+        rows.append(reduced or _python_rows(source, name))
+    return rows
+
+
+def _script_batch(chosen, root):
+    batch = _language("typescript_context").dependency_batch
+    grouped = _type_members(chosen)
+    entries = [(path, source, *member) if member else (path, source, name)
+               for (path, source, name), member in zip(chosen, grouped)]
+    rows = [found for found, _ in batch(entries, repo=root)]
+    retry = [number for number, found in enumerate(rows) if not found and grouped[number]]
+    if retry:
+        for number, (found, _) in zip(retry, batch([chosen[number] for number in retry], repo=root)):
+            rows[number] = found
+    return rows
+
+
+def _java_batch(chosen, root):
+    """One JVM: a type whose members the target uses comes as those `Tipo.membro` closures, else whole."""
+    entries, spans = [], []
+    for (_, source, name), grouped in zip(chosen, _type_members(chosen)):
+        wanted = [f"{name}.{member}" for member in sorted(grouped[1])] if grouped and "." not in name else []
+        spans.append((len(entries), len(wanted)))
+        entries.extend((source, target) for target in (*wanted, name))
+    closures = _language("java_context").find_closures(entries, repo=root)
+    rows = []
+    for start, count in spans:
+        merged = {}
+        for closure in closures[start:start + count]:
+            merged.update(closure.rows or {})
+        rows.append(merged or closures[start + count].rows)
+    return rows
 
 
 def dependency_batch(items, root):
@@ -316,12 +416,11 @@ def dependency_batch(items, root):
     for language, numbers in groups.items():
         chosen = [items[number] for number in numbers]
         if language == "python":
-            rows = [_python_rows(source, name) for _, source, name in chosen]
+            rows = _python_batch(chosen)
         elif language == "script":
-            rows = [found for found, _ in _language("typescript_context").dependency_batch(chosen, repo=root)]
+            rows = _script_batch(chosen, root)
         elif language == "java":
-            closures = _language("java_context").find_closures([(source, name) for _, source, name in chosen], repo=root)
-            rows = [closure.rows for closure in closures]
+            rows = _java_batch(chosen, root)
         else:
             continue
         for number, found in zip(numbers, rows):
@@ -331,6 +430,10 @@ def dependency_batch(items, root):
 
 def unresolved_names(path, source, name, root):
     """Names the proven target uses without defining; None when the target is unproven or unsupported."""
+    return _cached("target", path, source, name, lambda: _unresolved_names(path, source, name, root))
+
+
+def _unresolved_names(path, source, name, root):
     language = _LANGUAGES.get(PurePosixPath(path).suffix.casefold())
     if language == "python":
         result = _language("slicing").target_closure_dependencies(source, name)
@@ -346,3 +449,260 @@ def unresolved_names(path, source, name, root):
 
 
 _LANGUAGES = {".py": "python", ".ts": "script", ".tsx": "script", ".rs": "script", ".go": "script", ".java": "java"}
+
+
+# Contexto mínimo suficiente: the line numbers show the gaps, so structure-only lines are not sent.
+_STRUCTURE = re.compile(r"^[\s{}()\[\];,]*$")
+_JAVA_IMPORT = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;\s*$")
+_TS_IMPORT = re.compile(r"""^\s*import\s+(?:type\s+)?(.+?)\s+from\s+(['"])[^'"]*\2\s*;?\s*$""")
+_GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
+_RUST_USE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);\s*$")
+_RUST_RAW = re.compile(r'b?r(#*)"')
+_CHAR = re.compile(r"'(?:\\[^']*|[^\\'\n])'")
+_IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
+_C_LIKE = {".java", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs"}
+
+
+@dataclass(frozen=True)
+class _Layout:
+    protected: frozenset[int]
+    comments: frozenset[int]
+    imports: tuple[tuple[tuple[int, ...], frozenset[str] | None], ...]
+
+
+def _normalized(source):
+    return source.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _python_layout(source):
+    """Lines inside multi-line strings are protected; tokenizer and parser must both accept the file."""
+    text = _normalized(source)
+    try:
+        tree = ast.parse(text)
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
+        return None
+    starts = {getattr(tokenize, kind, None) for kind in ("FSTRING_START", "TSTRING_START")} - {None}
+    ends = {getattr(tokenize, kind, None) for kind in ("FSTRING_END", "TSTRING_END")} - {None}
+    protected, comments, code, opened = set(), set(), set(), []
+    skip = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
+    for token in tokens:
+        if token.type == tokenize.COMMENT:
+            comments.add(token.start[0])
+            continue
+        if token.type in skip:
+            continue
+        code.update(range(token.start[0], token.end[0] + 1))
+        protected.update(range(token.start[0] + 1, token.end[0] + 1))
+        if token.type in starts:
+            opened.append(token.start[0])
+        elif token.type in ends and opened:
+            protected.update(range(opened.pop() + 1, token.end[0] + 1))
+    imports = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = {alias.asname or (alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0])
+                     for alias in node.names}
+            imports.append((tuple(range(node.lineno, node.end_lineno + 1)), None if "*" in names else frozenset(names)))
+    return _Layout(frozenset(protected), frozenset(comments - code), tuple(imports))
+
+
+def _skip_literal(line, index, state):
+    """Advance inside a literal; returns (index, state) with state None once it closes on this line."""
+    delimiter, escapes = state
+    while index < len(line):
+        if escapes and line[index] == "\\":
+            index += 2
+        elif line.startswith(delimiter, index):
+            return index + len(delimiter), None
+        else:
+            index += 1
+    return index, state
+
+
+def _open_literal(line, index, suffix):
+    if suffix == ".java" and line.startswith('"""', index):
+        return index + 3, ('"""', True)
+    raw = _RUST_RAW.match(line, index) if suffix == ".rs" else None
+    if raw and (index == 0 or not (line[index - 1].isalnum() or line[index - 1] == "_")):
+        return raw.end(), ('"' + raw.group(1), False)
+    char = line[index]
+    if char == '"' or char == "`" and suffix != ".rs" or char == "'" and suffix in (".ts", ".tsx", ".js", ".jsx"):
+        return index + 1, (char, not (char == "`" and suffix == ".go"))
+    if char == "'":
+        quoted = _CHAR.match(line, index)
+        return (quoted.end() if quoted else index + 1), None
+    return index + 1, None
+
+
+def _c_like_lines(source, suffix):
+    """(protected, comment-only) line numbers; None when a literal or block comment never closes."""
+    state, protected, comments = None, set(), set()
+    for number, line in enumerate(_normalized(source).split("\n"), 1):
+        if state is not None and state != "block":
+            protected.add(number)
+        code, comment, index = False, state == "block", 0
+        while index < len(line):
+            if state == "block":
+                end = line.find("*/", index)
+                index, state = (len(line), state) if end < 0 else (end + 2, None)
+            elif state is not None:
+                index, state = _skip_literal(line, index, state)
+            elif line[index].isspace():
+                index += 1
+            elif line.startswith("//", index):
+                comment = True
+                break
+            elif line.startswith("/*", index):
+                comment, state, index = True, "block", index + 2
+            else:
+                code = True
+                index, state = _open_literal(line, index, suffix)
+        if state is not None and state != "block" and state[0] in ("'", '"') and suffix != ".rs":
+            state = None
+        if comment and not code:
+            comments.add(number)
+    return None if state is not None else (protected, comments)
+
+
+def _ts_names(clause):
+    names = set()
+    inner = re.search(r"\{([^}]*)\}", clause)
+    outer = re.sub(r"\{[^}]*\}", "", clause)
+    for part in (inner.group(1).split(",") if inner else []) + outer.split(","):
+        part = re.sub(r"^\s*(?:type\s+)?(?:\*\s+as\s+)?", "", part).strip()
+        name = part.split(" as ")[-1].strip()
+        if name and not _IDENTIFIER.match(name):
+            return None
+        if name:
+            names.add(name)
+    return frozenset(names) or None
+
+
+def _rust_names(path):
+    if "*" in path:
+        return None
+    head, brace, group = path.partition("{")
+    items = group.rstrip().removesuffix("}").split(",") if brace else [path]
+    if brace and ("{" in group or not group.rstrip().endswith("}")):
+        return None
+    names = set()
+    for item in filter(None, (item.strip() for item in items)):
+        alias = item.split(" as ")[-1].strip()
+        name = alias if " as " in item else alias.split("::")[-1]
+        names.add(head.rstrip(":").split("::")[-1] if name == "self" else name)
+    return frozenset(names) or None
+
+
+def _go_name(alias, path):
+    if alias in ("_", "."):
+        return None
+    if alias:
+        return frozenset({alias})
+    segments = path.split("/")
+    last = segments[-1] if not re.fullmatch(r"v\d+", segments[-1]) or len(segments) == 1 else segments[-2]
+    return frozenset({last.replace("-", "_")})
+
+
+def _c_like_imports(lines, suffix, skipped):
+    imports, block = [], None
+    for number, line in enumerate(lines, 1):
+        if number in skipped:
+            continue
+        if suffix == ".go":
+            if block is not None:
+                if line.strip() == ")":
+                    names = [names for _, names in block[1]]
+                    union = None if None in names else frozenset().union(*names)
+                    imports.append(((block[0],), union))
+                    imports.extend(block[1])
+                    block = None
+                    continue
+                entry = _GO_IMPORT.match(line.split("//")[0])
+                if entry:
+                    block[1].append(((number,), _go_name(entry.group(1), entry.group(2))))
+                continue
+            if re.match(r"^\s*import\s*\(\s*$", line):
+                block = (number, [])
+            elif line.lstrip().startswith("import"):
+                single = _GO_IMPORT.match(line)
+                if single:
+                    imports.append(((number,), _go_name(single.group(1), single.group(2))))
+        elif suffix == ".java":
+            found = _JAVA_IMPORT.match(line)
+            if found:
+                imports.append(((number,), None if found.group(2) else frozenset({found.group(1).split(".")[-1]})))
+        elif suffix == ".rs":
+            found = _RUST_USE.match(line)
+            if found:
+                imports.append(((number,), _rust_names(found.group(1))))
+        else:
+            found = _TS_IMPORT.match(line)
+            if found:
+                imports.append(((number,), _ts_names(found.group(1))))
+    return imports
+
+
+def _c_like_layout(source, suffix):
+    found = _c_like_lines(source, suffix)
+    if found is None:
+        return None
+    protected, comments = found
+    lines = _normalized(source).split("\n")
+    imports = _c_like_imports(lines, suffix, protected | comments)
+    return _Layout(frozenset(protected), frozenset(comments), tuple(imports))
+
+
+@lru_cache(maxsize=16)
+def _layout(suffix, source):
+    if suffix == ".py":
+        return _python_layout(source)
+    return _c_like_layout(source, suffix) if suffix in _C_LIKE else None
+
+
+def _kept_comments(rows, comments, code):
+    """A comment stays right above a sent line or indented between sent lines of one contiguous run."""
+    before, seen = set(), False
+    for number in sorted(rows):
+        seen = seen and number - 1 in rows
+        if number in comments and seen:
+            before.add(number)
+        seen = seen or number in code
+    kept, below, after = set(), False, False
+    for number in sorted(rows, reverse=True):
+        if number + 1 not in rows:
+            below, after = False, False
+        if number in code:
+            below, after = True, True
+        elif number in comments:
+            if below or after and number in before and rows[number][:1].isspace():
+                kept.add(number)
+        else:
+            below = False
+    return kept
+
+
+def lean_rows(path, source, rows, *, keep_comments=False):
+    """Drop blank and punctuation-only lines, imports whose names no other sent line uses and loose comments.
+
+    `keep_comments` (whole-file fallback) keeps every comment line: they may explain units or intent.
+
+    Lines inside multi-line literals always stay; an unknown or unparsable layout keeps the rows unchanged,
+    and a block is never emptied.
+    """
+    rows = dict(rows)
+    layout = _layout(PurePosixPath(path).suffix.casefold(), source) if rows else None
+    if layout is None:
+        return rows
+    structure = {n for n, text in rows.items() if n not in layout.protected and _STRUCTURE.match(text)}
+    comments = (layout.comments - layout.protected) & rows.keys()
+    imported = {n for lines, _ in layout.imports for n in lines}
+    code = rows.keys() - structure - comments
+    used = "\n".join(rows[n] for n in sorted(code - imported))
+    dropped = set()
+    for lines, names in layout.imports:
+        if names is not None and not any(re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", used) for name in names):
+            dropped.update(lines)
+    code -= dropped
+    kept = code | (comments if keep_comments else _kept_comments(rows, comments, code))
+    return {n: rows[n] for n in sorted(kept)} if kept else rows

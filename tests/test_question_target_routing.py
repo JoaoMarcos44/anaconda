@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from anaconda_harness import conversation
+from anaconda_harness import conversation, cross_file
+from anaconda_harness.slicing import physical_lines
 from anaconda_harness.conversation import Revision
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
@@ -63,7 +64,11 @@ def _context(revision, question, budget=16_000):
 
 
 def _is_full(context, path, source):
-    return context.lines == () and json.loads(context.text.splitlines()[-1]) == {path: source}
+    if context.lines == ():
+        return json.loads(context.text.splitlines()[-1]) == {path: source}
+    # C4: recuo integral mantém comentários; só saem linhas de estrutura e imports sem uso.
+    rows = cross_file.lean_rows(path, source, dict(enumerate(physical_lines(source), 1)), keep_comments=True)
+    return context.lines == tuple(rows) and "Arquivo citado inteiro do commit" in context.text
 
 
 PY_PATH = "loja/pedido.py"
@@ -115,7 +120,7 @@ def test_typescript_qualified_method_goes_to_the_typescript_slicer(tmp_path, mon
     context = _context(_revision(tmp_path, {TS_PATH: TS_SOURCE}), f"`Painel.render` em `{TS_PATH}` repete?")
     assert calls == [(TS_PATH, "Painel.render")]
     if rows:
-        assert context.lines == (1, 2, 3)
+        assert context.lines == (1, 2)  # C4: a `}` sozinha não vai
     else:
         assert _is_full(context, TS_PATH, TS_SOURCE)
 
@@ -136,7 +141,7 @@ def test_rust_qualified_method_goes_to_the_rust_slicer(tmp_path, monkeypatch, ro
     context = _context(_revision(tmp_path, {RS_PATH: RS_SOURCE}), f"`Agenda::proximo` (`{RS_PATH}`) devolve?")
     assert calls == ["Agenda.proximo"]
     if rows:
-        assert context.lines == (1, 2, 3, 4)
+        assert context.lines == (1, 2, 3)  # C4: a `}` sozinha não vai
     else:
         assert _is_full(context, RS_PATH, RS_SOURCE)
 
@@ -176,7 +181,7 @@ def _spy_java(monkeypatch, spans):
 def test_java_qualified_method_keeps_the_java_route(tmp_path, monkeypatch):
     calls = _spy_java(monkeypatch, [(1, 3)])
     context = _context(_revision(tmp_path, {JAVA_PATH: JAVA_SOURCE}), f"`Conta.saldo` em `{JAVA_PATH}` arredonda?")
-    assert calls == [("Conta.saldo",)] and context.lines == (1, 2, 3)
+    assert calls == [("Conta.saldo",)] and context.lines == (1, 2)  # C4: a `}` sozinha não vai
 
 
 @pytest.mark.parametrize("symbol", ["Conta.extrato", "limite", "Conta"])
@@ -222,7 +227,7 @@ def test_uncited_java_method_runs_the_parser_once_on_the_only_file_that_can_decl
     monkeypatch.setattr(conversation, "find_methods", find_methods)
     files = {JAVA_PATH: JAVA_SOURCE, "src/Outro.java": "class Outro {}\n" + FILLER}
     context = _context(_revision(tmp_path, files), "Por que saldo() arredonda?")
-    assert calls == [((JAVA_PATH,), ("saldo",))] and context.lines == (1, 2, 3)
+    assert calls == [((JAVA_PATH,), ("saldo",))] and context.lines == (1, 2)  # C4: a `}` sozinha não vai
 
 
 def test_uncited_java_method_named_in_several_files_keeps_the_batch_lookup(tmp_path, monkeypatch):
