@@ -177,6 +177,10 @@ Ao instalar a partir do checkout, use `python -m pip install ".[typescript]"` pa
 
 Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
 
+### Recortar uma função Go
+
+Use `python -m pip install ".[go]"` no checkout para habilitar o parser opcional. Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console tenta enviar somente as linhas da função e orienta o provedor a propor código em Go. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
+
 ## Configurações versionadas
 
 ```shell
