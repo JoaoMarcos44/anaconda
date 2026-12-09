@@ -248,10 +248,12 @@ class Session:
         for path in context.paths:
             role = " (referência)" if path in context.reference_paths else ""
             print(f"  - {_path_label(path)}{role}")
-        if context.lines:
-            print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
+        excerpts = [(path, lines) for path, lines in context.lines_by_path if lines is not None]
+        for path, lines in excerpts:
+            where = f" em {_path_label(path)}" if len(excerpts) > 1 else ""
+            print(f"Linhas da fatia{where}: " + ", ".join(map(str, lines)))
         if context.may_reduce:
-            subset = "parte destas linhas" if context.lines else "parte do arquivo"
+            subset = "parte destas linhas" if excerpts else "parte do arquivo"
             print(f"O orçamento pode limitar o envio a {subset}.")
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
             "enviar", "sim"}

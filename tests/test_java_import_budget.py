@@ -82,9 +82,9 @@ def test_reduced_java_imports_preserve_references_wildcards_and_consent(tmp_path
         return previews[0], result, settings.budget
 
     roomy, _, _ = ask(10000)
-    assert roomy.lines == tuple([*range(1, 16), *range(17, 23)])
+    assert roomy.lines == tuple(range(1, 23))
     tight, result, budget = ask(roomy.size_bytes - 1)
-    assert tight.lines == (1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 13, 17, 18, 19, 20, 21, 22)
+    assert tight.lines == (1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 13, 16, 17, 18, 19, 20, 21, 22)
     assert tight.size_bytes < roomy.size_bytes and result["prompt_bytes"] <= budget
     assert "T\\\\u0079pe" in sent[-1]
     assert len(launches) == 2
@@ -123,8 +123,8 @@ class Example {
 
     ask(10000)
     ask(previews[0].size_bytes - 1)
-    assert previews[0].lines == (1, 2, 3, 4, 5, 7, 8, 9)
-    assert previews[1].lines == (1, 2, 3, 4, 7, 8, 9)
+    assert previews[0].lines == (1, 2, 3, 4, 5, 6, 7, 8, 9)
+    assert previews[1].lines == (1, 2, 3, 4, 6, 7, 8, 9)
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
@@ -140,7 +140,7 @@ def test_many_ambiguous_imports_keep_roomy_context_and_parser_output_bounded(tmp
                                     conversation.ChatSettings(budget=128000),
                                     conversation.GitScope(repo, "src", profile),
                                     confirm=lambda context: previews.append(context) or True)
-    assert previews[0].lines == (*range(1, count + 1), count + 3, count + 4, count + 5)
+    assert previews[0].lines == (*range(1, count + 1), *range(count + 2, count + 6))
     assert sent[0].count("import a.B;") == count
 
 

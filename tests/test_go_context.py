@@ -2,7 +2,7 @@
 
 import pytest
 
-from anaconda_harness import conversation
+from anaconda_harness import conversation, typescript_context
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
 from anaconda_harness.typescript_context import go_excerpt, go_excerpt_variants
@@ -25,7 +25,7 @@ def test_explicit_go_file_allows_a_sentence_boundary_before_the_function(path_re
 
 
 @pytest.mark.parametrize("trailing", ["", " // grupos", ";", " /* grupos */; // quantidade"])
-def test_go_recovers_only_a_complete_function_from_one_explicit_file(tmp_path, trailing):
+def test_go_recovers_only_a_complete_function_from_one_explicit_file(tmp_path, monkeypatch, trailing):
     pytest.importorskip("tree_sitter_go")
     repo, path = tmp_path / "repo", "src/grupos.go"
     declaration = "func grupos(n uint64) uint64 {\n    return n / 8\n}" + trailing + "\n"
@@ -33,13 +33,16 @@ def test_go_recovers_only_a_complete_function_from_one_explicit_file(tmp_path, t
     commit = fixture_repository(repo, {path: source}, "Go context")
     revision = conversation.Revision(repo, repo, commit, path, tmp_path / "profile", ScopePolicy())
     explicit = conversation._question_target(f"Explique grupos() em `{path}`.")
-    full = conversation._build_context(revision, 16_000, explicit)
-    assert full.paths == (path,) and not full.lines and "omitido" in full.text
+    for budget in (16_000, 1024):
+        excerpt = conversation._build_context(revision, budget, explicit)
+        assert excerpt.paths == (path,) and excerpt.lines == (2, 3, 4)
+        assert "return n / 8" in excerpt.text and "omitido" not in excerpt.text
+        assert '"}' + trailing + '"' in excerpt.text
 
-    excerpt = conversation._build_context(revision, 1024, explicit)
-    assert excerpt.paths == (path,) and excerpt.lines == (2, 3, 4)
-    assert "return n / 8" in excerpt.text and "omitido" not in excerpt.text
-    assert '"}' + trailing + '"' in excerpt.text
+    with monkeypatch.context() as patched:
+        patched.setattr(typescript_context, "_parser_path", lambda *_: None)
+        full = conversation._build_context(revision, 16_000, explicit)
+    assert full.paths == (path,) and not full.lines and "omitido" in full.text
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, conversation._question_target("Explique grupos()."))
 
@@ -83,9 +86,10 @@ func Target(local Local, req *http.Request) {
     target = conversation._question_target(f"Explique Target() em `{path}`.")
     context = conversation._build_context(revision, 1500, target)
     core = tuple(range(15, 21))
-    assert context.lines == (3, 4, *core)
-    assert context.base_context.lines == core
-    assert context.base_context.text == conversation._build_context(revision, 400, target).text
+    assert context.lines == (3, 4, 11, 12, 13, *core)
+    assert context.base_context is None
+    with pytest.raises(ValueError, match="excede o orçamento"):
+        conversation._build_context(revision, 400, target)
 
 
 def test_go_does_not_treat_locally_bound_selectors_as_import_use(tmp_path):
@@ -128,14 +132,15 @@ def test_go_excerpt_keeps_imports_only_when_the_reference_is_outside_shadow(tmp_
               f'func Target() {{ {body} }}\n')
     core, expanded = go_excerpt_variants(source, "Target", tmp_path)
     assert tuple(core) == (5,)
-    assert tuple(expanded) == ((2, 5) if uses_import else (5,))
+    expected = {5} | ({2} if uses_import else set()) | ({3} if "local" in body else set())
+    assert tuple(expanded) == tuple(sorted(expected))
 
 
 @pytest.mark.parametrize(("body", "uses_helper"), [
     ("return helper(n) + helper(n)", True),
     ("helper := helper(n); return helper", True),
     ("{ helper := func(int) int { return 0 }; _ = helper(n) }; return helper(n)", True),
-    ("return func() int { return helper(n) }()", False),
+    ("return func() int { return helper(n) }()", True),
     ("helper := func(int) int { return 0 }; return helper(n)", False),
 ])
 def test_go_excerpt_recovers_one_direct_helper_with_lexical_evidence(tmp_path, body, uses_helper):

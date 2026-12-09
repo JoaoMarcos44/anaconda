@@ -13,6 +13,7 @@ import warnings
 from .java_context import find_methods
 from .privacy import privacy_flags
 from .snapshot import inventory, read_inventory
+from .typescript_context import _bounded_writers
 
 
 def parse_source(source, *, mode="exec"):
@@ -774,6 +775,10 @@ def contract_source_variants(source, name, budget):
 
 
 def _conversation_source_variants(source, name, budget):
+    """The whole-file fallback fits: send the full same-file closure or nothing. Otherwise keep the bounded slice."""
+    if "." in name or len(source.encode("utf-8")) <= budget:
+        rows, external = _target_closure(source, name) or ({}, [])
+        return rows, rows, rows, rows, external
     module, helper = {}, {}
     expanded, _, external, body = _contract_source(source, name, budget, True, include_module=True,
                                                    allow_full=False, module_variant=module, helper_variant=helper)
@@ -843,7 +848,238 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     return body, body_size, external, body
 
 
-_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+class _Unproven(Exception):
+    """A target or one of its same-file dependencies has no unique, isolated definition."""
+
+
+def _target_closure(source, name):
+    """Return the target rows with every same-file dependency, or None when anything stays unproven."""
+    try:
+        return _closure_rows(source, name)
+    except (_Unproven, SyntaxError, ValueError, RecursionError, OverflowError):
+        return None
+
+
+def _closure_rows(source, name):
+    lines = physical_lines(source)
+    tree = parse_source(source)
+    bindings = _module_bindings(tree, lines)
+    if "*" in bindings:
+        raise _Unproven
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        table = symtable.symtable(source.removeprefix("﻿"), "<closure>", "exec")
+    owner, _, member = name.rpartition(".")
+    closure = _ModuleClosure(tree, bindings)
+    if owner:
+        index, klass = _unique_class(tree, bindings, owner)
+        position, method = _unique_member(klass, member)
+        closure.skip = index
+        used = _method_closure(closure, klass, position, method, _child_scope(table, klass))
+    else:
+        node = _concrete_definition(tree, [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                           and n.name == name], bindings)
+        if node is None:
+            raise _Unproven
+        scope = _child_scope(table, node)
+        closure.skip = tree.body.index(node)
+        closure.rows.update(_isolated_lines(tree.body, closure.skip))
+        used = _global_names(scope) | _signature_names(node)
+        closure.resolve(used)
+    builtin_names = set(vars(builtins)) - bindings.keys()
+    return {line: lines[line - 1] for line in sorted(closure.rows)}, sorted(used - builtin_names)
+
+
+def _unique_class(tree, bindings, name):
+    found = [(index, node) for index, node in enumerate(tree.body) if isinstance(node, ast.ClassDef) and node.name == name]
+    if len(found) != 1 or bindings[name] != 1:
+        raise _Unproven
+    return found[0]
+
+
+def _unique_member(klass, name):
+    members = _member_bindings(klass)
+    found = [(index, node) for index, node in enumerate(klass.body)
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    if len(found) != 1 or len(members.get(name, ())) != 1:
+        raise _Unproven
+    return found[0]
+
+
+def _member_bindings(klass):
+    result = defaultdict(list)
+    for index, statement in enumerate(klass.body):
+        counts, _ = _scope_binding_counts([statement], [])
+        for bound, count in counts.items():
+            if count:
+                result[bound].append(index)
+    return result
+
+
+def _child_scope(table, node):
+    found = [child for child in table.get_children()
+             if child.get_name() == node.name and child.get_lineno() == node.lineno]
+    if len(found) != 1:
+        raise _Unproven
+    return found[0]
+
+
+def _global_names(scope):
+    """Module names read or written by a scope and every lambda, comprehension, closure or class nested in it."""
+    result, pending = set(), [scope]
+    while pending:
+        current = pending.pop()
+        result.update(symbol.get_name() for symbol in current.get_symbols() if symbol.is_global())
+        pending.extend(current.get_children())
+    return result
+
+
+def _signature_names(node):
+    outer, inner, type_names = _definition_header(node)
+    return _header_loads(outer) | _header_loads(_annotation_expressions(inner), bound=type_names)
+
+
+def _node_lines(node):
+    start = min([node.lineno, *(decorator.lineno for decorator in getattr(node, "decorator_list", ()))])
+    return range(start, node.end_lineno + 1)
+
+
+def _isolated_lines(statements, index):
+    """Lines of one statement that shares no physical line with its neighbours."""
+    lines = _node_lines(statements[index])
+    before, after = statements[index - 1] if index else None, statements[index + 1:index + 2]
+    if (before is not None and before.end_lineno >= lines.start) or any(n.lineno <= lines.stop - 1 for n in after):
+        raise _Unproven
+    return lines
+
+
+def _load_names(node):
+    return {item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)}
+
+
+def _mutated_roots(statement):
+    """Module names whose value a top-level statement changes in place."""
+    targets = []
+    match statement:
+        case ast.Assign(targets=items) | ast.Delete(targets=items):
+            targets = items
+        case ast.AugAssign(target=item) | ast.AnnAssign(target=item):
+            targets = [item]
+        case ast.Expr(value=ast.Call(func=ast.Attribute() as item)):
+            targets = [item]
+    roots = set()
+    for target in targets:
+        if isinstance(target, (ast.Attribute, ast.Subscript)):
+            while isinstance(target, (ast.Attribute, ast.Subscript)):
+                target = target.value
+            if isinstance(target, ast.Name):
+                roots.add(target.id)
+    return roots
+
+
+class _ModuleClosure:
+    """Collect module statements: transitive for state and initializers, depth one for called definitions."""
+
+    def __init__(self, tree, bindings):
+        self.tree, self.bindings, self.skip = tree, bindings, None
+        self.rows, self.resolved = set(), set()
+        self.defining, self.mutating = defaultdict(list), defaultdict(list)
+        for index, statement in enumerate(tree.body):
+            counts, _ = _scope_binding_counts([statement], [])
+            for bound, count in counts.items():
+                self.defining[bound].extend([index] * count)
+            if not isinstance(statement, _SCOPES):
+                for root in _mutated_roots(statement):
+                    self.mutating[root].append(index)
+
+    def resolve(self, names, *, state_only=False):
+        pending = list(names)
+        while pending:
+            name = pending.pop()
+            if name in self.resolved or not self.bindings[name]:
+                continue
+            indices = self.defining.get(name, [])
+            if len(indices) != self.bindings[name]:
+                raise _Unproven
+            statements = [self.tree.body[index] for index in indices]
+            if state_only and any(isinstance(item, _SCOPES) for item in statements):
+                continue
+            self.resolved.add(name)
+            for index in dict.fromkeys([*indices, *self.mutating.get(name, ())]):
+                if index != self.skip:
+                    pending.extend(self.include(index))
+
+    def include(self, index):
+        """Add one module statement and return the names it needs transitively."""
+        statement = self.tree.body[index]
+        self.rows.update(_isolated_lines(self.tree.body, index))
+        if isinstance(statement, _SCOPES):
+            self.resolve(_load_names(statement) - _signature_names(statement), state_only=True)
+            return _signature_names(statement)
+        return _load_names(statement)
+
+
+def _class_header_lines(klass):
+    first = klass.body[0]
+    body_start = min([first.lineno, *(decorator.lineno for decorator in getattr(first, "decorator_list", ()))])
+    start = _node_lines(klass).start
+    return range(start, max(klass.lineno, body_start - 1) + 1)
+
+
+def _receiver_attributes(klass, method):
+    args = method.args
+    receivers = {klass.name, *(arg.arg for arg in (*args.posonlyargs, *args.args)[:1])}
+    return {item.attr for item in ast.walk(method)
+            if isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and item.value.id in receivers}
+
+
+def _written_attributes(node):
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.args.args:
+        return set()
+    receiver = node.args.args[0].arg
+    return {item.attr for item in ast.walk(node) if isinstance(item, ast.Attribute)
+            and isinstance(item.ctx, (ast.Store, ast.Del)) and isinstance(item.value, ast.Name)
+            and item.value.id == receiver}
+
+
+def _attribute_writers(klass, attributes, position):
+    """Methods that assign one of the given attributes on their receiver, unless the class has too many writers."""
+    return _bounded_writers([(index, _written_attributes(node)) for index, node in enumerate(klass.body)
+                             if index != position], attributes)
+
+
+def _method_closure(closure, klass, position, method, class_scope):
+    """Class header, members the method reaches through its receiver, field initializers and module context."""
+    if _standalone_span(closure.tree.body, closure.skip) is None:
+        raise _Unproven
+    members = _member_bindings(klass)
+    closure.rows.update(_class_header_lines(klass))
+    closure.rows.update(_isolated_lines(klass.body, position))
+    attributes = _receiver_attributes(klass, method)
+    instance = {name for name in attributes if name not in members}
+    initializers = {index for name in attributes for index in members.get(name, ())}
+    if instance:
+        initializers.update(members.get("__init__", ()))
+        initializers.update(_attribute_writers(klass, instance, position))
+    initializers.discard(position)
+    for index in sorted(initializers):
+        node = klass.body[index]
+        closure.rows.update(_isolated_lines(klass.body, index))
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            closure.resolve(_load_names(node) - members.keys())
+            continue
+        closure.resolve(_signature_names(node) - members.keys())
+        # Constructors initialize fields: follow them like state. Other members are called: depth one.
+        closure.resolve(_global_names(_child_scope(class_scope, node)), state_only=node.name != "__init__")
+    header = _signature_names(klass)
+    signature = _signature_names(method) - members.keys()
+    used = _global_names(_child_scope(class_scope, method))
+    closure.resolve(header | signature | used)
+    return header | signature | used
+
+
+_SCOPES =(ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _TRY = (ast.Try, ast.TryStar)
 _BLOCKS = {"body", "orelse", "handlers", "finalbody", "cases"}

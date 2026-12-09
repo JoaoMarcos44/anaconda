@@ -66,7 +66,7 @@ def test_large_python_blob_rejects_numbered_context_over_48k(tmp_path, monkeypat
                            confirm=lambda _: pytest.fail("unexpected preview"))
 
 
-def test_python_blob_at_the_ordinary_limit_can_still_send_the_full_file(tmp_path, monkeypatch):
+def test_python_blob_at_the_ordinary_limit_sends_the_proven_excerpt(tmp_path, monkeypatch):
     path = "src/grande.py"
     body = "def calcular():\n    return 1\n"
     source = "# " + "x" * (48 * 1024 - len(body) - 3) + "\n" + body
@@ -78,8 +78,9 @@ def test_python_blob_at_the_ordinary_limit_can_still_send_the_full_file(tmp_path
         Conversation().ask("Confira calcular().", ChatSettings(budget=160 * 1024), scope,
                            confirm=lambda preview: previewed.append(preview) or False)
     context, = previewed
-    assert context.lines == ()
-    assert json.loads(context.text.split("\n", 1)[1]) == {path: source}
+    assert context.lines == (2, 3)
+    assert json.loads(context.text.split("\n", 1)[1])["lines"] == [[2, "def calcular():"], [3, "    return 1"]]
+    assert "x" * 64 not in context.text
 
 
 def test_function_preview_includes_relevant_module_import_when_it_fits():

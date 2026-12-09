@@ -153,40 +153,184 @@ def _go_import_matches(root, used):
     return matches
 
 
-def _go_direct_calls(body):
-    for node in _named_nodes(body, skip_children_of="func_literal"):
-        if node.type == "call_expression":
-            callee = node.child_by_field_name("function")
-            if callee.type == "identifier":
-                yield callee.text, callee.start_byte
+_GO_FUNCTIONS = {"function_declaration", "method_declaration"}
+_GO_SPECS = {"type_spec", "type_alias", "const_spec", "var_spec"}
 
 
-def _go_dependency_lines(source, root, declarations, target, body, starts, type_declaration=None):
-    signature = [node for child in target.named_children if child != body for node in _named_nodes(child)]
+def _closure(seeds, references, definitions):
+    """Expand seeds with same-file definitions; only nodes allowed to call pull in functions."""
+    seen, included, pending = {node.id for node, _ in seeds}, [], list(seeds)
+    while pending:
+        node, calls = pending.pop()
+        for name in references(node):
+            for dependency, function in definitions.get(name, ()):
+                if dependency.id in seen or (function and not calls):
+                    continue
+                seen.add(dependency.id)
+                included.append(dependency)
+                pending.append((dependency, not function))
+    return included
+
+
+def _go_split_function(node):
+    body = node.child_by_field_name("body") if node.type in _GO_FUNCTIONS else None
+    if body is None:
+        return None, None, None
+    signature = [part for child in node.named_children if child != body for part in _named_nodes(child)]
     body_nodes = list(_named_nodes(body))
-    shadow_spans = _go_shadow_spans(signature, body, body_nodes)
-    type_parameters = {name for node in signature if node.type == "type_parameter_declaration"
-                       for name in _go_bound_names(node)}
-    used = {name for name, _ in _go_qualifiers(signature) if name not in type_parameters}
-    if type_declaration is not None:
-        type_nodes = list(_named_nodes(type_declaration))
-        type_parameters = {name for node in type_nodes if node.type == "type_parameter_declaration"
-                           for name in _go_bound_names(node)}
-        used.update(name for name, _ in _go_qualifiers(type_nodes) if name not in type_parameters)
-    used.update(_go_unshadowed(_go_qualifiers(body_nodes), shadow_spans))
-    imports = _go_import_matches(root, used)
-    if imports:
-        return {line for nodes in imports.values() if len(nodes) == 1
-                for line in _isolated_node_lines(source, nodes[0], starts)}
+    return signature, body_nodes, _go_shadow_spans(signature, body, body_nodes)
 
-    calls = _go_unshadowed(_go_direct_calls(body), shadow_spans) - {b"init", b"_"}
-    helpers = [node for name, node in declarations if node != target and name in calls]
-    if len(helpers) != 1:
-        return ()
-    helper, = helpers
-    if helper.type != "function_declaration" or helper.child_by_field_name("body") is None:
-        return ()
-    return _isolated_node_lines(source, helper, starts)
+
+def _go_binding_offsets(nodes):
+    for node in nodes:
+        if node.type in _GO_NAMED_BINDINGS:
+            yield from (name.start_byte for name in node.children_by_field_name("name"))
+        elif _go_bound_names(node):
+            bindings = node.child_by_field_name("alias" if node.type == "type_switch_statement" else "left")
+            yield from (name.start_byte for name in bindings.named_children)
+
+
+def _go_references(node):
+    signature, body_nodes, spans = _go_split_function(node)
+    if signature is None:
+        return {part.text for part in _named_nodes(node) if part.type in {"identifier", "type_identifier"}}
+    bindings = set(_go_binding_offsets(body_nodes))
+    names = [(part.text, part.start_byte) for part in body_nodes
+             if part.type in {"identifier", "type_identifier"} and part.start_byte not in bindings]
+    return _go_unshadowed(names, spans) | {part.text for part in signature if part.type == "type_identifier"}
+
+
+def _go_packages(node):
+    nodes = list(_named_nodes(node))
+    type_parameters = {name for part in nodes if part.type == "type_parameter_declaration"
+                       for name in _go_bound_names(part)}
+    signature, body_nodes, spans = _go_split_function(node)
+    if signature is None:
+        return {name for name, _ in _go_qualifiers(nodes)} - type_parameters
+    used = {name for name, _ in _go_qualifiers(signature)} - type_parameters
+    return used | _go_unshadowed(_go_qualifiers(body_nodes), spans)
+
+
+def _go_definitions(root):
+    definitions = {}
+    for node in root.named_children:
+        if node.type == "function_declaration":
+            names, function = node.children_by_field_name("name"), True
+        elif node.type in {"type_declaration", "const_declaration", "var_declaration"}:
+            specs = [spec for spec in _named_nodes(node) if spec.type in _GO_SPECS
+                     and node in (spec.parent, spec.parent.parent)]
+            names, function = [name for spec in specs for name in spec.children_by_field_name("name")], False
+        else:
+            continue
+        for name in names:
+            definitions.setdefault(name.text, []).append((node, function))
+    return definitions
+
+
+def _go_closure_lines(source, root, starts, seeds):
+    included = [node for node, _ in seeds] + _closure(seeds, _go_references, _go_definitions(root))
+    lines = set()
+    for node in included:
+        span = _isolated_node_lines(source, node, starts)
+        if not span:
+            return None
+        lines.update(span)
+    imports = _go_import_matches(root, {name for node in included for name in _go_packages(node)})
+    lines.update(line for nodes in imports.values() if len(nodes) == 1
+                 for line in _isolated_node_lines(source, nodes[0], starts))
+    return lines
+
+
+def _go_sibling_methods(root, owner, target):
+    receiver = target.child_by_field_name("receiver")
+    names = [name.text for parameter in receiver.named_children for name in parameter.children_by_field_name("name")]
+    if not names:
+        return []
+    used = {node.child_by_field_name("field").text for node in _named_nodes(target.child_by_field_name("body"))
+            if node.type == "selector_expression" and node.child_by_field_name("operand").text == names[0]}
+    return [node for node in root.named_children if node.type == "method_declaration" and node != target
+            and _go_receiver_name(node) == owner and node.child_by_field_name("name").text in used]
+
+
+_MAX_FIELD_WRITERS = 6
+_GO_WRITING_BUILTINS = {b"delete", b"copy", b"clear"}
+
+
+def _receiver_variable(node):
+    receiver = node.child_by_field_name("receiver")
+    names = [name.text for parameter in receiver.named_children for name in parameter.children_by_field_name("name")]
+    return names[0] if len(names) == 1 else None
+
+
+def _go_field_base(expression, receiver):
+    """Return the receiver field at the root of an index, slice or selector chain."""
+    while expression is not None:
+        if expression.type == "selector_expression":
+            operand = expression.child_by_field_name("operand")
+            if operand.type == "identifier" and operand.text == receiver:
+                return expression.child_by_field_name("field").text
+            expression = operand
+        elif expression.type in {"index_expression", "slice_expression", "parenthesized_expression"}:
+            expression = expression.child_by_field_name("operand") or expression.named_children[0]
+        else:
+            return None
+    return None
+
+
+def _go_written_fields(node):
+    receiver, body = _receiver_variable(node), node.child_by_field_name("body")
+    if receiver is None or body is None:
+        return set()
+    written = set()
+    for part in _named_nodes(body):
+        if part.type in {"assignment_statement", "inc_statement", "dec_statement"}:
+            targets = part.child_by_field_name("left") or part.named_children[0]
+            expressions = targets.named_children if targets.type == "expression_list" else [targets]
+            written.update(_go_field_base(expression, receiver) for expression in expressions)
+        elif part.type == "call_expression" and part.child_by_field_name("function").text in _GO_WRITING_BUILTINS:
+            arguments = part.child_by_field_name("arguments").named_children
+            written.add(_go_field_base(arguments[0], receiver) if arguments else None)
+    return written - {None}
+
+
+def _bounded_writers(writers, read):
+    """Methods writing a field the target reads, unless the type has too many writers to stay cheap."""
+    writers = [(node, fields) for node, fields in writers if fields]
+    if len(writers) > _MAX_FIELD_WRITERS:
+        return []
+    return [node for node, fields in writers if fields & read]
+
+
+def _go_field_writers(root, owner, target):
+    receiver = _receiver_variable(target)
+    if receiver is None:
+        return []
+    read = {node.child_by_field_name("field").text for node in _named_nodes(target.child_by_field_name("body"))
+            if node.type == "selector_expression" and node.child_by_field_name("operand").text == receiver}
+    methods = [node for node in root.named_children if node.type == "method_declaration" and node != target
+               and _go_receiver_name(node) == owner]
+    return _bounded_writers([(node, _go_written_fields(node)) for node in methods], read)
+
+
+def _go_returns(result, owner):
+    kinds = [result] if result.type != "parameter_list" else [
+        parameter.child_by_field_name("type") for parameter in result.named_children]
+    for kind in kinds:
+        if kind is not None and kind.type == "pointer_type" and len(kind.named_children) == 1:
+            kind, = kind.named_children
+        if kind is not None and kind.type == "type_identifier" and kind.text == owner:
+            return True
+    return False
+
+
+def _go_constructors(root, owner):
+    for node in root.named_children:
+        result, body = node.child_by_field_name("result"), node.child_by_field_name("body")
+        if node.type == "function_declaration" and result is not None and body is not None and _go_returns(
+            result, owner
+        ) and any(part.type == "composite_literal" and (kind := part.child_by_field_name("type")) is not None
+                  and kind.text == owner for part in _named_nodes(body)):
+            yield node
 
 
 def _go_receiver_name(node):
@@ -196,12 +340,74 @@ def _go_receiver_name(node):
     parameter, = receiver.named_children
     if parameter.type != "parameter_declaration" or len(parameter.children_by_field_name("name")) > 1:
         return None
-    kind = parameter.child_by_field_name("type")
+    return _go_type_name(parameter.child_by_field_name("type"))
+
+
+def _go_type_name(kind):
     if kind is not None and kind.type == "pointer_type" and len(kind.named_children) == 1:
         kind, = kind.named_children
     if kind is not None and kind.type == "generic_type":
         kind = kind.child_by_field_name("type")
     return kind.text if kind is not None and kind.type == "type_identifier" else None
+
+
+_MAX_HOMONYMS = 3
+
+
+def _go_field_types(root, owner):
+    for declaration in root.named_children:
+        for spec in declaration.named_children if declaration.type == "type_declaration" else ():
+            kind = spec.child_by_field_name("type")
+            if spec.type == "type_spec" and spec.child_by_field_name("name").text == owner                     and kind is not None and kind.type == "struct_type":
+                return {name.text: field.child_by_field_name("type") for fields in kind.named_children
+                        for field in fields.named_children if field.type == "field_declaration"
+                        for name in field.children_by_field_name("name")}
+    return {}
+
+
+def _go_typed_bindings(node, body):
+    rebound = {name for part in _named_nodes(body) for name in _go_bound_names(part)}
+    lists = [node.child_by_field_name(field) for field in ("receiver", "parameters")]
+    return {name.text: parameter.child_by_field_name("type") for names in lists if names is not None
+            for parameter in names.named_children if parameter.type in _GO_PARAMETERS
+            for name in parameter.children_by_field_name("name") if name.text not in rebound}
+
+
+def _go_operand_type(operand, bindings, fields, receiver):
+    """Declared type of a call receiver: its name, b"" when not a plain named type, None when unknown."""
+    if operand.type == "identifier" and operand.text in bindings:
+        return _go_type_name(bindings[operand.text]) or b""
+    if operand.type == "selector_expression" and receiver in bindings:
+        base, field = operand.child_by_field_name("operand"), operand.child_by_field_name("field").text
+        if base.type == "identifier" and base.text == receiver and field in fields:
+            return _go_type_name(fields[field]) or b""
+    return None
+
+
+def _go_called_methods(root, target):
+    """Same-file methods the target calls, by receiver type; None when an untyped call is too ambiguous."""
+    methods = {}
+    for node in root.named_children:
+        if node.type == "method_declaration" and node != target:
+            methods.setdefault(node.child_by_field_name("name").text, []).append(node)
+    body = target.child_by_field_name("body")
+    bindings = _go_typed_bindings(target, body)
+    owner = _go_receiver_name(target) if target.type == "method_declaration" else None
+    fields = _go_field_types(root, owner) if owner else {}
+    receiver = _receiver_variable(target) if owner else None
+    selectors = [function for part in _named_nodes(body) if part.type == "call_expression"
+                 and (function := part.child_by_field_name("function")).type == "selector_expression"]
+    packages = _go_import_matches(root, {selector.child_by_field_name("operand").text for selector in selectors})
+    called = []
+    for selector in selectors:
+        operand, name = selector.child_by_field_name("operand"), selector.child_by_field_name("field").text
+        if operand.type == "identifier" and operand.text in packages and operand.text not in bindings:
+            continue
+        kind, candidates = _go_operand_type(operand, bindings, fields, receiver), methods.get(name, [])
+        if kind is None and len(candidates) > _MAX_HOMONYMS:
+            return None
+        called += [node for node in candidates if kind is None or _go_receiver_name(node) == kind]
+    return called
 
 
 def _go_receiver_shadowed(root, owner, target_spec):
@@ -247,9 +453,17 @@ def _selected_go_method_lines(source, root, declarations, symbol, starts):
     method_lines = _isolated_node_lines(source, node, starts)
     if not type_lines or not method_lines:
         return [], []
-    lines = sorted(set(type_lines).union(method_lines))
-    extras = _go_dependency_lines(source, root, declarations, node, body, starts, declaration)
-    return lines, sorted(set(lines).union(extras))
+    core = sorted(set(type_lines).union(method_lines))
+    called = _go_called_methods(root, node)
+    if called is None:
+        return core, []
+    seeds = [(node, True), (declaration, True), *((sibling, False) for sibling in _go_sibling_methods(root, owner, node)),
+             *((writer, False) for writer in _go_field_writers(root, owner, node)),
+             *((constructor, False) for constructor in _go_constructors(root, owner)),
+             *((method, False) for method in called)]
+    expanded = _go_closure_lines(source, root, starts, seeds)
+    # A proven method whose closure cannot be isolated reports no expansion, never a partial one.
+    return core, [] if expanded is None else sorted(expanded)
 
 
 def _selected_go_lines(source, symbol):
@@ -275,7 +489,347 @@ def _selected_go_lines(source, symbol):
     lines = list(_isolated_node_lines(source, node, starts))
     if not lines:
         return [], []
-    return lines, sorted(set(lines).union(_go_dependency_lines(source, root, declarations, node, body, starts)))
+    called = _go_called_methods(root, node)
+    if called is None:
+        return lines, []
+    expanded = _go_closure_lines(source, root, starts, [(node, True), *((method, False) for method in called)])
+    return lines, [] if expanded is None else sorted(expanded)
+
+
+_RUST_ITEMS = {"function_item", "struct_item", "enum_item", "union_item", "type_item", "trait_item",
+               "const_item", "static_item"}
+_RUST_MEMBERS = {"function_item", "const_item", "type_item"}
+_RUST_ORDER_TRAITS = {b"Ord", b"PartialOrd", b"PartialEq", b"Eq", b"Hash"}
+_RUST_ORDER_USES = {
+    b"sort", b"sort_by", b"sort_by_key", b"sort_unstable", b"sort_unstable_by", b"sort_unstable_by_key",
+    b"min", b"max", b"min_by", b"max_by", b"min_by_key", b"max_by_key", b"cmp", b"partial_cmp", b"eq", b"ne",
+    b"lt", b"le", b"gt", b"ge", b"clamp", b"BinaryHeap", b"BTreeMap", b"BTreeSet", b"HashMap", b"HashSet",
+    b"Reverse", b"binary_search", b"binary_search_by", b"dedup", b"contains", b"contains_key", b"is_sorted",
+}
+_RUST_COMPARISONS = {b"<", b">", b"<=", b">=", b"==", b"!="}
+
+
+def _rust_name(node):
+    name = node.child_by_field_name("name")
+    return None if name is None else name.text.removeprefix(b"r#")
+
+
+def _rust_type_name(kind):
+    if kind is not None and kind.type == "generic_type":
+        kind = kind.child_by_field_name("type")
+    if kind is not None and kind.type == "scoped_type_identifier":
+        kind = kind.child_by_field_name("name")
+    return kind.text if kind is not None and kind.type == "type_identifier" else None
+
+
+def _rust_use_names(node):
+    if node is None:
+        return
+    if node.type == "identifier":
+        yield node.text
+    elif node.type == "scoped_identifier":
+        yield node.child_by_field_name("name").text
+    elif node.type == "use_as_clause":
+        yield node.child_by_field_name("alias").text
+    elif node.type == "use_wildcard":
+        yield b"*"
+    elif node.type == "scoped_use_list":
+        yield from _rust_use_names(node.child_by_field_name("list"))
+    elif node.type == "use_list":
+        for child in node.named_children:
+            yield from _rust_use_names(child)
+
+
+def _rust_definitions(root):
+    definitions = {}
+    for node in root.named_children:
+        if node.type in _RUST_ITEMS and (name := _rust_name(node)):
+            definitions.setdefault(name, []).append((node, node.type == "function_item"))
+        elif node.type == "use_declaration":
+            for name in set(_rust_use_names(node.child_by_field_name("argument"))):
+                definitions.setdefault(name, []).append((node, False))
+    return definitions
+
+
+def _rust_references(node):
+    if node.type == "use_declaration":
+        return set()
+    return {part.text.removeprefix(b"r#") for part in _named_nodes(node) if part.type in {"identifier", "type_identifier"}}
+
+
+def _rust_first(node):
+    first, previous = node, node.prev_named_sibling
+    while previous is not None and previous.type in {"attribute_item", "line_comment", "block_comment"}:
+        if previous.type == "attribute_item":
+            first = previous
+        previous = previous.prev_named_sibling
+    return first
+
+
+def _rust_item_lines(source, node, starts):
+    return _isolated_node_lines(source, node, starts, first=_rust_first(node),
+                                trailing=("line_comment", "block_comment", ";"))
+
+
+def _rust_impl_shell(source, impl, starts):
+    body = impl.child_by_field_name("body")
+    if not _rust_item_lines(source, impl, starts):
+        return ()
+    opening, closing = bisect_right(starts, body.start_byte), bisect_right(starts, body.end_byte - 1)
+    line_end = starts[opening] if opening < len(starts) else len(source)
+    if (opening == closing or source[body.start_byte + 1:line_end].strip()
+            or source[starts[closing - 1]:body.end_byte - 1].strip()):
+        return ()
+    return (*range(bisect_right(starts, _rust_first(impl).start_byte), opening + 1), closing)
+
+
+def _rust_impls(root, owner):
+    return [node for node in root.named_children if node.type == "impl_item"
+            and node.child_by_field_name("body") is not None
+            and _rust_type_name(node.child_by_field_name("type")) == owner]
+
+
+def _rust_member_names(node, owner):
+    for part in _named_nodes(node):
+        if part.type == "field_expression" and part.child_by_field_name("value").type == "self":
+            yield part.child_by_field_name("field").text
+        elif part.type == "scoped_identifier" and (path := part.child_by_field_name("path")) is not None \
+                and path.text in {b"Self", owner}:
+            yield part.child_by_field_name("name").text.removeprefix(b"r#")
+
+
+_RUST_ASSIGNMENTS = {"assignment_expression", "compound_assignment_expr"}
+_MUTATING_METHODS = {
+    b"push", b"pop", b"insert", b"remove", b"clear", b"append", b"extend", b"truncate", b"retain", b"drain",
+    b"dedup", b"swap", b"sort", b"sort_by", b"sort_by_key", b"sort_unstable", b"reverse", b"push_back",
+    b"push_front", b"pop_back", b"pop_front", b"entry", b"get_mut", b"iter_mut", b"swap_remove", b"resize",
+    b"fill", b"set", b"delete", b"add", b"shift", b"unshift", b"splice", b"copyWithin",
+}
+
+
+def _rust_self_field(expression):
+    while expression is not None:
+        if expression.type == "field_expression":
+            value = expression.child_by_field_name("value")
+            if value.type == "self":
+                return expression.child_by_field_name("field").text
+            expression = value
+        elif expression.type in {"index_expression", "parenthesized_expression", "reference_expression"}:
+            expression = expression.named_children[0] if expression.named_children else None
+        else:
+            return None
+    return None
+
+
+def _rust_written_fields(node):
+    written = set()
+    for part in _named_nodes(node):
+        if part.type in _RUST_ASSIGNMENTS:
+            written.add(_rust_self_field(part.child_by_field_name("left")))
+        elif part.type == "call_expression" and (function := part.child_by_field_name("function")).type == \
+                "field_expression" and function.child_by_field_name("field").text in _MUTATING_METHODS:
+            written.add(_rust_self_field(function.child_by_field_name("value")))
+    return written - {None}
+
+
+def _rust_read_fields(target):
+    return {part.child_by_field_name("field").text for part in _named_nodes(target)
+            if part.type == "field_expression" and part.child_by_field_name("value").type == "self"}
+
+
+def _rust_initialized_fields(node, owner):
+    """Fields set by struct literals of the owner type built inside the node."""
+    for part in _named_nodes(node):
+        if part.type == "struct_expression" and _rust_type_name(part.child_by_field_name("name")) in {owner, b"Self"}:
+            for field in part.child_by_field_name("body").named_children:
+                if field.type == "field_initializer":
+                    yield field.child_by_field_name("field").text
+                elif field.type == "shorthand_field_initializer":
+                    yield field.named_children[0].text
+
+
+def _rust_constructors(members, target, owner):
+    """Associated functions without a receiver that initialize a field the target reads."""
+    read = _rust_read_fields(target)
+    return [(container, member) for container, member in members
+            if member.type == "function_item" and member != target
+            and not any(parameter.type == "self_parameter"
+                        for parameter in member.child_by_field_name("parameters").named_children)
+            and read & set(_rust_initialized_fields(member, owner))]
+
+
+def _rust_field_writers(members, target):
+    read = _rust_read_fields(target)
+    candidates = [(container, member) for container, member in members
+                  if member.type == "function_item" and member != target]
+    writers = {member.id for member in _bounded_writers([(member, _rust_written_fields(member))
+                                                          for _, member in candidates], read)}
+    return [(container, member) for container, member in candidates if member.id in writers]
+
+
+def _rust_orders(nodes):
+    for node in nodes:
+        for part in _named_nodes(node):
+            if part.type in {"identifier", "field_identifier", "type_identifier"} and part.text in _RUST_ORDER_USES:
+                return True
+            if part.type == "binary_expression" and part.child_by_field_name("operator").text in _RUST_COMPARISONS:
+                return True
+    return False
+
+
+def _rust_order_impls(root, nodes, owners):
+    if not _rust_orders(nodes):
+        return []
+    local = set(owners) | {_rust_name(node) for node in nodes
+                           if node.type in {"struct_item", "enum_item", "union_item", "type_item"}}
+    impls = []
+    for node in root.named_children:
+        trait = node.child_by_field_name("trait") if node.type == "impl_item" else None
+        if trait is not None and _rust_type_name(trait) in _RUST_ORDER_TRAITS \
+                and _rust_type_name(node.child_by_field_name("type")) in local:
+            impls.append(node)
+    return impls
+
+
+def _rust_local_methods(root):
+    methods = {}
+    for impl in root.named_children:
+        body = impl.child_by_field_name("body") if impl.type == "impl_item" else None
+        owner = _rust_type_name(impl.child_by_field_name("type")) if body is not None else None
+        for member in body.named_children if owner else ():
+            if member.type == "function_item":
+                methods.setdefault(_rust_name(member), []).append((owner, impl, member))
+    return methods
+
+
+def _rust_declared_type(kind):
+    while kind is not None and kind.type == "reference_type":
+        kind = kind.child_by_field_name("type")
+    return _rust_type_name(kind) or b""
+
+
+def _rust_field_types(root, owner):
+    for node in root.named_children:
+        body = node.child_by_field_name("body") if node.type == "struct_item" and _rust_name(node) == owner else None
+        if body is not None:
+            return {field.child_by_field_name("name").text: field.child_by_field_name("type")
+                    for field in body.named_children if field.type == "field_declaration"}
+    return {}
+
+
+def _rust_typed_bindings(target, body):
+    patterns = [pattern for node in _named_nodes(body) for pattern in (
+        node.named_children if node.type == "closure_parameters" else [node.child_by_field_name("pattern")])]
+    rebound = {part.text for pattern in patterns if pattern is not None
+               for part in _named_nodes(pattern) if part.type == "identifier"}
+    return {pattern.text: parameter.child_by_field_name("type")
+            for parameter in target.child_by_field_name("parameters").named_children if parameter.type == "parameter"
+            and (pattern := parameter.child_by_field_name("pattern")).type == "identifier"
+            and pattern.text not in rebound}
+
+
+def _rust_receiver_type(value, bindings, fields, owner):
+    """Declared type of a method receiver: its name, b"" when not a local named type, None when unknown."""
+    if value.type == "self":
+        return owner or b""
+    if value.type == "identifier" and value.text in bindings:
+        return _rust_declared_type(bindings[value.text])
+    if value.type == "field_expression" and value.child_by_field_name("value").type == "self":
+        kind = fields.get(value.child_by_field_name("field").text)
+        return None if kind is None else _rust_declared_type(kind)
+    return None
+
+
+def _rust_call(function, bindings, fields, owner):
+    if function.type == "field_expression":
+        return function.child_by_field_name("field").text, _rust_receiver_type(
+            function.child_by_field_name("value"), bindings, fields, owner)
+    path = function.child_by_field_name("path") if function.type == "scoped_identifier" else None
+    if path is None:
+        return None, b""
+    kind = path.child_by_field_name("name").text if path.type == "scoped_identifier" else path.text
+    return function.child_by_field_name("name").text.removeprefix(b"r#"), (owner or b"") if kind == b"Self" else kind
+
+
+def _rust_called_methods(root, target, owner):
+    """Same-file `(impl, method)` the target calls, by receiver type; None when an untyped call is too ambiguous."""
+    methods, body = _rust_local_methods(root), target.child_by_field_name("body")
+    bindings, fields = _rust_typed_bindings(target, body), _rust_field_types(root, owner) if owner else {}
+    called = []
+    for part in _named_nodes(body):
+        if part.type != "call_expression":
+            continue
+        name, kind = _rust_call(part.child_by_field_name("function"), bindings, fields, owner)
+        candidates = [(impl, member) for local, impl, member in methods.get(name, ())
+                      if member != target and kind in {None, local}]
+        if kind is None and len(candidates) > _MAX_HOMONYMS:
+            return None
+        called += candidates
+    return called
+
+
+def _rust_closure(root, seeds, owners):
+    definitions = _rust_definitions(root)
+    while True:
+        nodes = [node for node, _ in seeds] + _closure(seeds, _rust_references, definitions)
+        seen = {node.id for node in nodes}
+        extra = [node for node in _rust_order_impls(root, nodes, owners) if node.id not in seen]
+        if not extra:
+            return nodes + [node for node, _ in definitions.get(b"*", ()) if node.id not in seen]
+        seeds = seeds + [(node, False) for node in extra]
+
+
+def _rust_lines(source, starts, nodes, shells):
+    lines = set()
+    for node in nodes:
+        span = _rust_item_lines(source, node, starts)
+        if not span:
+            return None
+        lines.update(span)
+    for impl in shells:
+        span = _rust_impl_shell(source, impl, starts)
+        if not span:
+            return None
+        lines.update(span)
+    return lines
+
+
+def _selected_rust_method_lines(source, root, symbol, starts):
+    owner, _, name = symbol.replace(b"::", b".").partition(b".")
+    impls = _rust_impls(root, owner.removeprefix(b"r#"))
+    members = [(impl, member) for impl in impls for member in impl.child_by_field_name("body").named_children
+               if member.type in _RUST_MEMBERS]
+    targets = [(impl, member) for impl, member in members
+               if member.type == "function_item" and _rust_name(member) == name.removeprefix(b"r#")]
+    if b"." in name or len(targets) != 1 or targets[0][1].child_by_field_name("body") is None:
+        return [], []
+    impl, target = targets[0]
+    owner = owner.removeprefix(b"r#")
+    core = _rust_lines(source, starts, [target], [impl])
+    used = set(_rust_member_names(target, owner))
+    siblings = [(container, member) for container, member in members
+                if member != target and _rust_name(member) in used]
+    called = _rust_called_methods(root, target, owner)
+    if called is None:
+        return [], []
+    seen = {member.id for _, member in siblings}
+    for container, member in [*_rust_field_writers(members, target), *_rust_constructors(members, target, owner),
+                              *called]:
+        if member.id not in seen:
+            seen.add(member.id)
+            siblings.append((container, member))
+    shells = {impl.id: impl, **{container.id: container for container, _ in siblings}}
+    header = [part for shell in shells.values()
+              for part in (shell.child_by_field_name("type"), shell.child_by_field_name("trait")) if part]
+    seeds = [(target, True), *((part, True) for part in header),
+             *((member, member.type != "function_item") for _, member in siblings)]
+    nodes = _rust_closure(root, seeds, {owner})
+    members_seen = {member.id for _, member in [*members, *siblings]}
+    expanded = _rust_lines(source, starts, [node for node in nodes if node.id in members_seen or node.parent == root],
+                           shells.values())
+    if core is None or expanded is None:
+        return [], []
+    return sorted(core), sorted(expanded)
 
 
 def _selected_rust_lines(source, symbol):
@@ -285,9 +839,11 @@ def _selected_rust_lines(source, symbol):
     root = Parser(Language(language())).parse(source).root_node
     if root.has_error:
         return [], []
+    starts = _line_starts(source)
+    if b"." in symbol or b"::" in symbol:
+        return _selected_rust_method_lines(source, root, symbol, starts)
     symbol = symbol.removeprefix(b"r#")
-    matches = [node for node in root.named_children if node.type == "function_item"
-               and node.child_by_field_name("name").text.removeprefix(b"r#") == symbol]
+    matches = [node for node in root.named_children if node.type == "function_item" and _rust_name(node) == symbol]
     if len(matches) != 1:
         return [], []
     node, = matches
@@ -297,15 +853,185 @@ def _selected_rust_lines(source, symbol):
         pattern = parameter.child_by_field_name("pattern")
         if parameter.type == "self_parameter" or (pattern is not None and pattern.text == b"self"):
             return [], []
+    called = _rust_called_methods(root, node, None)
+    if called is None:
+        return [], []
+    shells = {impl.id: impl for impl, _ in called}
+    header = [part for impl in shells.values()
+              for part in (impl.child_by_field_name("type"), impl.child_by_field_name("trait")) if part]
+    seeds = [(node, True), *((part, True) for part in header), *((member, False) for _, member in called)]
+    members = {member.id for _, member in called}
+    core = _rust_lines(source, starts, [node], ())
+    expanded = _rust_lines(source, starts, [item for item in _rust_closure(root, seeds, set())
+                                            if item.parent == root or item.id in members], shells.values())
+    if not core or expanded is None:
+        return [], []
+    return sorted(core), sorted(expanded)
 
-    first, previous = node, node.prev_named_sibling
-    while previous is not None and previous.type in {"attribute_item", "line_comment", "block_comment"}:
-        if previous.type == "attribute_item":
-            first = previous
-        previous = previous.prev_named_sibling
-    lines = list(_isolated_node_lines(source, node, _line_starts(source), first=first,
-                                      trailing=("line_comment", "block_comment", ";")))
-    return lines, lines
+
+_TS_FUNCTIONS = {"function_declaration", "generator_function_declaration", "function_signature"}
+_TS_TYPES = {"class_declaration", "abstract_class_declaration", "interface_declaration", "type_alias_declaration",
+             "enum_declaration"}
+_TS_CLASSES = {"class_declaration", "abstract_class_declaration"}
+_TS_NAMES = {"identifier", "type_identifier", "shorthand_property_identifier"}
+_TS_METHODS = {"method_definition", "method_signature", "abstract_method_signature"}
+
+
+def _ts_declaration(statement):
+    return statement.child_by_field_name("declaration") if statement.type == "export_statement" else statement
+
+
+def _ts_definitions(root):
+    definitions = {}
+    for statement in root.named_children:
+        node = _ts_declaration(statement)
+        if node is None:
+            continue
+        if node.type in _TS_FUNCTIONS | _TS_TYPES:
+            entries = [(node.child_by_field_name("name"), node.type in _TS_FUNCTIONS)]
+        elif node.type in {"lexical_declaration", "variable_declaration"}:
+            entries = [(declarator.child_by_field_name("name"), (value := declarator.child_by_field_name("value"))
+                        is not None and value.type in {"arrow_function", "function_expression"})
+                       for declarator in node.named_children if declarator.type == "variable_declarator"]
+        else:
+            continue
+        for name, function in entries:
+            if name is not None and name.type in {"identifier", "type_identifier"}:
+                definitions.setdefault(name.text, []).append((statement, function))
+    return definitions
+
+
+def _ts_references(node):
+    return {part.text for part in _named_nodes(node) if part.type in _TS_NAMES}
+
+
+def _ts_member_names(node, owner):
+    for part in _named_nodes(node):
+        if part.type != "member_expression":
+            continue
+        target, member = part.child_by_field_name("object"), part.child_by_field_name("property")
+        if member is not None and (target.type == "this" or (target.type == "identifier" and target.text == owner)):
+            yield member.text
+
+
+def _ts_this_field(expression):
+    while expression is not None:
+        if expression.type == "member_expression":
+            target = expression.child_by_field_name("object")
+            if target.type == "this":
+                return expression.child_by_field_name("property").text
+            expression = target
+        elif expression.type in {"subscript_expression", "parenthesized_expression", "non_null_expression"}:
+            expression = expression.child_by_field_name("object") or expression.named_children[0]
+        else:
+            return None
+    return None
+
+
+def _ts_written_fields(node):
+    written = set()
+    for part in _named_nodes(node):
+        if part.type in {"assignment_expression", "augmented_assignment_expression"}:
+            written.add(_ts_this_field(part.child_by_field_name("left")))
+        elif part.type == "update_expression" or part.type == "unary_expression" and part.children[0].text == b"delete":
+            written.add(_ts_this_field(part.child_by_field_name("argument")))
+        elif part.type == "call_expression" and (function := part.child_by_field_name("function")).type == \
+                "member_expression" and function.child_by_field_name("property").text in _MUTATING_METHODS:
+            written.add(_ts_this_field(function.child_by_field_name("object")))
+    return written - {None}
+
+
+def _ts_field_writers(members, target, read):
+    methods = [member for member in members if member.type == "method_definition" and member != target]
+    return _bounded_writers([(member, _ts_written_fields(member)) for member in methods], read)
+
+
+def _ts_class_target(root, symbol, starts):
+    owner, _, name = symbol.partition(b".")
+    classes = [(statement, node) for statement in root.named_children
+               if (node := _ts_declaration(statement)) is not None and node.type in _TS_CLASSES
+               and (identifier := node.child_by_field_name("name")) is not None and identifier.text == owner]
+    if b"." in name or len(classes) != 1:
+        return None
+    statement, node = classes[0]
+    body = node.child_by_field_name("body")
+    members = [member for member in body.named_children if member.child_by_field_name("name") is not None]
+    targets = [member for member in members if member.type == "method_definition"
+               and member.child_by_field_name("name").text == name and member.child_by_field_name("body") is not None]
+    if len(targets) != 1:
+        return None
+    target, = targets
+    used = set(_ts_member_names(target, owner))
+    methods = {member.child_by_field_name("name").text for member in members if member.type in _TS_METHODS}
+    picked = [member for member in members if member != target
+              and member.child_by_field_name("name").text in used]
+    picked += [writer for writer in _ts_field_writers(members, target, used)
+               if writer.id not in {member.id for member in picked}]
+    if used - methods:
+        picked += [member for member in members if member.type == "method_definition"
+                   and member.child_by_field_name("name").text == b"constructor" and member not in picked]
+    header = [part for part in node.named_children if part != body]
+    seeds = [(target, True), *((part, True) for part in header),
+             *((member, member.type not in _TS_METHODS) for member in picked)]
+    lines = {*range(bisect_right(starts, statement.start_byte), bisect_right(starts, body.start_byte) + 1),
+             *_lines_for_node(target, starts), bisect_right(starts, body.end_byte - 1)}
+    return lines, seeds, owner
+
+
+def _ts_target(root, symbol, starts):
+    """Return the target lines and closure seeds for a TS function or `Class.method`."""
+    if b"." in symbol:
+        return _ts_class_target(root, symbol, starts)
+    declarations, implementations = [], 0
+    for statement in root.named_children:
+        node = _ts_declaration(statement)
+        if node is None:
+            continue
+        if node.type in {"function_signature", "function_declaration"}:
+            name = node.child_by_field_name("name")
+            if name is not None and name.text == symbol:
+                declarations.append(statement)
+                implementations += node.type == "function_declaration"
+        elif node.type == "lexical_declaration" and node.children[0].type == "const":
+            bindings = [child for child in node.named_children if child.type == "variable_declarator"]
+            if len(bindings) != 1:
+                continue
+            name, value = (bindings[0].child_by_field_name(field) for field in ("name", "value"))
+            if name is not None and name.text == symbol and value is not None and value.type in {
+                "arrow_function", "function_expression"
+            }:
+                declarations.append(statement)
+                implementations += 1
+    if implementations != 1:
+        return None
+    lines = {line for declaration in declarations for line in _lines_for_node(declaration, starts)}
+    return lines, [(declaration, True) for declaration in declarations], None
+
+
+def _selected_lines(source, symbol, tsx, *, relevant=False):
+    from tree_sitter import Language, Parser
+    from tree_sitter_typescript import language_tsx, language_typescript
+
+    grammar = language_tsx() if tsx else language_typescript()
+    root = Parser(Language(grammar)).parse(source).root_node
+    empty = ([], [], []) if relevant else ([], [])
+    starts = _line_starts(source)
+    found = None if root.has_error else _ts_target(root, symbol, starts)
+    if found is None:
+        return empty
+    core, seeds, owner = found
+    definitions = _ts_definitions(root)
+    definitions.pop(owner, None)
+    imports = [statement for statement in root.named_children
+               if (node := _ts_declaration(statement)) is not None and node.type == "import_statement"]
+    nodes = [node for node, _ in seeds] + _closure(seeds, _ts_references, definitions)
+    closure = core | {line for node in nodes if node.parent.type in {"program", "class_body"}
+                      for line in _lines_for_node(node, starts)}
+    widest = sorted(closure | {line for node in imports for line in _lines_for_node(node, starts)})
+    if relevant:
+        needed = _ts_relevant_imports(root, nodes, imports, starts, tsx)
+        return sorted(core), sorted(closure | needed), widest
+    return sorted(core), widest
 
 
 def _ts_import_bindings(statement):
@@ -379,55 +1105,6 @@ def _ts_relevant_imports(root, declarations, imports, starts, tsx):
     return _ts_import_lines(root, selected_starts, starts) if selected_starts else set()
 
 
-def _selected_lines(source, symbol, tsx, *, relevant=False):
-    from tree_sitter import Language, Parser
-    from tree_sitter_typescript import language_tsx, language_typescript
-
-    grammar = language_tsx() if tsx else language_typescript()
-    root = Parser(Language(grammar)).parse(source).root_node
-    empty = ([], [], []) if relevant else ([], [])
-    if root.has_error:
-        return empty
-    imports, declarations = [], []
-    implementations = 0
-    for statement in root.named_children:
-        node = statement
-        if node.type == "export_statement":
-            node = node.child_by_field_name("declaration")
-            if node is None:
-                continue
-        if node.type == "import_statement":
-            imports.append(statement)
-        elif node.type in {"function_signature", "function_declaration"}:
-            name = node.child_by_field_name("name")
-            if name is not None and name.text == symbol:
-                declarations.append(statement)
-                implementations += node.type == "function_declaration"
-        elif node.type == "lexical_declaration" and node.children[0].type == "const":
-            bindings = [child for child in node.named_children if child.type == "variable_declarator"]
-            if len(bindings) != 1:
-                continue
-            name, value = (bindings[0].child_by_field_name(field) for field in ("name", "value"))
-            if name is not None and name.text == symbol and value is not None and value.type in {
-                "arrow_function", "function_expression"
-            }:
-                declarations.append(statement)
-                implementations += 1
-    if implementations != 1:
-        return empty
-    starts = _line_starts(source)
-
-    def line_numbers(nodes):
-        return {line for node in nodes for line in _lines_for_node(node, starts)}
-
-    base = line_numbers(declarations)
-    widest = sorted(base | line_numbers(imports))
-    if relevant:
-        needed = _ts_relevant_imports(root, declarations, imports, starts, tsx)
-        return sorted(base), sorted(base | needed), widest
-    return sorted(base), widest
-
-
 def _parser_path(repo, grammar="tree_sitter_typescript"):
     """Use wheel locations in the running interpreter, with no CWD or .pth lookup."""
     repo = repo.resolve()
@@ -471,8 +1148,8 @@ def go_excerpt_variants(source, symbol, repo):
 
 
 def rust_excerpt(source, symbol, repo):
-    """Return a unique Rust free function with its outer attributes."""
-    rows, _ = _excerpt_variants(source, ".rs", symbol, repo)
+    """Return a unique Rust function or `Type.method` with its same-file dependencies."""
+    _, rows = _excerpt_variants(source, ".rs", symbol, repo)
     return rows
 
 
@@ -503,8 +1180,9 @@ def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
         ):
             raise ValueError("Linhas do recorte inválidas.")
         numbered = [set(numbers) for numbers in variants]
+        # An empty wider variant means the target was proven but its closure was not.
         if (numbered[-1] and not numbered[0]) or any(
-            not smaller <= larger for smaller, larger in zip(numbered, numbered[1:])
+            larger and not smaller <= larger for smaller, larger in zip(numbered, numbered[1:])
         ):
             raise ValueError("Linhas do recorte inválidas.")
         return tuple({line: lines[line - 1] for line in sorted(numbers)} for numbers in numbered)
