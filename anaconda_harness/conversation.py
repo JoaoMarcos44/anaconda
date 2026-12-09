@@ -445,9 +445,10 @@ def _source_json(files, header):
 
 def _java_excerpt(files, path, methods, name, *, include_candidates=False, compact_imports=False):
     declarations = methods.get(name, ())
-    if compact_imports and (len(declarations) != 1 or declarations[0] not in methods.get("%", ())):
+    compact_spans = getattr(methods, "compact_imports", ())
+    if compact_imports and (len(declarations) != 1 or not getattr(methods, "compact_proven", False)):
         return {}
-    spans = ([*methods.get("%", ())] if compact_imports
+    spans = ([*compact_spans, *declarations] if compact_imports
              else [*methods.get("-", ()), *declarations])
     if include_candidates:
         spans.extend((*methods.get("+", ()), *methods.get("=", ())))

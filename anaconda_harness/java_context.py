@@ -22,6 +22,13 @@ _IDENTIFIER_START = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Sc", "Pc"}
 _IDENTIFIER_PART = _IDENTIFIER_START | {"Nd", "Mc", "Mn"}
 
 
+class _MethodSpans(dict):
+    def __init__(self):
+        super().__init__()
+        self.compact_imports = []
+        self.compact_proven = False
+
+
 def _verified_bundle():
     jar = _PARSER.with_suffix(".jar")
     try:
@@ -78,8 +85,6 @@ def _method_arguments(paths, original_names, all_methods):
     include_helpers = len(paths) == len(original_names) == 1 and "." not in next(iter(original_names))
     if include_helpers:
         encoded.insert(0, "+")
-    if len(paths) == len(original_names) == 1:
-        encoded.insert(0, "--imports")
     return encoded, include_helpers
 
 
@@ -100,7 +105,10 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
     encoded_names, include_helpers = _method_arguments(paths, original_names, all_methods)
     platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
     env = {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
-    matches = {path: {} for path in paths}
+    compact_imports = not all_methods and len(paths) == len(original_names) == 1
+    if compact_imports:
+        env["ANACONDA_JAVA_IMPORTS"] = "1"
+    matches = {path: _MethodSpans() if compact_imports else {} for path in paths}
 
     def read(stream):
         raw = stream.read(96 * 1024 + 1)
@@ -121,9 +129,16 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
             if not ambiguous_owner and not 1 <= first <= last <= len(sources[path]) + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
             if (symbol != "-" and symbol not in original_names and not (include_helpers and symbol in {"+", "="})
-                    and not (not all_methods and len(paths) == len(original_names) == 1 and symbol == "%")
+                    and not (compact_imports and symbol in {"%", "~"})
                     and not (all_methods and symbol in {"*", "~", "^"})):
                 raise ValueError("A análise Java retornou um símbolo inesperado.")
+            if compact_imports and symbol in {"%", "~"}:
+                methods = matches[path]
+                methods.setdefault("-", []).append((first, last))
+                methods.compact_proven = True
+                if symbol == "%":
+                    methods.compact_imports.append((first, last))
+                continue
             for name in original_names.get(symbol, (symbol,)):
                 matches[path].setdefault(name, []).append((first, last))
         return matches

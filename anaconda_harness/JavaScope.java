@@ -45,11 +45,10 @@ class JavaScope {
         }
         var names = new HashSet<String>();
         var decoder = Base64.getDecoder();
-        boolean compactImports = args.length > 0 && args[0].equals("--imports");
-        int prefix = compactImports ? 1 : 0;
-        boolean allMethods = args.length == prefix + 1 && args[prefix].equals("--all-methods");
-        boolean includeHelpers = args.length == prefix + 2 && args[prefix].equals("+");
-        for (int i = prefix + (includeHelpers ? 1 : 0); !allMethods && i < args.length; i++) {
+        boolean compactImports = "1".equals(System.getenv("ANACONDA_JAVA_IMPORTS"));
+        boolean allMethods = args.length == 1 && args[0].equals("--all-methods");
+        boolean includeHelpers = args.length == 2 && args[0].equals("+");
+        for (int i = includeHelpers ? 1 : 0; !allMethods && i < args.length; i++) {
             names.add(new String(decoder.decode(args[i]), StandardCharsets.UTF_8));
         }
         boolean qualifiedLookup = names.stream().anyMatch(name -> name.indexOf('.') >= 0);
@@ -106,18 +105,17 @@ class JavaScope {
                         if (includeHelpers && spans.size() == 1) {
                             helpers(unit, source, spans.get(0).name(), positions, spans);
                         }
-                        if (target != null) {
-                            relevantImports(unit, target, source, positions, spans);
-                        }
+                        var relevant = target == null ? null : relevantImports(unit, target, source, positions);
                         if (allMethods) {
                             addIsolated(unit, unit.getPackage(), "-", "^", source, positions, spans);
                             for (Tree entry : unit.getImports()) {
                                 addIsolated(unit, entry, "-", "^", source, positions, spans);
                             }
                         } else {
-                            add(unit, unit.getPackage(), "-", positions, spans);
+                            add(unit, unit.getPackage(), relevant == null ? "-" : "%", positions, spans);
                             for (Tree entry : unit.getImports()) {
-                                add(unit, entry, "-", positions, spans);
+                                add(unit, entry, relevant == null ? "-" : relevant.contains(entry) ? "%" : "~",
+                                    positions, spans);
                             }
                         }
                         for (Span span : spans) {
@@ -156,8 +154,8 @@ class JavaScope {
         }
     }
 
-    private static void relevantImports(CompilationUnitTree unit, MethodTree target, String source,
-                                        SourcePositions positions, List<Span> spans) {
+    private static Set<Tree> relevantImports(CompilationUnitTree unit, MethodTree target, String source,
+                                             SourcePositions positions) {
         var headers = new ArrayList<Tree>();
         if (unit.getPackage() != null) {
             headers.add(unit.getPackage());
@@ -166,34 +164,36 @@ class JavaScope {
         headers.add(target);
         if (headers.stream().anyMatch(tree -> !isolatedLineEdges(source, positions.getStartPosition(unit, tree),
                                                                  positions.getEndPosition(unit, tree)))) {
-            return;
+            return null;
         }
         var identifiers = new HashSet<String>();
-        new TreeScanner<Void, Void>() {
+        var references = new TreeScanner<Void, Void>() {
             @Override
             public Void visitIdentifier(IdentifierTree identifier, Void unused) {
                 identifiers.add(identifier.getName().toString());
                 return super.visitIdentifier(identifier, unused);
             }
-        }.scan(target, null);
+        };
+        references.scan(target, null);
+        references.scan(unit.getPackage(), null);
         var counts = new HashMap<String, Integer>();
         for (ImportTree entry : unit.getImports()) {
             if (entry.getQualifiedIdentifier() instanceof MemberSelectTree qualified) {
                 counts.merge(qualified.getIdentifier().toString(), 1, Integer::sum);
             }
         }
-        add(unit, target, "%", positions, spans);
-        add(unit, unit.getPackage(), "%", positions, spans);
+        var relevant = new HashSet<Tree>();
         for (ImportTree entry : unit.getImports()) {
             if (!(entry.getQualifiedIdentifier() instanceof MemberSelectTree qualified)) {
-                add(unit, entry, "%", positions, spans);
+                relevant.add(entry);
                 continue;
             }
             String name = qualified.getIdentifier().toString();
             if (name.equals("*") || counts.get(name) > 1 || identifiers.contains(name)) {
-                add(unit, entry, "%", positions, spans);
+                relevant.add(entry);
             }
         }
+        return relevant;
     }
 
     private static void helpers(CompilationUnitTree unit, String source, String targetName,
