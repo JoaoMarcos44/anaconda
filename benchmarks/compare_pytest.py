@@ -211,6 +211,17 @@ def verified(receipt: Path, expected_commit: str, oracle: dict | None = None) ->
     run["failure_reports"] = check_terminal(lines, run["counts"], items, detail)
     if "phase_outcomes" in detail:
         run["phase_outcomes"] = check_phases(detail, items, run["failure_reports"])
+    if "call_failure_kinds" in detail:
+        kinds = detail["call_failure_kinds"]
+        phases = run.get("phase_outcomes")
+        if (phases is None or not isinstance(kinds, dict)
+                or kinds.keys() != {nodeid for nodeid, row in phases.items() if row.get("call") == "failed"}
+                or any(value is not None and (type(value) is not str or value not in ("assertion", "subtests"))
+                       for value in kinds.values())
+                or any(value == "subtests" and "failed" not in detail.get("subtest_outcomes", {}).get(nodeid, [])
+                       for nodeid, value in kinds.items())):
+            raise ValueError(f"Tipos de falha de chamada inconsistentes em {receipt.name}.")
+        run["call_failure_kinds"] = kinds
     if "parameter_digests" in detail:
         parameters = detail["parameter_digests"]
         if (not isinstance(parameters, dict) or not parameters.keys() <= items.keys()
@@ -334,6 +345,16 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     subtests = compare_subtests(reference, candidate)
     new_failures = sorted(current - previous)
     shared_failures = sorted(previous & current)
+    unconfirmed_call_failures = []
+    kind_arms = ["call_failure_kinds" in arm for arm in (reference, candidate)]
+    if all(phase_arms) and (require_phase_evidence or all(kind_arms)):
+        for nodeid in shared_failures:
+            old_kind = reference.get("call_failure_kinds", {}).get(nodeid)
+            new_kind = candidate.get("call_failure_kinds", {}).get(nodeid)
+            if (reference["phase_outcomes"][nodeid].get("call") == "failed"
+                    and candidate["phase_outcomes"][nodeid].get("call") == "failed"
+                    and (old_kind is None or old_kind != new_kind)):
+                unconfirmed_call_failures.append(nodeid)
     additional_failure_reports = {}
     for nodeid in shared_failures:
         previous_reports = reference["failure_reports"][nodeid]
@@ -352,13 +373,15 @@ def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path
     status = "comparable"
     if new_failures or phase_failures or additional_failure_reports or subtests["new_subtest_failures"]:
         status = "regression"
-    elif (removed or lost or phase_changes or unmet or changed_parameters or unconfirmed_parameters or any(subtests.values())
+    elif (removed or lost or phase_changes or unconfirmed_call_failures or unmet
+          or changed_parameters or unconfirmed_parameters or any(subtests.values())
           or any(after[n] in UNCONFIRMED for n in after.keys() - before.keys())
           or all(s in UNCONFIRMED for s in before.values()) or all(s in UNCONFIRMED for s in after.values())):
         status = "inconclusive"
     return {**result, "status": status, "oracle_sha256": oracle["sha256"],
             "new_failures": new_failures, "shared_failures": shared_failures,
             "new_phase_failures": phase_failures,
+            "unconfirmed_call_failures": unconfirmed_call_failures,
             "additional_failure_reports": additional_failure_reports,
             "resolved_failures": resolved, "unmet_required_resolutions": unmet,
             "changed_parameters": sorted(changed_parameters),

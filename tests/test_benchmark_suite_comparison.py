@@ -562,11 +562,27 @@ def test_parametrizado(case, lifecycle):
     mode = state()["mode"]
     if mode in ("skip", "skip_teardown_error"):
         pytest.skip("synthetic skip")
+    if mode == "shared_exception":
+        raise RuntimeError("private synthetic exception message")
+    if mode == "shared_custom_exception":
+        class PrivateSyntheticException(RuntimeError):
+            pass
+        raise PrivateSyntheticException("private synthetic exception message")
+    if mode in ("shared_assertion_40", "shared_assertion_41"):
+        assert (40 if mode == "shared_assertion_40" else 41) == 50, "private assertion message"
     assert mode != "fail" and mode != "fail_teardown_error", "synthetic failure"
 
 
-def test_sentinela():
-    assert state()["mode"] != "strict_xpass_additional", "independent assertion failure"
+def test_sentinela(request):
+    mode = state()["mode"]
+    if mode.startswith("pytest_subtest_"):
+        with request.getfixturevalue("subtests").test(label="stable"):
+            assert False, "private subtest message"
+        if mode == "pytest_subtest_assertion":
+            raise AssertionError("private parent assertion")
+        if mode == "pytest_subtest_exception":
+            raise RuntimeError("private parent exception")
+    assert mode not in ("strict_xpass_additional", "shared_assertion_40", "shared_pass"), "independent assertion failure"
 
 
 class TestPai(unittest.TestCase):
@@ -915,6 +931,109 @@ def test_strict_comparison_requires_phase_evidence_for_both_arms(tmp_path, oracl
     assert main(["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(oracle),
                  "--require-phase-evidence", str(left), str(right)]) == 2
     assert "fase" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ("shared_assertion_40", "shared_exception", 2),
+    ("shared_assertion_40", "shared_assertion_41", 0),
+    ("shared_pass", "shared_exception", 1),
+])
+def test_strict_comparison_distinguishes_shared_call_failures(real_pytest_run, capsys, before, after, expected):
+    run = real_pytest_run["run"]
+    left, old, _ = run("reference", REFERENCE, mode=before)
+    right, new, _ = run("candidate", CANDIDATE, mode=after)
+    module = real_pytest_run["module"].name
+    target = f"{module}::test_parametrizado[alvo]"
+    required = f"{module}::test_sentinela"
+    assert old["outcomes"][required] == "failed" and new["outcomes"][required] == "passed"
+    assert main(["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(real_pytest_run["oracle"]),
+                 "--require-phase-evidence", "--require-distinct-revisions", "--require-resolved", required,
+                 str(left), str(right)]) == expected
+    result = output(capsys)
+    assert result["resolved_failures"] == [required]
+    assert result["new_failures"] == ([target] if expected == 1 else [])
+    assert result["unconfirmed_call_failures"] == ([target] if expected == 2 else [])
+    assert "private synthetic exception message" not in json.dumps(result)
+    assert "private assertion message" not in json.dumps(result)
+    assert "private synthetic exception message" not in json.dumps(new)
+    assert "private assertion message" not in json.dumps(old)
+
+
+def test_strict_comparison_cannot_confirm_custom_shared_exceptions(real_pytest_run, capsys):
+    run = real_pytest_run["run"]
+    left, old, _ = run("reference", REFERENCE, mode="shared_custom_exception")
+    right, new, _ = run("candidate", CANDIDATE, mode="shared_custom_exception")
+    target = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    assert main(["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(real_pytest_run["oracle"]),
+                 "--require-phase-evidence", str(left), str(right)]) == 2
+    result = output(capsys)
+    assert result["unconfirmed_call_failures"] == [target]
+    for payload in (old, new, result):
+        assert "PrivateSyntheticException" not in json.dumps(payload)
+        assert "private synthetic exception message" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize(("before", "after", "old_kind", "new_kind", "expected"), [
+    ("pytest_subtest_only", "pytest_subtest_only", "subtests", "subtests", 0),
+    ("pytest_subtest_only", "pytest_subtest_assertion", "subtests", "assertion", 2),
+    ("pytest_subtest_only", "pytest_subtest_exception", "subtests", None, 2),
+    ("pytest_subtest_assertion", "pytest_subtest_exception", "assertion", None, 2),
+])
+def test_strict_call_kinds_distinguish_subtest_aggregate_and_parent_exception(
+    real_pytest_run, capsys, before, after, old_kind, new_kind, expected,
+):
+    if int(pytest.__version__.split(".", 1)[0]) < 9:
+        pytest.skip("pytest 9 provides built-in subtests")
+    run = real_pytest_run["run"]
+    left, old, _ = run("reference", REFERENCE, mode=before)
+    right, new, _ = run("candidate", CANDIDATE, mode=after)
+    target = real_pytest_run["module"].name + "::test_sentinela"
+    assert old["call_failure_kinds"][target] == old_kind
+    assert new["call_failure_kinds"][target] == new_kind
+    assert old["subtest_outcomes"][target] == new["subtest_outcomes"][target] == ["failed"]
+    assert main(["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(real_pytest_run["oracle"]),
+                 "--require-phase-evidence", str(left), str(right)]) == expected
+    result = output(capsys)
+    assert result["unconfirmed_call_failures"] == ([target] if expected else [])
+    for payload in (old, new, result):
+        assert "private subtest message" not in json.dumps(payload)
+        assert "private parent assertion" not in json.dumps(payload)
+        assert "private parent exception" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("missing", ["reference", "candidate", "both"])
+@pytest.mark.parametrize("regression", [False, True])
+def test_strict_shared_call_failures_require_evidence_but_normal_accepts_legacy(tmp_path, oracle, capsys,
+                                                                                  missing, regression):
+    passing = {"setup": "passed", "call": "passed", "teardown": "passed"}
+    failing = {"setup": "passed", "call": "failed", "teardown": "passed"}
+    old_details = {"phase_outcomes": {FAILED: failing, PASSED: passing}}
+    new_details = {"phase_outcomes": {FAILED: failing, PASSED: failing if regression else passing}}
+    if missing == "candidate":
+        old_details["call_failure_kinds"] = {FAILED: "assertion"}
+    if missing == "reference":
+        new_details["call_failure_kinds"] = {FAILED: "assertion", **({PASSED: "assertion"} if regression else {})}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "failed", PASSED: "passed"},
+                   sidecar_overrides=old_details)
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle,
+                    outcomes={FAILED: "failed", PASSED: "failed" if regression else "passed"},
+                    sidecar_overrides=new_details)
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == (1 if regression else 0)
+    output(capsys)
+    assert main(["--reference", REFERENCE, "--candidate", CANDIDATE, "--oracle", str(oracle),
+                 "--require-phase-evidence", str(left), str(right)]) == (1 if regression else 2)
+    assert output(capsys)["unconfirmed_call_failures"] == [FAILED]
+
+
+@pytest.mark.parametrize("kinds", [None, {}, {FAILED: "private message"}, {FAILED: 1},
+                                   {FAILED: "assertion", PASSED: "assertion"}, {FAILED: "subtests"}])
+def test_rejects_malformed_call_failure_kinds(tmp_path, oracle, kinds):
+    phases = {FAILED: {"setup": "passed", "call": "failed", "teardown": "passed"}}
+    left = receipt(tmp_path, "base", REFERENCE, oracle, outcomes={FAILED: "failed"},
+                   sidecar_overrides={"phase_outcomes": phases})
+    right = receipt(tmp_path, "candidate", CANDIDATE, oracle, outcomes={FAILED: "failed"},
+                    sidecar_overrides={"phase_outcomes": phases, "call_failure_kinds": kinds})
+    assert compare(left, REFERENCE, right, CANDIDATE, oracle) == 2
 
 
 @pytest.mark.parametrize(("before", "after", "expected"), [

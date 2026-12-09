@@ -171,6 +171,7 @@ class _OutcomesRecorder:
         }
         self.collected: list[str] = []
         self.phases: dict[str, dict[str, str]] = {}
+        self.call_failure_kinds: dict[str, str | None] = {}
         self.parameter_digests: dict[str, str | None] = {}
         self.subtests: dict[str, list[tuple[str, str]]] = {}
         self.incomplete = config.getoption("collectonly")
@@ -209,6 +210,19 @@ class _OutcomesRecorder:
     def pytest_deselected(self, items: list[pytest.Item]):
         if items:
             self.incomplete = True
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
+        result = yield
+        report = result.get_result()
+        if type(report) is pytest.TestReport and report.when == "call":
+            kind = None
+            if _phase_status(report) == "failed" and call.excinfo is not None and call.excinfo.type is AssertionError:
+                kind = "assertion"
+            elif report.passed and call.excinfo is None and any(
+                    state == "failed" for _, state in self.subtests.get(report.nodeid, [])):
+                kind = "subtests"
+            self.call_failure_kinds[report.nodeid] = kind
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logreport(self, report: pytest.TestReport):
@@ -253,6 +267,8 @@ class _OutcomesRecorder:
         payload = {"version": 1, "commit": self.revision, "oracle_sha256": self.oracle_hash,
                    "collector_sha256": collector, "files": files, "collected": self.collected,
                    "outcomes": outcomes, "phase_outcomes": self.phases,
+                   "call_failure_kinds": {nodeid: self.call_failure_kinds.get(nodeid)
+                                          for nodeid, phases in self.phases.items() if phases.get("call") == "failed"},
                    "parameter_digests": self.parameter_digests,
                    "complete": complete, "exit_code": exit_code,
                    "subtests": {nodeid: [name for name, _ in rows] for nodeid, rows in self.subtests.items()},
