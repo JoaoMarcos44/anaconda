@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from anaconda_harness import cli, ledger
+from anaconda_harness import cli, implementation, ledger
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.provenance import Reply
 from anaconda_harness.snapshot import _environment, _git_executable
@@ -284,3 +284,114 @@ def test_claude_code_usa_o_mesmo_transporte_da_conversa(ambiente):
     assert codigo == 0, err
     assert chamadas == [True] and envios == []
     assert unico_patch(perfil)["recibo_provedor"]["identity_status"] == "matched"
+
+
+DIFF_TRIVIAL = ("diff --git a/tests/test_trivial_novo.py b/tests/test_trivial_novo.py\nnew file mode 100644\n"
+                "--- /dev/null\n+++ b/tests/test_trivial_novo.py\n@@ -0,0 +1,3 @@\n+from calc import soma\n"
+                "+def test_t():\n+    assert callable(soma)\n")
+
+
+def test_teste_novo_que_passa_na_base_e_rejeitado_sem_red(ambiente):
+    repo, perfil = ambiente
+    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
+            texto=resposta(DIFF_CALC.format(op="+") + DIFF_TRIVIAL))
+    registro = unico_patch(perfil)
+    assert registro["estado"] == "REJEITADO"
+    assert any("não falha na base" in m for m in registro["desfechos"]["motivos"])
+    assert registro["desfechos"]["testes_base"]["codigo"] == 0
+
+
+def test_patch_bom_registra_red_na_base(ambiente):
+    repo, perfil = ambiente
+    validar(repo, perfil)
+    na_base = unico_patch(perfil)["desfechos"]["testes_base"]
+    assert na_base["codigo"] in (1, 2)
+    assert na_base["comando"][-1] == "tests/test_soma_novo.py"
+
+
+def _limpa(repo) -> bool:
+    return subprocess.run([_git_executable(), "-C", str(repo), "diff", "--quiet"], env=_environment()).returncode == 0
+
+
+def test_aplicar_em_arvore_crlf_com_indice_lf(ambiente):
+    repo, perfil = ambiente
+    pid = validar(repo, perfil)
+    (repo / "calc.py").write_bytes(CALC.replace("\n", "\r\n").encode("utf-8"))
+    implementation.aplicar(perfil, repo, pid)
+    final = (repo / "calc.py").read_bytes()
+    assert b"return a + b" in final
+    assert final.count(b"\r\n") == final.count(b"\n")
+    assert unico_patch(perfil)["estado"] == "APLICADO"
+
+
+def test_arvore_mista_crlf_lf_e_recusada(ambiente):
+    repo, _ = ambiente
+    (repo / "calc.py").write_bytes(CALC.replace("\n", "\r\n").encode("utf-8"))
+    with pytest.raises(ValueError, match="misturam CRLF e LF"):
+        implementation._modo_eol(repo, ["calc.py", "tests/test_base.py"])
+
+
+def test_aplicar_recusa_arquivo_tocado_com_alteracao_local(ambiente):
+    repo, perfil = ambiente
+    pid = validar(repo, perfil)
+    sujo = CALC + "\n# local\n"
+    (repo / "calc.py").write_bytes(sujo.encode("utf-8"))
+    with pytest.raises(ValueError, match="alterações locais"):
+        implementation.aplicar(perfil, repo, pid)
+    assert (repo / "calc.py").read_bytes() == sujo.encode("utf-8")
+    assert not (repo / "tests" / "test_soma_novo.py").exists()
+    assert unico_patch(perfil)["estado"] == "VALIDADO"
+
+
+def test_aplicar_recusa_arquivo_novo_ja_existente(ambiente):
+    repo, perfil = ambiente
+    pid = validar(repo, perfil)
+    (repo / "tests" / "test_soma_novo.py").write_bytes(b"X = 1\n")
+    with pytest.raises(ValueError, match="já existem"):
+        implementation.aplicar(perfil, repo, pid)
+    assert (repo / "calc.py").read_text("utf-8") == CALC
+    assert unico_patch(perfil)["estado"] == "VALIDADO"
+
+
+def test_aplicar_desfaz_quando_estado_mudou(ambiente, monkeypatch):
+    repo, perfil = ambiente
+    pid = validar(repo, perfil)
+    monkeypatch.setattr(implementation, "transicionar_patch", lambda *a, **k: None)
+    with pytest.raises(ValueError, match="estado do patch mudou"):
+        implementation.aplicar(perfil, repo, pid)
+    assert _limpa(repo)
+    assert (repo / "calc.py").read_text("utf-8") == CALC
+    assert not (repo / "tests" / "test_soma_novo.py").exists()
+
+
+def test_aplicar_desfaz_e_relanca_erro_do_ledger(ambiente, monkeypatch):
+    repo, perfil = ambiente
+    pid = validar(repo, perfil)
+
+    def falha(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(implementation, "transicionar_patch", falha)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        implementation.aplicar(perfil, repo, pid)
+    assert _limpa(repo)
+    assert not (repo / "tests" / "test_soma_novo.py").exists()
+    assert unico_patch(perfil)["estado"] == "VALIDADO"
+
+
+def test_descartar_informa_estado_atual(ambiente):
+    repo, perfil = ambiente
+    pid = validar(repo, perfil)
+    implementation.descartar(perfil, pid)
+    with pytest.raises(ValueError, match="este está DESCARTADO"):
+        implementation.descartar(perfil, pid)
+
+
+def test_resolver_id_distingue_desconhecido_de_ambiguo(ambiente, monkeypatch):
+    _, perfil = ambiente
+    with pytest.raises(ValueError, match=r"ID curto desconhecido\. Consulte /patches\."):
+        implementation.resolver_id(perfil, "deadbeef")
+    gemeos = [{"id": "patch_deadbeef" + "0" * 24}, {"id": "patch_deadbeef" + "1" * 24}]
+    monkeypatch.setattr(implementation, "patches", lambda *a, **k: gemeos)
+    with pytest.raises(ValueError, match=r"ambíguo \(2 patches\)"):
+        implementation.resolver_id(perfil, "deadbeef")

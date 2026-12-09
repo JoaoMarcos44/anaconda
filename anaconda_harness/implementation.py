@@ -130,10 +130,51 @@ def _desfecho(d: Desfecho, comando=None) -> dict:
     return registro if comando is None else {"comando": list(comando), **registro}
 
 
+def _blocos_de(diff: str, caminhos) -> str:
+    """Só os blocos `diff --git` dos caminhos pedidos, com o caminho lido como em _arquivos_diff."""
+    alvo, partes, incluir = set(caminhos), [], False
+    for linha in diff.splitlines(keepends=True):
+        if linha.startswith("diff --git "):
+            cabeca = linha.rstrip("\r\n")
+            incluir = cabeca.startswith("diff --git a/") and cabeca.split(" b/", 1)[1] in alvo
+        if incluir:
+            partes.append(linha)
+    return "".join(partes)
+
+
+def _red_na_base(preparo: Preparo, diff: str, testes_novos: list[str]) -> tuple[list[str], dict]:
+    """Os testes novos, sozinhos sobre o commit base, precisam falhar (código 1) ou não coletar (código 2)."""
+    comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *testes_novos]
+    with com_worktree(preparo.raiz, preparo.commit) as worktree:
+        aplicado = aplicar_patch(worktree, _blocos_de(diff, testes_novos))
+        if aplicado.codigo != 0 or aplicado.estourou_prazo:
+            return ["git apply dos testes novos falhou no worktree da base"], {"aplicacao_base": _desfecho(aplicado)}
+        base = executar(comando, worktree, PRAZO_TESTES_S)
+    extras = {"testes_base": _desfecho(base, comando)}
+    if base.estourou_prazo:
+        return [f"testes novos na base excederam o prazo de {PRAZO_TESTES_S:.0f} s"], extras
+    if base.codigo == 0:
+        return ["teste novo não falha na base (sem RED)"], extras
+    if base.codigo not in (1, 2):
+        return [f"testes novos na base terminaram com código {base.codigo}, não com RED (1 ou 2)"], extras
+    return [], extras
+
+
 def _verificar_em_worktree(preparo: Preparo, diff: str, novos: list[str]) -> tuple[list[str], dict]:
     alvos = [*preparo.testes, *(c for c in novos if c not in preparo.testes)]
     if not alvos:
         return ["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"], {}
+    testes_novos = [c for c in novos if _teste_novo(c) and c not in preparo.testes]
+    extras_base: dict = {}
+    if testes_novos:
+        motivos, extras_base = _red_na_base(preparo, diff, testes_novos)
+        if motivos:
+            return motivos, extras_base
+    motivos, extras = _green_no_candidato(preparo, diff, alvos)
+    return motivos, {**extras_base, **extras}
+
+
+def _green_no_candidato(preparo: Preparo, diff: str, alvos: list[str]) -> tuple[list[str], dict]:
     comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *alvos]
     with com_worktree(preparo.raiz, preparo.commit) as worktree:
         aplicado = aplicar_patch(worktree, diff)
@@ -191,8 +232,10 @@ def resolver_id(data_dir: Path, texto: str) -> str:
     if not _CURTO.match(texto):
         raise ValueError("Informe o ID do patch (patch_…) ou o ID curto de 8 caracteres. Consulte /patches.")
     achados = [r["id"] for r in patches(data_dir, 1000) if id_curto(r["id"]) == texto]
-    if len(achados) != 1:
-        raise ValueError("ID curto desconhecido ou ambíguo. Use o ID completo em /patches.")
+    if not achados:
+        raise ValueError("ID curto desconhecido. Consulte /patches.")
+    if len(achados) > 1:
+        raise ValueError(f"ID curto ambíguo ({len(achados)} patches). Use o ID completo.")
     return achados[0]
 
 
@@ -215,6 +258,44 @@ def diff_validado(data_dir: Path, patch_id: str) -> tuple[dict, str]:
     return registro, diff
 
 
+def _existentes_em_head(raiz: Path, arquivos: list[str]) -> list[str]:
+    if not arquivos:
+        return []
+    saida = _git(raiz, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *arquivos])
+    if saida.codigo != 0 or saida.estourou_prazo:
+        raise ValueError("Não foi possível listar os arquivos tocados em HEAD. Nada foi aplicado.")
+    return [c for c in saida.saida.split("\0") if c]
+
+
+def _modo_eol(raiz: Path, existentes: list[str]) -> list[str]:
+    """Árvore CRLF sobre índice LF (core.autocrlf só no escopo system, ignorado aqui) exige autocrlf explícito."""
+    if not existentes:
+        return []
+    saida = _git(raiz, ["ls-files", "--eol", "-z", "--", *existentes])
+    if saida.codigo != 0 or saida.estourou_prazo:
+        raise ValueError("Não foi possível ler os fins de linha dos arquivos tocados. Nada foi aplicado.")
+    eols = [entrada.split("\t", 1)[0].split()[:2] for entrada in saida.saida.split("\0") if entrada]
+    crlf = [w == "w/crlf" for _, w in eols]
+    if not any(crlf):
+        return []
+    if not all(crlf):
+        raise ValueError("Arquivos tocados misturam CRLF e LF na árvore; nada foi aplicado.")
+    return ["-c", "core.autocrlf=true"] if all(i == "i/lf" for i, _ in eols) else []
+
+
+def _conferir_arvore(raiz: Path, extra: list[str], arquivos: list[str], existentes: list[str]) -> None:
+    if existentes:
+        limpo = _git(raiz, [*extra, "diff", "--quiet", "HEAD", "--", *existentes])
+        if limpo.codigo == 1:
+            raise ValueError("Arquivos tocados pelo patch têm alterações locais; faça commit ou stash antes. "
+                             "Nada foi aplicado.")
+        if limpo.codigo != 0 or limpo.estourou_prazo:
+            raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+    if any((raiz / c).exists() for c in arquivos if c not in existentes):
+        raise ValueError("Arquivos novos do patch já existem na árvore; mova-os ou remova-os antes. "
+                         "Nada foi aplicado.")
+
+
 def aplicar(data_dir: Path, repo: Path, patch_id: str) -> dict:
     """Aplica só na árvore de trabalho (git apply, sem índice, commit ou push) e marca APLICADO."""
     with audit_lock(data_dir):
@@ -222,15 +303,32 @@ def aplicar(data_dir: Path, repo: Path, patch_id: str) -> dict:
         raiz = repository_root(repo)
         if _head(raiz) != registro["commit_base"]:
             raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar.")
-        feito = aplicar_patch(raiz, diff)
-        if feito.codigo != 0 or feito.estourou_prazo:
-            raise ValueError("git apply recusou o patch na árvore de trabalho: " + feito.saida[-500:].strip())
-        return transicionar_patch(data_dir, patch_id, "APLICADO", somente_de="VALIDADO")
+        arquivos = list(registro["arquivos"])
+        existentes = _existentes_em_head(raiz, arquivos)
+        extra = _modo_eol(raiz, existentes)
+        _conferir_arvore(raiz, extra, arquivos, existentes)
+        dados = diff.encode("utf-8")
+        for args in (["apply", "--check", "-"], ["apply", "-"]):
+            feito = _git(raiz, [*extra, *args], dados)
+            if feito.codigo != 0 or feito.estourou_prazo:
+                raise ValueError("git apply recusou o patch na árvore de trabalho: " + feito.saida[-500:].strip())
+        try:
+            registro = transicionar_patch(data_dir, patch_id, "APLICADO", somente_de="VALIDADO")
+        except BaseException as exc:
+            if _git(raiz, [*extra, "apply", "-R", "-"], dados).codigo != 0:
+                exc.add_note("A aplicação não pôde ser desfeita automaticamente; revise com git diff.")
+            raise
+        if registro is None:
+            if _git(raiz, [*extra, "apply", "-R", "-"], dados).codigo != 0:
+                raise ValueError("O estado do patch mudou durante a aplicação e desfazê-la falhou; revise com git diff.")
+            raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
+        return registro
 
 
 def descartar(data_dir: Path, patch_id: str) -> dict:
     with audit_lock(data_dir):
         registro = transicionar_patch(data_dir, patch_id, "DESCARTADO", somente_de="VALIDADO")
-    if registro is None:
-        raise ValueError("Só patches VALIDADO podem ser descartados.")
+        if registro is None:
+            estado = patch_record(data_dir, patch_id)["estado"]
+            raise ValueError(f"Só patches VALIDADO podem ser descartados; este está {estado}.")
     return registro
