@@ -44,6 +44,49 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     assert names == ["os", "sys"]
 
 
+@pytest.mark.parametrize(("typing_import", "assignment", "body", "independent"), [
+    ("from typing import TypeVar as TV\n", 'V = TV("V")\n',
+     "def calcular(valor: V) -> V:\n    return valor\n", []),
+    ("import typing as t\n", 'V = t.TypeVar("V")\n',
+     "def calcular(valor: V) -> V:\n    return valor\n", []),
+    ("import typing as t\n", 'V = t.TypeVar("V")\n',
+     "def calcular(valor: V) -> V:\n    return t.cast(V, valor)\n", ["t"]),
+], ids=["direct-alias", "qualified-alias", "independent-import"])
+def test_function_preview_keeps_the_typevar_and_its_import_as_a_group(typing_import, assignment, body, independent):
+    source = typing_import + assignment + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), 4))
+    full_rows = {1: typing_import.rstrip("\n"), 2: assignment.rstrip("\n"), **body_rows}
+    names = ["V", *independent]
+    body_size = len(body.encode("utf-8"))
+    budget = len((typing_import + assignment + body).encode("utf-8"))
+
+    assert contract_source(source, "calcular", budget, include_module=False) == (body_rows, body_size, names)
+    assert contract_source(source, "calcular", budget) == (full_rows, budget, names)
+    remaining_rows = {1: typing_import.rstrip("\n"), **body_rows} if independent else body_rows
+    remaining_size = body_size + (len(typing_import.encode("utf-8")) if independent else 0)
+    assert contract_source(source, "calcular", budget - 1) == (remaining_rows, remaining_size, names)
+    assert slicing.contract_source_variants(source, "calcular", budget) == (body_rows, full_rows, names)
+
+
+@pytest.mark.parametrize("module", [
+    'import typing as t\nV = t.TypeVar("V", int)\n',
+    'import typing as t\nV = t.TypeVar("V", bound=int)\n',
+    'import typing as t\nV = OUTRO = t.TypeVar("V")\n',
+    'import typing as t\nif ativo:\n    V = t.TypeVar("V")\n',
+    'import typing as t\nV = t.TypeVar("V")\nV = outro\n',
+    'import typing as t\nV = t.TypeVar("V"); OUTRO = 3\n',
+    'import typing as t; OUTRO = 3\nV = t.TypeVar("V")\n',
+    'from typing import TypeVar\nfrom pacote import *\nV = TypeVar("V")\n',
+], ids=["constraint", "keyword", "multiple-targets", "conditional", "rebound-target", "shared-assignment",
+        "shared-import", "wildcard"])
+def test_function_preview_omits_unproven_or_non_simple_typevars(module):
+    body = "def calcular(valor: V) -> V:\n    return valor\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+
+    assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), ["V"])
+
+
 @pytest.mark.parametrize("binding", [
     "LIMITE = 3\n",
     'LIMITE = (\n    "valor", b"unidade", None,\n)\n',

@@ -489,6 +489,14 @@ def _unambiguous_import_spans(
     yield from (span for span in candidates if ambiguous_lines.isdisjoint(span))
 
 
+def _standalone_span(statements, index):
+    statement = statements[index]
+    following = statements[index + 1:index + 2]
+    if statement.col_offset or any(node.lineno == statement.end_lineno for node in following):
+        return None
+    return range(statement.lineno, statement.end_lineno + 1)
+
+
 def _type_checking_import_groups(
     tree: ast.Module, module_bindings: Counter[str], annotation_names: set[str]
 ) -> Iterator[Iterable[int]]:
@@ -525,26 +533,54 @@ def _type_checking_import_groups(
                 continue
         if not guards or any(module_bindings[alias.asname or alias.name.partition(".")[0]] != 1 for alias in aliases):
             continue
-        following = tree.body[index + 1:index + 2]
-        if statement.col_offset or any(node.lineno == statement.end_lineno for node in following):
-            continue
-        guard_imports.update(dict.fromkeys(guards, range(statement.lineno, statement.end_lineno + 1)))
+        if (span := _standalone_span(tree.body, index)) is not None:
+            guard_imports.update(dict.fromkeys(guards, span))
 
 
-def _module_constant_spans(
+def _typing_member_imports(statement, bindings, member):
+    if isinstance(statement, ast.Import):
+        for alias in statement.names:
+            name = alias.asname or alias.name
+            attribute = f"{name}.{member}"
+            if alias.name == "typing" and bindings[name] == 1 and not bindings[attribute]:
+                yield attribute
+    elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == "typing":
+        for alias in statement.names:
+            name = alias.asname or alias.name
+            if alias.name == member and bindings[name] == 1:
+                yield name
+
+
+def _reference_name(node):
+    match node:
+        case ast.Name(id=name):
+            return name
+        case ast.Attribute(value=ast.Name(id=name), attr=attribute):
+            return f"{name}.{attribute}"
+    return None
+
+
+def _module_assignment_spans(
     tree: ast.Module, module_bindings: Counter[str], external: list[str]
-) -> Iterator[range]:
+) -> Iterator[Iterable[int]]:
     """Yield safe, stand-alone assignments that explain an external name."""
     needed = {name for name in external if module_bindings[name] == 1}
     if not needed or "*" in module_bindings:
         return
+    typevar_imports = {}
     for index, statement in enumerate(tree.body):
         match statement:
+            case ast.Import() | ast.ImportFrom():
+                names = tuple(_typing_member_imports(statement, module_bindings, "TypeVar"))
+                if names and (span := _standalone_span(tree.body, index)) is not None:
+                    typevar_imports.update(dict.fromkeys(names, span))
+                continue
             case ast.Assign(targets=[ast.Name(id=name)], value=value) if name in needed:
                 pass
             case _:
                 continue
-        if statement.col_offset or any(node.lineno == statement.end_lineno for node in tree.body[index + 1:index + 2]):
+        span = _standalone_span(tree.body, index)
+        if span is None:
             continue
         match value:
             case ast.Constant():
@@ -553,9 +589,13 @@ def _module_constant_spans(
                 pass
             case ast.Call(func=ast.Name(id="object"), args=[], keywords=[]) if not module_bindings["object"]:
                 pass
+            case ast.Call(func=factory, args=[ast.Constant(value=declared)], keywords=[]) if declared == name:
+                if (import_span := typevar_imports.get(_reference_name(factory))) is not None:
+                    yield chain(import_span, span)
+                continue
             case _:
                 continue
-        yield range(statement.lineno, statement.end_lineno + 1)
+        yield span
 
 
 def _is_placeholder(node):
@@ -576,29 +616,15 @@ def _concrete_definition(tree, definitions, bindings):
     proven = set()
     if "*" not in bindings:
         for statement in tree.body[:first]:
-            if isinstance(statement, ast.Import):
-                for alias in statement.names:
-                    name = alias.asname or alias.name
-                    if alias.name == "typing" and bindings[name] == 1 and not bindings[f"{name}.overload"]:
-                        proven.add(f"{name}.overload")
-            elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == "typing":
-                for alias in statement.names:
-                    name = alias.asname or alias.name
-                    if alias.name == "overload" and bindings[name] == 1:
-                        proven.add(name)
-
-    def is_overload(decorator):
-        if isinstance(decorator, ast.Name):
-            return decorator.id in proven
-        return (isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name)
-                and f"{decorator.value.id}.{decorator.attr}" in proven)
+            proven.update(_typing_member_imports(statement, bindings, "overload"))
 
     if not signatures:
-        return None if any(map(is_overload, implementation.decorator_list)) else implementation
+        has_overload = any(_reference_name(decorator) in proven for decorator in implementation.decorator_list)
+        return None if has_overload else implementation
     if (tree.body[first:first + len(definitions)] != definitions or implementation.decorator_list
             or bindings[implementation.name] != len(definitions) or _is_placeholder(implementation)):
         return None
-    if all(len(node.decorator_list) == 1 and is_overload(node.decorator_list[0]) and _is_placeholder(node)
+    if all(len(node.decorator_list) == 1 and _reference_name(node.decorator_list[0]) in proven and _is_placeholder(node)
            for node in signatures):
         return implementation
     return None
@@ -652,7 +678,7 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
         imports = {}
         spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
                       _type_checking_import_groups(tree, module_bindings, annotation_names),
-                      _module_constant_spans(tree, module_bindings, external))
+                       _module_assignment_spans(tree, module_bindings, external))
         for span in spans:
             added = [line for line in span if line not in imports]
             evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)

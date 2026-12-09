@@ -10,6 +10,7 @@ import pytest
 
 from anaconda_harness import cli, conversation, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import set_policy
 
 
@@ -306,6 +307,33 @@ def test_explicit_target_gets_priority_and_changing_it_renews_consent(git_scope,
     with pytest.raises(ValueError, match="escopo"):
         chat.ask("Confira fora.py", ChatSettings(), git_scope, confirm=confirm)
     assert codex.call_count == 3
+
+
+@pytest.mark.parametrize(("suffix", "source"), [
+    (".go", 'package contas\nfunc calcular() string { return "rótulo" }\n'),
+    (".rs", 'fn calcular() -> &\'static str { "rótulo" }\n'),
+])
+def test_symbol_uses_exact_generic_file_scope(tmp_path, codex, suffix, source):
+    repo = tmp_path / "repo"
+    path = f"src/total{suffix}"
+    head = fixture_repository(repo, {path: source, f"src/vizinho{suffix}": "// vizinho\n"}, "Escopo de arquivo")
+    (repo / path).write_bytes(b"// alteracao local\n")
+    scope = GitScope(repo, path, tmp_path / "profile")
+    confirm = Mock(return_value=True)
+    settings = ChatSettings()
+
+    result = Conversation().ask("Explique calcular().", settings, scope, confirm=confirm)
+
+    confirm.assert_called_once()
+    codex.assert_called_once()
+    preview, = confirm.call_args.args
+    assert preview.paths == (path,) and preview.lines == ()
+    assert result["selected"] == [path] and result["commit"] == preview.revision.commit == head
+    assert "Use a linguagem do arquivo alvo ao propor código." in preview.text.splitlines()[0]
+    assert json.loads(preview.text.splitlines()[-1]) == {path: source}
+    prompt = codex.call_args.args[0]
+    assert preview.text in prompt and "alteracao local" not in prompt and "vizinho" not in prompt
+    assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= settings.budget
 
 
 @pytest.fixture
