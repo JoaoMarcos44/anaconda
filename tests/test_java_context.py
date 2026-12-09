@@ -385,6 +385,7 @@ def test_conversation_confirms_only_qualified_java_lines_before_sending(java_cli
     ("method `Conta.debitar(URL)`", "Conta.debitar"),
     ("método `Conta.debitar(java.util.List<String> itens)`", "Conta.debitar"),
     ("method `Conta.debitar(@Valid(true) String valor)`", "Conta.debitar"),
+    pytest.param("method `Conta.debitar(\n    int valor\n)`", "Conta.debitar", id="multiline-typed"),
 ])
 def test_java_parameterized_signature_never_reuses_approved_selection(java_cli, tmp_path, reference, name):
     repo, _, sent = java_cli
@@ -464,6 +465,7 @@ def test_java_signature_guard_keeps_calls_and_explicit_python_target(java_cli, t
         "E em Conta.debitar(VALOR_MAXIMO)?",
         "E em Conta.debitar(Conta.LIMITE)?",
         "E em Conta.debitar(Integer.MAX_VALUE)?",
+        "E em Conta.debitar(\n    VALOR_MAXIMO\n)?",
         'E em Conta.debitar("valor")?',
     )
     for question in follow_ups:
