@@ -125,6 +125,21 @@ def test_function_preview_includes_only_imports_with_unambiguous_module_bindings
     assert contract_source(source, "calcular", whole_size) == (whole, whole_size, names_expected)
 
 
+@pytest.mark.parametrize(("expression", "external"), [
+    ("[(Decimal := valor) for valor in (7,)]", []),
+    ("[Decimal for Decimal in (7,)]", ["Decimal"]),
+    ("[(lambda: (Decimal := valor))() for valor in (7,)]", ["Decimal"]),
+    ("[(lambda x=(Decimal := valor): x)() for valor in (7,)]", []),
+], ids=["walrus", "iteration-target", "lambda-body", "lambda-default"])
+def test_function_preview_binds_comprehension_assignment_in_its_enclosing_scope(expression, external):
+    source = ("from decimal import Decimal\n" + "# " + "z" * 1500 + "\n"
+              f"def calcular():\n    {expression}\n    return Decimal\n")
+    rows, _, names = contract_source(source, "calcular", 1000)
+    expected_lines = (1, 3, 4, 5) if external else (3, 4, 5)
+    assert names == external
+    assert rows == {number: source.splitlines()[number - 1] for number in expected_lines}
+
+
 @pytest.mark.parametrize(("source", "expected"), [
     ('aliquota = 2\n\ndef calcular(lancamentos):\n    return [linha * aliquota for linha in lancamentos if linha > 0]\n', ['aliquota']),
     ('sum = lambda valores: 0\naliquota = 2\n\ndef calcular(lancamentos):\n    return sum(linha * aliquota for linha in lancamentos)\n', ['aliquota', 'sum']),
