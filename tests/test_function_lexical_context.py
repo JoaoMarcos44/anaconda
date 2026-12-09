@@ -44,6 +44,59 @@ def test_function_preview_charges_module_imports_on_the_same_line_once():
     assert names == ["os", "sys"]
 
 
+@pytest.mark.parametrize(("overload_import", "decorator"), [
+    ("import typing", "typing.overload"),
+    ("import typing as t", "t.overload"),
+    ("from typing import overload", "overload"),
+    ("from typing import overload as signature", "signature"),
+])
+def test_function_preview_selects_the_overload_implementation(overload_import, decorator):
+    module = f"{overload_import}\nfrom decimal import Decimal\n# " + "z" * 1500 + "\n"
+    signatures = (f"@{decorator}\ndef calcular(x: int) -> int: ...\n\n"
+                  f"@{decorator}\ndef calcular(x: str) -> str: ...\n\n")
+    body = "def calcular(x):\n    return Decimal(x)\n"
+    source = module + signatures + body
+    budget = len(body.encode("utf-8"))
+    expected_body = {10: "def calcular(x):", 11: "    return Decimal(x)"}
+    assert contract_source(source, "calcular", budget, include_module=False) == (
+        expected_body, budget, ["Decimal"],
+    )
+    assert contract_source(source, "calcular", budget - 1) == ({}, 0, ["Decimal"])
+    base, expanded, names = slicing.contract_source_variants(source, "calcular", 1000)
+    assert (base, expanded, names) == (
+        expected_body, {2: "from decimal import Decimal", **expected_body}, ["Decimal"],
+    )
+
+
+@pytest.mark.parametrize(("prefix", "signatures", "implementation", "suffix"), [
+    ("", "def calcular(x): return x\n", "def calcular(x): return x\n", ""),
+    ("", "@decorate\ndef calcular(x): ...\n", "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\n@decorate\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\nflag = True\n",
+     "def calcular(x): return x\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x: int): ...\n",
+     "@overload\ndef calcular(x: str): ...\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x: int): ...\n", "", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): ...\n", ""),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n",
+     "@decorate\ndef calcular(x): return x\n", ""),
+    ("from typing import overload\noverload = decorate\n", "@overload\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+    ("", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n", "from typing import overload\n"),
+    ("from typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n",
+     "calcular = substitute\n"),
+    ("from .typing import overload\n", "@overload\ndef calcular(x): ...\n", "def calcular(x): return x\n", ""),
+    ("import typing as t\nt.overload = decorate\n", "@t.overload\ndef calcular(x): ...\n",
+     "def calcular(x): return x\n", ""),
+], ids=["redefinition", "unproven-decorator", "stacked-decorators", "noncontiguous", "only-overloads",
+        "single-overload", "empty-implementation", "decorated-implementation", "rebound-decorator", "late-import",
+        "rebound-target", "relative-import", "rebound-attribute"])
+def test_function_preview_rejects_ambiguous_overload_implementation(prefix, signatures, implementation, suffix):
+    with pytest.raises(ValueError, match="definição única"):
+        contract_source(prefix + signatures + implementation + suffix, "calcular", 1000)
+
+
 @pytest.mark.parametrize(("guarded", "tight", "annotation", "keep"), [
     ("from typing import TYPE_CHECKING, NamedTuple\nif TYPE_CHECKING:\n"
      "    from .models import (\n        Model,\n    )\n    from .other import Other\n", False, ": Model", True),
