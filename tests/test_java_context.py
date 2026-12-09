@@ -381,6 +381,8 @@ def test_conversation_confirms_only_qualified_java_lines_before_sending(java_cli
     ("método `Conta.ausente(int)`", "Conta.ausente"),
     ("method Conta.debitar(int)", "Conta.debitar"),
     ("Conta.debitar(int)", "Conta.debitar"),
+    ("Conta.debitar(String)", "Conta.debitar"),
+    ("method `Conta.debitar(URL)`", "Conta.debitar"),
     ("método `Conta.debitar(java.util.List<String> itens)`", "Conta.debitar"),
     ("method `Conta.debitar(@Valid(true) String valor)`", "Conta.debitar"),
 ])
@@ -456,14 +458,22 @@ def test_java_signature_guard_keeps_calls_and_explicit_python_target(java_cli, t
 
     chat.ask(f"Confira o método `Conta.calcular` em {SIGNATURE_PATH}.",
              conversation.ChatSettings(), scope, confirm=confirm)
-    chat.ask("O que acontece em Conta.debitar(valor)?", conversation.ChatSettings(), scope, confirm=confirm)
-    chat.ask("E em Conta.debitar(10)?", conversation.ChatSettings(), scope, confirm=confirm)
-    assert len(previews) == 1 and len(sent) == len(recent_attempts(profile)) == 3
+    follow_ups = (
+        "O que acontece em Conta.debitar(valor)?",
+        "E em Conta.debitar(10)?",
+        "E em Conta.debitar(VALOR_MAXIMO)?",
+        "E em Conta.debitar(Conta.LIMITE)?",
+        "E em Conta.debitar(Integer.MAX_VALUE)?",
+        'E em Conta.debitar("valor")?',
+    )
+    for question in follow_ups:
+        chat.ask(question, conversation.ChatSettings(), scope, confirm=confirm)
+    assert len(previews) == 1 and len(sent) == len(recent_attempts(profile)) == 1 + len(follow_ups)
 
     result = chat.ask(f"Confira o método `Conta.debitar(int)` em {python_path}.",
                       conversation.ChatSettings(), scope, confirm=confirm)
     assert result["selected"] == [python_path]
-    assert len(previews) == 2 and len(sent) == len(recent_attempts(profile)) == 4
+    assert len(previews) == 2 and len(sent) == len(recent_attempts(profile)) == 2 + len(follow_ups)
     assert "def debitar(valor)" in sent[-1]
 
 
