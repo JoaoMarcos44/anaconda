@@ -320,6 +320,23 @@ def test_conversation_sends_authorized_quoted_windows_path_with_call_like_name(j
     assert r'\"fixture\":42' in prompt
 
 
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_preserves_qualified_java_identifier_when_path_prefix_matches(java_cli, capsys):
+    repo, run, sent = java_cli
+    path = "src/A.java"
+    source = """class A {
+    int java$total() { return 42; }
+    int $total() { return 91; }
+}
+"""
+    fixture_repository(repo, {path: source + "// fora do recorte\n" * 180}, "Java target and path prefix overlap")
+    assert run("Confira A.java$total() no arquivo A.java.", 3200) == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == [path]
+    prompt, = sent
+    assert "java$total() { return 42; }" in prompt
+    assert "return 91;" not in prompt
+
+
 def test_unscoped_conversation_preserves_escaped_call_as_prose(tmp_path, monkeypatch):
     sent = []
 

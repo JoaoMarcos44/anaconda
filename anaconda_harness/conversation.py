@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from bisect import bisect_right
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -170,8 +171,8 @@ def _reference_words(question):
     yield from _unquoted_reference_words(question, start, len(question))
 
 
-def _symbol_targets(question):
-    names = _NAMED_DEFINITION.findall(question)
+def _symbol_targets(question, path_spans):
+    names = [(match[1], match.start(1) - 1, match.end()) for match in _NAMED_DEFINITION.finditer(question)]
     for call in re.finditer(r"\(\)", question):
         start = end = call.start()
         while start:
@@ -181,20 +182,22 @@ def _symbol_targets(question):
                 break
             start -= 1
         if start < end:
-            names.append(question[start:end])
-    for name in names:
+            names.append((question[start:end], start, call.end()))
+    for name, start, end in names:
         parts = _JAVA_UNICODE_ESCAPE.split(name)
         if len(parts) > 1 and all(is_java_identifier_part(char) for part in parts for char in part):
+            previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
+            if previous >= 0 and end <= path_spans[previous][1]:
+                continue
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
-    return {name for name in names if name.isidentifier()
+    return {name for name, _, _ in names if name.isidentifier()
             or (is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))}
 
 
 def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     paths = set()
-    symbol_parts = []
-    consumed = 0
+    path_spans = []
     for raw, quoted, start, end in _reference_words(question):
         name = raw.rstrip(".")
         label = None
@@ -222,10 +225,8 @@ def _question_target(question):
             if windows and any(char in tail for char in "?*:<>|"):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
-            symbol_parts.append(question[consumed:start])
-            consumed = end
-    symbol_parts.append(question[consumed:])
-    functions = _symbol_targets(";".join(symbol_parts))
+            path_spans.append((start, end))
+    functions = _symbol_targets(question, path_spans)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
