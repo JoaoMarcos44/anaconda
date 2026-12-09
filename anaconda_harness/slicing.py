@@ -5,7 +5,7 @@ import ast
 import builtins
 import re
 import symtable
-from collections import defaultdict
+from collections import Counter, defaultdict
 import warnings
 
 from .privacy import privacy_flags
@@ -26,29 +26,35 @@ def physical_lines(source: str) -> list[str]:
     return normalized.removesuffix("\n").split("\n") if normalized else []
 
 
-def _module_bindings(tree: ast.Module) -> set[str]:
-    """Collect bindings visible at module level, including conditional bindings."""
-    names = set()
+def _module_bindings(tree: ast.Module) -> Counter[str]:
+    """Count bindings visible at module level, including conditional bindings."""
+    names = Counter()
     pending = list(tree.body)
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+            names[node.name] += 1
             continue
         if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             continue
+        if isinstance(node, ast.AnnAssign) and node.value is None and isinstance(node.target, ast.Name):
+            # Keep the declared name for builtin filtering without counting a runtime binding.
+            names.setdefault(node.target.id, 0)
+            pending.append(node.annotation)
+            continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.add(node.id)
+            names[node.id] += 1
         elif isinstance(node, ast.Import):
             names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if any(alias.name == "*" for alias in node.names):
-                names.update(vars(builtins))
+                names.update(vars(builtins).keys())
+                names["*"] += 1
             names.update(alias.asname or alias.name for alias in node.names if alias.name != "*")
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-            names.add(node.name)
+            names[node.name] += 1
         elif isinstance(node, ast.MatchMapping) and node.rest:
-            names.add(node.rest)
+            names[node.rest] += 1
         pending.extend(ast.iter_child_nodes(node))
     return names
 
@@ -440,7 +446,8 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
         used = (_header_loads(node.body) - bound) | augmented_globals
     elif node.name in bound:
         used.discard(node.name)
-    builtin_names = set(vars(builtins)) - _module_bindings(tree)
+    module_bindings = _module_bindings(tree)
+    builtin_names = set(vars(builtins)) - module_bindings.keys()
     external = sorted((used | header_used) - builtin_names)
     whole_size = len(source.encode("utf-8"))
     # Include module-level context for free names when it fits. A function is never cut mid-body.
@@ -450,15 +457,27 @@ def contract_source(source, name, budget, slicing=True, *, include_module=True):
     original_lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n|$)", source)
     body_size = sum(len(line.encode("utf-8")) for line in original_lines[start - 1:node.end_lineno])
     if slicing and body_size <= budget:
-        if include_module and external:
+        if include_module and external and "*" not in module_bindings:
             needed = set(external)
-            imports = {}
+            candidates = []
+            ambiguous_lines = set()
             for statement in tree.body:
-                if not isinstance(statement, (ast.Import, ast.ImportFrom)) or not any(
-                    (alias.asname or alias.name.partition(".")[0]) in needed for alias in statement.names
-                ):
+                if not isinstance(statement, (ast.Import, ast.ImportFrom)):
                     continue
-                added = [line for line in range(statement.lineno, statement.end_lineno + 1) if line not in imports]
+                bindings = needed.intersection(alias.asname or alias.name.partition(".")[0] for alias in statement.names)
+                if not bindings:
+                    continue
+                span = range(statement.lineno, statement.end_lineno + 1)
+                if any(module_bindings[name] != 1 for name in bindings):
+                    ambiguous_lines.update(span)
+                else:
+                    candidates.append(span)
+            imports = {}
+            for span in candidates:
+                # A shared physical line can expose a competing import even when this one is unique.
+                if not ambiguous_lines.isdisjoint(span):
+                    continue
+                added = [line for line in span if line not in imports]
                 evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
                 if body_size + evidence_size <= budget:
                     imports.update((line, full[line]) for line in added)
