@@ -382,6 +382,7 @@ def test_conversation_confirms_only_qualified_java_lines_before_sending(java_cli
     ("method Conta.debitar(int)", "Conta.debitar"),
     ("Conta.debitar(int)", "Conta.debitar"),
     ("método `Conta.debitar(java.util.List<String> itens)`", "Conta.debitar"),
+    ("method `Conta.debitar(@Valid(true) String valor)`", "Conta.debitar"),
 ])
 def test_java_parameterized_signature_never_reuses_approved_selection(java_cli, tmp_path, reference, name):
     repo, _, sent = java_cli
@@ -421,6 +422,7 @@ def test_java_parameterized_signature_never_reuses_approved_selection(java_cli, 
     ("src", "Confira o method `Conta.debitar(int)` em src/Conta.java."),
     (SIGNATURE_PATH, "Confira o método `Conta.ausente(String)`."),
     ("src", "Confira o método `Conta.debitar(int)` em src/Conta.java usando src/referencia.py."),
+    ("src", "Confira o método `Conta.debitar(int)`."),
 ])
 def test_java_parameterized_signature_stops_before_initial_consent_or_receipt(
     java_cli, tmp_path, scope_path, question
@@ -463,6 +465,18 @@ def test_java_signature_guard_keeps_calls_and_explicit_python_target(java_cli, t
     assert result["selected"] == [python_path]
     assert len(previews) == 2 and len(sent) == len(recent_attempts(profile)) == 4
     assert "def debitar(valor)" in sent[-1]
+
+
+def test_java_signature_guard_does_not_treat_quoted_path_as_method(java_cli, tmp_path):
+    repo, _, sent = java_cli
+    path = "src/Conta(int).java"
+    fixture_repository(repo, {path: SIGNATURE_SOURCE}, "Java path with parameter-like name")
+    profile = tmp_path / "profile"
+    previews = []
+    result = conversation.Conversation().ask(f'Confira o arquivo "{path}".', conversation.ChatSettings(),
+                                             conversation.GitScope(repo, "src", profile),
+                                             confirm=lambda context: previews.append(context) or True)
+    assert result["selected"] == [path] and len(previews) == len(sent) == len(recent_attempts(profile)) == 1
 
 
 def test_question_target_keeps_plain_qualified_calls_and_function_keyword():
