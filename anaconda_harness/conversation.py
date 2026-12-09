@@ -126,6 +126,7 @@ class SourceContext:
     text: str
     lines: tuple[int, ...] = ()
     base_context: SourceContext | None = None
+    reference_paths: tuple[str, ...] = ()
 
     @cached_property
     def selection_id(self) -> str:
@@ -472,12 +473,37 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
     return None
 
 
+def _java_reference_context(files, revision, name, budget, java_methods):
+    java_path = next(path for path in files if path.casefold().endswith(".java"))
+    python_path = next(path for path in files if path.casefold().endswith(".py"))
+    reference = _source_json({python_path: files[python_path]},
+                             "Referência Python integral do commit em JSON (apenas referência)")
+    java_budget = budget - len(("\n" + reference).encode("utf-8"))
+    java = _java_target_context(files, revision, java_path, name, java_budget, java_methods, None, 0)
+    if java is None:
+        raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
+
+    def combined(context, base=None):
+        return SourceContext(revision, (java_path, python_path), context.text + "\n" + reference,
+                             context.lines, base, (python_path,))
+
+    base = combined(java.base_context) if java.base_context else None
+    return combined(java, base)
+
+
+def _qualified_java_target(filenames, functions):
+    qualified = any("." in name for name in functions)
+    mixed = (qualified and len(filenames) == 2
+             and {PurePosixPath(path).suffix.casefold() for path in filenames} == {".java", ".py"})
+    if qualified and (len(functions) != 1 or len(filenames) > 1 and not mixed):
+        raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
+    return qualified, mixed
+
+
 def _targeted_context(index, revision, budget, target, *, exact_java=False):
     filenames, functions = target
     cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
-    qualified = any("." in name for name in functions)
-    if qualified and (len(functions) != 1 or len(filenames) > 1):
-        raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
+    qualified, mixed = _qualified_java_target(filenames, functions)
     available = index.entries
     if (not filenames and not qualified and len(functions) == 1 and index.scope in available
             and PurePosixPath(index.scope).suffix.casefold() in SOURCE_EXTENSIONS - {".py", ".java"}):
@@ -506,6 +532,8 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False):
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    if mixed:
+        return _java_reference_context(files, revision, functions[0], budget, java_methods)
     full_text, full_bytes = None, 0
     if oversized:
         budget = min(budget, MAX_FILE_BYTES)

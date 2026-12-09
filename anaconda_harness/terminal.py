@@ -246,7 +246,8 @@ class Session:
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
         for path in context.paths:
-            print(f"  - {_path_label(path)}")
+            role = " (referência)" if path in context.reference_paths else ""
+            print(f"  - {_path_label(path)}{role}")
         if context.lines:
             print("Linhas da fatia: " + ", ".join(map(str, context.lines)))
         if context.base_context:
