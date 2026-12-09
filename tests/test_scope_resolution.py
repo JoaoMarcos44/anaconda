@@ -176,3 +176,34 @@ def test_class_match_keeps_definite_bindings_and_module_reads(suite, expected):
     assert names == expected
     assert list(lines.values()) == source.splitlines()[4:]
     assert size == len(source.split("\n\n", 1)[1].encode("utf-8"))
+
+
+@pytest.mark.parametrize(("suite", "expected"), [
+    ("from .alternativa import regra\ndef aplicar(self, item=regra):\n    return item", []),
+    ("import alternativa.regras as regra\ndef aplicar(self, item=regra):\n    return item", []),
+    ("import regra.alternativa\ndef aplicar(self, item=regra):\n    return item", []),
+    ("from .alternativa import regra\ndef aplicar(self):\n    return regra", ["regra"]),
+    ("def aplicar(self, item=regra):\n    return item\nfrom .alternativa import regra", ["regra"]),
+    ("if sinal:\n    from .alternativa import regra\ndef aplicar(self, item=regra):\n    return item",
+     ["regra"]),
+    ("if sinal:\n    from .alternativa import regra\nelse:\n    from .outra import regra\n"
+     "def aplicar(self, item=regra):\n    return item", []),
+    ("try:\n    from .alternativa import regra\nexcept ImportError:\n    pass\n"
+     "def aplicar(self, item=regra):\n    return item", ["regra"]),
+], ids=["from-import-default", "aliased-import-default", "dotted-import-default", "method-body",
+        "read-before-import", "one-branch-imports", "both-branches-import", "import-can-raise"])
+def test_class_import_bindings_in_function_context(suite, expected):
+    module_import = "from .padrao import regra\n"
+    body = "def calcular(sinal):\n    class Caixa:\n" + indent(suite, " " * 8) + "\n    return Caixa\n"
+    source = module_import + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), start=3))
+    body_size = len(body.encode("utf-8"))
+    import_size = len(module_import.encode("utf-8"))
+    budget = body_size + import_size
+    rows, size, names = contract_source(source, "calcular", budget, include_module=False)
+    assert (rows, size, names) == (body_rows, body_size, expected)
+
+    rows, size, names = contract_source(source, "calcular", budget)
+    expected_rows = {1: module_import.rstrip("\n"), **body_rows} if expected else body_rows
+    assert (rows, size, names) == (expected_rows, body_size + (import_size if expected else 0), expected)
+    assert contract_source(source, "calcular", budget - 1) == (body_rows, body_size, expected)
