@@ -6,6 +6,7 @@ import pytest
 from anaconda_harness import cli, conversation, java_context, slicing, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import set_policy
+from anaconda_harness.snapshot import MAX_EXACT_JAVA_BYTES, MAX_FILE_BYTES, inventory
 
 
 PATH = "src/Conversor.java"
@@ -27,7 +28,7 @@ def java_project(tmp_path):
         "src/Aninhada.java": ("class Aninhada {\n    void a() {\n        class Local {\n"
                               "            int b() { return 1; }\n        }\n    }\n}\n"),
         "src/Bom.java": "\ufeffpackage demo;\nclass Bom {\n    int a() { return 1; }\n}\n",
-        "src/Grande.java": "class Grande {\n    int a() { return 1; }\n}\n" + "// xxxxxxxxxx\n" * 5000,
+        "src/Grande.java": "class Grande {\n    int a() { return 1; }\n}\n" + "// xxxxxxxxxx\n" * 8000,
         "src/Invalida.java": "class Invalida { void quebrado( }\n",
         "src/python.py": "def dobro(x):\n    valor = x * 2\n    return valor\n",
     }, "Java line slice")
@@ -40,6 +41,61 @@ def preview(repo, profile, path, line):
     code = cli.main([f"--repo={repo}", f"--scope={path}", f"--ledger-dir={profile}",
                      "--authorized", f"--slice={line}"], on_json=payload.append)
     return code, payload[-1] if payload else {}
+
+
+def large_java_source(size):
+    start = "\ufeffpackage amostra;\r\nimport java.util.Locale;\r\nfinal class Grande {\r\n    //"
+    end = ("\r\n    String converter(String texto) {\r\n"
+           '        return "café\u2028:" + texto.toUpperCase(Locale.ROOT);\r\n'
+           "    }\r\n}\r\n")
+    return start + "x" * (size - len((start + end).encode("utf-8"))) + end
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("size", [MAX_FILE_BYTES, MAX_FILE_BYTES + 1, 77_327, MAX_EXACT_JAVA_BYTES])
+def test_java_slice_large_exact_file_uses_committed_physical_lines(tmp_path, size):
+    path = "src/Grande.java"
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    source = large_java_source(size)
+    assert len(source.encode("utf-8")) == size
+    commit = fixture_repository(repo, {path: source}, "Large Java line slice")
+    (repo / path).write_bytes(source.replace("toUpperCase", "UNCOMMITTED_ONLY").encode("utf-8"))
+    revision = conversation.GitScope(repo, path, profile, 6).revision()
+
+    part = slicing.committed_slice(revision, 6)
+
+    expected = slicing.physical_lines(source)
+    assert (part["path"], part["commit"], part["criterion"], part["source_bytes"]) == (path, commit, 6, size)
+    assert part["lines"] == [{"line": n, "text": expected[n - 1]} for n in (1, 2, 5, 6, 7)]
+    assert (path in inventory(repo, "src").entries) == (size <= MAX_FILE_BYTES)
+
+
+def test_java_slice_above_exact_limit_rejects_before_parsing(tmp_path, monkeypatch):
+    path = "src/Grande.java"
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, {path: large_java_source(MAX_EXACT_JAVA_BYTES + 1)}, "Oversized Java slice")
+    monkeypatch.setattr(slicing, "find_methods", lambda *_args, **_kwargs: pytest.fail("Parser não deve executar"))
+    revision = conversation.GitScope(repo, path, profile, 6).revision()
+    with pytest.raises(ValueError, match="elegível"):
+        slicing.committed_slice(revision, 6)
+
+
+def test_large_java_slice_checks_policy_and_privacy_before_parsing(tmp_path, monkeypatch):
+    path = "src/Grande.java"
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    source = large_java_source(77_327)
+    fixture_repository(repo, {path: source}, "Large Java slice privacy")
+    scope = conversation.GitScope(repo, path, profile, 6)
+    monkeypatch.setattr(slicing, "find_methods", lambda *_args, **_kwargs: pytest.fail("Parser não deve executar"))
+    set_policy(profile, repo, ["src"], [path], False)
+    with pytest.raises(ValueError, match="política"):
+        slicing.committed_slice(scope.revision(), 6)
+    set_policy(profile, repo, ["src"], [], False)
+    checked = []
+    monkeypatch.setattr(slicing, "privacy_flags", lambda files: checked.append(files) or [{"rule": "fixture"}])
+    with pytest.raises(ValueError, match="privacidade"):
+        slicing.committed_slice(scope.revision(), 6)
+    assert checked == [{path: source}]
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
