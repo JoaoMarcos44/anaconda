@@ -28,7 +28,7 @@ PYTHONPATH=<árvore> python -P benchmarks/fuzz_fatias.py saida.json --n 1500 --s
 
 | Item | Situação | Onde |
 | --- | --- | --- |
-| Achado 2: leituras do módulo perdidas no fallback de `contract_source` (720 de 4.000 programas do fuzzer com construções fora da gramática, reproduzido em `8eba95d`) | proposta em preparação | `proposta/claude-classe-leituras-8eba95d` |
+| Achado 2: leituras do módulo perdidas no fallback de `contract_source` (720 de 4.000 programas do fuzzer com construções fora da gramática, reproduzido em `8eba95d`) | proposta pronta em `a6e4598`: fuzzer 720/767/759 → 0 programas com omissão (sementes 1–3), 20 testes novos falham na base e passam com a correção, testes de contexto do Codex verdes, `medir_escopos` idêntico; custo de 12% a mais de nomes não lidos. Varredura da biblioteca padrão inteira pendente (interrompida por falta de memória) | `proposta/claude-classe-leituras-8eba95d` |
 | Achado 4: `holdout_python.json` foi commitado depois das mudanças que avalia; funciona como régua de regressão | só registro | [rsi-claude-fatiador.md](rsi-claude-fatiador.md) |
 | Achado 5: o verificador do holdout não confere o hash do manifesto; o modo estrito do comparador é opcional | só registro | idem |
 | Achado 1: `cwd_relative_nodeid` com `str` no pytest 9.2.0 | resolvido: em `8eba95d` o coletor não chama mais `cwd_relative_nodeid` | idem |
