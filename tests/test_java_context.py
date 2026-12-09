@@ -246,6 +246,111 @@ def test_question_target_keeps_qualified_calls_and_rejects_invalid_identifier_pr
     assert conversation._question_target(question) == ((PATH,), ("auxiliar", "calcular"))
 
 
+@pytest.fixture
+def java_escaped_method(java_cli):
+    repo, run, sent = java_cli
+    source = SOURCE.replace("calcular", r"\u0063alcular") + "// fora do recorte\n" * 180
+    suffix = 'class Sufixo { int u0063alcular() { return 91; } }\n'
+    fixture_repository(repo, {PATH: source, "src/Sufixo.java": suffix}, "Java Unicode escape reference")
+    return run, sent
+
+
+@pytest.mark.parametrize("reference", [
+    r"\u0063alcular()", r"obj.\u0063alcular()", r"calc\uu0075lar()",
+    r"método `\u0063alcular`", r"\u0063alcular() em src/contas/Total.java", r'"\u0063alcular()"',
+])
+def test_cli_rejects_escaped_java_method_without_sending(java_escaped_method, capsys, reference):
+    run, sent = java_escaped_method
+    assert run(f"Confira {reference}.", 3200) == 1
+    assert "Use o identificador como lido pelo JDK, sem escape" in capsys.readouterr().err
+    assert not sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_selects_escaped_java_declaration_by_decoded_name(java_escaped_method, capsys):
+    run, sent = java_escaped_method
+    assert run("Confira calcular().", 3200) == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == [PATH]
+    prompt, = sent
+    assert r"\\u0063alcular()" in prompt and "fora do recorte" not in prompt
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    (r'Confira "src\u0063alcular\Total.java".', (("src/u0063alcular/Total.java",), ())),
+    (r"Confira src\u0063alcular\Total.java.", (("src/u0063alcular/Total.java",), ())),
+    (r"Explique o escape \u0063 de Java.", ((), ())),
+    (r"Confira obj.u0063alcular().", ((), ("u0063alcular",))),
+    (r"Confira método `\u006Z`.", ((), ())),
+])
+def test_question_target_requires_complete_escape_in_method_syntax(question, expected):
+    assert conversation._question_target(question) == expected
+
+
+def test_question_target_keeps_quoted_windows_path_with_escaped_call_like_name():
+    question = r'Confira o arquivo "src\u0063alcular().json" e o método `calcular`.'
+    assert conversation._question_target(question) == (("src/u0063alcular().json",), ("calcular",))
+
+
+def test_question_target_keeps_escape_check_outside_quoted_windows_path():
+    question = r'Confira o arquivo "src\u0063alcular().json" e \u0063alcular().'
+    with pytest.raises(ValueError, match="identificador como lido pelo JDK"):
+        conversation._question_target(question)
+
+
+def test_question_target_does_not_join_method_notation_across_path():
+    question = r'Confira o método "src\u0063alcular().json" `rotulo`.'
+    assert conversation._question_target(question) == (("src/u0063alcular().json",), ())
+
+
+def test_conversation_sends_authorized_quoted_windows_path_with_call_like_name(java_cli, tmp_path):
+    repo, _, sent = java_cli
+    path = "src/u0063alcular().json"
+    fixture_repository(repo, {path: '{"fixture":42}\n'}, "Quoted scoped Windows path")
+    scope = conversation.GitScope(repo, path, tmp_path / "profile", include_config=True)
+    confirmed = []
+
+    def confirm(context):
+        confirmed.append(context.paths)
+        return True
+
+    result = conversation.Conversation().ask(r'Confira o arquivo "src\u0063alcular().json".',
+                                            conversation.ChatSettings(), scope, confirm=confirm)
+    assert result["selected"] == [path] and confirmed == [(path,)]
+    prompt, = sent
+    assert r'\"fixture\":42' in prompt
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_preserves_qualified_java_identifier_when_path_prefix_matches(java_cli, capsys):
+    repo, run, sent = java_cli
+    path = "src/A.java"
+    source = """class A {
+    int java$total() { return 42; }
+    int $total() { return 91; }
+}
+"""
+    fixture_repository(repo, {path: source + "// fora do recorte\n" * 180}, "Java target and path prefix overlap")
+    assert run("Confira A.java$total() no arquivo A.java.", 3200) == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == [path]
+    prompt, = sent
+    assert "java$total() { return 42; }" in prompt
+    assert "return 91;" not in prompt
+
+
+def test_unscoped_conversation_preserves_escaped_call_as_prose(tmp_path, monkeypatch):
+    sent = []
+
+    def complete(prompt, model, blue, **kwargs):
+        sent.append(prompt)
+        return "Java.", None
+
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    conversation.Conversation().ask(r'Explique o literal "\u0063alcular()".', conversation.ChatSettings(),
+                                    data_dir=tmp_path / "profile")
+    prompt, = sent
+    assert r"\\u0063alcular()" in prompt
+
+
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
 def test_cli_does_not_claim_unique_java_method_when_a_candidate_has_syntax_errors(java_cli, capsys):
     repo, run, sent = java_cli
