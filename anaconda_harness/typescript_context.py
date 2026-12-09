@@ -16,7 +16,7 @@ def _selected_lines(source, symbol, tsx):
     grammar = language_tsx() if tsx else language_typescript()
     root = Parser(Language(grammar)).parse(source).root_node
     if root.has_error:
-        return []
+        return [], []
     imports, declarations = [], []
     implementations = 0
     for statement in root.named_children:
@@ -43,12 +43,17 @@ def _selected_lines(source, symbol, tsx):
                 declarations.append(statement)
                 implementations += 1
     if implementations != 1:
-        return []
+        return [], []
     # Tree-sitter byte offsets and these starts both index the original UTF-8 blob.
     starts = [0, *(match.end() for match in re.finditer(rb"\r\n|[\r\n]", source))]
-    return sorted({line for node in [*imports, *declarations] for line in range(
-        bisect_right(starts, node.start_byte), bisect_right(starts, node.end_byte - 1) + 1
-    )})
+
+    def line_numbers(nodes):
+        return {line for node in nodes for line in range(
+            bisect_right(starts, node.start_byte), bisect_right(starts, node.end_byte - 1) + 1
+        )}
+
+    base = line_numbers(declarations)
+    return sorted(base), sorted(base | line_numbers(imports))
 
 
 def _parser_path(repo):
@@ -71,6 +76,13 @@ def _parser_path(repo):
 
 
 def typescript_excerpt(source, path, symbol, repo):
+    """Return the target declarations with imports."""
+    _, with_imports = typescript_excerpt_variants(source, path, symbol, repo)
+    return with_imports
+
+
+def typescript_excerpt_variants(source, path, symbol, repo):
+    """Return target declarations and the same lines expanded with imports."""
     from .processes import capture, temporary_workdir
     from .review import ProviderError
     from .slicing import physical_lines
@@ -78,29 +90,35 @@ def typescript_excerpt(source, path, symbol, repo):
 
     data = source.encode("utf-8")
     if len(data) > MAX_FILE_BYTES:
-        return {}
+        return {}, {}
     lines = physical_lines(source)
 
     def read(stream):
-        # Even a one-byte physical line needs at most six bytes in the JSON list.
-        limit = 6 * MAX_FILE_BYTES
+        # Each list needs at most six bytes per physical line.
+        limit = 12 * MAX_FILE_BYTES + 6
         raw = stream.read(limit + 1)
-        numbers = json.loads(raw) if len(raw) <= limit else None
-        if not isinstance(numbers, list) or any(type(line) is not int or not 1 <= line <= len(lines) for line in numbers):
+        variants = json.loads(raw) if len(raw) <= limit else None
+        if not isinstance(variants, list) or len(variants) != 2 or any(
+            not isinstance(numbers, list) or any(type(line) is not int or not 1 <= line <= len(lines) for line in numbers)
+            for numbers in variants
+        ):
             raise ValueError("Linhas TypeScript inválidas.")
-        return {line: lines[line - 1] for line in sorted(set(numbers))}
+        base, with_imports = (set(numbers) for numbers in variants)
+        if not base <= with_imports or (with_imports and not base):
+            raise ValueError("Linhas TypeScript inválidas.")
+        return tuple({line: lines[line - 1] for line in sorted(numbers)} for numbers in (base, with_imports))
 
     try:
         parser_path = _parser_path(repo)
         if not parser_path:
-            return {}
+            return {}, {}
         env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
         argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()),
                 Path(path).suffix.casefold(), symbol, parser_path]
         with temporary_workdir(prefix="anaconda-typescript-") as work:
             return capture(argv, work, data, read, time.monotonic() + 5, label="TypeScript", env=env)
     except (OSError, ProviderError, ValueError, RecursionError):
-        return {}
+        return {}, {}
 
 
 if __name__ == "__main__":

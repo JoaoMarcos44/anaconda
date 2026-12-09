@@ -70,14 +70,14 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
     def unexpected_parser(*args):
         pytest.fail("The parser must run only for one explicit over-budget file with one symbol")
 
-    monkeypatch.setattr(conversation, "typescript_excerpt", unexpected_parser)
+    monkeypatch.setattr(conversation, "typescript_excerpt_variants", unexpected_parser)
     assert conversation._build_context(revision, 16_000, target).paths == (path,)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, ((path,), ()))
     with pytest.raises(ValueError, match="ausente ou ambíguo"):
         conversation._build_context(revision, 1024, ((), ("render",)))
 
-    monkeypatch.setattr(conversation, "typescript_excerpt", typescript_context.typescript_excerpt)
+    monkeypatch.setattr(conversation, "typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
     monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, target)
