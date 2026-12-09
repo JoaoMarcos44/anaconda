@@ -14,6 +14,74 @@ from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.slicing import contract_source
 
 
+@pytest.mark.parametrize("size, question, scoped, accepted", [
+    (48 * 1024 + 1, "Confira calcular().", "src/grande.py", True),
+    (64 * 1024, "Confira calcular() em src/grande.py.", "src/grande.py", True),
+    (64 * 1024 + 1, "Confira calcular() em src/grande.py.", "src/grande.py", False),
+    (48 * 1024 + 1, "Confira src/grande.py.", "src/grande.py", False),
+    (48 * 1024 + 1, "Confira calcular() em src/grande.py.", "src", False),
+    (48 * 1024 + 1, "Confira calcular() em src/outro.py.", "src/grande.py", False),
+    (48 * 1024 + 1, "Confira calcular() e outro().", "src/grande.py", False),
+])
+def test_large_python_blob_is_previewed_only_for_one_named_function(tmp_path, monkeypatch, size, question, scoped, accepted):
+    path = "src/grande.py"
+    dependency = "from decimal import Decimal\n"
+    body = "def calcular():\n    return Decimal(1)\n"
+    unrelated = "# FORA_DO_RECORTE "
+    padding = size - len((dependency + unrelated + "\n" + body).encode("utf-8"))
+    source = dependency + unrelated + "x" * padding + "\n" + body
+    repo = tmp_path / "repo"
+    commit = fixture_repository(repo, {path: source, "src/outro.py": "def outro(): return 1\n"}, "Arquivo grande")
+    scope = GitScope(repo, scoped, tmp_path / "profile")
+    settings = ChatSettings(budget=160 * 1024)
+    previewed = []
+    monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
+
+    def refuse(preview):
+        previewed.append(preview)
+        return False
+
+    with pytest.raises(ValueError) as failure:
+        Conversation().ask(question, settings, scope, confirm=refuse)
+    if accepted:
+        context, = previewed
+        assert "cancelado" in str(failure.value)
+        assert context.paths == (path,) and context.revision.commit == commit
+        assert context.lines == (1, 3, 4)
+        payload = json.loads(context.text.split("\n", 1)[1])
+        assert payload["lines"] == [[1, dependency.rstrip()], [3, "def calcular():"], [4, "    return Decimal(1)"]]
+        assert "FORA_DO_RECORTE" not in context.text
+    else:
+        assert not previewed
+
+
+def test_large_python_blob_rejects_numbered_context_over_48k(tmp_path, monkeypatch):
+    path = "src/grande.py"
+    source = "def calcular():\n    # " + "x" * (48 * 1024) + "\n    return 1\n"
+    fixture_repository(tmp_path / "repo", {path: source}, "Recorte grande")
+    scope = GitScope(tmp_path / "repo", path, tmp_path / "profile")
+    monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
+    with pytest.raises(ValueError):
+        Conversation().ask("Confira calcular().", ChatSettings(budget=160 * 1024), scope,
+                           confirm=lambda _: pytest.fail("unexpected preview"))
+
+
+def test_python_blob_at_the_ordinary_limit_can_still_send_the_full_file(tmp_path, monkeypatch):
+    path = "src/grande.py"
+    body = "def calcular():\n    return 1\n"
+    source = "# " + "x" * (48 * 1024 - len(body) - 3) + "\n" + body
+    fixture_repository(tmp_path / "repo", {path: source}, "Arquivo Python no limite ordinário")
+    scope = GitScope(tmp_path / "repo", path, tmp_path / "profile")
+    previewed = []
+    monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask("Confira calcular().", ChatSettings(budget=160 * 1024), scope,
+                           confirm=lambda preview: previewed.append(preview) or False)
+    context, = previewed
+    assert context.lines == ()
+    assert json.loads(context.text.split("\n", 1)[1]) == {path: source}
+
+
 def test_function_preview_includes_relevant_module_import_when_it_fits():
     dependency = "from importlib.resources import (\n    files as recursos,\n)\n"
     padding = "from math import sqrt\n" + "# contexto pouco relevante\n" * 140

@@ -169,6 +169,8 @@ Ao citar uma função com assinaturas contíguas de `typing.overload` e uma úni
 
 Uma declaração simples como `V = typing.TypeVar("V")` pode entrar junto do import que identifica `typing`, quando a função usa `V` e há espaço para o grupo inteiro.
 
+Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo com `/escopo` e pergunte por uma única função. Se o arquivo passar de 48 KiB, o contexto é enviado como um recorte numerado da função, limitado a 48 KiB e sujeito à confirmação e ao orçamento da conversa.
+
 ### Recortar uma função TypeScript
 
 Ao instalar a partir do checkout, use `python -m pip install ".[typescript]"` para habilitar o parser opcional. Cite um arquivo `.ts` ou `.tsx` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.

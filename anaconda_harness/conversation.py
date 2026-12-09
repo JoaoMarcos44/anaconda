@@ -25,7 +25,7 @@ from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
 from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
-from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
+from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 from .typescript_context import typescript_excerpt_variants
 
 
@@ -322,6 +322,60 @@ def _resolve_named_targets(files, root, functions, requested):
     return java_methods
 
 
+def _typescript_target_context(revision, path, source, name, budget):
+    rows, with_imports = typescript_excerpt_variants(source, path, name, revision.root)
+    base_context = None
+
+    def render(lines):
+        return _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
+            {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
+
+    text = render(rows)
+    if rows != with_imports:
+        expanded = render(with_imports)
+        expanded_size = len(expanded.encode("utf-8"))
+        if expanded_size <= budget:
+            if len(text.encode("utf-8")) < expanded_size:
+                base_context = SourceContext(revision, (path,), text, tuple(rows))
+            rows, text = with_imports, expanded
+    if rows and len(text.encode("utf-8")) <= budget:
+        return SourceContext(revision, (path,), text, tuple(rows), base_context)
+    return None
+
+
+def _java_target_context(files, revision, path, name, budget, java_methods, full_text, full_bytes):
+    def render(lines, candidates=(), fields=()):
+        payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
+        note = ""
+        if candidates:
+            payload["auxiliary_candidate_lines"] = candidates
+            note = ("As linhas em auxiliary_candidate_lines são declarações candidatas por nome e aridade. "
+                    "Verifique a compatibilidade dos tipos antes de concluir a vinculação.\n")
+        if fields:
+            payload["field_candidate_lines"] = fields
+            note += "As linhas em field_candidate_lines mostram um campo literal candidato pelo identificador retornado.\n"
+        return note + _numbered_source("Método Java do commit. Use Java nas propostas de código.", payload)
+
+    methods = (java_methods or {}).get(path, {})
+    rows = _java_excerpt(files, path, methods, name)
+    text = render(rows)
+    base_context = None
+    if full_text is not None:
+        if rows and len(text.encode("utf-8")) < full_bytes:
+            base_context = SourceContext(revision, (path,), text, tuple(rows))
+        return SourceContext(revision, (path,), full_text, base_context=base_context)
+    candidates, fields = methods.get("+", ()), methods.get("=", ())
+    if rows and (candidates or fields) and len(text.encode("utf-8")) <= budget:
+        with_candidates = _java_excerpt(files, path, methods, name, include_candidates=True)
+        expanded = render(with_candidates, candidates, fields)
+        if with_candidates and len(expanded.encode("utf-8")) <= budget:
+            base_context = SourceContext(revision, (path,), text, tuple(rows))
+            rows, text = with_candidates, expanded
+    if rows and len(text.encode("utf-8")) <= budget:
+        return SourceContext(revision, (path,), text, tuple(rows), base_context)
+    return None
+
+
 def _targeted_context(index, revision, budget, target):
     filenames, functions = target
     qualified = any("." in name for name in functions)
@@ -344,7 +398,8 @@ def _targeted_context(index, revision, budget, target):
     paths = sorted(requested) if requested else [
         p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
     ]
-    snapshot = read_inventory(index, paths)
+    oversized = paths == [index.scope] and available[index.scope].size > MAX_FILE_BYTES
+    snapshot = read_inventory(index, paths, exact_python=True) if oversized else read_inventory(index, paths)
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
     if qualified and not filenames and set(paths) - snapshot.files.keys():
@@ -353,8 +408,10 @@ def _targeted_context(index, revision, budget, target):
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
-    full_text = None
-    if not qualified:
+    full_text, full_bytes = None, 0
+    if oversized:
+        budget = min(budget, MAX_FILE_BYTES)
+    if not qualified and not oversized:
         text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
         full_bytes = len(text.encode("utf-8"))
         if full_bytes <= budget:
@@ -363,8 +420,8 @@ def _targeted_context(index, revision, budget, target):
             full_text = text
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
-        base_context = None
         if path.casefold().endswith(".py"):
+            base_context = None
             rows, with_imports, external = contract_source_variants(source, functions[0], budget)
 
             def render_python(lines):
@@ -377,50 +434,16 @@ def _targeted_context(index, revision, budget, target):
                 if len(expanded.encode("utf-8")) <= budget:
                     base_context = SourceContext(revision, (path,), text, tuple(rows))
                     rows, text = with_imports, expanded
-        elif len(filenames) == 1 and path.casefold().endswith((".ts", ".tsx")):
-            rows, with_imports = typescript_excerpt_variants(source, path, functions[0], revision.root)
-
-            def render_typescript(lines):
-                return _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
-                    {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
-
-            text = render_typescript(rows)
-            if rows != with_imports:
-                expanded = render_typescript(with_imports)
-                expanded_size = len(expanded.encode("utf-8"))
-                if expanded_size <= budget:
-                    if len(text.encode("utf-8")) < expanded_size:
-                        base_context = SourceContext(revision, (path,), text, tuple(rows))
-                    rows, text = with_imports, expanded
+            if rows and len(text.encode("utf-8")) <= budget:
+                return SourceContext(revision, (path,), text, tuple(rows), base_context)
         else:
-            def render(lines, candidates=(), fields=()):
-                payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
-                note = ""
-                if candidates:
-                    payload["auxiliary_candidate_lines"] = candidates
-                    note = ("As linhas em auxiliary_candidate_lines são declarações candidatas por nome e aridade. "
-                            "Verifique a compatibilidade dos tipos antes de concluir a vinculação.\n")
-                if fields:
-                    payload["field_candidate_lines"] = fields
-                    note += "As linhas em field_candidate_lines mostram um campo literal candidato pelo identificador retornado.\n"
-                return note + _numbered_source("Método Java do commit. Use Java nas propostas de código.", payload)
-
-            methods = (java_methods or {}).get(path, {})
-            rows = _java_excerpt(files, path, methods, functions[0])
-            text = render(rows)
-            if full_text is not None:
-                if rows and len(text.encode("utf-8")) < full_bytes:
-                    base_context = SourceContext(revision, (path,), text, tuple(rows))
-                return SourceContext(revision, (path,), full_text, base_context=base_context)
-            candidates, fields = methods.get("+", ()), methods.get("=", ())
-            if rows and (candidates or fields) and len(text.encode("utf-8")) <= budget:
-                with_candidates = _java_excerpt(files, path, methods, functions[0], include_candidates=True)
-                expanded = render(with_candidates, candidates, fields)
-                if with_candidates and len(expanded.encode("utf-8")) <= budget:
-                    base_context = SourceContext(revision, (path,), text, tuple(rows))
-                    rows, text = with_candidates, expanded
-        if rows and len(text.encode("utf-8")) <= budget:
-            return SourceContext(revision, (path,), text, tuple(rows), base_context)
+            if len(filenames) == 1 and path.casefold().endswith((".ts", ".tsx")):
+                context = _typescript_target_context(revision, path, source, functions[0], budget)
+            else:
+                context = _java_target_context(files, revision, path, functions[0], budget,
+                                               java_methods, full_text, full_bytes)
+            if context is not None:
+                return context
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
                          "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
@@ -438,7 +461,11 @@ def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceCo
         if len(text.encode("utf-8")) > budget:
             raise ValueError("A fatia excede o orçamento de contexto. Ajuste /orcamento.")
         return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
-    index = inventory(revision.location, revision.scope, permits=revision.policy.includes, include_config=revision.include_config)
+    filenames, functions = target
+    exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
+                    and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
+    index = inventory(revision.location, revision.scope, permits=revision.policy.includes,
+                      include_config=revision.include_config, exact_python=exact_python)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     if any(target):

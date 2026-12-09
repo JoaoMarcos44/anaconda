@@ -278,16 +278,19 @@ def compare_phases(before: dict, after: dict) -> tuple[dict[str, dict[str, str]]
         lost_phase = any(status != new.get(phase) and new.get(phase) in UNCONFIRMED for phase, status in old.items())
         lost_call = "call" in old and "call" not in new
         moved_failure = bool(added_failures and old_failures - new_failures)
+        changed_failure = any(old[phase] != new[phase] for phase in old_failures & new_failures)
         if added_failures and not moved_failure:
             regressions[nodeid] = {phase: new[phase] for phase in sorted(added_failures)}
-        if lost_phase or lost_call or moved_failure:
+        if lost_phase or lost_call or moved_failure or changed_failure:
             unconfirmed.append(nodeid)
     return regressions, unconfirmed
 
 
 def compare(reference_receipt: Path, reference_sha: str, candidate_receipt: Path, candidate_sha: str,
             oracle_path: Path | None = None, *, require_phase_evidence: bool = False,
-            required_resolutions: tuple[str, ...] = ()) -> dict:
+            required_resolutions: tuple[str, ...] = (), require_distinct_revisions: bool = False) -> dict:
+    if require_distinct_revisions and reference_sha == candidate_sha:
+        raise ValueError("A comparação exige revisões distintas para referência e candidato.")
     oracle = read_oracle(oracle_path) if oracle_path is not None else None
     reference = verified(reference_receipt, reference_sha, oracle)
     candidate = verified(candidate_receipt, candidate_sha, oracle)
@@ -347,6 +350,8 @@ def main(argv=None) -> int:
     parser.add_argument("--candidate", required=True, help="SHA completo da revisão candidata")
     parser.add_argument("--oracle", type=Path, help="Manifesto de validação congelado pelo operador")
     parser.add_argument("--require-phase-evidence", action="store_true", help="Exigir recibos com desfechos por fase")
+    parser.add_argument("--require-distinct-revisions", action="store_true",
+                        help="Exigir revisões distintas na referência e no candidato")
     parser.add_argument("--require-resolved", metavar="NODEID", action="append", default=[],
                         help="Exigir que este teste falho passe no candidato (repetível)")
     parser.add_argument("reference_receipt", type=Path)
@@ -355,7 +360,8 @@ def main(argv=None) -> int:
     try:
         result = compare(args.reference_receipt, args.reference, args.candidate_receipt, args.candidate, args.oracle,
                          require_phase_evidence=args.require_phase_evidence,
-                         required_resolutions=tuple(args.require_resolved))
+                         required_resolutions=tuple(args.require_resolved),
+                         require_distinct_revisions=args.require_distinct_revisions)
     except (KeyError, OSError, TypeError, ValueError) as error:
         print(f"Comparação inconclusiva. {error}", file=sys.stderr)
         return 2

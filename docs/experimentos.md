@@ -193,8 +193,10 @@ python -P -m pytest -q -rfE --color=no --confcutdir=. --import-mode=importlib -p
 Repita com `SHA_CANDIDATO` e `candidato.outcomes.json`. O controlador guarda para cada braço os três arquivos de mesmo prefixo: `.outcomes.json` com os identificadores e desfechos, `.log` com o marcador do coletor e o resumo final, e `.json` com `commit`, `tests` (lista dos módulos selecionados), `exit_code`, `elapsed_s`, `log_sha256` e `summary` (última linha não vazia). Em seguida, use a cópia congelada do comparador.
 
 ```shell
-python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --require-phase-evidence --reference SHA_VALIDADO --candidate SHA_CANDIDATO SAIDA/referencia.json SAIDA/candidato.json
+python CONTROLE/compare_pytest.py --oracle CONTROLE/oracle.json --require-phase-evidence --require-distinct-revisions --reference SHA_VALIDADO --candidate SHA_CANDIDATO SAIDA/referencia.json SAIDA/candidato.json
 ```
+
+`--require-distinct-revisions` exige SHAs diferentes para promoção. Para medir a repetibilidade de uma revisão com dois recibos, omita essa opção.
 
 | Saída | Interpretação |
 | --- | --- |

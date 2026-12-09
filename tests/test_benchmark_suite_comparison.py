@@ -565,7 +565,7 @@ def test_parametrizado(case, lifecycle):
 
 
 def test_sentinela():
-    assert True
+    assert state()["mode"] != "strict_xpass_additional", "independent assertion failure"
 
 
 class TestPai(unittest.TestCase):
@@ -758,6 +758,46 @@ def test_real_pytest_counts_additional_report_alongside_failure_phase_migration(
     assert verdict["additional_failure_reports"] == {target: {"failed": 1}}
 
 
+@pytest.mark.parametrize(("before_mode", "after_mode", "before_call", "after_call", "expected"), [
+    ("pass", "fail", "xpassed_strict", "failed", 2),
+    ("fail", "strict_xpass_additional", "failed", "xpassed_strict", 1),
+])
+def test_real_pytest_discloses_changed_failure_kind_in_same_phase(
+    real_pytest_run, capsys, before_mode, after_mode, before_call, after_call, expected,
+):
+    class StrictOutcome:
+        def pytest_collection_modifyitems(self, items):
+            for item in items:
+                if item.name == "test_parametrizado[alvo]":
+                    item.add_marker(pytest.mark.xfail(strict=True, raises=ValueError, reason="known value error"))
+
+        @pytest.fixture(autouse=True)
+        def cleanup(self, request):
+            yield
+            if request.node.name in ("test_parametrizado[alvo]", "test_sentinela"):
+                raise RuntimeError("persistent synthetic teardown error")
+
+    run = real_pytest_run["run"]
+    plugin = StrictOutcome()
+    left, before, left_exit = run("reference", REFERENCE, mode=before_mode, plugins=[plugin])
+    right, after, right_exit = run("candidate", CANDIDATE, mode=after_mode, plugins=[plugin])
+    module = real_pytest_run["module"].name
+    target = f"{module}::test_parametrizado[alvo]"
+    sentinel = f"{module}::test_sentinela"
+    assert left_exit == right_exit == 1
+    assert before["outcomes"][target] == after["outcomes"][target] == "error"
+    assert before["phase_outcomes"][target] == {"setup": "passed", "call": before_call, "teardown": "failed"}
+    assert after["phase_outcomes"][target] == {"setup": "passed", "call": after_call, "teardown": "failed"}
+
+    assert compare(left, REFERENCE, right, CANDIDATE, real_pytest_run["oracle"]) == expected
+    verdict = output(capsys)
+    assert verdict["reference"]["failure_reports"][target] == verdict["candidate"]["failure_reports"][target] == {
+        "failed": 1, "error": 1,
+    }
+    assert verdict["unconfirmed_phase_changes"] == [target]
+    assert verdict["additional_failure_reports"] == ({sentinel: {"failed": 1}} if expected == 1 else {})
+
+
 @pytest.mark.parametrize(("before", "after", "status", "exit_code", "expected"), [
     ("teardown_skip", "setup_skip", "skipped", 0, 2),
     ("teardown_xfail", "setup_xfail", "xfailed", 0, 2),
@@ -803,6 +843,28 @@ def test_operator_can_require_resolution_of_a_frozen_test_id(tmp_path, oracle, c
             "--require-resolved", FAILED, str(left), str(right)]
     assert main(args) == expected
     assert output(capsys)["unmet_required_resolutions"] == ([] if expected == 0 else [FAILED])
+
+
+def test_real_pytest_can_require_distinct_revisions_for_promotion(real_pytest_run, capsys):
+    run = real_pytest_run["run"]
+    left, _, left_exit = run("reference", REFERENCE, mode="fail")
+    same, _, same_exit = run("also_reference", REFERENCE)
+    distinct, _, distinct_exit = run("candidate", CANDIDATE)
+    assert (left_exit, same_exit, distinct_exit) == (1, 0, 0)
+    required = real_pytest_run["module"].name + "::test_parametrizado[alvo]"
+    args = ["--reference", REFERENCE, "--oracle", str(real_pytest_run["oracle"]), "--require-phase-evidence"]
+    same_args = [*args, "--candidate", REFERENCE, str(left), str(same)]
+    assert main(same_args) == 0
+    assert output(capsys)["resolved_failures"] == [required]
+
+    promotion = ["--require-distinct-revisions", "--require-resolved", required]
+    assert main([*promotion, *same_args]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "revisões distintas" in captured.err
+
+    assert main([*promotion, *args, "--candidate", CANDIDATE, str(left), str(distinct)]) == 0
+    assert output(capsys)["resolved_failures"] == [required]
 
 
 @pytest.mark.parametrize(("before", "after", "additional"), [
