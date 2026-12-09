@@ -33,6 +33,21 @@ def test_rust_block_comments_preserve_free_function_references(question):
     assert conversation._question_target(question) == (("src/copy.rs",), ("copy",))
 
 
+@pytest.mark.parametrize("reference", [
+    "writer. // receiver\ncopy()",
+    "private:: // module\r\ncopy()",
+    "writer./* first */ // second\n// third\ncopy()",
+    "private:: // module\n/* before name */r#copy()",
+])
+def test_rust_line_comments_do_not_hide_a_qualifier(reference):
+    assert conversation._question_target(f"Confira {reference} em `src/copy.rs`.") == (("src/copy.rs",), ())
+
+
+def test_rust_line_break_after_a_cited_path_preserves_a_free_call():
+    question = "Arquivo src/copy.rs.\ncopy() retorna um inteiro?"
+    assert conversation._question_target(question) == (("src/copy.rs",), ("copy",))
+
+
 def test_rust_excerpt_preserves_attributes_and_requires_explicit_file(tmp_path):
     pytest.importorskip("tree_sitter_rust")
     repo, path = tmp_path / "repo", "src/copy.rs"
