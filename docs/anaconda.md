@@ -179,7 +179,9 @@ Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declara�
 
 ### Recortar uma função Go
 
-No checkout do ANACONDA, execute `python -m pip install ".[go]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console tenta enviar somente as linhas da função e orienta o provedor a propor código em Go. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
+No checkout do ANACONDA, execute `python -m pip install ".[go]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console recorta a função e orienta o provedor a propor código em Go.
+
+O recorte inclui imports vinculados ou um auxiliar direto e inequívoco do mesmo arquivo quando há espaço. Com um orçamento menor, pode enviar só a função alvo. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
 
 ## Configurações versionadas
 
