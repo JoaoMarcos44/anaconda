@@ -851,7 +851,7 @@ class Conversation:
             authorized = True
         with audit_lock(revision.profile) if revision else nullcontext():
             if source and source.revision() != revision:
-                self.clear()
+                self.clear(preserve_last_response=True)
                 raise ValueError("O contexto mudou. Repita a pergunta para conferir a nova seleção.")
             answer, usage, metadata = prompt.submit(settings, authorized=authorized, data_dir=data_dir)
         if not answer.strip() or len(answer.encode("utf-8")) > MAX_REPLY_BYTES:

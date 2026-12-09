@@ -115,6 +115,48 @@ def test_changed_context_during_confirmation_aborts_send(git_scope, codex, chang
     assert not chat.history and chat.context is None and not chat.approved
 
 
+def test_head_changed_during_confirmation_retains_last_response(git_scope, monkeypatch, capsys):
+    repo = git_scope.location
+    (repo / "src" / "outro.py").write_text("outro_valor = 2\n", encoding="utf-8")
+    commit(repo)
+    usage = {"input_tokens": 11, "output_tokens": 3, "cached_input_tokens": 7,
+             "cache_creation_input_tokens": 13}
+    submit = Mock(return_value=("Resposta anterior.", usage, {"provider_execution": {"usage_source": "result"}}))
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    session = terminal.Session(repo=repo, scope="src", data_dir=git_scope.profile, use_sources=True,
+                               provider="claude-code", model=conversation.DEFAULT_MODELS["claude-code"])
+
+    def confirm(context):
+        if context.paths == ("src/outro.py",):
+            assert not session.chat.history and not session.chat.approved
+            (repo / "fora.py").write_text("updated_outside_scope = 2\n", encoding="utf-8")
+            commit(repo)
+        return True
+
+    consent = Mock(side_effect=confirm)
+    monkeypatch.setattr(session, "confirm_sources", consent)
+
+    def reported_cache():
+        capsys.readouterr()
+        session.execute("/cache")
+        fields = ("Último prompt:", "Tokens ", "A entrada do Codex", "Uso parcial")
+        return [line for line in capsys.readouterr().out.splitlines() if line.startswith(fields)]
+
+    session.ask("Explique src/contador.py.")
+    before = reported_cache()
+    size = session.chat.last_prompt_bytes
+    assert "Tokens de entrada total na última resposta: 31" in before
+    with pytest.raises(ValueError, match="O contexto mudou"):
+        session.ask("Explique src/outro.py.")
+
+    assert reported_cache() == before
+    assert session.chat.last_usage is usage and session.chat.last_prompt_bytes == size
+    assert session.chat.last_usage_source == "result" and session.chat.last_provider == "claude-code"
+    assert session.chat.binding is None and session.chat.context is None
+    assert not session.chat.history and not session.chat.approved
+    assert consent.call_count == 2 and submit.call_count == 1
+
+
 def test_denied_send_and_subsequent_policy_change_discard_prior_scope(git_scope, codex):
     chat, settings = Conversation(), ChatSettings()
     with pytest.raises(ValueError, match="cancelado"):
