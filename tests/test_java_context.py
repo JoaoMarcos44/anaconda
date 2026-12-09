@@ -527,6 +527,46 @@ def test_question_target_does_not_join_method_notation_across_path():
     assert conversation._question_target(question) == (("src/u0063alcular().json",), ())
 
 
+@pytest.mark.parametrize(("question", "expected"), [
+    ('Confira o arquivo "src/Exemplo().java".', (("src/Exemplo().java",), ())),
+    ('Confira calcular() no arquivo "src/Exemplo().java".', (("src/Exemplo().java",), ("calcular",))),
+    ("Confira A.java$total() no arquivo A.java.", (("A.java",), ("java$total",))),
+])
+def test_question_target_distinguishes_method_calls_from_quoted_paths(question, expected):
+    assert conversation._question_target(question) == expected
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize(("question", "budget", "lines"), [
+    ('Confira o arquivo "src/Exemplo().java".', 32000, ()),
+    ('Confira calcular() no arquivo "src/Exemplo().java".', 3200, (2,)),
+])
+def test_conversation_keeps_quoted_java_path_with_parentheses(java_cli, tmp_path, question, budget, lines):
+    repo, _, sent = java_cli
+    path = "src/Exemplo().java"
+    source = "class Exemplo {\n    int calcular() { return 42; }\n}\n" + "// fora do recorte\n" * 180
+    fixture_repository(repo, {path: source}, "Java path with parentheses")
+    scope = conversation.GitScope(repo, "src", tmp_path / "profile")
+    confirmed = []
+
+    def confirm(context):
+        assert not sent
+        confirmed.append((context.paths, context.lines))
+        return True
+
+    result = conversation.Conversation().ask(question, conversation.ChatSettings(budget=budget),
+                                            scope, confirm=confirm)
+    assert result["selected"] == [path] and confirmed == [((path,), lines)]
+    prompt, = sent
+    assert len(prompt.encode("utf-8")) == result["prompt_bytes"] <= budget
+    evidence = json.loads(prompt.splitlines()[-2])
+    if lines:
+        assert evidence["path"] == path
+        assert evidence["lines"] == [[2, "    int calcular() { return 42; }"]]
+    else:
+        assert evidence == {path: source}
+
+
 def test_conversation_sends_authorized_quoted_windows_path_with_call_like_name(java_cli, tmp_path):
     repo, _, sent = java_cli
     path = "src/u0063alcular().json"
