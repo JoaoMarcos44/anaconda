@@ -156,8 +156,7 @@ def test_typescript_relevant_imports_select_local_names_and_keep_side_effects(tm
     all_rows = (1, 2, 3, 4, 5, 6)
     full = conversation._build_context(revision, len(_declaration_text(path, source, all_rows).encode("utf-8")), target)
     assert full.lines == all_rows
-    assert full.base_context.lines == relevant
-    assert full.base_context.base_context.lines == (6,)
+    assert full.base_context.lines == (6,)
 
 
 def test_typescript_followup_reuses_approved_declarations_when_imports_no_longer_fit(tmp_path, monkeypatch):

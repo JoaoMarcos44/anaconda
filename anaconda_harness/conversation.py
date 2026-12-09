@@ -331,35 +331,36 @@ def _resolve_named_targets(files, root, functions, requested):
     return java_methods
 
 
-def _target_context_variants(revision, path, rows, with_imports, budget, header):
-    base_context = None
-
+def _target_context_variants(revision, path, rows, expansions, budget, header):
     def render(lines):
         return _numbered_source(header,
             {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
 
-    text = render(rows)
-    if rows != with_imports:
-        expanded = render(with_imports)
-        expanded_size = len(expanded.encode("utf-8"))
-        if expanded_size <= budget:
-            if len(text.encode("utf-8")) < expanded_size:
-                base_context = SourceContext(revision, (path,), text, tuple(rows))
-            rows, text = with_imports, expanded
-    if rows and len(text.encode("utf-8")) <= budget:
-        return SourceContext(revision, (path,), text, tuple(rows), base_context)
+    if not rows:
+        return None
+    base = SourceContext(revision, (path,), render(rows), tuple(rows))
+    for expansion in expansions:
+        if expansion == rows:
+            continue
+        expanded = SourceContext(revision, (path,), render(expansion), tuple(expansion))
+        if expanded.size_bytes <= budget:
+            if base.size_bytes < expanded.size_bytes:
+                return SourceContext(revision, expanded.paths, expanded.text, expanded.lines, base)
+            return expanded
+    if base.size_bytes <= budget:
+        return base
     return None
 
 
 def _typescript_target_context(revision, path, source, name, budget):
-    rows, with_imports = typescript_excerpt_variants(source, path, name, revision.root)
-    return _target_context_variants(revision, path, rows, with_imports, budget,
+    rows, relevant, with_imports = typescript_excerpt_variants(source, path, name, revision.root, relevant=True)
+    return _target_context_variants(revision, path, rows, (with_imports, relevant), budget,
                                     "Declaração TypeScript do commit. Use TypeScript nas propostas de código.")
 
 
 def _go_target_context(revision, path, source, name, budget):
     rows, with_imports = go_excerpt_variants(source, name, revision.root)
-    return _target_context_variants(revision, path, rows, with_imports, budget,
+    return _target_context_variants(revision, path, rows, (with_imports,), budget,
                                     "Função Go do commit. Use Go nas propostas de código.")
 
 

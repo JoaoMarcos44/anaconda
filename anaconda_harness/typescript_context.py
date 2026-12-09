@@ -1,5 +1,6 @@
 """Select top-level declarations using optional syntax parsers."""
 from bisect import bisect_right
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
@@ -62,7 +63,7 @@ _GO_SHORT_DECLARATION_SCOPES = {
 }
 
 
-def _go_walk(node, *, skip_children_of=None):
+def _named_nodes(node, *, skip_children_of=None):
     pending = [node]
     while pending:
         child = pending.pop()
@@ -144,7 +145,7 @@ def _go_import_matches(root, used):
     matches = {}
     for declaration in root.named_children:
         if declaration.type == "import_declaration":
-            for spec in _go_walk(declaration):
+            for spec in _named_nodes(declaration):
                 if spec.type == "import_spec" and (name := _go_import_name(spec)) in used:
                     row_node = declaration if spec.parent == declaration else spec
                     matches.setdefault(name, []).append(row_node)
@@ -152,7 +153,7 @@ def _go_import_matches(root, used):
 
 
 def _go_direct_calls(body):
-    for node in _go_walk(body, skip_children_of="func_literal"):
+    for node in _named_nodes(body, skip_children_of="func_literal"):
         if node.type == "call_expression":
             callee = node.child_by_field_name("function")
             if callee.type == "identifier":
@@ -160,8 +161,8 @@ def _go_direct_calls(body):
 
 
 def _go_dependency_lines(source, root, declarations, target, body, starts):
-    signature = [node for child in target.named_children if child != body for node in _go_walk(child)]
-    body_nodes = list(_go_walk(body))
+    signature = [node for child in target.named_children if child != body for node in _named_nodes(child)]
+    body_nodes = list(_named_nodes(body))
     shadow_spans = _go_shadow_spans(signature, body, body_nodes)
     type_parameters = {name for node in signature if node.type == "type_parameter_declaration"
                        for name in _go_bound_names(node)}
@@ -206,14 +207,55 @@ def _selected_go_lines(source, symbol):
     return lines, sorted(set(lines).union(_go_dependency_lines(source, root, declarations, node, body, starts)))
 
 
-def _selected_lines(source, symbol, tsx):
+def _ts_import_bindings(statement):
+    for clause in statement.named_children:
+        if clause.type not in {"import_clause", "import_require_clause"}:
+            continue
+        for entry in clause.named_children:
+            if entry.type == "identifier":
+                yield entry.text
+            elif entry.type == "namespace_import":
+                yield from (name.text for name in entry.named_children if name.type == "identifier")
+            elif entry.type == "named_imports":
+                for specifier in entry.named_children:
+                    name = specifier.child_by_field_name("alias") or specifier.child_by_field_name("name")
+                    if name is not None and name.type == "identifier":
+                        yield name.text
+
+
+def _ts_relevant_imports(source, root, declarations, imports, starts, tsx):
+    nodes = [node for declaration in declarations for node in _named_nodes(declaration)]
+    if tsx and any(node.type.startswith("jsx_") for node in nodes):
+        leading_comments = takewhile(lambda node: node.type == "comment", root.named_children)
+        runtimes = {runtime for comment in leading_comments for runtime in re.findall(rb"@jsxRuntime\s+(\w+)", comment.text)}
+        if runtimes != {b"automatic"}:
+            return set()
+
+    used = set()
+    for node in nodes:
+        if node.type not in {"identifier", "type_identifier", "shorthand_property_identifier"}:
+            continue
+        parent = node.parent
+        if parent.type == "nested_type_identifier" and node == parent.child_by_field_name("name"):
+            continue
+        if parent.type in {"jsx_opening_element", "jsx_closing_element", "jsx_self_closing_element"}:
+            if node.text[:1].islower():
+                continue
+        used.add(node.text)
+    return {line for statement in imports
+            if not (bindings := set(_ts_import_bindings(statement))) or bindings & used
+            for line in _isolated_node_lines(source, statement, starts)}
+
+
+def _selected_lines(source, symbol, tsx, *, relevant=False):
     from tree_sitter import Language, Parser
     from tree_sitter_typescript import language_tsx, language_typescript
 
     grammar = language_tsx() if tsx else language_typescript()
     root = Parser(Language(grammar)).parse(source).root_node
+    empty = ([], [], []) if relevant else ([], [])
     if root.has_error:
-        return [], []
+        return empty
     imports, declarations = [], []
     implementations = 0
     for statement in root.named_children:
@@ -240,14 +282,18 @@ def _selected_lines(source, symbol, tsx):
                 declarations.append(statement)
                 implementations += 1
     if implementations != 1:
-        return [], []
+        return empty
     starts = _line_starts(source)
 
     def line_numbers(nodes):
         return {line for node in nodes for line in _lines_for_node(node, starts)}
 
     base = line_numbers(declarations)
-    return sorted(base), sorted(base | line_numbers(imports))
+    widest = sorted(base | line_numbers(imports))
+    if relevant:
+        needed = _ts_relevant_imports(source, root, declarations, imports, starts, tsx)
+        return sorted(base), sorted(base | needed), widest
+    return sorted(base), widest
 
 
 def _parser_path(repo, grammar="tree_sitter_typescript"):
@@ -275,10 +321,10 @@ def typescript_excerpt(source, path, symbol, repo):
     return with_imports
 
 
-def typescript_excerpt_variants(source, path, symbol, repo):
-    """Return target declarations and the same lines expanded with imports."""
+def typescript_excerpt_variants(source, path, symbol, repo, *, relevant=False):
+    """Return target and all imports, optionally including relevant imports between them."""
     suffix = ".tsx" if Path(path).suffix.casefold() == ".tsx" else ".ts"
-    return _excerpt_variants(source, suffix, symbol, repo)
+    return _excerpt_variants(source, suffix, symbol, repo, relevant=relevant)
 
 
 def go_excerpt(source, symbol, repo):
@@ -292,48 +338,55 @@ def go_excerpt_variants(source, symbol, repo):
     return _excerpt_variants(source, ".go", symbol, repo)
 
 
-def _excerpt_variants(source, suffix, symbol, repo):
+def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
     from .processes import capture, temporary_workdir
     from .review import ProviderError
     from .slicing import physical_lines
     from .snapshot import MAX_FILE_BYTES
 
+    count = 3 if relevant else 2
+    empty = tuple({} for _ in range(count))
     data = source.encode("utf-8")
     if len(data) > MAX_FILE_BYTES:
-        return {}, {}
+        return empty
     lines = physical_lines(source)
 
     def read(stream):
         # Each list needs at most six bytes per physical line.
-        limit = 12 * MAX_FILE_BYTES + 6
+        limit = count * (6 * MAX_FILE_BYTES + 3)
         raw = stream.read(limit + 1)
         variants = json.loads(raw) if len(raw) <= limit else None
-        if not isinstance(variants, list) or len(variants) != 2 or any(
+        if not isinstance(variants, list) or len(variants) != count or any(
             not isinstance(numbers, list) or any(type(line) is not int or not 1 <= line <= len(lines) for line in numbers)
             for numbers in variants
         ):
             raise ValueError("Linhas do recorte inválidas.")
-        base, with_imports = (set(numbers) for numbers in variants)
-        if not base <= with_imports or (with_imports and not base):
+        numbered = [set(numbers) for numbers in variants]
+        if (numbered[-1] and not numbered[0]) or any(
+            not smaller <= larger for smaller, larger in zip(numbered, numbered[1:])
+        ):
             raise ValueError("Linhas do recorte inválidas.")
-        return tuple({line: lines[line - 1] for line in sorted(numbers)} for numbers in (base, with_imports))
+        return tuple({line: lines[line - 1] for line in sorted(numbers)} for numbers in numbered)
 
     try:
         parser_path = _parser_path(repo, "tree_sitter_go") if suffix == ".go" else _parser_path(repo)
         if not parser_path:
-            return {}, {}
+            return empty
         label = "Go" if suffix == ".go" else "TypeScript"
         env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
         argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), suffix, symbol, parser_path]
+        if relevant:
+            argv.append("--relevant")
         with temporary_workdir(prefix=f"anaconda-{label.lower()}-") as work:
             return capture(argv, work, data, read, time.monotonic() + 5, label=label, env=env)
     except (OSError, ProviderError, ValueError, RecursionError):
-        return {}, {}
+        return empty
 
 
 if __name__ == "__main__":
-    suffix, symbol, parser_path = sys.argv[1:]
+    suffix, symbol, parser_path, *mode = sys.argv[1:]
     sys.path.append(parser_path)
     data, name = sys.stdin.buffer.read(), symbol.encode("utf-8")
-    rows = _selected_go_lines(data, name) if suffix == ".go" else _selected_lines(data, name, suffix == ".tsx")
+    rows = (_selected_go_lines(data, name) if suffix == ".go"
+            else _selected_lines(data, name, suffix == ".tsx", relevant=mode == ["--relevant"]))
     print(json.dumps(rows))
