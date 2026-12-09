@@ -308,6 +308,57 @@ def test_explicit_target_gets_priority_and_changing_it_renews_consent(git_scope,
     assert codex.call_count == 3
 
 
+@pytest.fixture
+def repeated_symbol_scope(git_scope):
+    folder = git_scope.location / "src"
+    (folder / "alvo.py").write_text("def calcular():\n    return 17\n\ndef revisar():\n    return 23\n",
+                                  encoding="utf-8")
+    (folder / "outro.py").write_text("def calcular():\n    return 99\n", encoding="utf-8")
+    commit(git_scope.location)
+    return git_scope
+
+
+@pytest.mark.parametrize(("symbols", "repeat"), [
+    ("calcular()", "E calcular()?"),
+    ("calcular() e revisar()", "E revisar() e calcular()?"),
+])
+def test_repeating_same_symbols_keeps_approved_file_and_receipt(repeated_symbol_scope, codex, symbols, repeat):
+    scope = repeated_symbol_scope
+    chat, settings = Conversation(), ChatSettings()
+    confirm = Mock(return_value=True)
+    first = f"Confira {symbols} em src/alvo.py."
+    initial = chat.ask(first, settings, scope, confirm=confirm)
+    follow_up = chat.ask(repeat, settings, scope, confirm=confirm)
+
+    assert initial["selected"] == follow_up["selected"] == ["src/alvo.py"]
+    assert (chat.builds, chat.hits, confirm.call_count, codex.call_count) == (1, 1, 1, 2)
+    assert chat.history == [(first, initial["answer"]), (repeat, follow_up["answer"])]
+    prompt = codex.call_args.args[0]
+    assert "return 17" in prompt and "return 99" not in prompt
+    assert len(prompt.encode("utf-8")) == follow_up["prompt_bytes"]
+    first_receipt, = cli.recent_attempts(scope.profile, initial["attempt_id"])
+    last_receipt, = cli.recent_attempts(scope.profile, follow_up["attempt_id"])
+    assert first_receipt["selection_id"] == last_receipt["selection_id"]
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_repeating_subset_or_unapproved_symbols_resolves_again(repeated_symbol_scope, codex, approve):
+    scope = repeated_symbol_scope
+    chat, settings = Conversation(), ChatSettings()
+    confirm = Mock(return_value=approve)
+    if approve:
+        chat.ask("Confira calcular() e revisar() em src/alvo.py.", settings, scope, confirm=confirm)
+    else:
+        with pytest.raises(ValueError, match="cancelado"):
+            chat.ask("Confira calcular() em src/alvo.py.", settings, scope, confirm=confirm)
+
+    with pytest.raises(ValueError, match="ausente ou ambíguo"):
+        chat.ask("E calcular()?", settings, scope, confirm=confirm)
+
+    assert not chat.history and chat.hits == 0
+    assert confirm.call_count == 1 and codex.call_count == int(approve)
+
+
 def test_history_uses_utf8_budget_and_omits_sensitive_responses(codex, monkeypatch):
     monkeypatch.setattr(conversation, "MAX_HISTORY_BYTES", 13)
     chat, settings = Conversation(), ChatSettings()
