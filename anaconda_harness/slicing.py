@@ -84,7 +84,12 @@ def _function_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[s
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(item.name)
             continue
-        if isinstance(item, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        if isinstance(item, ast.Lambda):
+            pending.extend(default for default in (*item.args.defaults, *item.args.kw_defaults) if default is not None)
+            continue
+        if isinstance(item, ast.comprehension):
+            # Only assignment expressions can bind names outside the comprehension.
+            pending.extend((item.iter, *item.ifs))
             continue
         if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
             names.add(item.id)

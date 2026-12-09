@@ -452,13 +452,28 @@ class Prompt:
             return size
         # JSON escapes embedded newlines, so each serialized message occupies one line.
         prefix, *lines = self.text.rsplit("\n", len(self.messages))
-        dropped = 0
-        while history and size > budget:
-            size -= sum(len(line.encode("utf-8")) + 1 for line in lines[dropped:dropped + 2])
-            dropped += 2
-            history.pop(0)
-        self.messages = self.messages[dropped:]
-        self.text = "\n".join([prefix, *lines[dropped:]])
+        removed_sizes = []
+        for start in range(0, 2 * len(history), 2):
+            if size <= budget:
+                break
+            pair_size = sum(len(line.encode("utf-8")) + 1 for line in lines[start:start + 2])
+            removed_sizes.append(pair_size)
+            size -= pair_size
+        dropped = len(removed_sizes)
+        if size > budget and self.sources and self.sources.base_context:
+            base = self.sources.base_context
+            size += len(base.text.encode("utf-8")) - len(self.sources.text.encode("utf-8"))
+            self.sources = base
+            prefix = "\n".join((self.system, base.text))
+            # The smaller source can leave room for the newest discarded pairs.
+            for pair_size in reversed(removed_sizes):
+                if size + pair_size > budget:
+                    break
+                dropped -= 1
+                size += pair_size
+        del history[:dropped]
+        self.messages = self.messages[2 * dropped:]
+        self.text = "\n".join([prefix, *lines[2 * dropped:]])
         return size
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
@@ -540,10 +555,6 @@ class Conversation:
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
         size = prompt.fit_history(history, settings.budget)
-        if size > settings.budget and self.context and self.context.base_context:
-            history = self.history.copy()
-            prompt = Prompt(settings.instructions, self.context.base_context, _messages(history, question))
-            size = prompt.fit_history(history, settings.budget)
         if size > settings.budget:
             raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
         if privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):

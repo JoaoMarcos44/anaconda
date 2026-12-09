@@ -11,13 +11,14 @@ from anaconda_harness.conversation import ChatSettings, Conversation, Prompt
 from anaconda_harness.experiment_data import fixture_repository
 
 
-def oracle(history, question, settings):
+def oracle(history, question, settings, *, sources=None):
+    prefix = [settings.instructions, *([sources.text] if sources else [])]
     for cut in range(len(history) + 1):
         messages = []
         for user, assistant in history[cut:]:
             messages += [{"role": "user", "content": user}, {"role": "assistant", "content": assistant}]
         messages += [{"role": "user", "content": question}]
-        wire = "\n".join([settings.instructions, *(
+        wire = "\n".join([*prefix, *(
             json.dumps(message, ensure_ascii=False, separators=(",", ":")) for message in messages
         )])
         if len(wire.encode("utf-8")) <= settings.budget:
@@ -61,6 +62,60 @@ def test_budget_eviction_serializes_each_input_message_at_most_once(monkeypatch,
     assert chat.history == [*expected[0], (question, "Resposta local.")][-conversation.MAX_PAIRS:]
     assert result["provider_usage"] == chat.last_usage == {"cached_input_tokens": 0}
     assert len(serialized) <= 2 * len(history) + 1
+
+
+@pytest.mark.parametrize("limit", ["fallback", "expanded", "below-base"])
+def test_context_fallback_serializes_each_message_once(tmp_path, monkeypatch, limit):
+    revision = conversation.Revision(tmp_path, tmp_path, "1" * 40, "src",
+                                     tmp_path / "profile", conversation.ScopePolicy())
+    base = conversation.SourceContext(revision, ("src/app.py",), 'Função\n["ação 🌱"]', (1,))
+    expanded = conversation.SourceContext(revision, base.paths, base.text + '\n["cálculo λ"]' * 60,
+                                         (1, 2), base)
+    source = Mock(spec=conversation.GitScope)
+    source.revision.return_value = revision
+    history = [(f'Questão {i} "ação"\n🌱', f"Resposta {i} cálculo λ") for i in range(8)]
+    question = 'Rever "total"?\n🌱'
+    settings = ChatSettings()
+    budgets = {
+        "fallback": len(oracle(history[-2:], question, settings, sources=base)[1].encode("utf-8")),
+        "expanded": len(oracle([], question, settings, sources=expanded)[1].encode("utf-8")),
+        "below-base": len(oracle([], question, settings, sources=base)[1].encode("utf-8")) - 1,
+    }
+    assert budgets["below-base"] < budgets["fallback"] < budgets["expanded"]
+    settings = ChatSettings(budget=budgets[limit])
+    chat = Conversation(history=history.copy(), context=expanded, binding=(settings, revision))
+    confirm = Mock(return_value=True)
+    sent = []
+    serialized = []
+    original_json = conversation._json
+
+    def count(message):
+        serialized.append(message)
+        return original_json(message)
+
+    def submit(prompt, settings, *, authorized, data_dir):
+        sent.append((prompt.text, prompt.messages, prompt.sources, authorized))
+        return "Resposta local.", {"cached_input_tokens": 0}, {}
+
+    monkeypatch.setattr(conversation, "_json", count)
+    monkeypatch.setattr(Prompt, "submit", submit)
+    if limit == "below-base":
+        with pytest.raises(ValueError, match="orçamento"):
+            chat.ask(question, settings, source, confirm=confirm)
+        assert chat.history == history and not chat.approved and chat.last_usage is None
+        assert not sent
+        confirm.assert_not_called()
+    else:
+        selected = base if limit == "fallback" else expanded
+        kept, wire, messages = oracle(history, question, settings, sources=selected)
+        assert kept == (history[-2:] if limit == "fallback" else [])
+        result = chat.ask(question, settings, source, confirm=confirm)
+        assert sent == [(wire, messages, selected, True)]
+        assert result["prompt_bytes"] == budgets[limit]
+        assert chat.history == [*kept, (question, "Resposta local.")]
+        confirm.assert_called_once_with(expanded)
+    assert chat.context is expanded
+    assert len(serialized) == 2 * len(history) + 1
 
 
 def test_utf8_boundaries_keep_exact_wire_and_failure_history(submitted):
