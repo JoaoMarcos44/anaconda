@@ -24,7 +24,7 @@ from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
-from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
+from .slicing import _conversation_source_variants, committed_slice, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
@@ -126,6 +126,11 @@ class SourceContext:
     text: str
     lines: tuple[int, ...] = ()
     base_context: SourceContext | None = None
+    fallback_factory: Callable[[], SourceContext | None] | None = field(default=None, repr=False, compare=False)
+
+    @cached_property
+    def fallback_context(self) -> SourceContext | None:
+        return self.fallback_factory() if self.fallback_factory else self.base_context
 
     @cached_property
     def selection_id(self) -> str:
@@ -514,21 +519,38 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False):
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
         if path.casefold().endswith(".py"):
-            base_context = None
-            rows, with_imports, external = contract_source_variants(source, functions[0], budget)
+            rows, with_module, with_helper, external = _conversation_source_variants(source, functions[0], budget)
 
             def render_python(lines):
                 return _numbered_source("Função do commit", {"path": path, "lines": list(lines.items()),
                                         "external_names": external, "omitted": "restante do arquivo"})
 
             text = render_python(rows)
-            if rows != with_imports and len(text.encode("utf-8")) <= budget:
-                expanded = render_python(with_imports)
-                if len(expanded.encode("utf-8")) <= budget:
-                    base_context = SourceContext(revision, (path,), text, tuple(rows))
-                    rows, text = with_imports, expanded
             if rows and len(text.encode("utf-8")) <= budget:
-                return SourceContext(revision, (path,), text, tuple(rows), base_context)
+                base = SourceContext(revision, (path,), text, tuple(rows))
+                if rows == with_helper:
+                    return base
+                expanded_text = render_python(with_helper)
+                expanded_size = len(expanded_text.encode("utf-8"))
+                base_context = base if base.size_bytes < expanded_size else None
+                fallback_factory = None
+                if with_module != rows and with_module != with_helper:
+                    def fallback_factory():
+                        module_text = render_python(with_module)
+                        module_size = len(module_text.encode("utf-8"))
+                        if module_size >= expanded_size:
+                            return base_context
+                        return SourceContext(revision, (path,), module_text, tuple(with_module),
+                                             base if base.size_bytes < module_size else None)
+
+                expanded = SourceContext(revision, (path,), expanded_text, tuple(with_helper),
+                                         base_context, fallback_factory)
+                if expanded.size_bytes <= budget:
+                    return expanded
+                fallback = expanded.fallback_context
+                if fallback and fallback.size_bytes <= budget:
+                    return fallback
+                return base
         else:
             suffix = PurePosixPath(path).suffix.casefold()
             file_context = _FILE_TARGET_CONTEXT.get(suffix)
@@ -622,11 +644,13 @@ class Prompt:
             removed_sizes.append(pair_size)
             size -= pair_size
         dropped = len(removed_sizes)
-        if size > budget and self.sources and self.sources.base_context:
-            base = self.sources.base_context
+        changed_source = False
+        while size > budget and self.sources and (base := self.sources.fallback_context):
             size += base.size_bytes - self.sources.size_bytes
             self.sources = base
-            prefix = "\n".join((self.system, base.text))
+            changed_source = True
+        if changed_source:
+            prefix = "\n".join((self.system, self.sources.text))
             # The smaller source can leave room for the newest discarded pairs.
             for pair_size in reversed(removed_sizes):
                 if size + pair_size > budget:

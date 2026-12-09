@@ -700,7 +700,14 @@ def contract_source_variants(source, name, budget):
     return body, expanded, external
 
 
-def _contract_source(source, name, budget, slicing, *, include_module, allow_full=True):
+def _conversation_source_variants(source, name, budget):
+    module = {}
+    expanded, _, external, body = _contract_source(source, name, budget, True, include_module=True,
+                                                   allow_full=False, module_variant=module)
+    return body, module or expanded, expanded, external
+
+
+def _contract_source(source, name, budget, slicing, *, include_module, allow_full=True, module_variant=None):
     lines = physical_lines(source)
     full = dict(enumerate(lines, 1))
     tree = parse_source(source)
@@ -734,16 +741,19 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
         return {}, 0, external, {}
     if include_module:
         imports = {}
-        spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
-                      _type_checking_import_groups(tree, module_bindings, annotation_names),
-                       _module_assignment_spans(tree, module_bindings, external),
-                       _direct_helper_spans(tree, node, module_bindings, bound, external))
-        for span in spans:
-            added = [line for line in span if line not in imports]
-            evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
-            if body_size + evidence_size <= budget:
-                imports.update((line, full[line]) for line in added)
-                body_size += evidence_size
+        module_spans = chain(_unambiguous_import_spans(tree, module_bindings, external),
+                             _type_checking_import_groups(tree, module_bindings, annotation_names),
+                             _module_assignment_spans(tree, module_bindings, external))
+        helper_spans = _direct_helper_spans(tree, node, module_bindings, bound, external)
+        for helper, spans in ((False, module_spans), (True, helper_spans)):
+            for span in spans:
+                added = [line for line in span if line not in imports]
+                evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
+                if body_size + evidence_size <= budget:
+                    if helper and added and module_variant is not None:
+                        module_variant.update(sorted({**imports, **body}.items()))
+                    imports.update((line, full[line]) for line in added)
+                    body_size += evidence_size
         if imports:
             return dict(sorted({**imports, **body}.items())), body_size, external, body
     return body, body_size, external, body
