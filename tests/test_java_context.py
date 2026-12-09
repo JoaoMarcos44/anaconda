@@ -1,8 +1,10 @@
 """Exercise scoped Java investigations with committed, inert fixtures."""
 import hashlib
+import io
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -597,6 +599,107 @@ def test_cli_blocks_missing_java_method_in_explicit_file(java_cli, capsys):
     assert run(f"Confira ausente() em {PATH}.") == 1
     assert "ausente" in capsys.readouterr().err
     assert not sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("reference", [
+    "novo método normalizar()", "novo metodo normalizar()", "new method normalizar()",
+    "novo método `normalizar`", "novo método `normalizar()`", "new method `normalizar()`",
+])
+def test_cli_proposes_new_java_method_in_explicit_file(java_repo, monkeypatch, reference):
+    repo, profile = java_repo
+    committed = (repo / PATH).read_bytes()
+    sent, results = [], []
+
+    def complete(prompt, model, blue, **kwargs):
+        sent.append(prompt)
+        return "Proposta Java.", None
+
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    question = f"Implemente um {reference} em {PATH}."
+    args = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile),
+            "--authorized", "--format", "json", "--prompt", question]
+    assert cli.main(args, on_json=results.append) == 0
+    prompt, = sent
+    result, = results
+    assert result["answer"] == "Proposta Java." and result["selected"] == [PATH]
+    assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= 32000
+    assert "Use Java" in prompt and "return BigDecimal.ONE;" in prompt
+    assert "convertido" not in prompt and "def auxiliar" not in prompt
+    assert (repo / PATH).read_bytes() == committed
+    receipt, = recent_attempts(profile, result["attempt_id"])
+    assert receipt["commit"] == result["commit"] and receipt["selection_id"]
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_console_new_java_method_requires_confirmation(java_repo, monkeypatch, capsys):
+    repo, profile = java_repo
+    sent = []
+    monkeypatch.setattr(conversation.codex, "complete",
+                        lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Proposta Java.", None))
+    question = f"Implemente um novo método normalizar() em {PATH}."
+    monkeypatch.setattr(sys, "stdin", io.StringIO(
+        f"/perguntar {question}\nnão\n/perguntar {question}\nsim\n/sair\n"))
+    assert cli.main(["--console", "--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile)]) == 0
+    output = capsys.readouterr().out
+    assert output.count("Usar estas fontes") == 2 and "cancelado" in output
+    assert output.count(PATH) >= 2 and "Proposta Java." in output
+    assert len(sent) == len(recent_attempts(profile)) == 1
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_new_java_method_keeps_existing_symbol_resolution(java_cli, capsys):
+    repo, run, sent = java_cli
+    fixture_repository(repo, {PATH: SOURCE}, "New Java method with existing targets")
+    for question in (
+        f"Implemente um novo método normalizar() em {PATH} usando calcular().",
+        f"Implemente um novo método `normalizar` em {PATH} usando o método `Total.calcular`.",
+    ):
+        assert run(question) == 0
+    assert len(sent) == 2 and all("return BigDecimal.ONE;" in prompt for prompt in sent)
+    for question in (
+        f"Implemente um novo método normalizar() em {PATH} usando ausente().",
+        f"Implemente um novo método normalizar() em {PATH} e confira normalizar().",
+        f"Implemente um novo método parecido com ausente() em {PATH}.",
+        f"Confira normalizar() em {PATH}.",
+    ):
+        assert run(question) == 1
+        assert capsys.readouterr().err
+    assert len(sent) == 2
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_new_method_exception_requires_one_explicit_java_file(java_cli, capsys):
+    repo, run, sent = java_cli
+    other = "src/contas/Outro.java"
+    python = "src/contas/outro.py"
+    fixture_repository(repo, {PATH: SOURCE, other: "class Outro {}\n", python: "def calcular():\n    return 1\n"},
+                       "New method target boundaries")
+    for question in (
+        "Implemente um novo método normalizar().",
+        f"Implemente um novo método normalizar() em {PATH} e {other}.",
+        f"Implemente um novo método normalizar() em {python}.",
+        f"Implemente um novo método `Total.normalizar` em {PATH}.",
+    ):
+        assert run(question) == 1
+        assert capsys.readouterr().err
+    assert not sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_new_java_method_obeys_budget_scope_and_privacy(java_cli, tmp_path, capsys):
+    repo, run, sent = java_cli
+    long_source = SOURCE + "// comentário externo\n" * 200
+    secret_source = 'class Sigilo { String api_key = "valor-ficticio-local-1234"; }\n'
+    fixture_repository(repo, {PATH: long_source, "src/Sigilo.java": secret_source,
+                              "fora/Outro.java": "class Outro {}\n"}, "New method safety")
+    assert run(f"Implemente um novo método normalizar() em {PATH}.", 2600) == 1
+    assert "orçamento" in capsys.readouterr().err
+    assert run("Implemente um novo método normalizar() em fora/Outro.java.") == 1
+    assert capsys.readouterr().err
+    assert run("Implemente um novo método normalizar() em src/Sigilo.java.") == 1
+    assert "privacidade" in capsys.readouterr().err
+    assert not sent and not recent_attempts(tmp_path / "profile")
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
