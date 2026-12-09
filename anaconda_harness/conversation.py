@@ -234,7 +234,7 @@ def _java_parameter_type(parameters):
     while end < len(text) and (text[end] == "." or is_java_identifier_part(text[end])):
         end += 1
     name = text[:end].rsplit(".", 1)[-1]
-    return bool(name and (name in _JAVA_PRIMITIVE_TYPES or name[0].isupper()))
+    return bool(name and (name in _JAVA_PRIMITIVE_TYPES or name[0].isupper() and not name.isupper()))
 
 
 def _java_signature(question):
