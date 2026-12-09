@@ -561,14 +561,14 @@ def _type_checking_import_groups(
             guard_imports.update(dict.fromkeys(guards, span))
 
 
-def _typing_member_imports(statement, bindings, member):
+def _member_imports(statement, bindings, module, member):
     if isinstance(statement, ast.Import):
         for alias in statement.names:
             name = alias.asname or alias.name
             attribute = f"{name}.{member}"
-            if alias.name == "typing" and bindings[name] == 1 and not bindings[attribute]:
+            if alias.name == module and bindings[name] == 1 and not bindings[attribute]:
                 yield attribute
-    elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == "typing":
+    elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module == module:
         for alias in statement.names:
             name = alias.asname or alias.name
             if alias.name == member and bindings[name] == 1:
@@ -595,7 +595,7 @@ def _module_assignment_spans(
     for index, statement in enumerate(tree.body):
         match statement:
             case ast.Import() | ast.ImportFrom():
-                names = tuple(_typing_member_imports(statement, module_bindings, "TypeVar"))
+                names = tuple(_member_imports(statement, module_bindings, "typing", "TypeVar"))
                 if names and (span := _standalone_span(tree.body, index)) is not None:
                     typevar_imports.update(dict.fromkeys(names, span))
                 continue
@@ -620,6 +620,60 @@ def _module_assignment_spans(
             case _:
                 continue
         yield span
+
+
+def _stable_module_reference(tree, name):
+    for parent in ast.walk(tree):
+        if (isinstance(parent, ast.Attribute) and isinstance(parent.value, ast.Name)
+                and parent.value.id == name and (parent.attr != "MappingProxyType"
+                                                  or isinstance(parent.ctx, (ast.Store, ast.Del)))):
+            return False
+        for child in ast.iter_child_nodes(parent):
+            if (isinstance(child, ast.Name) and child.id == name and isinstance(child.ctx, ast.Load)
+                    and not (isinstance(parent, ast.Attribute) and parent.value is child)):
+                return False
+    return True
+
+
+def _stable_mapping_factory(tree, factory):
+    if isinstance(factory, ast.Attribute) and isinstance(factory.value, ast.Name):
+        return _stable_module_reference(tree, factory.value.id)
+    if isinstance(factory, ast.Name):
+        return all(_stable_module_reference(tree, alias.asname or alias.name)
+                   for statement in ast.walk(tree) if isinstance(statement, ast.Import)
+                   for alias in statement.names if alias.name == "types")
+    return False
+
+
+def _literal_mapping_groups(tree, module_bindings, external):
+    """Yield proven MappingProxyType literal assignments with their factory imports."""
+    needed = {name for name in external if module_bindings[name] == 1}
+    if not needed or "*" in module_bindings:
+        return
+    factories = {}
+    for index, statement in enumerate(tree.body):
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            names = tuple(_member_imports(statement, module_bindings, "types", "MappingProxyType"))
+            if names and (span := _standalone_span(tree.body, index)) is not None:
+                factories.update(dict.fromkeys(names, span))
+            continue
+        if not factories:
+            continue
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if name in needed:
+                pass
+            case ast.AnnAssign(target=ast.Name(id=name), value=value) if name in needed:
+                pass
+            case _:
+                continue
+        match value:
+            case ast.Call(func=factory, args=[ast.Dict(keys=keys, values=values)], keywords=[]):
+                if not all(isinstance(item, ast.Constant) for item in chain(keys, values)):
+                    continue
+                import_span = factories.get(_reference_name(factory))
+                span = _standalone_span(tree.body, index)
+                if import_span is not None and span is not None and _stable_mapping_factory(tree, factory):
+                    yield chain(import_span, span)
 
 
 def _direct_helper_spans(tree, node, module_bindings, bound, external):
@@ -674,7 +728,7 @@ def _concrete_definition(tree, definitions, bindings):
     proven = set()
     if "*" not in bindings:
         for statement in tree.body[:first]:
-            proven.update(_typing_member_imports(statement, bindings, "overload"))
+            proven.update(_member_imports(statement, bindings, "typing", "overload"))
 
     if not signatures:
         has_overload = any(_reference_name(decorator) in proven for decorator in implementation.decorator_list)
@@ -701,13 +755,14 @@ def contract_source_variants(source, name, budget):
 
 
 def _conversation_source_variants(source, name, budget):
-    module = {}
+    module, helper = {}, {}
     expanded, _, external, body = _contract_source(source, name, budget, True, include_module=True,
-                                                   allow_full=False, module_variant=module)
-    return body, module or expanded, expanded, external
+                                                   allow_full=False, module_variant=module, helper_variant=helper)
+    return body, module or expanded, helper or expanded, expanded, external
 
 
-def _contract_source(source, name, budget, slicing, *, include_module, allow_full=True, module_variant=None):
+def _contract_source(source, name, budget, slicing, *, include_module, allow_full=True, module_variant=None,
+                     helper_variant=None):
     lines = physical_lines(source)
     full = dict(enumerate(lines, 1))
     tree = parse_source(source)
@@ -754,6 +809,16 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
                         module_variant.update(sorted({**imports, **body}.items()))
                     imports.update((line, full[line]) for line in added)
                     body_size += evidence_size
+        for span in _literal_mapping_groups(tree, module_bindings, external):
+            added = [line for line in span if line not in imports]
+            evidence_size = sum(len(original_lines[line - 1].encode("utf-8")) for line in added)
+            if body_size + evidence_size <= budget:
+                if added and module_variant is not None and not module_variant:
+                    module_variant.update(sorted({**imports, **body}.items()))
+                if added and helper_variant is not None and not helper_variant:
+                    helper_variant.update(sorted({**imports, **body}.items()))
+                imports.update((line, full[line]) for line in added)
+                body_size += evidence_size
         if imports:
             return dict(sorted({**imports, **body}.items())), body_size, external, body
     return body, body_size, external, body

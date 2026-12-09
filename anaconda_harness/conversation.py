@@ -444,7 +444,7 @@ def _target_context_variants(revision, path, rows, expansions, budget, header):
 
 
 def _python_target_context(revision, path, source, name, budget):
-    rows, with_module, with_helper, external = _conversation_source_variants(source, name, budget)
+    rows, with_module, with_helper, with_mapping, external = _conversation_source_variants(source, name, budget)
     if not rows:
         return None
 
@@ -453,17 +453,38 @@ def _python_target_context(revision, path, source, name, budget):
                                 "external_names": external, "omitted": "restante do arquivo"})
 
     base = SourceContext(revision, (path,), render(rows), tuple(rows))
-    if rows == with_helper:
+    if rows == with_helper and rows == with_mapping:
         return base if base.size_bytes <= budget else None
 
-    fallback_factory = None
-    if with_module != rows and with_module != with_helper:
-        def fallback_factory():
-            module = SourceContext(revision, (path,), render(with_module), tuple(with_module), base)
-            return module if module.size_bytes < expanded_size else base
+    if rows == with_helper:
+        expanded = base
+    else:
+        fallback_factory = None
+        if with_module != rows and with_module != with_helper:
+            def fallback_factory():
+                module = SourceContext(revision, (path,), render(with_module), tuple(with_module), base)
+                return module if module.size_bytes < helper_size else base
 
-    expanded = SourceContext(revision, (path,), render(with_helper), tuple(with_helper), base, fallback_factory)
-    expanded_size = expanded.size_bytes
+        expanded = SourceContext(revision, (path,), render(with_helper), tuple(with_helper), base, fallback_factory)
+    helper_size = expanded.size_bytes
+    if with_mapping != with_helper:
+        helper = expanded
+
+        def mapping_fallback():
+            candidate = helper
+            while candidate is not None and candidate.size_bytes >= mapping_size:
+                candidate = candidate.fallback_context
+            return candidate
+
+        expanded = SourceContext(revision, (path,), render(with_mapping), tuple(with_mapping), helper, mapping_fallback)
+        mapping_size = expanded.size_bytes
+        while expanded is not None:
+            if expanded.size_bytes <= budget:
+                return expanded
+            expanded = expanded.fallback_context
+        return None
+
+    expanded_size = helper_size
     if expanded_size <= budget:
         return expanded
     fallback = expanded.fallback_context

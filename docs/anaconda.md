@@ -177,6 +177,8 @@ Ao citar uma função com assinaturas contíguas de `typing.overload` e uma úni
 
 Uma declaração simples como `V = typing.TypeVar("V")` pode entrar junto do import que identifica `typing`, quando a função usa `V` e há espaço para o grupo inteiro.
 
+Uma tabela literal criada por `types.MappingProxyType` pode entrar junto do import da fábrica. A seleção exige vínculos inequívocos e verifica se o grupo cabe no contexto serializado.
+
 Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo com `/escopo` e pergunte por uma única função. Se o arquivo passar de 48 KiB, o contexto é enviado como um recorte numerado da função, limitado a 48 KiB e sujeito à confirmação e ao orçamento da conversa.
 
 ### Recortar uma função TypeScript

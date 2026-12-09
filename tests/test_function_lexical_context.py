@@ -203,6 +203,102 @@ def test_function_preview_omits_other_module_assignments(module):
     assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), ["LIMITE"])
 
 
+@pytest.mark.parametrize(("factory_import", "factory", "annotation"), [
+    ("from types import MappingProxyType\n", "MappingProxyType", ""),
+    ("from types import MappingProxyType as frozen\n", "frozen", ": Final"),
+    ("from types import ＭappingProxyType as frozen\n", "frozen", ""),
+    ("import types\n", "types.MappingProxyType", ""),
+    ("import types as t\n", "t.MappingProxyType", ": Final"),
+], ids=["direct", "direct-alias-annotated", "unicode-normalized-import", "qualified", "qualified-alias-annotated"])
+def test_function_preview_keeps_literal_mapping_and_factory_as_one_group(factory_import, factory, annotation):
+    assignment = f'ESCAPES{annotation} = {factory}(\n    {{"é": "E", "x": "X"}},\n)\n'
+    body = "def calcular(key):\n    return ESCAPES[key]\n"
+    source = (factory_import + assignment + "# " + "z" * 1500 + "\n" + body).replace("\n", "\r\n")
+    prefix = (factory_import + assignment).replace("\n", "\r\n")
+    body = body.replace("\n", "\r\n")
+    body_start = len(prefix.splitlines()) + 2
+    body_rows = dict(enumerate(body.splitlines(), body_start))
+    full_rows = {**dict(enumerate(prefix.splitlines(), 1)), **body_rows}
+    size = len((prefix + body).encode("utf-8"))
+
+    assert contract_source(source, "calcular", size, include_module=False) == (
+        body_rows, len(body.encode("utf-8")), ["ESCAPES"],
+    )
+    assert contract_source(source, "calcular", size) == (full_rows, size, ["ESCAPES"])
+    assert contract_source(source, "calcular", size - 1) == (body_rows, len(body.encode("utf-8")), ["ESCAPES"])
+
+
+@pytest.mark.parametrize("module", [
+    'from types import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"})\nMappingProxyType = other\n',
+    'from other import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"})\n',
+    'from types import MappingProxyType\nfrom other import *\nESCAPES = MappingProxyType({"x": "X"})\n',
+    'from types import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"})\nESCAPES = other\n',
+    'from types import MappingProxyType\nif condition:\n    ESCAPES = MappingProxyType({"x": "X"})\n',
+    'from types import MappingProxyType\nESCAPES = OTHER = MappingProxyType({"x": "X"})\n',
+    'from types import MappingProxyType; other = 1\nESCAPES = MappingProxyType({"x": "X"})\n',
+    'from types import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"}); other = 1\n',
+    'from types import MappingProxyType\nESCAPES = MappingProxyType({key: "X"})\n',
+    'from types import MappingProxyType\nESCAPES = MappingProxyType({"x": value})\n',
+    'from types import MappingProxyType\nESCAPES = MappingProxyType({**other})\n',
+    'from types import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"}, other)\n',
+    'from types import MappingProxyType\nESCAPES = MappingProxyType(mapping={"x": "X"})\n',
+    'from types import MappingProxyType\nalias = MappingProxyType\nESCAPES = alias({"x": "X"})\n',
+    'import types as t\nt.MappingProxyType = other\nESCAPES = t.MappingProxyType({"x": "X"})\n',
+    'import types as t\nclass Patch:\n    t.MappingProxyType = other\nESCAPES = t.MappingProxyType({"x": "X"})\n',
+    'import types as t\nalias = t\nalias.MappingProxyType = other\nESCAPES = t.MappingProxyType({"x": "X"})\n',
+    'import types as t\nt.__dict__["MappingProxyType"] = other\nESCAPES = t.MappingProxyType({"x": "X"})\n',
+    'import types as t\nt.MappingProxyType = other\nfrom types import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"})\n',
+    'import types as t\nalias = t\nalias.MappingProxyType = other\nfrom types import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"})\n',
+    'ESCAPES = MappingProxyType({"x": "X"})\nfrom types import MappingProxyType\n',
+], ids=["factory-rebound", "wrong-module", "wildcard", "target-rebound", "conditional", "multiple-targets",
+        "shared-import", "shared-assignment", "dynamic-key", "dynamic-value", "unpacked-mapping", "extra-arg",
+        "keyword-arg", "factory-alias", "attribute-rebound", "class-attribute-rebound", "module-alias-rebound",
+        "module-dict-rebound", "direct-import-after-attribute-rebound", "direct-import-after-alias-rebound",
+        "import-after-use"])
+def test_function_preview_omits_unproven_literal_mapping(module):
+    body = "def calcular(key):\n    return ESCAPES[key]\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), len(module.splitlines()) + 2))
+
+    assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), ["ESCAPES"])
+
+
+def test_function_preview_ignores_mapping_shadowed_by_function_parameter():
+    module = 'from types import MappingProxyType\nESCAPES = MappingProxyType({"x": "X"})\n'
+    body = "def calcular(ESCAPES, key):\n    return ESCAPES[key]\n"
+    source = module + "# " + "z" * 1500 + "\n" + body
+    body_rows = dict(enumerate(body.splitlines(), 4))
+
+    assert contract_source(source, "calcular", 1000) == (body_rows, len(body.encode("utf-8")), [])
+
+
+def test_literal_mapping_does_not_displace_existing_module_evidence():
+    factory_import = "from types import MappingProxyType\n"
+    mapping = 'ESCAPES = MappingProxyType({"x": "X"})\n'
+    constant = "LIMITE = 3\n"
+    body = "def calcular(key):\n    return ESCAPES[key], LIMITE\n"
+    source = factory_import + mapping + constant + "# " + "z" * 1500 + "\n" + body
+    budget = len((factory_import + mapping + body).encode("utf-8"))
+    rows = {3: constant.rstrip(), 5: body.splitlines()[0], 6: body.splitlines()[1]}
+
+    assert contract_source(source, "calcular", budget) == (
+        rows, len((constant + body).encode("utf-8")), ["ESCAPES", "LIMITE"],
+    )
+
+
+def test_mapping_factory_used_by_function_remains_when_group_does_not_fit():
+    factory_import = "import types as t\n"
+    mapping = 'ESCAPES = t.MappingProxyType({"x": "X"})\n'
+    body = "def calcular(key):\n    return ESCAPES[key], t.MappingProxyType\n"
+    source = factory_import + mapping + "# " + "z" * 1500 + "\n" + body
+    budget = len((factory_import + mapping + body).encode("utf-8")) - 1
+    rows = {1: factory_import.rstrip(), 4: body.splitlines()[0], 5: body.splitlines()[1]}
+
+    assert contract_source(source, "calcular", budget) == (
+        rows, len((factory_import + body).encode("utf-8")), ["ESCAPES", "t"],
+    )
+
+
 @pytest.mark.parametrize(("overload_import", "decorator"), [
     ("import typing", "typing.overload"),
     ("import typing as t", "t.overload"),
