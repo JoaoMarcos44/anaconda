@@ -7,7 +7,7 @@ import re
 import symtable
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
-from itertools import accumulate, chain, islice
+from itertools import chain, islice
 import warnings
 
 from .privacy import privacy_flags
@@ -34,16 +34,12 @@ def _module_bindings(tree: ast.Module, lines: list[str]) -> Counter[str]:
     """Count module-level bindings and direct attribute writes, including conditional ones."""
     classes = []
     names, _ = _scope_binding_counts(tree.body, classes)
-    if not classes:
-        return names
-    # Unicode can normalize to an ASCII identifier. Keep all such lines on the AST path.
-    suspicious = list(accumulate(
-        (not line.isascii() or "global" in line or "TYPE_CHECKING" in line for line in lines), initial=0,
-    ))
     while classes:
         node = classes.pop()
         start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
-        if suspicious[start - 1] == suspicious[node.end_lineno]:
+        text = "\n".join(lines[start - 1:node.end_lineno])
+        # Unicode can normalize to an ASCII identifier. Keep it on the AST path.
+        if text.isascii() and "global" not in text and "TYPE_CHECKING" not in text:
             continue
         local, declared_global = _scope_binding_counts(node.body, classes)
         for name, count in local.items():
