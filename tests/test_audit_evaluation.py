@@ -35,6 +35,24 @@ def judgment(**changes):
     return {**value, **changes}
 
 
+def test_audit_prompt_reuses_the_sources_when_investigation_focus_changes():
+    files = {"src/total.py": "def total():\n    return 'ação 🌱'\n",
+             "src/taxas.py": "limite = 2\n"}
+    focus = {"hypothesis": "O cálculo ignora o limite.", "contract": "Preservar o texto literal."}
+    stable = claude_code.audit_prompt(files)
+    serialized = stable.split("Source files follow.\n", 1)[1]
+    assert json.loads(serialized) == files
+    assert len(serialized.encode("utf-8")) < len(json.dumps(files, ensure_ascii=False).encode("utf-8"))
+
+    for question in (focus, {**focus, "hypothesis": "O limite é aplicado duas vezes."}):
+        prompt = claude_code.audit_prompt(files, skill="evidence-review", case_focus=question)
+        assert prompt.startswith(stable + "\n")
+        assert "Foco escolhido pelo operador" in prompt[len(stable):]
+        serialized = prompt.rsplit("(a verificar): ", 1)[1]
+        assert json.loads(serialized) == question
+        assert len(serialized.encode("utf-8")) < len(json.dumps(question, ensure_ascii=False).encode("utf-8"))
+
+
 def test_fixture_is_reproducible_and_contains_distinct_multifile_revisions(tmp_path, capsys):
     first = invoke_fixture(tmp_path / "first", capsys)
     second = invoke_fixture(tmp_path / "second", capsys)

@@ -102,6 +102,29 @@ def test_cache_distinguishes_local_utf8_text_from_provider_tokens(capsys, limit)
     assert session.chat.history == [("olá", "🌱")] and session.chat.last_usage is None
 
 
+def test_conversation_sends_compact_slice_with_original_line_numbers(project, monkeypatch):
+    repo, profile, _ = project
+    scope = conversation.GitScope(repo, "src/price.py", profile, line=3)
+    sent = []
+
+    def submit(prompt, settings, **kwargs):
+        sent.append(prompt)
+        return "Resposta local.", None, {}
+
+    monkeypatch.setattr(conversation.Prompt, "submit", submit)
+    result = conversation.Conversation().ask("Qual é o cálculo?", conversation.ChatSettings(), scope,
+                                               confirm=lambda context: True)
+    prompt, = sent
+    header, serialized = prompt.sources.text.split("\n", 1)
+    payload = json.loads(serialized)
+    assert "[número,texto]" in header
+    assert payload["path"] == "src/price.py"
+    assert dict(payload["lines"]) == {1: "from .cost import cost", 2: "def preço(value):",
+                                      3: "    return cost(value)"}
+    assert prompt.sources.lines == (1, 2, 3)
+    assert result["prompt_bytes"] == len(prompt.text.encode("utf-8"))
+
+
 @pytest.mark.parametrize("provider", ["codex", "claude-code"])
 @pytest.mark.parametrize("usage, incoming, outgoing", [
     ({"input_tokens": 91, "output_tokens": 14, "cached_input_tokens": 53}, "91", "14"),

@@ -122,10 +122,13 @@ def input_bytes(prompt: str) -> bytes:
 
 
 def render_prompt(files: dict[str, str], *, skill: str | None = None, case_focus: dict | None = None) -> str:
-    focus = f"Foco escolhido pelo operador: {SKILLS[skill]}\n" if skill is not None else ""
+    sections = [INSTRUCTIONS + json.dumps(files, ensure_ascii=False, separators=(",", ":"))]
+    if skill is not None:
+        sections.append(f"Foco escolhido pelo operador: {SKILLS[skill]}")
     if case_focus is not None:
-        focus += "Hipótese e contrato declarados pelo operador (a verificar): " + json.dumps(case_focus, ensure_ascii=False) + "\n"
-    return focus + INSTRUCTIONS + json.dumps(files, ensure_ascii=False)
+        focus = json.dumps(case_focus, ensure_ascii=False, separators=(",", ":"))
+        sections.append("Hipótese e contrato declarados pelo operador (a verificar): " + focus)
+    return "\n".join(sections)
 
 
 def submission_prompt(files: dict[str, str], *, skill: str | None = None, case_focus: dict | None = None, render=render_prompt) -> str:

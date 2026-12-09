@@ -227,12 +227,13 @@ def _targeted_context(index, revision, budget, target):
 def _build_context(revision: Revision, budget: int, target=((), ())) -> SourceContext:
     if revision.line is not None:
         excerpt = committed_slice(revision, revision.line)
-        text = "Fatia estática com números de linha do commit em JSON\n" + _json(
-            {"path": revision.scope, "lines": excerpt["lines"],
+        lines = [(row["line"], row["text"]) for row in excerpt["lines"]]
+        text = "Fatia do commit em JSON [número,texto] da linha original\n" + _json(
+            {"path": revision.scope, "lines": lines,
              "unresolved_names": excerpt["graph"]["unresolved_names"], "approximations": excerpt["graph"]["approximations"]})
         if len(text.encode("utf-8")) > budget:
             raise ValueError("A fatia excede o orçamento de contexto. Ajuste /orcamento.")
-        return SourceContext(revision, (revision.scope,), text, tuple(row["line"] for row in excerpt["lines"]))
+        return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes, include_config=revision.include_config)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
