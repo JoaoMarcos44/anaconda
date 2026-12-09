@@ -24,7 +24,7 @@ from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
-from .slicing import committed_slice, contract_source, parse_source, physical_lines
+from .slicing import committed_slice, contract_source_variants, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 from .typescript_context import typescript_excerpt
 
@@ -348,9 +348,18 @@ def _targeted_context(index, revision, budget, target):
         (path, source), = files.items()
         base_context = None
         if path.casefold().endswith(".py"):
-            rows, _, external = contract_source(source, functions[0], budget, include_module=False)
-            text = _numbered_source("Função do commit",
-                {"path": path, "lines": list(rows.items()), "external_names": external, "omitted": "restante do arquivo"})
+            rows, with_imports, external = contract_source_variants(source, functions[0], budget)
+
+            def render_python(lines):
+                return _numbered_source("Função do commit", {"path": path, "lines": list(lines.items()),
+                                        "external_names": external, "omitted": "restante do arquivo"})
+
+            text = render_python(rows)
+            if rows != with_imports and len(text.encode("utf-8")) <= budget:
+                expanded = render_python(with_imports)
+                if len(expanded.encode("utf-8")) <= budget:
+                    base_context = SourceContext(revision, (path,), text, tuple(rows))
+                    rows, text = with_imports, expanded
         elif len(filenames) == 1 and path.casefold().endswith((".ts", ".tsx")):
             rows = typescript_excerpt(source, path, functions[0], revision.root)
             text = _numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",

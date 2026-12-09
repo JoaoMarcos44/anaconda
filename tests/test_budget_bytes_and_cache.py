@@ -102,6 +102,23 @@ def test_cache_distinguishes_local_utf8_text_from_provider_tokens(capsys, limit)
     assert session.chat.history == [("olá", "🌱")] and session.chat.last_usage is None
 
 
+def test_cache_reports_separate_utf8_bytes_for_stored_base_slice(capsys):
+    session = Session()
+    base = conversation.SourceContext(None, ("src/alvo.py",), "ação")
+    session.chat.context = conversation.SourceContext(None, base.paths, "área 🌱", base_context=base)
+    session.chat.last_prompt_bytes = 2400
+
+    session.execute("/cache")
+    output = capsys.readouterr().out
+    assert "Contexto Git em memória: 10 bytes UTF-8\n" in output
+    assert "Recorte-base Git em memória: 6 bytes UTF-8" in output
+    assert "Último prompt: 2400 bytes UTF-8\n" in output
+
+    session.chat.context = base
+    session.execute("/cache")
+    assert "Recorte-base Git em memória" not in capsys.readouterr().out
+
+
 def test_conversation_sends_compact_slice_with_original_line_numbers(project, monkeypatch):
     repo, profile, _ = project
     scope = conversation.GitScope(repo, "src/price.py", profile, line=3)

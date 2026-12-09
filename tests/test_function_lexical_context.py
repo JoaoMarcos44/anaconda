@@ -1,13 +1,16 @@
 """Exercise lexical dependencies in bounded Git function previews."""
 
+import hashlib
 import json
 import subprocess
 
 import pytest
 
+from anaconda_harness import conversation, slicing
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_context import context, prepare
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.slicing import contract_source
 
 
@@ -345,3 +348,74 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
         assert payload["lines"] == [[6, "def calcular(valores):"],
                                     [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
         assert context.lines == (6, 7)
+
+
+def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp_path, monkeypatch):
+    path = "src/calculo.py"
+    head = "import os\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .modelo import Valor\n"
+    body = "def calcular(valor: Valor):\n    return os.name, valor\n"
+    source = head + "# " + "z" * 5000 + "\n" + body
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {path: source, "src/modelo.py": "class Valor:\n    pass\n"}, "contexto Python")
+    profile = tmp_path / "profile"
+    scope = GitScope(repo, "src", profile)
+    revision = scope.revision()
+    first = f"Confira calcular() no arquivo {path}."
+    follow = "Confira também o arredondamento e explique as etapas do cálculo."
+
+    def evidence(numbers):
+        return conversation._numbered_source("Função do commit", {"path": path,
+            "lines": [[n, source.splitlines()[n - 1]] for n in numbers],
+            "external_names": ["Valor", "os"], "omitted": "restante do arquivo"})
+
+    primary, expanded = evidence((6, 7)), evidence((1, 2, 3, 4, 6, 7))
+
+    def wire(text, question, history=()):
+        candidate = conversation.SourceContext(revision, (path,), text)
+        return Prompt(ChatSettings().instructions, candidate, conversation._messages(history, question)).text
+
+    first_wire, next_wire = wire(expanded, first), wire(primary, follow)
+    budget = len(first_wire.encode())
+    assert len(next_wire.encode()) <= budget < len(wire(expanded, follow).encode())
+    assert len(wire(primary, follow, ((first, "Simulado."),)).encode()) > budget
+    sent, confirms, parses, captured = [], [], [], []
+    parse = slicing.parse_source
+
+    def parse_once(source):
+        parses.append(source)
+        return parse(source)
+
+    read_inventory = conversation.read_inventory
+
+    def capture(index, paths):
+        captured.extend(paths)
+        return read_inventory(index, paths)
+
+    def complete(prompt, *_args, **_kwargs):
+        sent.append(prompt)
+        return "Simulado.", None
+
+    monkeypatch.setattr(slicing, "parse_source", parse_once)
+    monkeypatch.setattr(conversation, "read_inventory", capture)
+    monkeypatch.setattr(conversation.codex, "complete", complete)
+    chat, settings = Conversation(), ChatSettings(budget=budget)
+
+    def confirm(context):
+        confirms.append(context.lines)
+        return True
+
+    initial = chat.ask(first, settings, scope, confirm=confirm)
+    result = chat.ask(follow, settings, scope, confirm=confirm)
+    assert sent[0] == first_wire
+    assert sent[1] == next_wire and chat.history == [(follow, "Simulado.")]
+    assert all(row["selected"] == [path] for row in (initial, result))
+    assert result["prompt_bytes"] == len(sent[1].encode()) <= budget
+    assert confirms == [(1, 2, 3, 4, 6, 7)] and parses == [source] and captured == [path]
+    for row, text in ((initial, expanded), (result, primary)):
+        receipt, = recent_attempts(profile, row["attempt_id"])
+        assert receipt["selection_id"] == hashlib.sha256(text.encode()).hexdigest()
+
+    tightened = ChatSettings(budget=budget - 1)
+    smaller = Conversation().ask(first, tightened, scope, confirm=confirm)
+    assert sent[2] == wire(primary, first) and smaller["selected"] == [path]
+    assert confirms[-1] == (6, 7)
