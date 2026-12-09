@@ -131,8 +131,9 @@ _QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'"""
 _REFERENCE_CHUNK = re.compile(r'''[^\s`"()\[\]{};]+''')
 _POSIX_WORD = re.compile(r"(?:[A-Za-z]:)?[\w./-]+")
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
-_NAMED_DEFINITION = re.compile(r"\b(?:função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
+_NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
+_JAVA_METHOD_LABELS = {"método", "metodo", "method"}
 
 
 def _unquoted_reference_words(question, start, end):
@@ -171,8 +172,11 @@ def _reference_words(question):
     yield from _unquoted_reference_words(question, start, len(question))
 
 
-def _symbol_targets(question, path_spans):
-    names = [(match[1], match.start(1) - 1, match.end()) for match in _NAMED_DEFINITION.finditer(question)]
+def _java_identifier(name):
+    return bool(name and is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))
+
+
+def _symbol_targets(question, path_spans, names, qualified):
     for call in re.finditer(r"\(\)", question):
         start = end = call.start()
         while start:
@@ -185,20 +189,28 @@ def _symbol_targets(question, path_spans):
             names.append((question[start:end], start, call.end()))
     for name, start, end in names:
         parts = _JAVA_UNICODE_ESCAPE.split(name)
-        if len(parts) > 1 and all(is_java_identifier_part(char) for part in parts for char in part):
+        if len(parts) > 1 and ((start, end) in qualified
+                               or all(is_java_identifier_part(char) for part in parts for char in part)):
             previous = bisect_right(path_spans, start, key=lambda span: span[0]) - 1
             if previous >= 0 and end <= path_spans[previous][1]:
                 continue
             raise ValueError("Use o identificador como lido pelo JDK, sem escape Unicode.")
-    return {name for name, _, _ in names if name.isidentifier()
-            or (is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))}
+    return {name for name, start, end in names
+            if (start, end) in qualified or name.isidentifier() or _java_identifier(name)}
 
 
 def _question_target(question):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
+    definitions = list(_NAMED_DEFINITION.finditer(question))
+    names = [(match[2], match.start(2) - 1, match.end()) for match in definitions]
+    qualified = {(match.start(2) - 1, match.end()) for match in definitions
+                 if match[1] in _JAVA_METHOD_LABELS and "." in match[2]
+                 and all(map(_java_identifier, _JAVA_UNICODE_ESCAPE.sub("a", match[2]).split(".")))}
     paths = set()
     path_spans = []
     for raw, quoted, start, end in _reference_words(question):
+        if (start, end) in qualified:
+            continue
         name = raw.rstrip(".")
         label = None
         windows = "\\" in name
@@ -226,7 +238,7 @@ def _question_target(question):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
             path_spans.append((start, end))
-    functions = _symbol_targets(question, path_spans)
+    functions = _symbol_targets(question, path_spans, names, qualified)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
     return tuple(sorted(paths)), tuple(sorted(functions))
@@ -264,6 +276,14 @@ def _resolve_named_targets(files, root, functions, requested):
         for path, methods in java_methods.items():
             for name in resolved.keys() & methods.keys():
                 resolved[name].add(path)
+    if "." in functions[0]:
+        if java_methods is None:
+            raise ValueError("O JDK 17 ou superior é necessário para localizar um método Java qualificado.")
+        matches = resolved[functions[0]]
+        if len(matches) != 1:
+            raise ValueError("Método Java qualificado ausente ou ambíguo. Confira a classe ou cite o arquivo Java.")
+        requested.update(matches)
+        return java_methods
     for path, source in files.items():
         if not path.casefold().endswith(".py"):
             continue
@@ -291,6 +311,9 @@ def _resolve_named_targets(files, root, functions, requested):
 
 def _targeted_context(index, revision, budget, target):
     filenames, functions = target
+    qualified = any("." in name for name in functions)
+    if qualified and (len(functions) != 1 or len(filenames) > 1):
+        raise ValueError("Informe um método Java qualificado e cite no máximo um arquivo Java por pergunta.")
     available = index.entries
     requested = set()
     for filename in filenames:
@@ -301,19 +324,23 @@ def _targeted_context(index, revision, budget, target):
         if len(matches) != 1:
             raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
         requested.update(matches)
+    extensions = (".java",) if qualified else (".py", ".java")
     paths = sorted(requested) if requested else [
-        p for p in inventory_order(available, {}) if p.casefold().endswith((".py", ".java"))
+        p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
     ]
     snapshot = read_inventory(index, paths)
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
+    if qualified and not filenames and set(paths) - snapshot.files.keys():
+        raise ValueError("O lote Java ficou incompleto. Cite o arquivo Java para localizar o método qualificado.")
     java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested) if functions else {}
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
-    text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
-    if len(text.encode("utf-8")) <= budget:
-        return SourceContext(revision, tuple(files), text)
+    if not qualified:
+        text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
+        if len(text.encode("utf-8")) <= budget:
+            return SourceContext(revision, tuple(files), text)
     if len(files) == len(functions) == 1:
         (path, source), = files.items()
         if path.casefold().endswith(".py"):

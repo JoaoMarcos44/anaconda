@@ -116,6 +116,105 @@ def java_cli(tmp_path, monkeypatch):
     return repo, run, sent
 
 
+OWNER_PATH = "src/Externa.java"
+OWNER_SOURCE = """package exemplo;
+class Externa {
+    static int calcular() { return auxiliar(); }
+    private static int auxiliar() { return 90; }
+    static class Interna {
+        int calcular() { return 42; }
+        int calcular(int n) { return n + 43; }
+    }
+}
+"""
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize(("question", "expected"), [
+    ("Confira o método `Externa.Interna.calcular` em Externa.java.", [1, 6, 7]),
+    ("Confira o metodo `Externa.calcular`.", [1, 3]),
+    ("Confira o method `Externa.Interna.calcular`.", [1, 6, 7]),
+    ("Confira o método `Externa.Int€rna.calcular`.", [1, 6, 7]),
+])
+def test_cli_qualified_java_method_selects_exact_owner_even_when_full_file_fits(java_cli, question, expected):
+    repo, run, sent = java_cli
+    source = OWNER_SOURCE.replace("Interna", "Int€rna") if "Int€rna" in question else OWNER_SOURCE
+    fixture_repository(repo, {OWNER_PATH: source}, "Java method owners")
+    assert run(question) == 0
+    prompt, = sent
+    evidence = json.loads(prompt.splitlines()[-2])
+    assert evidence["path"] == OWNER_PATH
+    assert evidence["lines"] == [[line, source.splitlines()[line - 1]] for line in expected]
+    assert "auxiliary_candidate_lines" not in evidence
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_qualified_java_method_rejects_missing_owner_and_file_collision(java_cli, capsys):
+    repo, run, sent = java_cli
+    fixture_repository(repo, {OWNER_PATH: OWNER_SOURCE,
+                              "src/Other.java": OWNER_SOURCE.replace("package exemplo;", "package outro;")},
+                       "Java owner collision")
+    assert run("Confira o método `Ausente.calcular` em Externa.java.") == 1
+    assert "ausente" in capsys.readouterr().err
+    assert run("Confira o método `exemplo.Externa.calcular` em Externa.java.") == 1
+    assert "ausente" in capsys.readouterr().err
+    assert run("Confira o método `Externa.Interna.calcular`.") == 1
+    assert "ambíguo" in capsys.readouterr().err
+    assert not sent
+    assert run("Confira o método `Externa.Interna.calcular` em Externa.java.") == 0
+    assert len(sent) == 1
+
+
+def test_cli_qualified_java_method_requires_jdk_even_when_file_is_explicit(java_cli, monkeypatch, capsys):
+    repo, run, sent = java_cli
+    fixture_repository(repo, {OWNER_PATH: OWNER_SOURCE}, "Java owner without JDK")
+    monkeypatch.setattr(conversation, "find_methods", lambda *_: None)
+    assert run("Confira o método `Externa.calcular` em Externa.java.") == 1
+    assert "JDK" in capsys.readouterr().err
+    assert not sent
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_conversation_confirms_only_qualified_java_lines_before_sending(java_cli, tmp_path):
+    repo, _, sent = java_cli
+    fixture_repository(repo, {OWNER_PATH: OWNER_SOURCE}, "Qualified Java consent")
+    source = conversation.GitScope(repo, "src", tmp_path / "profile")
+    chat = conversation.Conversation()
+    settings = conversation.ChatSettings()
+    question = "Confira o método `Externa.Interna.calcular` em Externa.java."
+    confirmed = []
+
+    def deny(context):
+        confirmed.append((context.paths, context.lines))
+        return False
+
+    with pytest.raises(ValueError, match="cancelado"):
+        chat.ask(question, settings, source, confirm=deny)
+    assert not sent and confirmed == [((OWNER_PATH,), (1, 6, 7))]
+    assert chat.ask(question, settings, source, confirm=lambda _: True)["selected"] == [OWNER_PATH]
+    assert len(sent) == 1
+
+
+def test_question_target_keeps_plain_qualified_calls_and_function_keyword():
+    assert conversation._question_target("Confira obj.calcular() e a função `obj.calcular`.") == ((), ("calcular",))
+    assert conversation._question_target("Confira o método `Externa.java`.") == ((), ("Externa.java",))
+    assert conversation._question_target("Confira `Externa.java`.") == (("Externa.java",), ())
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_cli_plain_java_call_still_matches_by_method_name(java_cli):
+    repo, run, sent = java_cli
+    fixture_repository(repo, {OWNER_PATH: OWNER_SOURCE + "// fora do recorte\n" * 180}, "Plain Java call")
+    assert run("Confira obj.calcular() em Externa.java.", 3200) == 0
+    payload = json.loads(sent[0].splitlines()[-2])
+    assert [line for line, _ in payload["lines"]] == [1, 3, 6, 7]
+
+
+def test_question_target_rejects_unicode_escape_in_qualified_java_method():
+    with pytest.raises(ValueError, match="sem escape Unicode"):
+        conversation._question_target(r"Confira o método `Externa.\u0063alcular`.")
+
+
 @pytest.fixture
 def java_helpers(java_cli):
     repo, run, sent = java_cli

@@ -65,7 +65,7 @@ class JavaScope {
                     var spans = new ArrayList<Span>();
                     for (Tree declaration : unit.getTypeDecls()) {
                         if (declaration instanceof ClassTree type) {
-                            methods(unit, type, names, positions, spans);
+                            methods(unit, type, type.getSimpleName().toString(), names, positions, spans);
                         }
                     }
                     if (!spans.isEmpty()) {
@@ -88,15 +88,19 @@ class JavaScope {
         }
     }
 
-    private static void methods(CompilationUnitTree unit, ClassTree type, Set<String> names,
+    private static void methods(CompilationUnitTree unit, ClassTree type, String owner, Set<String> names,
                                 SourcePositions positions, List<Span> spans) {
         for (Tree member : type.getMembers()) {
             if (member instanceof ClassTree nested) {
-                methods(unit, nested, names, positions, spans);
+                methods(unit, nested, owner + "." + nested.getSimpleName(), names, positions, spans);
             } else if (member instanceof MethodTree method) {
                 String name = method.getName().toString();
                 if (names.contains(name)) {
                     add(unit, method, name, positions, spans);
+                }
+                String qualified = owner + "." + name;
+                if (names.contains(qualified)) {
+                    add(unit, method, qualified, positions, spans);
                 }
             }
         }

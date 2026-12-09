@@ -43,7 +43,7 @@ def find_methods(sources, names, repo):
         original_names.setdefault(declaration_name, []).append(name)
     # Keep names outside the native Windows code page intact in the child process arguments.
     encoded_names = [b64encode(name.encode("utf-8")).decode("ascii") for name in original_names]
-    include_helpers = len(paths) == len(original_names) == 1
+    include_helpers = len(paths) == len(original_names) == 1 and "." not in next(iter(original_names))
     if include_helpers:
         encoded_names.insert(0, "+")
     platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
