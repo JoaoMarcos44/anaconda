@@ -31,6 +31,15 @@ public final class Total {
 PATH = "src/contas/Total.java"
 
 
+SIGNATURE_PATH = "src/Conta.java"
+SIGNATURE_SOURCE = """class Conta {
+    int calcular() { return 1; }
+    int debitar(int valor) { return valor - 1; }
+    int debitar(String valor) { return valor.length(); }
+}
+"""
+
+
 @pytest.fixture
 def java_repo(tmp_path):
     repo = tmp_path / "repo"
@@ -363,6 +372,123 @@ def test_conversation_confirms_only_qualified_java_lines_before_sending(java_cli
     assert not sent and confirmed == [((OWNER_PATH,), (1, 6, 7))]
     assert chat.ask(question, settings, source, confirm=lambda _: True)["selected"] == [OWNER_PATH]
     assert len(sent) == 1
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize(("reference", "name"), [
+    ("method `Conta.debitar(int)`", "Conta.debitar"),
+    ("método `Conta.debitar(double)`", "Conta.debitar"),
+    ("método `Conta.ausente(int)`", "Conta.ausente"),
+    ("method Conta.debitar(int)", "Conta.debitar"),
+    ("Conta.debitar(int)", "Conta.debitar"),
+    ("Conta.debitar(String)", "Conta.debitar"),
+    ("method `Conta.debitar(URL)`", "Conta.debitar"),
+    ("método `Conta.debitar(java.util.List<String> itens)`", "Conta.debitar"),
+    ("method `Conta.debitar(@Valid(true) String valor)`", "Conta.debitar"),
+    pytest.param("method `Conta.debitar(\n    int valor\n)`", "Conta.debitar", id="multiline-typed"),
+])
+def test_java_parameterized_signature_never_reuses_approved_selection(java_cli, tmp_path, reference, name):
+    repo, _, sent = java_cli
+    fixture_repository(repo, {SIGNATURE_PATH: SIGNATURE_SOURCE}, "Java signature in conversation")
+    profile = tmp_path / "profile"
+    scope = conversation.GitScope(repo, "src", profile)
+    chat = conversation.Conversation()
+    previews = []
+
+    def confirm(context):
+        previews.append(context)
+        return True
+
+    first = chat.ask(f"Confira o método `Conta.calcular` em {SIGNATURE_PATH}.",
+                     conversation.ChatSettings(), scope, confirm=confirm)
+    original_context = chat.context
+    receipt, = recent_attempts(profile, first["attempt_id"])
+    assert receipt["selection_id"] == hashlib.sha256(previews[0].text.encode("utf-8")).hexdigest()
+    assert len(sent) == len(previews) == len(recent_attempts(profile)) == 1
+
+    with pytest.raises(ValueError, match="assinatura") as error:
+        chat.ask(f"Confira o {reference}.", conversation.ChatSettings(), scope, confirm=confirm)
+    assert f"método `{name}`" in str(error.value) and "sem parênteses" in str(error.value)
+    assert len(sent) == len(previews) == len(recent_attempts(profile)) == 1
+    assert chat.context is original_context and len(chat.history) == 1
+
+    second = chat.ask(f"Confira o método `Conta.debitar` em {SIGNATURE_PATH}.",
+                      conversation.ChatSettings(), scope, confirm=confirm)
+    assert len(sent) == len(previews) == len(recent_attempts(profile)) == 2
+    assert previews[0].lines == (2,) and previews[1].lines == (3, 4)
+    receipt, = recent_attempts(profile, second["attempt_id"])
+    assert receipt["selection_id"] == hashlib.sha256(previews[1].text.encode("utf-8")).hexdigest()
+    assert previews[1].text in sent[1] and "return 1;" not in previews[1].text
+
+
+@pytest.mark.parametrize(("scope_path", "question"), [
+    ("src", "Confira o method `Conta.debitar(int)` em src/Conta.java."),
+    (SIGNATURE_PATH, "Confira o método `Conta.ausente(String)`."),
+    ("src", "Confira o método `Conta.debitar(int)` em src/Conta.java usando src/referencia.py."),
+    ("src", "Confira o método `Conta.debitar(int)`."),
+])
+def test_java_parameterized_signature_stops_before_initial_consent_or_receipt(
+    java_cli, tmp_path, scope_path, question
+):
+    repo, _, sent = java_cli
+    fixture_repository(repo, {SIGNATURE_PATH: SIGNATURE_SOURCE, "src/referencia.py": "def debitar(x): return x\n"},
+                       "Initial Java signature")
+    profile = tmp_path / "profile"
+    confirmations = []
+    with pytest.raises(ValueError, match="assinatura"):
+        conversation.Conversation().ask(question, conversation.ChatSettings(),
+                                        conversation.GitScope(repo, scope_path, profile),
+                                        confirm=lambda context: confirmations.append(context) or True)
+    assert not confirmations and not sent and not recent_attempts(profile)
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_signature_guard_keeps_calls_and_explicit_python_target(java_cli, tmp_path):
+    repo, _, sent = java_cli
+    python_path = "src/conta.py"
+    fixture_repository(repo, {SIGNATURE_PATH: SIGNATURE_SOURCE, python_path: "def debitar(valor): return valor\n"},
+                       "Java signature controls")
+    profile = tmp_path / "profile"
+    scope = conversation.GitScope(repo, "src", profile)
+    chat = conversation.Conversation()
+    previews = []
+
+    def confirm(context):
+        previews.append(context)
+        return True
+
+    chat.ask(f"Confira o método `Conta.calcular` em {SIGNATURE_PATH}.",
+             conversation.ChatSettings(), scope, confirm=confirm)
+    follow_ups = (
+        "O que acontece em Conta.debitar(valor)?",
+        "E em Conta.debitar(10)?",
+        "E em Conta.debitar(VALOR_MAXIMO)?",
+        "E em Conta.debitar(Conta.LIMITE)?",
+        "E em Conta.debitar(Integer.MAX_VALUE)?",
+        "E em Conta.debitar(\n    VALOR_MAXIMO\n)?",
+        'E em Conta.debitar("valor")?',
+    )
+    for question in follow_ups:
+        chat.ask(question, conversation.ChatSettings(), scope, confirm=confirm)
+    assert len(previews) == 1 and len(sent) == len(recent_attempts(profile)) == 1 + len(follow_ups)
+
+    result = chat.ask(f"Confira o método `Conta.debitar(int)` em {python_path}.",
+                      conversation.ChatSettings(), scope, confirm=confirm)
+    assert result["selected"] == [python_path]
+    assert len(previews) == 2 and len(sent) == len(recent_attempts(profile)) == 2 + len(follow_ups)
+    assert "def debitar(valor)" in sent[-1]
+
+
+def test_java_signature_guard_does_not_treat_quoted_path_as_method(java_cli, tmp_path):
+    repo, _, sent = java_cli
+    path = "src/Conta(int).java"
+    fixture_repository(repo, {path: SIGNATURE_SOURCE}, "Java path with parameter-like name")
+    profile = tmp_path / "profile"
+    previews = []
+    result = conversation.Conversation().ask(f'Confira o arquivo "{path}".', conversation.ChatSettings(),
+                                             conversation.GitScope(repo, "src", profile),
+                                             confirm=lambda context: previews.append(context) or True)
+    assert result["selected"] == [path] and len(previews) == len(sent) == len(recent_attempts(profile)) == 1
 
 
 def test_question_target_keeps_plain_qualified_calls_and_function_keyword():

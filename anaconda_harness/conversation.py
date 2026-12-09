@@ -159,6 +159,9 @@ _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CONFIG_EXTENSIONS
 _NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
 _JAVA_METHOD_LABELS = {"método", "metodo", "method"}
+_JAVA_SIGNATURE_ARGUMENTS = re.compile(r"\(([^)]*)\)")
+_JAVA_SIGNATURE_LABEL = re.compile(r"\b(?:m[eé]todo|method)\s+[`\"']?$", re.IGNORECASE)
+_JAVA_PRIMITIVE_TYPES = {"boolean", "byte", "char", "short", "int", "long", "float", "double"}
 _NEW_JAVA_METHOD_PREFIX = re.compile(r"\b(?:novo\s+m[eé]todo|new\s+method)\s+`?", re.IGNORECASE)
 _NEW_JAVA_FILE_OR_CLASS = re.compile(
     r"\b(?:nov[oa]\s+(?:arquivo|classe)|(?:arquivo|classe)\s+nov[oa]|new\s+(?:java\s+)?(?:file|class))\b",
@@ -212,6 +215,53 @@ def _reference_words(question):
 
 def _java_identifier(name):
     return bool(name and is_java_identifier_start(name[0]) and all(map(is_java_identifier_part, name)))
+
+
+def _java_signature_name(question, end):
+    while end and question[end - 1].isspace():
+        end -= 1
+    start = end
+    while start and (question[start - 1] == "." or is_java_identifier_part(question[start - 1])):
+        start -= 1
+    name = question[start:end]
+    return (name, start) if name and all(map(_java_identifier, name.split("."))) else ("", start)
+
+
+def _java_parameter_type(parameters):
+    text = parameters.lstrip()
+    if text.startswith("final "):
+        text = text[6:].lstrip()
+    if text.startswith("@"):
+        return True
+    end = 0
+    while end < len(text) and (text[end] == "." or is_java_identifier_part(text[end])):
+        end += 1
+    name = text[:end].rsplit(".", 1)[-1]
+    return bool(name and (name in _JAVA_PRIMITIVE_TYPES or name[0].isupper() and not name.isupper()))
+
+
+def _java_signature(question):
+    quoted_files = [(match.start(), match.end()) for match in _QUOTED_REFERENCE.finditer(question)
+                    if PurePosixPath(next(part for part in match.groups() if part).replace("\\", "/"))
+                    .suffix.casefold() in _SOURCE_SUFFIXES]
+    for match in _JAVA_SIGNATURE_ARGUMENTS.finditer(question, 0, question.rfind(")") + 1):
+        name, start = _java_signature_name(question, match.start())
+        if not name or not match[1].strip():
+            continue
+        if any(first <= start and match.end() <= last for first, last in quoted_files):
+            continue
+        if _JAVA_SIGNATURE_LABEL.search(question[:start]) or _java_parameter_type(match[1]):
+            return name
+    return ""
+
+
+def _guard_java_signature(question, paths, context_paths):
+    candidates = paths or context_paths
+    if any(path.casefold().endswith(".java") for path in candidates):
+        name = _java_signature(question)
+        if name:
+            raise ValueError(f"Esta assinatura Java com parâmetros não pode ser selecionada por tipo. "
+                             f"Informe o método `{name}` sem parênteses.")
 
 
 def _rust_without_trailing_comments(prefix):
@@ -805,13 +855,16 @@ class Conversation:
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
         target = _question_target(question) if revision and revision.line is None else ((), ())
+        binding = (settings, revision)
+        if revision and revision.line is None:
+            previous_paths = self.context.paths if self.context and self.binding == binding else ()
+            _guard_java_signature(question, target[0], (*previous_paths, revision.scope))
         scoped_java = False
         if (revision and revision.line is None and not target[0] and revision.scope.casefold().endswith(".java")
                 and _NEW_JAVA_METHOD_PREFIX.search(question)):
             scoped_target = _question_target(question, java_scope=revision.scope)
             if scoped_target[0]:
                 target, scoped_java = scoped_target, True
-        binding = (settings, revision)
         paths, symbols = target
         repeats_approved_symbols = self.approved and not paths and bool(symbols) and symbols == self.target[1]
         if self.binding != binding or (any(target) and target != self.target and not repeats_approved_symbols):
@@ -836,6 +889,8 @@ class Conversation:
             self.builds += 1
         else:
             self.hits += 1
+        if revision.line is None:
+            _guard_java_signature(question, target[0], self.context.paths)
 
     def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
             *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
