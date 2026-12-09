@@ -1,12 +1,14 @@
 """Check serialized Python source variants at conversation budget boundaries."""
 
+from hashlib import sha256
 from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import conversation, slicing
+from anaconda_harness import conversation, slicing, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt, SourceContext
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import recent_attempts
 
 
 PATH = "src/valores.py"
@@ -138,3 +140,58 @@ def test_history_keeps_newest_turn_after_multiple_source_fallbacks(monkeypatch, 
     assert prompt.sources is chosen and prompt.text == expected
     assert history == [("nova", "resposta nova")]
     assert serialized.call_count == 5
+
+
+@pytest.mark.parametrize("approved", [True, False], ids=["approved", "denied"])
+def test_packed_python_preview_warns_before_unicode_followup(tmp_path, monkeypatch, capsys, approved):
+    body = ["def calcular(valor):", *(["    valor += 1"] * 24), "    return helper(math.ceil(valor))"]
+    lines = ["def helper(valor):", "    return valor", "import math", *body]
+    source = "\n".join([*lines, "# " + "x" * 3000, ""])
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {PATH: source}, "packed Python fixture")
+    scope = GitScope(repo, PATH, tmp_path / "profile")
+    revision = scope.revision()
+
+    def context(first):
+        rows = [(number, lines[number - 1]) for number in range(first, len(lines) + 1)]
+        payload = {"path": PATH, "lines": rows, "external_names": ["helper", "math"],
+                   "omitted": "restante do arquivo"}
+        return SourceContext(revision, (PATH,), conversation._numbered_source("Função do commit", payload),
+                             tuple(number for number, _ in rows))
+
+    choices = {"body": context(4), "module": context(3), "helper": context(1)}
+    assert (choices["body"].size_bytes, choices["module"].size_bytes, choices["helper"].size_bytes) == (756, 708, 747)
+    settings = ChatSettings(budget=wire_size(choices["body"]))
+    parsed = Mock(wraps=slicing.parse_source)
+    numbered = Mock(wraps=conversation._numbered_source)
+    transport = Mock(return_value=("Resposta local.", None))
+    answer = Mock(return_value="sim" if approved else "não")
+    monkeypatch.setattr(slicing, "parse_source", parsed)
+    monkeypatch.setattr(conversation, "_numbered_source", numbered)
+    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr("builtins.input", answer)
+    chat, session = Conversation(), terminal.Session()
+
+    if approved:
+        first = chat.ask(QUESTION, settings, scope, confirm=session.confirm_sources)
+    else:
+        with pytest.raises(ValueError, match="cancelado"):
+            chat.ask(QUESTION, settings, scope, confirm=session.confirm_sources)
+    preview = capsys.readouterr().out
+    assert "O orçamento pode limitar o envio a parte destas linhas." in preview
+    assert chat.context.text == choices["helper"].text
+    assert chat.context.base_context is None
+    assert parsed.call_count == 1 and numbered.call_count == 2 and answer.call_count == 1
+    if not approved:
+        assert not transport.called and not chat.history and not scope.profile.exists()
+        return
+
+    assert first["prompt_bytes"] == len(transport.call_args.args[0].encode("utf-8")) <= settings.budget
+    follow = chat.ask(QUESTION + "🌱" * 3, settings, scope, confirm=session.confirm_sources)
+    wire = transport.call_args.args[0]
+    assert wire.startswith(settings.instructions + "\n" + choices["module"].text + "\n")
+    assert follow["prompt_bytes"] == len(wire.encode("utf-8")) <= settings.budget
+    assert parsed.call_count == 1 and numbered.call_count == 3 and answer.call_count == 1
+    for result, selected in ((first, "helper"), (follow, "module")):
+        receipt, = recent_attempts(scope.profile, result["attempt_id"])
+        assert receipt["selection_id"] == sha256(choices[selected].text.encode("utf-8")).hexdigest()
