@@ -7,7 +7,7 @@ from review_ledger.models import LedgerError
 
 from anaconda_harness.ledger import (
     _store, load, patch_attempt, patch_record, patches, registrar_patch, save, transicionar_patch,
-    verificar_patch,
+    verificar_patch, vincular_proposta,
 )
 
 COMMIT = "c" * 40
@@ -35,7 +35,7 @@ def test_registro_inicial_fica_proposto_e_selado(tmp_path):
 
 
 @pytest.mark.parametrize("caminho", [["PROPOSTO", "VALIDADO", "APLICADO"], ["PROPOSTO", "VALIDADO", "DESCARTADO"],
-                                     ["PROPOSTO", "REJEITADO"]])
+                                     ["PROPOSTO", "DESCARTADO"], ["PROPOSTO", "REJEITADO"]])
 def test_transicoes_validas_gravam_data_e_recalculam_selo(tmp_path, caminho):
     patch_id = novo(tmp_path)
     selos = [patch_record(tmp_path, patch_id)["selo"]["root"]]
@@ -77,6 +77,24 @@ def test_recibo_e_desfechos_sao_gravados_em_json(tmp_path):
     registro = patch_record(tmp_path, patch_id)
     assert registro["recibo_provedor"] == recibo
     assert registro["desfechos"] == {"exit": 0, "pytest": {"passed": 4}}
+
+
+def test_resposta_fica_selada_em_proposto_sem_transicao_de_validacao(tmp_path):
+    patch_id = registrar_patch(tmp_path, commit_base=COMMIT, pedido_sha256=PEDIDO)
+    recibo = {"provider": "sintetico"}
+    desfechos = {"diff": "diff sintetico", "testes_solicitados": [], "testes_novos": ["tests/test_novo.py"]}
+
+    vincular_proposta(tmp_path, patch_id, diff_sha256=DIFF, arquivos=["pkg/mod.py", "tests/test_novo.py"],
+                      recibo_provedor=recibo, desfechos=desfechos)
+
+    registro = patch_record(tmp_path, patch_id)
+    assert registro["estado"] == "PROPOSTO" and registro["diff_sha256"] == DIFF
+    assert registro["recibo_provedor"] == recibo and registro["desfechos"] == desfechos
+    assert [item["estado"] for item in registro["transicoes"]] == ["PROPOSTO"]
+    assert verificar_patch(registro)["status"] == "verified"
+    with pytest.raises(ValueError, match="não pode ser trocada"):
+        vincular_proposta(tmp_path, patch_id, diff_sha256="d" * 64, arquivos=["outro.py"],
+                          recibo_provedor={}, desfechos={})
 
 
 def test_patch_attempt_grava_intencao_antes_do_corpo(tmp_path):

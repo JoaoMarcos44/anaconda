@@ -8,7 +8,7 @@ import re
 import sys
 
 from . import claude_code, codex
-from .ledger import patch_attempt, patch_record, patches, transicionar_patch, verificar_patch
+from .ledger import patch_record, patches, registrar_patch, transicionar_patch, verificar_patch, vincular_proposta
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, RespostaPatch, extrair_resposta, montar_pedido
 from .patching import Limites, Validacao, motivos_aplicado, validar_patch
@@ -44,6 +44,13 @@ class Preparo:
     @property
     def tokens_estimados(self) -> int:
         return -(-self.bytes // BYTES_POR_TOKEN)
+
+
+@dataclass(frozen=True)
+class _ContextoValidacao:
+    raiz: Path
+    commit: str
+    testes: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -142,7 +149,8 @@ def _blocos_de(diff: str, caminhos) -> str:
     return "".join(partes)
 
 
-def _red_na_base(preparo: Preparo, diff: str, testes_novos: list[str]) -> tuple[list[str], dict]:
+def _red_na_base(preparo: Preparo | _ContextoValidacao, diff: str,
+                 testes_novos: list[str]) -> tuple[list[str], dict]:
     """Os testes novos, sozinhos sobre o commit base, precisam falhar (código 1) ou não coletar (código 2)."""
     comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *testes_novos]
     with com_worktree(preparo.raiz, preparo.commit) as worktree:
@@ -160,7 +168,8 @@ def _red_na_base(preparo: Preparo, diff: str, testes_novos: list[str]) -> tuple[
     return [], extras
 
 
-def _verificar_em_worktree(preparo: Preparo, diff: str, novos: list[str]) -> tuple[list[str], dict]:
+def _verificar_em_worktree(preparo: Preparo | _ContextoValidacao, diff: str,
+                           novos: list[str]) -> tuple[list[str], dict]:
     alvos = [*preparo.testes, *(c for c in novos if c not in preparo.testes)]
     if not alvos:
         return ["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"], {}
@@ -174,7 +183,8 @@ def _verificar_em_worktree(preparo: Preparo, diff: str, novos: list[str]) -> tup
     return motivos, {**extras_base, **extras}
 
 
-def _green_no_candidato(preparo: Preparo, diff: str, alvos: list[str]) -> tuple[list[str], dict]:
+def _green_no_candidato(preparo: Preparo | _ContextoValidacao, diff: str,
+                        alvos: list[str]) -> tuple[list[str], dict]:
     comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *alvos]
     with com_worktree(preparo.raiz, preparo.commit) as worktree:
         aplicado = aplicar_patch(worktree, diff)
@@ -191,37 +201,99 @@ def _green_no_candidato(preparo: Preparo, diff: str, alvos: list[str]) -> tuple[
     return [], extras
 
 
-def _avaliar(preparo: Preparo, texto: str) -> tuple[list[str], str, RespostaPatch | None, dict]:
+def _avaliar(preparo: Preparo, texto: str) -> tuple[list[str], str, RespostaPatch | None, list[str]]:
+    """Interpreta e valida o diff como dados; nunca aplica nem executa conteúdo da resposta."""
     try:
         resposta = extrair_resposta(texto)
     except ValueError as exc:
-        return [str(exc)], "", None, {}
+        return [str(exc)], "", None, []
     validacao = validar_patch(resposta.patch, preparo.inventario, preparo.politica, Limites())
     motivos = [*validacao.motivos, *_motivos_escopo(validacao, preparo)]
     if motivos:
-        return motivos, resposta.patch, resposta, {}
+        return motivos, resposta.patch, resposta, []
     novos = [c for c in validacao.arquivos if c not in preparo.inventario]
-    motivos, extras = _verificar_em_worktree(preparo, resposta.patch, novos)
-    return motivos, resposta.patch, resposta, extras
+    return [], resposta.patch, resposta, novos
 
 
 def implementar(preparo: Preparo, *, provider: str, model: str, blue: bool, data_dir: Path) -> Resultado:
-    """Envia o pedido já confirmado, valida o patch e registra PROPOSTO→VALIDADO|REJEITADO."""
-    with audit_lock(data_dir), patch_attempt(data_dir, commit_base=preparo.commit, pedido_sha256=_sha(preparo.pedido),
-                                             arquivos=list(preparo.alvos)) as patch_id:
-        reply = enviar(preparo.prompt, provider, model, blue)
-        motivos, diff, resposta, extras = _avaliar(preparo, reply.text)
+    """Envia o pedido e registra a resposta para revisão; não executa código do candidato."""
+    with audit_lock(data_dir):
+        patch_id = registrar_patch(data_dir, commit_base=preparo.commit, pedido_sha256=_sha(preparo.pedido),
+                                   arquivos=list(preparo.alvos))
+        try:
+            reply = enviar(preparo.prompt, provider, model, blue)
+            motivos, diff, resposta, novos = _avaliar(preparo, reply.text)
+            desfechos = {"diff": diff, "motivos": motivos, "uso": reply.usage,
+                         "testes_solicitados": list(preparo.testes), "testes_novos": novos}
+            if resposta is not None:
+                desfechos["resposta"] = {
+                    "justificativa": resposta.justificativa,
+                    "testes_novos": list(resposta.testes_novos),
+                    "riscos": list(resposta.riscos),
+                }
+            if motivos:
+                transicionar_patch(data_dir, patch_id, "REJEITADO", recibo_provedor=reply.execution,
+                                   desfechos=desfechos, diff_sha256=_sha(diff) if diff else None,
+                                   motivo="; ".join(motivos)[:2000] or None)
+                estado = "REJEITADO"
+            else:
+                vincular_proposta(data_dir, patch_id, diff_sha256=_sha(diff), arquivos=_arquivos_diff(diff),
+                                  recibo_provedor=reply.execution, desfechos=desfechos)
+                estado = "PROPOSTO"
+        except BaseException as exc:
+            transicionar_patch(data_dir, patch_id, "REJEITADO", somente_de="PROPOSTO",
+                               motivo=f"erro: {type(exc).__name__}")
+            raise
+    return Resultado(patch_id, estado, tuple(motivos), diff, resposta, None)
+
+
+def diff_proposto(data_dir: Path, patch_id: str) -> tuple[dict, str]:
+    """Reconfere selo e sha256 do diff inerte que aguarda revisão."""
+    registro = patch_record(data_dir, patch_id)
+    verificar_patch(registro)
+    if registro["estado"] != "PROPOSTO":
+        raise ValueError(f"Só patches PROPOSTO podem ser validados; este está {registro['estado']}.")
+    diff = (registro["desfechos"] or {}).get("diff")
+    if not isinstance(diff, str) or not diff or _sha(diff) != registro["diff_sha256"]:
+        raise ValueError("Falha de integridade: o diff proposto diverge do sha256 registrado.")
+    return registro, diff
+
+
+def _alvos_da_proposta(registro: dict) -> tuple[tuple[str, ...], list[str]]:
+    desfechos = registro.get("desfechos")
+    if not isinstance(desfechos, dict):
+        raise ValueError("Falha de integridade: faltam os alvos de teste da proposta.")
+    solicitados, novos = desfechos.get("testes_solicitados"), desfechos.get("testes_novos")
+    if not isinstance(solicitados, list) or not isinstance(novos, list):
+        raise ValueError("Falha de integridade: alvos de teste inválidos na proposta.")
+    if not all(isinstance(c, str) for c in solicitados):
+        raise ValueError("Falha de integridade: alvos de teste inválidos na proposta.")
+    testes = _alvos_teste(solicitados)
+    if (not all(isinstance(c, str) and _teste_novo(c) for c in novos) or len(set(novos)) != len(novos)
+            or not set(novos).issubset(registro["arquivos"])):
+        raise ValueError("Falha de integridade: testes novos inválidos na proposta.")
+    return testes, novos
+
+
+def validar(data_dir: Path, repo: Path, patch_id: str, *, reviewed_patch_id: str) -> Resultado:
+    """Executa a validação somente após aprovação separada vinculada ao ID completo exibido."""
+    if reviewed_patch_id != patch_id or not _ID.match(reviewed_patch_id):
+        raise ValueError("A validação exige revisão separada e o ID completo exato do patch. Nada foi executado.")
+    with audit_lock(data_dir):
+        registro, diff = diff_proposto(data_dir, patch_id)
+        raiz = repository_root(repo)
+        if _head(raiz) != registro["commit_base"]:
+            raise ValueError("O HEAD mudou desde a proposta. Peça outro patch antes de validar. Nada foi executado.")
+        testes, novos = _alvos_da_proposta(registro)
+        contexto = _ContextoValidacao(raiz, registro["commit_base"], testes)
+        motivos, extras = _verificar_em_worktree(contexto, diff, novos)
         estado = "REJEITADO" if motivos else "VALIDADO"
-        desfechos = {"diff": diff, "motivos": motivos, "uso": reply.usage, **extras}
-        if resposta is not None:
-            desfechos["resposta"] = {"justificativa": resposta.justificativa, "testes_novos": list(resposta.testes_novos),
-                                     "riscos": list(resposta.riscos)}
-        campos = {"diff_sha256": _sha(diff)} if diff else {}
-        if estado == "VALIDADO":
-            campos["arquivos"] = _arquivos_diff(diff)
-        transicionar_patch(data_dir, patch_id, estado, recibo_provedor=reply.execution, desfechos=desfechos,
-                           motivo="; ".join(motivos)[:2000] or None, **campos)
-    return Resultado(patch_id, estado, tuple(motivos), diff, resposta, extras.get("testes"))
+        desfechos = {**registro["desfechos"], "motivos": motivos, **extras}
+        atualizado = transicionar_patch(data_dir, patch_id, estado, somente_de="PROPOSTO",
+                                        desfechos=desfechos, motivo="; ".join(motivos)[:2000] or None)
+        if atualizado is None:
+            raise ValueError("O estado do patch mudou antes da validação. Nada foi executado novamente.")
+    return Resultado(patch_id, estado, tuple(motivos), diff, None, extras.get("testes"))
 
 
 def _arquivos_diff(diff: str) -> list[str]:
@@ -329,8 +401,10 @@ def aplicar(data_dir: Path, repo: Path, patch_id: str) -> dict:
 
 def descartar(data_dir: Path, patch_id: str) -> dict:
     with audit_lock(data_dir):
-        registro = transicionar_patch(data_dir, patch_id, "DESCARTADO", somente_de="VALIDADO")
+        estado = patch_record(data_dir, patch_id)["estado"]
+        if estado not in {"PROPOSTO", "VALIDADO"}:
+            raise ValueError(f"Só patches PROPOSTO ou VALIDADO podem ser descartados; este está {estado}.")
+        registro = transicionar_patch(data_dir, patch_id, "DESCARTADO", somente_de=estado)
         if registro is None:
-            estado = patch_record(data_dir, patch_id)["estado"]
-            raise ValueError(f"Só patches VALIDADO podem ser descartados; este está {estado}.")
+            raise ValueError("O estado do patch mudou antes do descarte.")
     return registro

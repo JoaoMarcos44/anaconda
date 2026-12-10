@@ -1,4 +1,4 @@
-"""Console de patches: /implementar, /aplicar (dupla confirmação), /descartar e /patches."""
+"""Console de patches: propor, revisar, validar, aplicar, descartar e listar."""
 from __future__ import annotations
 
 import sys
@@ -57,7 +57,9 @@ def _mostrar_resultado(resultado) -> None:
         situacao = "prazo estourado" if resultado.testes["estourou_prazo"] else f"código {resultado.testes['codigo']}"
         print(f"Testes: {situacao} em {resultado.testes['tempo']:.1f} s")
         print(_safe(resultado.testes["saida"][-1500:]))
-    if resultado.estado == "VALIDADO":
+    if resultado.estado == "PROPOSTO":
+        print("Nenhum código do patch foi executado. Revise o diff completo e use /validar ID.")
+    elif resultado.estado == "VALIDADO":
         print("Nada foi aplicado. Revise o diff e use /aplicar ID ou /descartar ID.")
 
 
@@ -70,6 +72,37 @@ def _implementar(session, arg: str, authorized: bool) -> None:
         raise ValueError("Pedido de patch cancelado. Nada foi enviado.")
     resultado = implementation.implementar(preparo, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir)
+    _mostrar_resultado(resultado)
+
+
+def _confirmar_validacao(session, patch_id: str) -> str:
+    revisado = getattr(session, "revisado", None)
+    if revisado is not None:
+        if revisado != patch_id:
+            raise ValueError("--yes-i-reviewed deve repetir exatamente o ID completo do patch. Nada foi executado.")
+        return patch_id
+    if not _interativo():
+        raise ValueError("Validar exige confirmação em terminal interativo ou --yes-i-reviewed PATCH_ID. "
+                         "Nada foi executado.")
+    if input("Executar os testes deste diff após a revisão? Digite sim: ").strip().casefold() != "sim":
+        raise ValueError("Validação cancelada. Nenhum código do patch foi executado.")
+    if input("Digite o ID curto do patch revisado para confirmar: ").strip() != implementation.id_curto(patch_id):
+        raise ValueError("ID curto não confere. Nenhum código do patch foi executado.")
+    return patch_id
+
+
+def _validar(session, arg: str) -> None:
+    patch_id = implementation.resolver_id(session.data_dir, arg)
+    registro, diff = implementation.diff_proposto(session.data_dir, patch_id)
+    head = implementation._head(repository_root(session.repo))
+    print(f"\nPatch {patch_id} · ID curto {implementation.id_curto(patch_id)} · base {registro['commit_base']}"
+          f" · HEAD {head}")
+    if head != registro["commit_base"]:
+        raise ValueError("O HEAD mudou desde a proposta. Peça outro patch antes de validar. Nada foi executado.")
+    print("Diff completo aguardando revisão:")
+    _mostrar_diff(diff)
+    revisado = _confirmar_validacao(session, patch_id)
+    resultado = implementation.validar(session.data_dir, session.repo, patch_id, reviewed_patch_id=revisado)
     _mostrar_resultado(resultado)
 
 
@@ -118,6 +151,8 @@ def _listar(session) -> None:
 def handle_patch(session, command: str, arg: str | None, *, authorized: bool = False) -> None:
     if command == "/implementar":
         _implementar(session, arg or "", authorized)
+    elif command == "/validar":
+        _validar(session, arg)
     elif command == "/aplicar":
         _aplicar(session, arg)
     elif command == "/descartar":

@@ -17,6 +17,7 @@ import time
 from typing import Callable, Sequence
 
 from . import implementation
+from .display import safe_text as _safe
 from .ledger import patch_attempt, transicionar_patch
 from .locking import audit_lock
 from .patch_prompt import extrair_resposta
@@ -46,10 +47,10 @@ LIMITACOES = (
     "o código do candidato roda no MESMO processo do avaliador, que já carregou o gabarito; a barreira contra "
     "introspecção/oráculo é só heurística (validar_patch); o RSI recomputa os agregados a partir dos casos e "
     "confere faixas, mas um candidato que forje casos E agregados coerentes ainda passa por essa conferência; "
-    "revisão humana é obrigatória antes de /aplicar",
+    "revisão humana é obrigatória antes da execução e novamente antes de /aplicar",
     "o portão da suíte é heurístico e contornável (por exemplo, por monkeypatch de _pytest num conftest ou "
     "teste do candidato); o avaliador roda num worktree novo com o diff reaplicado, mas a revisão humana "
-    "continua obrigatória antes de /aplicar",
+    "continua obrigatória antes da execução e de /aplicar",
 )
 CODIGO_FORA_DO_WORKTREE = 97
 # Motivos de rejeição voltam ao pedido do ciclo seguinte: texto FIXO, nunca números/saída do candidato.
@@ -449,10 +450,16 @@ def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[st
             return [AVALIADOR_FALHOU], None
 
 
-def _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica, diario_hash):
+REVISAO_NAO_AUTORIZADA = "revisão separada do candidato não autorizada"
+
+
+def _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica, diario_hash, revisar):
     with patch_attempt(data_dir, commit_base=ctx.commit, pedido_sha256=_sha(pedido)) as patch_id:
         proposta = gerar_patch(pedido)
-        motivos, candidato = _candidato(ctx, proposta.diff, inventario, politica)
+        if revisar is None or not revisar(patch_id, proposta.diff):
+            motivos, candidato = [REVISAO_NAO_AUTORIZADA], None
+        else:
+            motivos, candidato = _candidato(ctx, proposta.diff, inventario, politica)
         if candidato is not None:
             aceito, motivo = Guarda().decidir(base, candidato)
             motivos = [] if aceito else [motivo]
@@ -484,7 +491,8 @@ def _preparar(repo: Path, dev_set: Path, data_dir: Path, avaliar, comando_suite)
 def executar_ciclo(repo: Path, dev_set: Path, *, gerar_patch: Callable[[str], Proposta], avaliar: Callable,
                    orcamento: Orcamento, data_dir: Path, comando_suite: Sequence[str] | None = None,
                    relogio: Callable[[], float] = time.monotonic, reserva_tokens: int = 0,
-                   reserva_custo: float = 0.0) -> Relatorio:
+                   reserva_custo: float = 0.0,
+                   revisar: Callable[[str, str], bool] | None = None) -> Relatorio:
     """Ciclos a partir do HEAD até bater o orçamento; aceito fica VALIDADO, nunca aplicado, commitado nem enviado."""
     inicio = relogio()
     data_dir = Path(data_dir)
@@ -506,7 +514,7 @@ def executar_ciclo(repo: Path, dev_set: Path, *, gerar_patch: Callable[[str], Pr
                                      reserva, reserva_custo)) is None:
                 pedido = pedido_de_metricas(dados_base, anteriores)
                 proposta, resultado = _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica,
-                                                diario_hash)
+                                                diario_hash, revisar)
                 ciclos.append(resultado)
                 tokens, custo = tokens + proposta.tokens, custo + proposta.custo_usd
                 reserva, reserva_custo = max(reserva, proposta.tokens), max(reserva_custo, proposta.custo_usd)
@@ -560,6 +568,21 @@ def gerador_por_implementacao(repo: Path, scope: str, data_dir: Path, *, provide
     return gerar
 
 
+def _revisar_candidato(patch_id: str, diff: str) -> bool:
+    print(f"\nCandidato {patch_id}. Nenhum código deste diff foi executado:")
+    for linha in diff.splitlines():
+        print("  " + _safe(linha))
+    print("A validação roda código local sem isolamento de rede ou sistema de arquivos.")
+    try:
+        resposta = input("Revise o diff completo e digite o ID completo para executar os testes: ")
+    except EOFError:
+        resposta = ""
+    if resposta.strip() != patch_id:
+        print("Candidato não autorizado; nenhum código do patch foi executado.")
+        return False
+    return True
+
+
 def _status(args) -> int:
     caminho = caminho_diario(args.ledger_dir)
     try:
@@ -606,7 +629,7 @@ def _ciclo(args) -> int:
                                       blue=args.blue, usd_por_mtok=args.usd_por_mtok, max_saida=args.max_saida)
     relatorio = executar_ciclo(args.repo, args.dev_set, gerar_patch=gerar, avaliar=avaliar_com_ab,
                                orcamento=orcamento, data_dir=args.ledger_dir, reserva_tokens=reserva,
-                               reserva_custo=reserva_custo)
+                               reserva_custo=reserva_custo, revisar=_revisar_candidato)
     print(f"Parada: {relatorio.parada}; base {asdict(relatorio.base)}; tokens {relatorio.tokens}; "
           f"custo US$ {relatorio.custo_usd:.2f}.")
     for c in relatorio.ciclos:

@@ -83,7 +83,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/checkpoint` e `/retomar` | Salvar e restaurar o contexto da sessão para o repositório atual no perfil da sessão. |
 | `/benchmark [CAMINHO_JSON]` | Mostrar os casos do corpus ou pontuar o arquivo de resultados informado. |
 | `/doctor` | Verificar o ambiente local e a disponibilidade dos executáveis. |
-| `/implementar TEXTO`, `/patches`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Pedir um patch e validá-lo em worktree descartável, listar os patches, aplicar um patch `VALIDADO` na árvore de trabalho com dupla confirmação e sem commit, ou descartá-lo. [Guia do auto-RSI](auto-rsi.md) |
+| `/implementar TEXTO`, `/validar PATCH_ID`, `/patches`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Pedir e exibir um patch sem executá-lo; depois de revisar o diff completo, confirmar separadamente a validação em worktree descartável; listar, aplicar sem commit ou descartar propostas. [Guia do auto-RSI](auto-rsi.md) |
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
 
