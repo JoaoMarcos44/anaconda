@@ -88,16 +88,20 @@ def unico_patch(perfil) -> dict:
     return registros[0]
 
 
-def test_implementar_confirma_envia_valida_em_worktree_e_nao_toca_a_arvore(ambiente):
+def test_implementar_confirma_envia_valida_sem_executar_e_nao_toca_a_arvore(ambiente, monkeypatch):
     repo, perfil = ambiente
+    monkeypatch.setattr(implementation, "executar",
+                        lambda *a, **k: pytest.fail("/implementar não pode executar código do candidato"))
     codigo, out, err, envios = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"])
     assert codigo == 0, err
     assert len(envios) == 1 and "corrigir a soma" in envios[0][0] and "ALVO: calc.py" in envios[0][0]
     assert "bytes" in out and "tokens" in out and "calc.py" in out
     registro = unico_patch(perfil)
     assert registro["estado"] == "VALIDADO"
-    assert registro["desfechos"]["testes"]["codigo"] == 0
+    assert registro["desfechos"]["testes_solicitados"] == []
+    assert "testes" not in registro["desfechos"]
     assert "+    return a + b" in out and "VALIDADO" in out
+    assert "Nada foi aplicado ou executado" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert not (repo / "tests" / "test_soma_novo.py").exists()
     assert git(repo, "worktree", "list").count("\n") == 1
@@ -134,8 +138,11 @@ def test_patch_em_arquivo_protegido_e_rejeitado_de_ponta_a_ponta(ambiente):
 
 def test_testes_reprovados_rejeitam_o_patch(ambiente):
     repo, perfil = ambiente
-    _, out, _, _ = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
-                           texto=resposta(DIFF_CALC.format(op="*") + DIFF_TESTE))
+    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
+            texto=resposta(DIFF_CALC.format(op="*") + DIFF_TESTE))
+    patch_id = unico_patch(perfil)["id"]
+    _, out, _, _ = console(repo, perfil,
+                           [f"/aplicar {patch_id}", "sim", patch_id[6:14], "/sair"])
     registro = unico_patch(perfil)
     assert registro["estado"] == "REJEITADO"
     assert registro["desfechos"]["testes"]["codigo"] != 0
@@ -244,7 +251,8 @@ def test_cli_implementar_authorized_e_aplicar_com_yes_i_reviewed(ambiente):
     assert len(envios) == 1
     registro = unico_patch(perfil)
     assert registro["estado"] == "VALIDADO"
-    assert "tests/test_base.py" in registro["desfechos"]["testes"]["comando"]
+    assert registro["desfechos"]["testes_solicitados"] == ["tests/test_base.py"]
+    assert "testes" not in registro["desfechos"]
     pid = registro["id"]
     codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "aplicar", pid], interativo=False)
     assert codigo != 0 and "--yes-i-reviewed" in err
@@ -258,7 +266,9 @@ def test_cli_implementar_authorized_e_aplicar_com_yes_i_reviewed(ambiente):
                                "aplicar", pid], interativo=False)
     assert codigo == 0, err
     assert "return a + b" in (repo / "calc.py").read_text("utf-8")
-    assert unico_patch(perfil)["estado"] == "APLICADO"
+    registro = unico_patch(perfil)
+    assert registro["estado"] == "APLICADO"
+    assert "tests/test_base.py" in registro["desfechos"]["testes"]["comando"]
 
 
 def test_cli_opcoes_de_patch_fora_do_comando_sao_recusadas(ambiente):
@@ -295,6 +305,8 @@ def test_teste_novo_que_passa_na_base_e_rejeitado_sem_red(ambiente):
     repo, perfil = ambiente
     console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
             texto=resposta(DIFF_CALC.format(op="+") + DIFF_TRIVIAL))
+    patch_id = unico_patch(perfil)["id"]
+    console(repo, perfil, [f"/aplicar {patch_id}", "sim", patch_id[6:14], "/sair"])
     registro = unico_patch(perfil)
     assert registro["estado"] == "REJEITADO"
     assert any("não falha na base" in m for m in registro["desfechos"]["motivos"])
@@ -303,7 +315,8 @@ def test_teste_novo_que_passa_na_base_e_rejeitado_sem_red(ambiente):
 
 def test_patch_bom_registra_red_na_base(ambiente):
     repo, perfil = ambiente
-    validar(repo, perfil)
+    patch_id = validar(repo, perfil)
+    console(repo, perfil, [f"/aplicar {patch_id}", "sim", patch_id[6:14], "/sair"])
     na_base = unico_patch(perfil)["desfechos"]["testes_base"]
     assert na_base["codigo"] in (1, 2)
     assert na_base["comando"][-1] == "tests/test_soma_novo.py"

@@ -142,10 +142,10 @@ def _blocos_de(diff: str, caminhos) -> str:
     return "".join(partes)
 
 
-def _red_na_base(preparo: Preparo, diff: str, testes_novos: list[str]) -> tuple[list[str], dict]:
+def _red_na_base(raiz: Path, commit: str, diff: str, testes_novos: list[str]) -> tuple[list[str], dict]:
     """Os testes novos, sozinhos sobre o commit base, precisam falhar (código 1) ou não coletar (código 2)."""
     comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *testes_novos]
-    with com_worktree(preparo.raiz, preparo.commit) as worktree:
+    with com_worktree(raiz, commit) as worktree:
         aplicado = aplicar_patch(worktree, _blocos_de(diff, testes_novos))
         if aplicado.codigo != 0 or aplicado.estourou_prazo:
             return ["git apply dos testes novos falhou no worktree da base"], {"aplicacao_base": _desfecho(aplicado)}
@@ -160,23 +160,28 @@ def _red_na_base(preparo: Preparo, diff: str, testes_novos: list[str]) -> tuple[
     return [], extras
 
 
-def _verificar_em_worktree(preparo: Preparo, diff: str, novos: list[str]) -> tuple[list[str], dict]:
-    alvos = [*preparo.testes, *(c for c in novos if c not in preparo.testes)]
+def _alvos_verificacao(testes, novos: list[str]) -> tuple[list[str], list[str]]:
+    alvos = [*testes, *(c for c in novos if c not in testes)]
+    return alvos, [c for c in novos if _teste_novo(c) and c not in testes]
+
+
+def _verificar_em_worktree(raiz: Path, commit: str, testes, diff: str,
+                            novos: list[str]) -> tuple[list[str], dict]:
+    alvos, testes_novos = _alvos_verificacao(testes, novos)
     if not alvos:
         return ["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"], {}
-    testes_novos = [c for c in novos if _teste_novo(c) and c not in preparo.testes]
     extras_base: dict = {}
     if testes_novos:
-        motivos, extras_base = _red_na_base(preparo, diff, testes_novos)
+        motivos, extras_base = _red_na_base(raiz, commit, diff, testes_novos)
         if motivos:
             return motivos, extras_base
-    motivos, extras = _green_no_candidato(preparo, diff, alvos)
+    motivos, extras = _green_no_candidato(raiz, commit, diff, alvos)
     return motivos, {**extras_base, **extras}
 
 
-def _green_no_candidato(preparo: Preparo, diff: str, alvos: list[str]) -> tuple[list[str], dict]:
+def _green_no_candidato(raiz: Path, commit: str, diff: str, alvos: list[str]) -> tuple[list[str], dict]:
     comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *alvos]
-    with com_worktree(preparo.raiz, preparo.commit) as worktree:
+    with com_worktree(raiz, commit) as worktree:
         aplicado = aplicar_patch(worktree, diff)
         if aplicado.codigo != 0 or aplicado.estourou_prazo:
             return ["git apply --check falhou no worktree descartável"], {"aplicacao": _desfecho(aplicado)}
@@ -201,12 +206,18 @@ def _avaliar(preparo: Preparo, texto: str) -> tuple[list[str], str, RespostaPatc
     if motivos:
         return motivos, resposta.patch, resposta, {}
     novos = [c for c in validacao.arquivos if c not in preparo.inventario]
-    motivos, extras = _verificar_em_worktree(preparo, resposta.patch, novos)
-    return motivos, resposta.patch, resposta, extras
+    alvos, _ = _alvos_verificacao(preparo.testes, novos)
+    if not alvos:
+        return (["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"],
+                resposta.patch, resposta, {})
+    return [], resposta.patch, resposta, {
+        "testes_solicitados": list(preparo.testes),
+        "arquivos_novos": novos,
+    }
 
 
 def implementar(preparo: Preparo, *, provider: str, model: str, blue: bool, data_dir: Path) -> Resultado:
-    """Envia o pedido já confirmado, valida o patch e registra PROPOSTO→VALIDADO|REJEITADO."""
+    """Envia o pedido e valida o diff sem aplicar nem executar bytes controlados pelo provedor."""
     with audit_lock(data_dir), patch_attempt(data_dir, commit_base=preparo.commit, pedido_sha256=_sha(preparo.pedido),
                                              arquivos=list(preparo.alvos)) as patch_id:
         reply = enviar(preparo.prompt, provider, model, blue)
@@ -222,6 +233,30 @@ def implementar(preparo: Preparo, *, provider: str, model: str, blue: bool, data
         transicionar_patch(data_dir, patch_id, estado, recibo_provedor=reply.execution, desfechos=desfechos,
                            motivo="; ".join(motivos)[:2000] or None, **campos)
     return Resultado(patch_id, estado, tuple(motivos), diff, resposta, extras.get("testes"))
+
+
+def verificar_apos_revisao(data_dir: Path, repo: Path, patch_id: str) -> tuple[list[str], dict]:
+    """Executa o candidato somente depois de a UI confirmar a revisão do diff exato."""
+    with audit_lock(data_dir):
+        registro, diff = diff_validado(data_dir, patch_id)
+        raiz = repository_root(repo)
+        if _head(raiz) != registro["commit_base"]:
+            raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar.")
+        desfechos = registro["desfechos"] or {}
+        # Registros anteriores já trazem o resultado dos testes feitos durante /implementar.
+        if "testes_solicitados" not in desfechos:
+            return [], {}
+        testes = desfechos.get("testes_solicitados")
+        novos = desfechos.get("arquivos_novos")
+        if (not isinstance(testes, list) or not all(isinstance(c, str) for c in testes)
+                or not isinstance(novos, list) or not all(isinstance(c, str) for c in novos)):
+            raise ValueError("Falha de integridade: metadados de testes inválidos.")
+        motivos, extras = _verificar_em_worktree(raiz, registro["commit_base"], testes, diff, novos)
+        if motivos:
+            atualizado = {**desfechos, **extras, "motivos": motivos}
+            transicionar_patch(data_dir, patch_id, "REJEITADO", somente_de="VALIDADO",
+                               desfechos=atualizado, motivo="; ".join(motivos)[:2000])
+        return motivos, extras
 
 
 def _arquivos_diff(diff: str) -> list[str]:
@@ -298,7 +333,7 @@ def _conferir_arvore(raiz: Path, extra: list[str], arquivos: list[str], existent
                          "Nada foi aplicado.")
 
 
-def aplicar(data_dir: Path, repo: Path, patch_id: str) -> dict:
+def aplicar(data_dir: Path, repo: Path, patch_id: str, *, verificacao: dict | None = None) -> dict:
     """Aplica só na árvore de trabalho (git apply, sem índice, commit ou push) e marca APLICADO."""
     with audit_lock(data_dir):
         registro, diff = diff_validado(data_dir, patch_id)
@@ -315,7 +350,9 @@ def aplicar(data_dir: Path, repo: Path, patch_id: str) -> dict:
             if feito.codigo != 0 or feito.estourou_prazo:
                 raise ValueError("git apply recusou o patch na árvore de trabalho: " + feito.saida[-500:].strip())
         try:
-            registro = transicionar_patch(data_dir, patch_id, "APLICADO", somente_de="VALIDADO")
+            campos = ({"desfechos": {**(registro["desfechos"] or {}), **verificacao}}
+                      if verificacao else {})
+            registro = transicionar_patch(data_dir, patch_id, "APLICADO", somente_de="VALIDADO", **campos)
         except BaseException as exc:
             if _git(raiz, [*extra, "apply", "-R", "-"], dados).codigo != 0:
                 exc.add_note("A aplicação não pôde ser desfeita automaticamente; revise com git diff.")

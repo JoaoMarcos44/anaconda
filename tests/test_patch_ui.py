@@ -75,6 +75,25 @@ def test_aplicar_com_head_inalterado_confirma_e_aplica(ambiente, monkeypatch, ca
     assert "HEAD " in capsys.readouterr().out
 
 
+def test_aplicar_confirma_diff_antes_de_executar_candidato(ambiente, monkeypatch):
+    session, patch_id = ambiente
+    chamadas = contar_inputs(monkeypatch, ["sim", implementation.id_curto(patch_id)])
+    eventos = []
+
+    def verificar(*_args):
+        assert len(chamadas) == 2
+        eventos.append("testes")
+        return [], {}
+
+    monkeypatch.setattr(implementation, "verificar_apos_revisao", verificar)
+    monkeypatch.setattr(implementation, "aplicar", lambda *_args, **_kwargs: eventos.append("aplicar"))
+
+    patch_ui.handle_patch(session, "/aplicar", patch_id)
+
+    assert "Revise o diff acima" in chamadas[0]
+    assert eventos == ["testes", "aplicar"]
+
+
 def test_listar_mostra_o_id_completo(ambiente, capsys):
     session, patch_id = ambiente
 

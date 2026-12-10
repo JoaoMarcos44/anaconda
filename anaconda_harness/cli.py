@@ -444,7 +444,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     parser.add_argument("--authorized", action="store_true",
                         help="confirmar autorização do escopo e, na auditoria online, do envio ao provedor")
     parser.add_argument("--testes", action="append", metavar="CAMINHO",
-                        help="com implementar: alvo pytest extra a rodar no worktree descartável, repetível")
+                        help="com implementar: alvo pytest extra a rodar após revisão em /aplicar, repetível")
     parser.add_argument("--yes-i-reviewed", metavar="PATCH_ID",
                         help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
     parser.add_argument("--expect-selection", metavar="SHA256",
