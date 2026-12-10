@@ -57,6 +57,7 @@ RS_OUTRO = "pub fn outro() -> u32 {\n    1\n}\n" + FILLER
 
 
 def test_rust_type_path_method_is_the_target(tmp_path):
+    pytest.importorskip("tree_sitter_rust")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"src/fila.rs": RS_FILA, "src/outro.rs": RS_OUTRO})
     context = _context(revision, "Fila::drenar trava com fila vazia")
     assert context.paths[0] == "src/fila.rs" and "src/outro.rs" not in context.paths
@@ -73,6 +74,7 @@ GO_OUTRO = "package loja\n\nfunc Outro() int {\n\treturn 2\n}\n" + FILLER
     ("Pedido.Abrir devolve zero", 9),    # receptor por ponteiro
 ])
 def test_go_method_with_value_or_pointer_receiver_is_the_target(tmp_path, question, line):
+    pytest.importorskip("tree_sitter_go")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"loja/pedido.go": GO_PEDIDO, "loja/outro.go": GO_OUTRO})
     context = _context(revision, question)
     assert context.paths[0] == "loja/pedido.go" and line in _lines(context, "loja/pedido.go")
@@ -90,6 +92,7 @@ TS_OUTRO = "export function outro(): number {\n  return 1;\n}\n" + FILLER
     "o `fecharPedio` devolve zero",          # um erro de digitação, só entre crases
 ])
 def test_typescript_name_with_other_casing_or_small_typo_is_the_target(tmp_path, question):
+    pytest.importorskip("tree_sitter_typescript")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"src/pedido.ts": TS_PEDIDO, "src/outro.ts": TS_OUTRO})
     context = _context(revision, question)
     assert context.paths[0] == "src/pedido.ts" and 1 in _lines(context, "src/pedido.ts")
@@ -167,6 +170,7 @@ def test_java_stack_frame_targets_the_method(tmp_path, monkeypatch):
 
 
 def test_rust_panic_location_targets_the_function(tmp_path):
+    pytest.importorskip("tree_sitter_rust")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"src/fila.rs": RS_FILA, "src/outro.rs": RS_OUTRO})
     context = _context(revision, "thread 'main' panicked at src/fila.rs:5:30:\ncalled `Option::unwrap()` on a `None` value")
     assert context.paths[0] == "src/fila.rs" and 4 in _lines(context, "src/fila.rs")
@@ -174,6 +178,7 @@ def test_rust_panic_location_targets_the_function(tmp_path):
 
 
 def test_go_panic_frame_targets_the_method(tmp_path):
+    pytest.importorskip("tree_sitter_go")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"loja/pedido.go": GO_PEDIDO, "loja/outro.go": GO_OUTRO})
     question = "panic: runtime error\n\nloja.(*Pedido).Abrir(...)\n\t/home/u/proj/loja/pedido.go:10 +0x1d"
     context = _context(revision, question)
@@ -186,6 +191,7 @@ TS_PAINEL = ("export class Painel {\n  linhas: string[] = [];\n  render(): strin
 
 
 def test_typescript_stack_line_targets_the_method(tmp_path):
+    pytest.importorskip("tree_sitter_typescript")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"src/painel.ts": TS_PAINEL, "src/outro.ts": TS_OUTRO})
     context = _context(revision, "TypeError: x is undefined\n    at Painel.render (src/painel.ts:4:23)")
     assert context.paths[0] == "src/painel.ts" and 3 in _lines(context, "src/painel.ts")
@@ -208,6 +214,7 @@ GO_FABRICA = ("package envio\n\ntype Fabrica struct{}\n\nfunc (f Fabrica) Criar(
 
 
 def test_go_other_symbol_named_in_the_question_is_sent_with_the_target(tmp_path):
+    pytest.importorskip("tree_sitter_go")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"envio/despachante.go": GO_DESPACHANTE, "envio/fabrica.go": GO_FABRICA})
     context = _context(revision, "Despachante.Enviar não cai no fallback quando Fabrica.Criar devolve SMS nulo")
     assert context.paths[0] == "envio/despachante.go" and 5 in _lines(context, "envio/despachante.go")
@@ -253,6 +260,7 @@ GO_NOVO = "package cmd\n\ntype X struct{}\n\nfunc NovoX() *X {\n\treturn nil\n}\
 
 
 def test_go_whole_files_bring_a_same_package_function(tmp_path):
+    pytest.importorskip("tree_sitter_go")  # slicer needs the grammar; runs in the native CI step
     revision = _revision(tmp_path, {"cmd/main.go": GO_MAIN, "cmd/util.go": GO_UTIL, "cmd/novo.go": GO_NOVO})
     context = _context(revision, "Por que `cmd/main.go` e `cmd/util.go` quebram?")
     assert "cmd/novo.go" in context.paths and 5 in _lines(context, "cmd/novo.go")
