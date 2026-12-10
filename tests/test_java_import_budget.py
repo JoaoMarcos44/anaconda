@@ -87,7 +87,7 @@ def test_reduced_java_imports_preserve_references_wildcards_and_consent(tmp_path
     tight, result, budget = ask(roomy.size_bytes - 1)
     assert tight.lines == (1, 2, 3, 4, 5, 9, 10, 11, 13, 16, 17, 18, 19, 20, 21)
     assert tight.size_bytes < roomy.size_bytes and result["prompt_bytes"] <= budget
-    assert "T\\\\u0079pe" in sent[-1]
+    assert "T\\u0079pe" in sent[-1]
     assert len(launches) == 2
 
     before = len(sent)

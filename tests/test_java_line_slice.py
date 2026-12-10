@@ -166,7 +166,7 @@ def test_java_slice_consent_budget_and_checkpoint(java_project, monkeypatch):
     session.execute("/perguntar Explique esta linha.")
     assert len(sent) == len(confirmed) == 1
     assert confirmed[0].lines == (1, 3, 6, 7, 8)
-    assert "Use Java nas propostas de código." in sent[0]
+    assert f"@@ {PATH} (fatia)" in sent[0] and "Proponha código na linguagem do arquivo alvo." in sent[0]
     assert "café:" in sent[0] and "OUTRA" not in sent[0] and "NAO_ENVIAR" not in sent[0]
     with pytest.raises(ValueError, match="orçamento"):
         conversation._build_context(scope.revision(), 1)

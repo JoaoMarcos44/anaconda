@@ -1,9 +1,8 @@
 """Contexto mínimo suficiente: blocos sem estrutura vazia, imports sem uso e comentários soltos."""
-import json
 
 import pytest
 
-from anaconda_harness import conversation, cross_file
+from anaconda_harness import conversation, cross_file, envelope
 from anaconda_harness.conversation import GitScope
 from anaconda_harness.cross_file import Candidate, Unresolved
 from anaconda_harness.experiment_data import fixture_repository
@@ -150,8 +149,7 @@ def test_unproven_target_falls_back_to_whole_lean_file(tmp_path):
     context = conversation._build_context(revision, 16_000, conversation._question_target(
         "Explique ausente() em `src/a.py`."))
     assert dict(context.lines_by_path)["src/a.py"] == (1, 3, 6, 7)
-    payload = json.loads(context.text.splitlines()[-1])
-    assert [row[0] for row in payload["lines"]] == [1, 3, 6, 7]
+    assert list(envelope.blocks(context.text, context.paths)["src/a.py"].rows) == [1, 3, 6, 7]
 
 
 def test_dependency_block_is_lean(tmp_path, monkeypatch):

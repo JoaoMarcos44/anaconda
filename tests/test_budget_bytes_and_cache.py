@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import cli, conversation, inspection, ledger, session_state
+from anaconda_harness import cli, conversation, envelope, inspection, ledger, session_state
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import save
 from anaconda_harness.review import DEFAULT_MODELS
@@ -158,17 +158,15 @@ def test_conversation_sends_compact_slice_with_original_line_numbers(project, mo
     result = conversation.Conversation().ask("Qual é o cálculo?", conversation.ChatSettings(), scope,
                                                confirm=lambda context: True)
     prompt, = sent
-    header, serialized = prompt.sources.text.split("\n", 1)
-    payload = json.loads(serialized)
-    assert "[número,texto]" in header
-    assert payload["path"] == "src/price.py"
-    assert dict(payload["lines"]) == {1: "from .cost import cost", 2: "def preço(value):",
-                                      3: "    return cost(value)"}
+    legend, header, *rows = prompt.sources.text.split("\n")
+    assert legend.startswith(envelope.LEGEND_HEAD) and header == "@@ src/price.py (fatia)"
+    assert rows[-3:] == ["1|from .cost import cost", "2|def preço(value):", "3|    return cost(value)"]
+    assert all(row.startswith((envelope.SLICE_UNRESOLVED, envelope.APPROXIMATIONS)) for row in rows[:-3])
     assert prompt.sources.lines == (1, 2, 3)
     assert result["prompt_bytes"] == len(prompt.text.encode("utf-8"))
 
 
-def test_dense_source_preview_packs_line_blocks_without_breaking_citations(project, monkeypatch):
+def test_dense_source_preview_numbers_every_line_without_breaking_citations(project, monkeypatch):
     repo, profile, _ = project
     scope = conversation.GitScope(repo, "src/price.py", profile, line=140)
     snippets = ["", "    ação = '🌱'", "    nota = 'e\u0301'", '    texto = "aspas"', "    valor += 2"]
@@ -178,22 +176,13 @@ def test_dense_source_preview_packs_line_blocks_without_breaking_citations(proje
     monkeypatch.setattr(conversation, "committed_slice", lambda *_: excerpt)
 
     source = conversation._build_context(scope.revision(), 10_000)
-    header, raw = source.text.split("\n", 1)
-    data = json.loads(raw)
-    recovered = {}
-    for start, block in data["lines"]:
-        if isinstance(block, list):
-            assert 3 <= len(block) <= 8
-            recovered.update((start + offset, value) for offset, value in enumerate(block))
-        else:
-            recovered[start] = block
-    assert any(isinstance(block, list) for _, block in data["lines"])
-    assert list(recovered.items()) == list(original.items())
-    assert "[início,[textos]]" in header
-    assert data["unresolved_names"] == ["valor"] and data["approximations"] == ["controle"]
-    assert source.lines == tuple(original)
+    block = envelope.blocks(source.text, source.paths)["src/price.py"]
+    assert block.rows == original and source.lines == tuple(original)
+    assert block.meta == ("nomes sem resolução: valor", "aproximações: controle")
+    assert "139|    valor += 2\n…\n160|" in source.text and source.text.count("\n…\n") == 1
 
-    old_data = {**data, "lines": list(original.items())}
+    old_data = {"path": "src/price.py", "lines": list(original.items()), "unresolved_names": ["valor"],
+                "approximations": ["controle"]}
     old_wire = "Fatia do commit em JSON [número,texto] da linha original\n" + json.dumps(
         old_data, ensure_ascii=False, separators=(",", ":"))
     size = len(source.text.encode("utf-8"))

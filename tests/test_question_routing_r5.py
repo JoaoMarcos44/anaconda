@@ -353,7 +353,7 @@ def test_caller_in_a_file_flagged_by_privacy_is_not_sent(tmp_path):
 def test_data_file_cited_and_named_by_code_is_sent_once(tmp_path):
     revision = _revision(tmp_path, {"app/run.py": PY_LOADER, "config/limits.json": LIMITS}, include_config=True)
     context = _context(revision, "Por que `limites` em `app/run.py` ignora `config/limits.json`?")
-    assert context.paths.count("config/limits.json") == 1 and context.text.count('"path":"config/limits.json"') == 1
+    assert context.paths.count("config/limits.json") == 1 and context.text.count("@@ config/limits.json (") == 1
 
 
 WORKFLOW = "name: ci\non: push\n"
@@ -418,7 +418,7 @@ def test_caller_in_the_target_file_joins_the_target_block(tmp_path):
               + "\n\ndef checkout(itens):\n    valor = total(itens)\n    return valor\n")
     revision = _revision(tmp_path, {"loja/pedido.py": source, "loja/outro.py": PY_OUTRO})
     context = _context(revision, "`total` divide por zero quando `checkout` recebe lista vazia")
-    assert context.paths == ("loja/pedido.py",) and context.text.count('"path":"loja/pedido.py"') == 1
+    assert context.paths == ("loja/pedido.py",) and context.text.count("@@ loja/pedido.py (") == 1
     assert {1, 45} <= set(_lines(context, "loja/pedido.py"))
 
 

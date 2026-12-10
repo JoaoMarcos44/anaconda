@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from anaconda_harness import conversation, processes, typescript_context
+from anaconda_harness import conversation, envelope, processes, typescript_context
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.policy import ScopePolicy
@@ -113,7 +113,7 @@ def test_typescript_excerpt_from_commit(tmp_path, suffix, source, lines):
         context = conversation._build_context(revision, 1024, target)
         assert context.paths == (path,)
         assert context.lines == lines
-        assert "TypeScript" in context.text and "comentário fora" not in context.text
+        assert f"@@ {path} (alvo)" in context.text and "comentário fora" not in context.text
         assert "not a declaration" not in context.text and 'const call' not in context.text
         if suffix == ".tsx":
             assert "<main>🌿 {label}</main>" in context.text
@@ -123,9 +123,8 @@ def test_typescript_excerpt_from_commit(tmp_path, suffix, source, lines):
 
 
 def _declaration_text(path, source, lines):
-    return conversation._numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
-        {"path": path, "lines": [[line, source.splitlines()[line - 1]] for line in lines],
-         "omitted": "restante do arquivo"})
+    return envelope.framed(conversation._numbered_source("alvo", {
+        "path": path, "lines": [[line, source.splitlines()[line - 1]] for line in lines]}))
 
 
 def _prompt_text(revision, path, text, question, history=()):

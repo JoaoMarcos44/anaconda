@@ -36,8 +36,8 @@ def contexts(tmp_path, request):
 
     def context(numbers):
         payload = {"path": PATH, "lines": [(n, lines[n - 1]) for n in numbers],
-                   "external_names": ["LIMITE", "helper", "math"], "omitted": "restante do arquivo"}
-        text = conversation._numbered_source("Função do commit", payload)
+                   "external_names": ["LIMITE", "helper", "math"]}
+        text = conversation._numbered_source("alvo", payload)
         return SourceContext(revision, (PATH,), text, tuple(numbers))
 
     return scope, {"body": context(BODY), "module": context(MODULE), "helper": context(HELPER)}
@@ -143,7 +143,7 @@ def test_history_keeps_newest_turn_after_multiple_source_fallbacks(monkeypatch, 
 
 
 @pytest.fixture
-def packed_contexts(tmp_path):
+def long_contexts(tmp_path):
     body = ["def calcular(valor):", *(["    valor += 1"] * 24), "    return helper(math.ceil(valor))"]
     lines = ["def helper(valor):", "    return valor", "import math", *body]
     source = "\n".join([*lines, "# " + "x" * 3000, ""])
@@ -154,9 +154,8 @@ def packed_contexts(tmp_path):
 
     def context(first):
         rows = [(number, lines[number - 1]) for number in range(first, len(lines) + 1)]
-        payload = {"path": PATH, "lines": rows, "external_names": ["helper", "math"],
-                   "omitted": "restante do arquivo"}
-        return SourceContext(revision, (PATH,), conversation._numbered_source("Função do commit", payload),
+        payload = {"path": PATH, "lines": rows, "external_names": ["helper", "math"]}
+        return SourceContext(revision, (PATH,), conversation._numbered_source("alvo", payload),
                              tuple(number for number, _ in rows))
 
     choices = {"body": context(4), "module": context(3), "helper": context(1)}
@@ -164,10 +163,11 @@ def packed_contexts(tmp_path):
 
 
 @pytest.mark.parametrize("approved", [True, False], ids=["approved", "denied"])
-def test_packed_python_preview_warns_before_unicode_followup(packed_contexts, monkeypatch, capsys, approved):
-    scope, choices = packed_contexts
-    assert (choices["body"].size_bytes, choices["module"].size_bytes, choices["helper"].size_bytes) == (756, 708, 747)
-    settings = ChatSettings(budget=wire_size(choices["body"]))
+def test_long_python_preview_warns_before_unicode_followup(long_contexts, monkeypatch, capsys, approved):
+    scope, choices = long_contexts
+    # Numbered rows cost bytes in line order: every wider closure is strictly larger.
+    assert choices["body"].size_bytes < choices["module"].size_bytes < choices["helper"].size_bytes
+    settings = ChatSettings(budget=wire_size(choices["helper"]))
     parsed = Mock(wraps=slicing.parse_source)
     numbered = Mock(wraps=conversation._numbered_source)
     transport = Mock(return_value=("Resposta local.", None))
@@ -203,10 +203,10 @@ def test_packed_python_preview_warns_before_unicode_followup(packed_contexts, mo
 
 
 @pytest.mark.parametrize(("boundary", "offset", "expected"), [
-    ("helper", 0, "helper"), ("module", 0, "module"), ("module", -1, None),
+    ("helper", 0, "helper"), ("module", 0, "module"), ("module", -1, "body"), ("body", -1, None),
 ])
-def test_packed_python_uses_smaller_serialized_expansions(packed_contexts, monkeypatch, boundary, offset, expected):
-    scope, choices = packed_contexts
+def test_long_python_uses_smaller_serialized_expansions(long_contexts, monkeypatch, boundary, offset, expected):
+    scope, choices = long_contexts
     settings = ChatSettings(budget=wire_size(choices[boundary]) + offset)
     sent = []
 
