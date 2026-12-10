@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import ctypes
 from dataclasses import dataclass
 import os
@@ -40,6 +41,7 @@ _MARCA_TRUNCADA = "\n[saída truncada]\n"
 _NOMES_PERMITIDOS = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL", "TZ"})
 _TRECHOS_PROIBIDOS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
 _PREFIXOS_PROIBIDOS = ("GH_", "GITHUB_", "OPENAI_", "ANTHROPIC_")
+_GIT_FIXO: ContextVar[str | None] = ContextVar("sandbox_git_fixo", default=None)
 
 
 @dataclass(frozen=True)
@@ -71,9 +73,12 @@ def ambiente_minimo(origem: Mapping[str, str], temporario: str) -> dict[str, str
 
 def _git(repo: Path, args: list[str], entrada: bytes | None = None) -> Desfecho:
     inicio = time.monotonic()
+    executavel = _GIT_FIXO.get()
+    if executavel is None:
+        executavel = _git_executable(repo)
     try:
         resultado = subprocess.run(
-            [_git_executable(), "-c", "core.hooksPath=", "-C", str(repo), *args],
+            [executavel, "-c", "core.hooksPath=", "-C", str(repo), *args],
             input=entrada, env=_environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=PRAZO_GIT_S,
         )
@@ -165,27 +170,31 @@ def _remover_worktree(repo: Path, destino: Path) -> None:
 def com_worktree(repo: Path, commit: str) -> Iterator[Path]:
     if not commit or commit.startswith("-"):
         raise ValueError("Commit inválido para o worktree descartável.")
-    _varrer_orfaos(repo)
+    token_git = _GIT_FIXO.set(_git_executable(repo))
     try:
-        with temporary_workdir(prefix=f"{_PREFIXO_WORKTREE}{os.getpid()}-") as base:
-            destino = Path(base) / "wt"
-            try:
-                criado = _git(repo, ["worktree", "add", "--detach", str(destino), commit])
-                if criado.codigo != 0:
-                    motivo = f"excedeu {PRAZO_GIT_S:g} s" if criado.estourou_prazo else criado.saida.strip()[-300:]
-                    raise ValueError(f"O Git não criou o worktree descartável: {motivo}")
-                yield destino
-            finally:
-                _remover_worktree(repo, destino)
-    finally:
-        # Depois de apagar a pasta, o prune também limpa .git/worktrees de uma remoção que falhou.
-        em_curso = sys.exc_info()[1]
+        _varrer_orfaos(repo)
         try:
-            _git(repo, ["worktree", "prune"])
-        except OSError as exc:
-            if em_curso is None:
-                raise
-            em_curso.add_note(f"git worktree prune falhou: {exc}")
+            with temporary_workdir(prefix=f"{_PREFIXO_WORKTREE}{os.getpid()}-") as base:
+                destino = Path(base) / "wt"
+                try:
+                    criado = _git(repo, ["worktree", "add", "--detach", str(destino), commit])
+                    if criado.codigo != 0:
+                        motivo = f"excedeu {PRAZO_GIT_S:g} s" if criado.estourou_prazo else criado.saida.strip()[-300:]
+                        raise ValueError(f"O Git não criou o worktree descartável: {motivo}")
+                    yield destino
+                finally:
+                    _remover_worktree(repo, destino)
+        finally:
+            # Depois de apagar a pasta, o prune também limpa .git/worktrees de uma remoção que falhou.
+            em_curso = sys.exc_info()[1]
+            try:
+                _git(repo, ["worktree", "prune"])
+            except OSError as exc:
+                if em_curso is None:
+                    raise
+                em_curso.add_note(f"git worktree prune falhou: {exc}")
+    finally:
+        _GIT_FIXO.reset(token_git)
 
 
 def aplicar_patch(worktree: Path, diff: str) -> Desfecho:

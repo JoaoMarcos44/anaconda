@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from anaconda_harness import executables, policy, snapshot
+from anaconda_harness import executables, policy, sandbox_git, snapshot
 
 
 @pytest.fixture
@@ -59,6 +59,57 @@ def test_repository_probe_fails_closed_without_external_git(target, monkeypatch)
 
     with pytest.raises(ValueError, match="Git"):
         snapshot._run(target / "src", ["rev-parse"], {}, float("inf"))
+
+
+def test_patch_git_excludes_repository_before_start(target, tmp_path, monkeypatch):
+    trusted = tmp_path / "trusted" / "git.exe"
+    selections = []
+    launches = []
+
+    def select(repo):
+        selections.append(repo)
+        return str(trusted)
+
+    def run(command, **options):
+        launches.append(command)
+        return SimpleNamespace(returncode=0, stdout=b"safe output")
+
+    monkeypatch.setattr(sandbox_git, "_git_executable", select)
+    monkeypatch.setattr(sandbox_git.subprocess, "run", run)
+
+    result = sandbox_git._git(target / "src", ["status"])
+    assert result.saida == "safe output"
+    assert selections == [target / "src"]
+    assert launches[0][0] == str(trusted)
+
+
+def test_worktree_reuses_target_selected_git(target, tmp_path, monkeypatch):
+    trusted = tmp_path / "trusted" / "git.exe"
+    selections = []
+    launches = []
+
+    def select(repo):
+        selections.append(repo)
+        return str(trusted)
+
+    def run(command, **options):
+        launches.append(command)
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(sandbox_git, "_git_executable", select)
+    monkeypatch.setattr(sandbox_git.subprocess, "run", run)
+
+    with sandbox_git.com_worktree(target, "a" * 40) as worktree:
+        applied = sandbox_git.aplicar_patch(worktree, "diff")
+
+    operations = [command[5:] for command in launches]
+    assert applied.codigo == 0
+    assert selections == [target]
+    assert all(command[0] == str(trusted) for command in launches)
+    assert ["apply", "--check", "-"] in operations
+    assert ["apply", "-"] in operations
+    assert ["worktree", "remove", "--force", str(worktree)] in operations
+    assert ["worktree", "prune"] in operations
 
 
 def test_tree_probe_uses_same_repository_boundary(target, tmp_path, monkeypatch):
