@@ -1,0 +1,30 @@
+{
+  "protegidos": [
+    "benchmarks/**",
+    ".github/**",
+    "pyproject.toml",
+    "**/pyproject.toml",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/conftest.py",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "anaconda_harness/policy.py",
+    "anaconda_harness/privacy.py",
+    "anaconda_harness/snapshot.py",
+    "anaconda_harness/integrity.py",
+    "anaconda_harness/ledger.py",
+    "anaconda_harness/windows_job.py",
+    "anaconda_harness/executables.py",
+    "anaconda_harness/sandbox_git.py",
+    "anaconda_harness/processes.py",
+    "anaconda_harness/implementation.py",
+    "anaconda_harness/patching.py",
+    "anaconda_harness/rsi.py",
+    "anaconda_harness/rsi_protegidos.json",
+    "anaconda_harness/schema.json",
+    "**/experiment-*.json"
+  ]
+}

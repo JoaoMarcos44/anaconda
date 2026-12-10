@@ -12,7 +12,7 @@ import sys
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, sarif
+from . import claude_code, lenses, sarif
 from .claims import claim_graph
 from .integrity import verify_seal
 from .slicing import committed_slice, physical_lines
@@ -135,6 +135,29 @@ def _select_review(repo, data_dir, index, targets, configs, budget, render):
     return selected, base, skipped, digests, {p: index.entries[p].oid for p in selected}
 
 
+def _lens_ids(values) -> list[str]:
+    try:
+        return list(dict.fromkeys(lenses.lente(value).id for value in values or ()))
+    except KeyError as exc:
+        raise ValueError(exc.args[0]) from None
+
+
+def _lens_selection(index) -> tuple[list[str], dict, bool]:
+    """Run lens selection over the already authorized inventory, read locally from HEAD."""
+    escolha = lenses.selecionar(read_inventory(index, list(index.entries)).files)
+    shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.caminho}:{s.linha} ({s.papel})"
+                                                     for s in escolha.sinais_por_lente[item.id]]}
+                        for item in escolha.lentes],
+             "omitidas": list(escolha.omitidas), "indice": escolha.indice}
+    return [item.id for item in escolha.lentes], shown, escolha.indice
+
+
+def _prompt_focus(case_focus, lens_ids, use_index):
+    text = lenses.foco([lenses.lente(i) for i in lens_ids], indice=use_index)
+    focus = {**(case_focus or {}), **({"lentes": text} if text else {})}
+    return focus or None
+
+
 def _repository_action(args):
     if not args.authorized:
         raise ValueError("Informe --authorized para usar o repositório indicado.")
@@ -231,9 +254,14 @@ def _repository_action(args):
                 index, _ = composite_inventory(args.repo, index, configs, args.ledger_dir, missing_ok=True)
             snap = read_inventory(index, sorted(index.entries, key=lambda p: p not in cited))
             return compare_evidence(original, snap)
+        lens_ids, lens_selection, use_index = _lens_ids(args.lente), None, False
+        if args.lentes_auto:
+            selected_ids, lens_selection, use_index = _lens_selection(index)
+            lens_ids = list(dict.fromkeys([*lens_ids, *selected_ids]))
+        prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
         review_options = {"skill": args.skill}
-        if case_focus is not None:
-            review_options["case_focus"] = case_focus
+        if prompt_focus is not None:
+            review_options["case_focus"] = prompt_focus
         render = partial(claude_code.audit_prompt if args.provider == "claude-code" else render_prompt, **review_options)
         selected, selection, skipped, digests, git_blobs = _select_review(
             authorized_repo, args.ledger_dir, index, targets, configs, budget, render)
@@ -246,6 +274,10 @@ def _repository_action(args):
         base["selection_status"] = "partial" if partial_selection else "selected_scope"
         if case_focus is not None:
             base["investigation_focus"] = case_focus
+        if lens_ids:
+            base["lenses"] = lens_ids
+        if lens_selection is not None:
+            base["lens_selection"] = lens_selection
         capability = {"serving_model_metadata": "unavailable" if args.provider == "codex" else "checked_on_response"}
         source_bytes = sum(len(source.encode("utf-8")) for source in selected.values())
         exhausted = []
@@ -262,8 +294,8 @@ def _repository_action(args):
             return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped,
                     "exhausted_budgets": exhausted, **({"capacity_blockers": capacity} if capacity else {})}
         flags = privacy_flags(selected)
-        if case_focus:
-            flags.extend(privacy_flags({"investigation.txt": "\n".join(case_focus.values())}))
+        if prompt_focus:
+            flags.extend(privacy_flags({"investigation.txt": "\n".join(prompt_focus.values())}))
         # Bind a preview to the exact destination, revision and ordered prompt.
         selection_id = digest([stamp, destination, policy.as_dict(), render(selected), selection.get("context_selection")])
         if args.privacy:
@@ -322,12 +354,32 @@ def _repository_action(args):
         return report
 
 
+def _patch_command(args, command):
+    """Gates of the patch commands: nothing is sent without --authorized, apply never uses it."""
+    name = command[0] if command else None
+    if args.testes and name != "/implementar":
+        raise ValueError("--testes se aplica somente a anaconda implementar.")
+    if args.yes_i_reviewed is not None and (name != "/aplicar"
+                                            or not re.fullmatch(r"patch_[0-9a-f]{32}", args.yes_i_reviewed)):
+        raise ValueError("--yes-i-reviewed se aplica somente a anaconda aplicar e exige o ID completo do patch.")
+    if name == "/implementar" and not args.console:
+        if not args.authorized or args.repo is None or not args.scope:
+            raise ValueError("Para pedir um patch pela CLI, informe --repo, --scope e --authorized. Nada foi enviado.")
+        prefixo = " ".join(f"--testes={alvo}" for alvo in args.testes or ())
+        return name, f"{prefixo} {command[1]}".strip()
+    return command
+
+
 def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     if not argv:
         from .terminal import session
         return session()
+
+    if argv[0] == "rsi":
+        from .rsi import main_cli
+        return main_cli(argv[1:])
 
     parser = _Parser(
         prog="anaconda", allow_abbrev=False,
@@ -381,11 +433,20 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     parser.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="provedor da revisão (padrão codex)")
     parser.add_argument("--model", help="modelo solicitado ao provedor")
     parser.add_argument("--skill", choices=SKILLS, help="foco aplicado à revisão")
+    parser.add_argument("--lente", action="append", metavar="ID",
+                        help="aplicar a lente de uma família ou CWE à revisão, repetível")
+    parser.add_argument("--lentes-auto", action="store_true",
+                        help="selecionar lentes pelos sinais do inventário autorizado")
+    parser.add_argument("--cobertura", action="store_true", help="com lentes: mostrar a cobertura do catálogo")
     parser.add_argument("--budget-bytes", "--budget-tokens", dest="budget_tokens", metavar="BYTES", type=int, default=32_000,
                         help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
     parser.add_argument("--blue", action="store_true", help="solicitar o programa oficial Daybreak Blue")
     parser.add_argument("--authorized", action="store_true",
                         help="confirmar autorização do escopo e, na auditoria online, do envio ao provedor")
+    parser.add_argument("--testes", action="append", metavar="CAMINHO",
+                        help="com implementar: alvo pytest extra a rodar no worktree descartável, repetível")
+    parser.add_argument("--yes-i-reviewed", metavar="PATCH_ID",
+                        help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
     parser.add_argument("--expect-selection", metavar="SHA256",
                         help="enviar somente o lote e destino identificados pela prévia --privacy")
     parser.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"),
@@ -418,6 +479,16 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         if args.prompt is not None and positional is not None:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
         command = parse_command(positional) if positional is not None else None
+        if args.cobertura:
+            if command is None or command[0] != "/lentes" or command[1]:
+                raise ValueError("--cobertura se aplica somente a anaconda lentes.")
+            command = ("/lentes", "--cobertura")
+        if (args.lente or args.lentes_auto) and (
+                args.repo is None or args.console or positional is not None or args.prompt is not None
+                or args.slice is not None or args.analyze or args.index or args.search is not None
+                or args.policy or args.set_policy or args.compare is not None):
+            raise ValueError("--lente e --lentes-auto se aplicam a --plan, --privacy ou à auditoria "
+                             "com --repo, --scope e --authorized. No console, use /lentes e /investigar.")
         question = args.prompt if args.prompt is not None else (None if command else positional)
         if args.target or args.config_path or args.case_id is not None:
             case_commands = {"/caso", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar", "/checkpoint",
@@ -436,6 +507,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             if not command[1].strip():
                 raise ValueError("Use /perguntar TEXTO.")
             question, command = command[1], None
+        command = _patch_command(args, command)
         if args.console or command is not None:
             if (other_mode or repo_action
                     or args.slice is not None or args.expect_selection is not None
@@ -458,7 +530,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
                            skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
                            command=command, keep_open=args.console, authorized=args.authorized,
-                           include_config=args.include_config, case_id=args.case_id)
+                           include_config=args.include_config, case_id=args.case_id,
+                           revisado=args.yes_i_reviewed)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")

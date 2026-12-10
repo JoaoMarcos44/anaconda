@@ -13,6 +13,7 @@ import warnings
 from .java_context import find_methods
 from .privacy import privacy_flags
 from .snapshot import inventory, read_inventory
+from .typescript_context import _bounded_writers
 
 
 def parse_source(source, *, mode="exec"):
@@ -774,6 +775,10 @@ def contract_source_variants(source, name, budget):
 
 
 def _conversation_source_variants(source, name, budget):
+    """The whole-file fallback fits: send the full same-file closure or nothing. Otherwise keep the bounded slice."""
+    if "." in name or len(source.encode("utf-8")) <= budget:
+        rows, external = _target_closure(source, name) or ({}, [])
+        return rows, rows, rows, rows, external
     module, helper = {}, {}
     expanded, _, external, body = _contract_source(source, name, budget, True, include_module=True,
                                                    allow_full=False, module_variant=module, helper_variant=helper)
@@ -843,7 +848,627 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     return body, body_size, external, body
 
 
-_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+class _Unproven(Exception):
+    """A target or one of its same-file dependencies has no unique, isolated definition."""
+
+
+def _target_closure(source, name):
+    """Return the target rows with every same-file dependency, or None when anything stays unproven."""
+    try:
+        return _closure_rows(source, name)
+    except (_Unproven, SyntaxError, ValueError, RecursionError, OverflowError):
+        return None
+
+
+def _closure_rows(source, name):
+    rows, used, *_ = _closure_parts(source, name)
+    return rows, used
+
+
+def _parsed(source):
+    """Physical lines, module tree, bindings and symbol table; unproven with a wildcard import."""
+    lines = physical_lines(source)
+    tree = parse_source(source)
+    bindings = _module_bindings(tree, lines)
+    if "*" in bindings:
+        raise _Unproven
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        table = symtable.symtable(source.removeprefix("﻿"), "<closure>", "exec")
+    return lines, tree, bindings, table
+
+
+def _closure_parts(source, name):
+    """Closure rows, external names, module tree, bindings, target node and its class (or None)."""
+    lines, tree, bindings, table = _parsed(source)
+    owner, _, member = name.rpartition(".")
+    closure = _ModuleClosure(tree, bindings, lines)
+    if owner:
+        index, klass = _unique_class(tree, bindings, owner)
+        position, method = _unique_member(klass, member)
+        closure.skip = index
+        used = _method_closure(closure, klass, position, method, _child_scope(table, klass))
+        node = method
+    else:
+        klass = None
+        node = _concrete_definition(tree, [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                           and n.name == name], bindings)
+        if node is None:
+            raise _Unproven
+        scope = _child_scope(table, node)
+        closure.skip = tree.body.index(node)
+        closure.rows.update(_isolated_lines(tree.body, closure.skip))
+        used = _global_names(scope) | _signature_names(node)
+        closure.resolve(used)
+    builtin_names = set(vars(builtins)) - bindings.keys()
+    rows = {line: lines[line - 1] for line in sorted(closure.rows)}
+    return rows, sorted(used - builtin_names), tree, bindings, node, klass, used
+
+
+def _unique_class(tree, bindings, name):
+    found = [(index, node) for index, node in enumerate(tree.body) if isinstance(node, ast.ClassDef) and node.name == name]
+    if len(found) != 1 or bindings[name] != 1:
+        raise _Unproven
+    return found[0]
+
+
+def _unique_member(klass, name):
+    members = _member_bindings(klass)
+    found = [(index, node) for index, node in enumerate(klass.body)
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    if len(found) != 1 or len(members.get(name, ())) != 1:
+        raise _Unproven
+    return found[0]
+
+
+def _member_bindings(klass):
+    result = defaultdict(list)
+    for index, statement in enumerate(klass.body):
+        counts, _ = _scope_binding_counts([statement], [])
+        for bound, count in counts.items():
+            if count:
+                result[bound].append(index)
+    return result
+
+
+def _child_scope(table, node):
+    found = [child for child in table.get_children()
+             if child.get_name() == node.name and child.get_lineno() == node.lineno]
+    if len(found) != 1:
+        raise _Unproven
+    return found[0]
+
+
+def _global_names(scope):
+    """Module names read or written by a scope and every lambda, comprehension, closure or class nested in it."""
+    result, pending = set(), [scope]
+    while pending:
+        current = pending.pop()
+        result.update(symbol.get_name() for symbol in current.get_symbols() if symbol.is_global())
+        pending.extend(current.get_children())
+    return result
+
+
+def _signature_names(node):
+    outer, inner, type_names = _definition_header(node)
+    return _header_loads(outer) | _header_loads(_annotation_expressions(inner), bound=type_names)
+
+
+def _node_lines(node):
+    start = min([node.lineno, *(decorator.lineno for decorator in getattr(node, "decorator_list", ()))])
+    return range(start, node.end_lineno + 1)
+
+
+def _isolated_lines(statements, index):
+    """Lines of one statement that shares no physical line with its neighbours."""
+    lines = _node_lines(statements[index])
+    before, after = statements[index - 1] if index else None, statements[index + 1:index + 2]
+    if (before is not None and before.end_lineno >= lines.start) or any(n.lineno <= lines.stop - 1 for n in after):
+        raise _Unproven
+    return lines
+
+
+def _load_names(node):
+    return {item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)}
+
+
+def _mutated_roots(statement):
+    """Module names whose value a top-level statement changes in place."""
+    targets = []
+    match statement:
+        case ast.Assign(targets=items) | ast.Delete(targets=items):
+            targets = items
+        case ast.AugAssign(target=item) | ast.AnnAssign(target=item):
+            targets = [item]
+        case ast.Expr(value=ast.Call(func=ast.Attribute() as item)):
+            targets = [item]
+    roots = set()
+    for target in targets:
+        if isinstance(target, (ast.Attribute, ast.Subscript)):
+            while isinstance(target, (ast.Attribute, ast.Subscript)):
+                target = target.value
+            if isinstance(target, ast.Name):
+                roots.add(target.id)
+    return roots
+
+
+class _ModuleClosure:
+    """Collect module statements: transitive for state and initializers, depth one for called definitions."""
+
+    def __init__(self, tree, bindings, lines):
+        self.tree, self.bindings, self.lines, self.skip = tree, bindings, lines, None
+        self.rows, self.resolved = set(), set()
+        self.defining, self.mutating = defaultdict(list), defaultdict(list)
+        for index, statement in enumerate(tree.body):
+            counts, _ = _scope_binding_counts([statement], [])
+            for bound, count in counts.items():
+                self.defining[bound].extend([index] * count)
+            if not isinstance(statement, _SCOPES):
+                for root in _mutated_roots(statement):
+                    self.mutating[root].append(index)
+
+    def resolve(self, names, *, state_only=False):
+        pending = list(names)
+        while pending:
+            name = pending.pop()
+            if name in self.resolved or not self.bindings[name]:
+                continue
+            indices = self.defining.get(name, [])
+            if len(indices) != self.bindings[name]:
+                raise _Unproven
+            statements = [self.tree.body[index] for index in indices]
+            if state_only and any(isinstance(item, _SCOPES) for item in statements):
+                continue
+            self.resolved.add(name)
+            for index in dict.fromkeys([*indices, *self.mutating.get(name, ())]):
+                if index != self.skip:
+                    pending.extend(self.include(index))
+
+    def include(self, index):
+        """Add one module statement and return the names it needs transitively."""
+        statement = self.tree.body[index]
+        self.rows.update(_isolated_lines(self.tree.body, index))
+        if isinstance(statement, _SCOPES):
+            self.resolve(_load_names(statement) - _signature_names(statement), state_only=True)
+            return _signature_names(statement)
+        return _load_names(statement)
+
+
+_BODY_FIELDS = ("body", "orelse", "handlers", "finalbody", "cases")
+_OPENING = re.compile(r"(?:else|finally)\s*:")
+
+
+def _start(node):
+    return node.pattern.lineno if isinstance(node, ast.match_case) else _node_lines(node).start
+
+
+def _opening(start, end, lines):
+    """Header lines start..end without the blank or comment-only lines that trail them."""
+    while end > start and lines[end - 1].strip()[:1] in ("", "#"):
+        end -= 1
+    return range(start, end + 1)
+
+
+def _header_parts(node, lines):
+    """Header lines of a compound node (definition, block, handler or case) and the expressions in them."""
+    first = next(block for field in _BODY_FIELDS if (block := getattr(node, field, None)))[0]
+    line = node.pattern.lineno if isinstance(node, ast.match_case) else node.lineno
+    rows = _opening(_start(node), max(line, _start(first) - 1), lines)
+    values = [value for field, value in ast.iter_fields(node) if field not in _BODY_FIELDS]
+    return rows, [item for value in values for item in (value if isinstance(value, list) else [value])
+                  if isinstance(item, ast.AST)]
+
+
+def _header_lines(node, lines):
+    return _header_parts(node, lines)[0]
+
+
+def _receiver_attributes(klass, method):
+    args = method.args
+    receivers = {klass.name, *(arg.arg for arg in (*args.posonlyargs, *args.args)[:1])}
+    return {item.attr for item in ast.walk(method)
+            if isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and item.value.id in receivers}
+
+
+def _written_attributes(node):
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.args.args:
+        return set()
+    receiver = node.args.args[0].arg
+    return {item.attr for item in ast.walk(node) if isinstance(item, ast.Attribute)
+            and isinstance(item.ctx, (ast.Store, ast.Del)) and isinstance(item.value, ast.Name)
+            and item.value.id == receiver}
+
+
+def _attribute_writers(klass, attributes, position):
+    """Methods that assign one of the given attributes on their receiver, unless the class has too many writers."""
+    return _bounded_writers([(index, _written_attributes(node)) for index, node in enumerate(klass.body)
+                             if index != position], attributes)
+
+
+def _writes(node, receiver, attributes):
+    return any(isinstance(item, ast.Attribute) and isinstance(item.ctx, (ast.Store, ast.Del))
+               and isinstance(item.value, ast.Name) and item.value.id == receiver and item.attr in attributes
+               for item in ast.walk(node))
+
+
+def _keyword_line(block, lines):
+    """The `else:`/`finally:` line that opens a block, when it stands alone above the block."""
+    for number in range(_start(block[0]) - 1, 0, -1):
+        text = lines[number - 1].strip()
+        if _OPENING.match(text):
+            return [(range(number, number + 1), [])]
+        if text and not text.startswith("#"):
+            break
+    return []
+
+
+def _write_parts(nodes, receiver, attributes, lines):
+    """Statements writing the attributes, whole, with the header of every block around them."""
+    for node in nodes:
+        if not _writes(node, receiver, attributes):
+            continue
+        if not any(getattr(node, field, None) for field in _BODY_FIELDS):
+            yield _node_lines(node), [node]
+            continue
+        yield _header_parts(node, lines)
+        for field in _BODY_FIELDS:
+            block = getattr(node, field, None)
+            if block and field in ("orelse", "finalbody") and _writes(ast.Module(block, []), receiver, attributes):
+                yield from _keyword_line(block, lines)
+            yield from _write_parts(block or (), receiver, attributes, lines)
+
+
+def _lean_writer(method, attributes, lines):
+    """Signature rows of a writer plus its statements writing the attributes, and the names those read."""
+    rows, names = set(_header_lines(method, lines)), set()
+    for part_rows, nodes in _write_parts(method.body, method.args.args[0].arg, attributes, lines):
+        rows.update(part_rows)
+        names.update(name for node in nodes for name in _load_names(node))
+    return rows, names
+
+
+def _member_state(closure, klass, class_scope, attributes, position):
+    """Class members the attributes name, whole; methods writing the instance ones reduced to those writes."""
+    members = _member_bindings(klass)
+    instance = {name for name in attributes if name not in members}
+    whole = {index for name in attributes for index in members.get(name, ())}
+    lean = set(_attribute_writers(klass, instance, position)) if instance else set()
+    for index in members.get("__init__", ()) if instance else ():
+        (lean if _written_attributes(klass.body[index]) & instance else whole).add(index)
+    whole.discard(position)
+    for index in sorted(whole):
+        node = klass.body[index]
+        closure.rows.update(_isolated_lines(klass.body, index))
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            closure.resolve(_load_names(node) - members.keys())
+            continue
+        closure.resolve(_signature_names(node) - members.keys())
+        # Constructors initialize fields: follow them like state. Other members are called: depth one.
+        closure.resolve(_global_names(_child_scope(class_scope, node)), state_only=node.name != "__init__")
+    for index in sorted(lean - whole - {position}):
+        node = klass.body[index]
+        _isolated_lines(klass.body, index)
+        rows, names = _lean_writer(node, instance, closure.lines)
+        closure.rows.update(rows)
+        closure.resolve(_signature_names(node) - members.keys())
+        closure.resolve(names & _global_names(_child_scope(class_scope, node)), state_only=node.name != "__init__")
+    return members
+
+
+def _method_closure(closure, klass, position, method, class_scope):
+    """Class header, members the method reaches through its receiver, field writes and module context."""
+    if _standalone_span(closure.tree.body, closure.skip) is None:
+        raise _Unproven
+    closure.rows.update(_header_lines(klass, closure.lines))
+    closure.rows.update(_isolated_lines(klass.body, position))
+    members = _member_state(closure, klass, class_scope, _receiver_attributes(klass, method), position)
+    header = _signature_names(klass)
+    signature = _signature_names(method) - members.keys()
+    used = _global_names(_child_scope(class_scope, method))
+    closure.resolve(header | signature | used)
+    return header | signature | used
+
+
+def _member_rows(source, owner, names):
+    """Class header plus only the named members: methods with their closure, attributes by what defines them."""
+    lines, tree, bindings, table = _parsed(source)
+    index, klass = _unique_class(tree, bindings, owner)
+    closure = _ModuleClosure(tree, bindings, lines)
+    closure.skip = index
+    class_scope = _child_scope(table, klass)
+    members = _member_bindings(klass)
+    written = set().union(*map(_written_attributes, klass.body))
+    methods = {name for name in names if any(isinstance(klass.body[i], (ast.FunctionDef, ast.AsyncFunctionDef))
+                                             for i in members.get(name, ()))}
+    attributes = names - methods
+    if any(name not in members and name not in written for name in attributes):
+        raise _Unproven
+    for name in sorted(methods):
+        position, method = _unique_member(klass, name)
+        _method_closure(closure, klass, position, method, class_scope)
+    if attributes:
+        if _standalone_span(tree.body, index) is None:
+            raise _Unproven
+        closure.rows.update(_header_lines(klass, lines))
+        closure.resolve(_signature_names(klass))
+        _member_state(closure, klass, class_scope, attributes, None)
+    return {line: lines[line - 1] for line in sorted(closure.rows)}
+
+
+_CLOSURE_ERRORS = (_Unproven, SyntaxError, ValueError, RecursionError, OverflowError)
+
+
+def target_closure_dependencies(source, name):
+    """Target closure plus (nome, espécie, origem) for every name the target uses that this file does not define."""
+    try:
+        rows, external, tree, bindings, node, klass, used = _closure_parts(source, name)
+        return rows, external, _unresolved_names(tree, bindings, node, klass, used)
+    except _CLOSURE_ERRORS:
+        return None
+
+
+def dependency_rows(source, name, membros: frozenset[str] | None = None):
+    """A function, Classe.membro, class (only `membros` when given and proven) or module constant with its
+    same-file closure; {} when unproven."""
+    if "." in name:
+        rows = (_target_closure(source, name) or ({},))[0]
+        owner, _, member = name.rpartition(".")
+        return rows or _proven_members(source, owner, frozenset({member})) or {}
+    if membros:
+        rows = _proven_members(source, name, frozenset(membros))
+        if rows:
+            return rows
+    try:
+        return _definition_rows(source, name)
+    except _CLOSURE_ERRORS:
+        return {}
+
+
+def _proven_members(source, owner, names):
+    try:
+        return _member_rows(source, owner, names)
+    except _CLOSURE_ERRORS:
+        return None
+
+
+def _definition_rows(source, name):
+    lines = physical_lines(source)
+    tree = parse_source(source)
+    bindings = _module_bindings(tree, lines)
+    if "*" in bindings or not name.isidentifier() or not bindings[name] or name in _import_origins(tree):
+        return {}
+    closure = _ModuleClosure(tree, bindings, lines)
+    defining = [tree.body[index] for index in closure.defining.get(name, ())]
+    if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) for item in defining):
+        return (_target_closure(source, name) or ({},))[0]
+    closure.resolve({name})
+    return {line: lines[line - 1] for line in sorted(closure.rows)}
+
+
+def _import_origins(tree):
+    """Module-level import bindings: name -> ("from", origem, nome original) or ("module", base, caminhos)."""
+    found = defaultdict(list)
+    pending = list(tree.body)
+    while pending:
+        statement = pending.pop()
+        if isinstance(statement, ast.ImportFrom):
+            origin = "." * statement.level + (statement.module or "")
+            for alias in statement.names:
+                found[alias.asname or alias.name].append(("from", origin, alias.name))
+        elif isinstance(statement, ast.Import):
+            for alias in statement.names:
+                parts = alias.name.split(".")
+                paths = (frozenset({alias.name}) if alias.asname
+                         else frozenset(".".join(parts[:end]) for end in range(1, len(parts) + 1)))
+                found[alias.asname or parts[0]].append(("module", alias.name if alias.asname else parts[0], paths))
+        elif not isinstance(statement, _SCOPES):
+            pending.extend(child for child in ast.iter_child_nodes(statement) if isinstance(child, ast.stmt))
+    merged = {name: _merged_import(entries) for name, entries in found.items()}
+    return {name: entry for name, entry in merged.items() if entry is not None}
+
+
+def _merged_import(entries):
+    if len({entry[:2] for entry in entries}) != 1:
+        return None
+    kind, origin, _ = entries[0]
+    if kind == "from":
+        return entries[0] if len(set(entries)) == 1 else None
+    return kind, origin, frozenset().union(*(entry[2] for entry in entries))
+
+
+def _unresolved_names(tree, bindings, node, klass, used):
+    imports = _import_origins(tree)
+    context = _UsageContext(node, klass)
+    roots = [node, *(klass.bases + klass.keywords + klass.decorator_list if klass else ())]
+    items = sorted({id(item): item for root in roots for item in ast.walk(root)
+                    if isinstance(item, (ast.Name, ast.Attribute))}.values(),
+                   key=lambda item: (item.lineno, item.col_offset, -item.end_col_offset))
+    found = []
+    for item in items:
+        entry = (_name_entry(item, imports, bindings, used, context)
+                 or _member_entry(item, imports, bindings, used, context))
+        if entry and entry not in found:
+            found.append(entry)
+    return tuple(found)
+
+
+def _free_name(name, bindings):
+    return not bindings[name] and name not in vars(builtins) and not (name.startswith("__") and name.endswith("__"))
+
+
+def _kind(item, name, context):
+    if id(item) in context.types:
+        return "tipo"
+    if id(item) in context.called:
+        return "tipo" if name[:1].isupper() and not name.isupper() else "chamada"
+    return "constante" if name.isupper() and len(name) > 1 else "referência"
+
+
+def _name_entry(item, imports, bindings, used, context):
+    if isinstance(item, ast.Name):
+        if not isinstance(item.ctx, ast.Load) or item.id not in used:
+            return None
+        origin = _name_origin(item.id, imports, bindings)
+    else:
+        origin = _module_member(item, imports, used)
+    if origin is None:
+        return None
+    name, source = origin
+    return name, _kind(item, name, context), source
+
+
+def _name_origin(name, imports, bindings):
+    entry = imports.get(name)
+    if entry is not None:
+        return (entry[2], entry[1]) if entry[0] == "from" else None
+    return (name, "") if _free_name(name, bindings) else None
+
+
+def _module_member(item, imports, used):
+    """`m.f` or `pkg.mod.f` reached through `import m`/`import pkg.mod`: (f, "pkg.mod")."""
+    parts, root = [], item
+    while isinstance(root, ast.Attribute):
+        parts.insert(0, root.attr)
+        root = root.value
+    entry = imports.get(root.id) if isinstance(root, ast.Name) and root.id in used else None
+    if entry is None or entry[0] != "module":
+        return None
+    path, paths = entry[1], entry[2]
+    for part in parts[:-1]:
+        if f"{path}.{part}" not in paths:
+            return None
+        path = f"{path}.{part}"
+    return None if f"{path}.{parts[-1]}" in paths else (parts[-1], path)
+
+
+def _member_entry(item, imports, bindings, used, context):
+    if not isinstance(item, ast.Attribute) or id(item) not in context.called:
+        return None
+    expression = context.receiver_type(item.value)
+    if expression is None:
+        return None
+    if isinstance(expression, ast.Name):
+        origin = _name_origin(expression.id, imports, bindings)
+    else:
+        origin = _module_member(expression, imports, imports.keys())
+    if origin is None:
+        return None
+    return f"{origin[0]}.{item.attr}", "membro", origin[1]
+
+
+def _type_reference(expression):
+    """`T`, `m.T`, `T | None` or `Optional[T]` reduced to the `T`/`m.T` expression."""
+    match expression:
+        case ast.Name() | ast.Attribute():
+            return expression
+        case ast.BinOp(op=ast.BitOr(), left=left, right=ast.Constant(value=None)) \
+             | ast.BinOp(op=ast.BitOr(), left=ast.Constant(value=None), right=left):
+            return _type_reference(left)
+        case ast.Subscript(value=ast.Name(id="Optional") | ast.Attribute(attr="Optional"), slice=inner):
+            return _type_reference(inner)
+    return None
+
+
+def _constructed_type(value):
+    if isinstance(value, ast.Call) and isinstance(value.func, (ast.Name, ast.Attribute)):
+        name = value.func.id if isinstance(value.func, ast.Name) else value.func.attr
+        if name[:1].isupper() and not name.isupper():
+            return value.func
+    return None
+
+
+def _merge_types(pairs):
+    """name -> type expression, dropping names that receive two different types."""
+    result, dropped = {}, set()
+    for name, expression in pairs:
+        if expression is None or name in dropped:
+            continue
+        if name in result and ast.dump(result[name]) != ast.dump(expression):
+            dropped.add(name)
+            del result[name]
+            continue
+        result[name] = expression
+    return result
+
+
+class _UsageContext:
+    """How the target uses each expression: type positions, calls and receivers with a known type."""
+
+    def __init__(self, node, klass):
+        self.types, self.called = set(), set()
+        for item in ast.walk(node):
+            self._mark(item)
+        if klass is not None:
+            for base in klass.bases:
+                self.types.update(id(part) for part in ast.walk(base))
+        self.locals = _merge_types(self._local_types(node))
+        self.fields = _merge_types(_field_types(klass)) if klass is not None else {}
+        self.receiver = _first_parameter(node) if klass is not None else None
+
+    def _mark(self, item):
+        annotations = []
+        if isinstance(item, ast.arg):
+            annotations.append(item.annotation)
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            annotations.append(item.returns)
+        elif isinstance(item, ast.AnnAssign):
+            annotations.append(item.annotation)
+        elif isinstance(item, ast.Call):
+            self.called.add(id(item.func))
+            if isinstance(item.func, ast.Name) and item.func.id in {"isinstance", "issubclass"} and len(item.args) == 2:
+                annotations.append(item.args[1])
+        for annotation in filter(None, annotations):
+            self.types.update(id(part) for part in ast.walk(annotation))
+
+    def _local_types(self, node):
+        arguments = node.args
+        for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
+            yield arg.arg, _type_reference(arg.annotation) if arg.annotation else None
+        for item in ast.walk(node):
+            if isinstance(item, ast.Assign) and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name):
+                yield item.targets[0].id, _constructed_type(item.value)
+
+    def receiver_type(self, value):
+        if isinstance(value, ast.Name):
+            return self.locals.get(value.id)
+        if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id == self.receiver:
+            return self.fields.get(value.attr)
+        return None
+
+
+def _first_parameter(node):
+    arguments = (*node.args.posonlyargs, *node.args.args)
+    return arguments[0].arg if arguments else None
+
+
+def _field_types(klass):
+    """Attribute types from class annotations and from `__init__` (annotated, typed parameter or construction)."""
+    for statement in klass.body:
+        if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+            yield statement.target.id, _type_reference(statement.annotation)
+    for init in (s for s in klass.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == "__init__"):
+        receiver = _first_parameter(init)
+        parameters = {arg.arg: _type_reference(arg.annotation) for arg in (*init.args.args, *init.args.kwonlyargs)
+                      if arg.annotation}
+        for item in ast.walk(init):
+            yield from _init_assignment_types(item, receiver, parameters)
+
+
+def _init_assignment_types(item, receiver, parameters):
+    if isinstance(item, ast.AnnAssign):
+        targets, value, annotated = [item.target], item.value, _type_reference(item.annotation)
+    elif isinstance(item, ast.Assign):
+        targets, value, annotated = item.targets, item.value, None
+    else:
+        return
+    for target in targets:
+        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == receiver:
+            parameter = parameters.get(value.id) if isinstance(value, ast.Name) else None
+            yield target.attr, annotated or parameter or _constructed_type(value)
+
+
+_SCOPES =(ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _TRY = (ast.Try, ast.TryStar)
 _BLOCKS = {"body", "orelse", "handlers", "finalbody", "cases"}

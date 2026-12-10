@@ -96,6 +96,7 @@ Para acompanhar uma hipótese em várias sessões, crie um caso com `/caso-criar
 ## Documentação
 
 - [Guia de uso](docs/anaconda.md)
+- [Guia do operador do auto-RSI](docs/auto-rsi.md)
 - [Arquitetura e roadmap](docs/arquitetura-anaconda.md)
 - [Simulador local de prioridade](docs/simulador-anaconda.html)
 - [Comparação das propostas 2.0 com a versão inicial](docs/diagnostico-anaconda-2.md)

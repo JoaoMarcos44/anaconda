@@ -1,6 +1,7 @@
 """Select Go methods only when their receiver type is explicit and unambiguous."""
 
 from hashlib import sha256
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -53,8 +54,8 @@ def test_go_question_accepts_explicit_unexported_type_label():
 
 
 @pytest.mark.parametrize("receiver,expected", [
-    ("Reader.Read", (2, 3, 4, 5, 7, 8, 9, 10)),
-    ("Other.Read", (6, 11, 12, 13)),
+    ("Reader.Read", (2, 3, 4, 7, 8, 9)),  # C4: as `}` sozinhas não vão
+    ("Other.Read", (6, 11, 12)),
 ])
 def test_go_context_selects_complete_type_and_its_own_method(tmp_path, receiver, expected):
     pytest.importorskip("tree_sitter_go")
@@ -65,8 +66,7 @@ def test_go_context_selects_complete_type_and_its_own_method(tmp_path, receiver,
     context = conversation._build_context(revision, 1024, target)
     assert context.lines == expected
     assert "// omitted" not in context.text
-    if receiver == "Reader.Read":
-        assert context.base_context.lines == expected[1:]
+    assert context.base_context is None
 
 
 def test_go_method_includes_import_used_by_receiver_type(tmp_path):
@@ -106,7 +106,7 @@ def test_go_large_budget_confirms_and_sends_only_the_proven_method(tmp_path, mon
     context, = preview
     prompt, = sent
     assert result["commit"] == commit and result["selected"] == [PATH]
-    assert context.lines == (2, 3, 4, 5, 7, 8, 9, 10)
+    assert context.lines == (2, 3, 4, 7, 8, 9)  # C4: as `}` sozinhas não vão
     assert context.text in prompt and "// omitted" not in prompt and "func (r Other)" not in prompt
     assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= 16_000
     receipt, = recent_attempts(profile, result["attempt_id"])
@@ -192,3 +192,30 @@ def test_go_method_rejects_unproven_or_ambiguous_receivers(tmp_path, declaration
 @pytest.mark.parametrize("reference", ["writer.Read()", "Reader.Read() e Other.Read()", "pkg.Reader.Read()"])
 def test_go_question_does_not_reduce_ambiguous_expressions(reference):
     assert conversation._question_target(f"Explique {reference} em `{PATH}`.") == ((PATH,), ())
+
+
+def test_go_existing_method_without_isolated_closure_falls_back_to_the_whole_file(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    repo = tmp_path / "repo"
+    source = ("package sample\ntype Reader struct{ n int }\n"
+              "func (r Reader) Read() int { return helper(r.n) }\n"
+              "func helper(n int) int { return n }; func outro() {}\n" + "// omitted\n" * 20)
+    commit = fixture_repository(repo, {PATH: source}, "Go unisolated closure")
+    revision = conversation.Revision(repo, repo, commit, PATH, tmp_path / "profile", ScopePolicy())
+    context = conversation._build_context(revision, 16_000, conversation._question_target(
+        f"Explique Reader.Read() em `{PATH}`."))
+    # C4: recuo integral mantém comentários; sem linha a remover, vai o JSON integral.
+    assert context.lines == () and json.loads(context.text.splitlines()[-1]) == {PATH: source}
+    with pytest.raises(ValueError, match="excede o orçamento"):
+        conversation._build_context(revision, 300, conversation._question_target(f"Explique Reader.Read() em `{PATH}`."))
+
+
+@pytest.mark.parametrize("signature,expected", [
+    ("func Pick[K comparable](a, b K) K {", (3, 4, 5)),
+    ("func Pick(a, b K) K {", (2, 3, 4, 5)),
+])
+def test_go_type_parameter_does_not_bring_a_homonymous_local_type(tmp_path, signature, expected):
+    pytest.importorskip("tree_sitter_go")
+    source = f"package sample\ntype K int\n{signature}\n    return a\n}}\n"
+    _, expanded = go_excerpt_variants(source, "Pick", tmp_path)
+    assert tuple(expanded) == expected

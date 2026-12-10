@@ -1,5 +1,7 @@
 """Resolve named Java declarations using the JDK's syntax parser."""
-from base64 import b64encode
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
+from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -20,6 +22,17 @@ _JAVA_BUNDLE_LIMIT = 256 * 1024
 _JAVA_BUNDLE_MANIFEST = "META-INF/anaconda-java.json"
 _IDENTIFIER_START = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Sc", "Pc"}
 _IDENTIFIER_PART = _IDENTIFIER_START | {"Nd", "Mc", "Mn"}
+
+
+_CLOSURE_KINDS = {"chamada", "tipo", "constante", "membro", "referência"}
+_CLOSURE_SPANS = {"@", "+", "%"}
+
+
+@dataclass(frozen=True)
+class ClosureResult:
+    """Same-file lines of a Java target and the (name, kind, origin) triples it leaves unresolved."""
+    rows: dict = field(default_factory=dict)
+    unresolved: tuple = ()
 
 
 class _MethodSpans(dict):
@@ -109,6 +122,9 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
     if compact_imports:
         env["ANACONDA_JAVA_IMPORTS"] = "1"
     matches = {path: _MethodSpans() if compact_imports else {} for path in paths}
+    from .slicing import physical_lines
+
+    line_counts = {path: len(physical_lines(sources[path])) for path in paths}
 
     def read(stream):
         raw = stream.read(96 * 1024 + 1)
@@ -126,7 +142,7 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
                 continue
             # A qualified symbol with no source lines has an ambiguous declaring type.
             ambiguous_owner = first == last == 0 and "." in symbol and symbol in original_names
-            if not ambiguous_owner and not 1 <= first <= last <= len(sources[path]) + 1:
+            if not ambiguous_owner and not 1 <= first <= last <= line_counts[path] + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
             if (symbol != "-" and symbol not in original_names and not (include_helpers and symbol in {"+", "="})
                     and not (compact_imports and symbol in {"%", "~"})
@@ -145,17 +161,94 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
 
     try:
         with temporary_workdir(prefix="anaconda-java-") as work:
-            snapshot = Path(work) / "JavaScope.jar"
-            # Java splits classpaths on the platform separator even inside a single argument.
-            bundle = _verified_bundle() if os.pathsep not in str(snapshot) else None
-            if bundle is not None:
-                snapshot.write_bytes(bundle)
-                launcher = ["-cp", str(snapshot), "JavaScope"]
-            elif require_bundle:
+            launcher = _java_launcher(work, require_bundle)
+            if launcher is None:
                 return None
-            else:
-                launcher = ["--source", "17", str(_PARSER)]
             argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, *encoded_names]
             return capture(argv, work, payload, read, time.monotonic() + 20, label="Java", env=env)
     except (OSError, ProviderError, ValueError):
         return None
+
+
+def _java_launcher(work, require_bundle):
+    snapshot = Path(work) / "JavaScope.jar"
+    # Java splits classpaths on the platform separator even inside a single argument.
+    bundle = _verified_bundle() if os.pathsep not in str(snapshot) else None
+    if bundle is not None:
+        snapshot.write_bytes(bundle)
+        return ["-cp", str(snapshot), "JavaScope"]
+    return None if require_bundle else ["--source", "17", str(_PARSER)]
+
+
+def _decoded(text):
+    return b64decode(text.encode("ascii"), validate=True).decode("utf-8")
+
+
+def _closure_reader(entries):
+    def read(stream):
+        raw = stream.read(96 * 1024 + 1)
+        if len(raw) > 96 * 1024:
+            raise ValueError("A análise Java excedeu o limite de resultados.")
+        spans = [[] for _ in entries]
+        unresolved = [[] for _ in entries]
+        failed = set()
+        for row in raw.decode("utf-8").splitlines():
+            index, symbol, *fields = row.split("\t")
+            offset = int(index)
+            if not 0 <= offset < len(entries) or len(fields) != (3 if symbol == "?" else 2):
+                raise ValueError("A análise Java retornou um alvo inesperado.")
+            if symbol == "?":
+                kind, name, origin = fields
+                if kind not in _CLOSURE_KINDS:
+                    raise ValueError("A análise Java retornou uma espécie inesperada.")
+                unresolved[offset].append((_decoded(name), kind, _decoded(origin)))
+                continue
+            first, last = int(fields[0]), int(fields[1])
+            if symbol in {"!", "-"} and first == last == 0:
+                failed.add(offset)
+                continue
+            if symbol not in _CLOSURE_SPANS or not 1 <= first <= last <= len(entries[offset][0].splitlines()) + 1:
+                raise ValueError("A análise Java retornou linhas inválidas.")
+            spans[offset].append((first, last))
+        return [_closure_result(entries[offset][0], spans[offset], unresolved[offset])
+                if offset not in failed and spans[offset] else ClosureResult()
+                for offset in range(len(entries))]
+    return read
+
+
+def _closure_result(source, spans, unresolved):
+    from .slicing import physical_lines
+
+    original = physical_lines(source)
+    if any(last > len(original) for _, last in spans):
+        return ClosureResult()
+    lines = sorted({line for first, last in spans for line in range(first, last + 1)})
+    return ClosureResult({line: original[line - 1] for line in lines}, tuple(dict.fromkeys(unresolved)))
+
+
+def find_closures(entries, repo=None, *, require_bundle=False):
+    """Return one ClosureResult per (source, name), empty when the target is absent, ambiguous or Java fails."""
+    entries = list(entries)
+    empty = [ClosureResult() for _ in entries]
+    if not entries:
+        return empty
+    windows = os.name == "nt"
+    java = select("java.exe" if windows else "java", native_windows=windows,
+                  excluded_roots=(repo,) if repo is not None else ())
+    if java is None:
+        return empty
+    payload = b"".join(
+        b64encode(source.removeprefix("\ufeff").encode("utf-8")) + b"\t" + b64encode(name.encode("utf-8")) + b"\n"
+        for source, name in entries)
+    platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
+    env = {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
+    try:
+        with temporary_workdir(prefix="anaconda-java-") as work:
+            launcher = _java_launcher(work, require_bundle)
+            if launcher is None:
+                return empty
+            argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, "--closure-deps"]
+            return capture(argv, work, payload, _closure_reader(entries), time.monotonic() + 20,
+                           label="Java", env=env)
+    except (OSError, ProviderError, ValueError, UnicodeDecodeError, Base64Error):
+        return empty

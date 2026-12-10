@@ -67,11 +67,10 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
     revision = _revision(tmp_path, path, "export async function render() { return 1; }\n")
     target = conversation._question_target(f"Examine render() no arquivo `{path}`.")
 
-    def unexpected_parser(*args):
-        pytest.fail("The parser must run only for one explicit over-budget file with one symbol")
+    def unexpected_parser(*args, **kwargs):
+        pytest.fail("The parser must run only for one explicit file with one symbol")
 
     monkeypatch.setattr(conversation, "typescript_excerpt_variants", unexpected_parser)
-    assert conversation._build_context(revision, 16_000, target).paths == (path,)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, ((path,), ()))
     with pytest.raises(ValueError, match="ausente ou ambíguo"):
@@ -79,6 +78,8 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
 
     monkeypatch.setattr(conversation, "typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
     monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
+    full = conversation._build_context(revision, 16_000, target)
+    assert full.paths == (path,) and full.lines == ()  # C4: recuo integral mantém comentários; nada a remover, vai o JSON
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, target)
 
@@ -95,7 +96,7 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
              'const call = () => render({ label: "🌿" });\r\n'
              'export const render = ({ label }: Options) => (\r\n'
              '    <main>🌿 {label}</main>\r\n'
-             ');\r\n', (1, 4, 5, 6)),
+             ');\r\n', (1, 4, 5)),  # C4: `);` sozinho não vai
     (".ts", 'export const render = async function() { return 1; };\n', (1,)),
     (".ts", 'export async function render() { return 1; }\n', (1,)),
     (".ts", 'export class Example { render() {} }\nrender();\n// render()\n', ()),
@@ -152,14 +153,14 @@ def test_typescript_relevant_imports_select_local_names_and_keep_side_effects(tm
     context = conversation._build_context(revision, len(exact.encode("utf-8")), target)
 
     assert context.lines == relevant and context.text == exact
-    assert context.base_context.lines == (6,)
+    assert context.base_context is None
     all_rows = (1, 2, 3, 4, 5, 6)
     full = conversation._build_context(revision, len(_declaration_text(path, source, all_rows).encode("utf-8")), target)
     assert full.lines == all_rows
-    assert full.base_context.lines == (6,)
+    assert full.base_context is None
 
 
-def test_typescript_followup_reuses_approved_declarations_when_imports_no_longer_fit(tmp_path, monkeypatch):
+def test_typescript_followup_never_drops_used_imports_to_fit(tmp_path, monkeypatch):
     path = "src/formatar.ts"
     source = (
         'import { format } from "./locale/arquivo-com-nome-comprido";\n'
@@ -202,16 +203,17 @@ def test_typescript_followup_reuses_approved_declarations_when_imports_no_longer
     chat = conversation.Conversation()
     settings = conversation.ChatSettings(budget=budget)
     first_result = chat.ask(first, settings, scope, confirm=confirm)
-    next_result = chat.ask(follow, settings, scope, confirm=confirm)
+    # Without the `format` import the declarations would omit a dependency the target calls.
+    with pytest.raises(ValueError, match="excede o orçamento"):
+        chat.ask(follow, settings, scope, confirm=confirm)
 
-    assert sent == [first_wire, next_wire]
+    assert sent == [first_wire]
     assert confirms == [(1, 2, 3, 4)]
     assert len(parses) == 1 and parses[0].startswith(source.encode())
-    assert chat.history == [(follow, "Simulado.")]
-    for result, wire, text in ((first_result, first_wire, expanded), (next_result, next_wire, base)):
-        assert result["selected"] == [path] and result["prompt_bytes"] == len(wire.encode())
-        receipt, = recent_attempts(revision.profile, result["attempt_id"])
-        assert receipt["selection_id"] == hashlib.sha256(text.encode()).hexdigest()
+    assert chat.history == [(first, "Simulado.")]
+    assert first_result["selected"] == [path] and first_result["prompt_bytes"] == len(first_wire.encode())
+    receipt, = recent_attempts(revision.profile, first_result["attempt_id"])
+    assert receipt["selection_id"] == hashlib.sha256(expanded.encode()).hexdigest()
 
 
 def test_typescript_jsx_declaration_fits_first_question_without_imports(tmp_path):
@@ -229,8 +231,9 @@ def test_typescript_jsx_declaration_fits_first_question_without_imports(tmp_path
     budget = len(_declaration_text(path, source, (2, 3, 4)).encode())
     context = conversation._build_context(revision, budget, target)
 
-    assert context.paths == (path,) and context.lines == (2, 3, 4)
-    assert context.text == _declaration_text(path, source, (2, 3, 4))
+    # C4: `);` sozinho não vai.
+    assert context.paths == (path,) and context.lines == (2, 3)
+    assert context.text == _declaration_text(path, source, (2, 3))
     assert context.base_context is None
 
 
@@ -242,15 +245,13 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
         source = "export function render() { return 'rótulo'; }\n"
         lines = ()
         monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
-        monkeypatch.setattr(conversation, "typescript_excerpt_variants",
-                           lambda *args: pytest.fail("O arquivo cabe inteiro sem parser"))
     else:
         source = (
             "export const render = () => (\r\n"
             "    <main>🌱 rótulo</main>\r\n"
             ");\r\n"
         ) + "// linha fora da declaração\r\n" * 150
-        lines = (1, 2, 3)
+        lines = (1, 2)  # `);` sozinho não é enviado
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     commit = fixture_repository(repo, {path: source, "src/outro.ts": "export const render = () => 'vizinho';\n"},
                                 "Escolha de arquivo TypeScript")
@@ -285,3 +286,57 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
         conversation.Conversation().ask("Explique render().", settings,
             conversation.GitScope(repo, "src", profile), confirm=confirm)
     assert len(previews) == len(sent) == 1
+
+
+TS_DECORATED = b"""const ARGS = ["$event"];
+const OUTRO = 1;
+export class A {
+  @HostListener("click", ARGS)
+  onClick(e: Event) {
+    return e;
+  }
+  plain() { return 2; }
+}
+"""
+
+
+def test_method_decorator_and_its_arguments_enter_the_selection():
+    pytest.importorskip("tree_sitter_typescript")
+    _, widest = typescript_context._selected_lines(TS_DECORATED, b"A.onClick", False)
+    assert {1, 4} <= set(widest) and not {2, 8} & set(widest)
+
+
+@pytest.mark.parametrize("source", [
+    b'const TPL = "<p></p>";\nconst OUTRO = 1;\n@Component({template: TPL})\nexport class A {\n  onClick() { return 1; }\n}\n',
+    b'const TPL = "<p></p>";\nconst OUTRO = 1;\n@Component({template: TPL}) export class A {\n  onClick() { return 1; }\n}\n',
+])
+def test_class_decorator_arguments_enter_the_selection(source):
+    pytest.importorskip("tree_sitter_typescript")
+    _, widest = typescript_context._selected_lines(source, b"A.onClick", False)
+    assert 1 in widest and 3 in widest and 2 not in widest
+
+
+TS_OVERLOADS = b"""export class A {
+  other() { return 0; }
+  foo(a: string): string;
+  foo(a: number): number;
+  foo(a: any): any { return a; }
+}
+"""
+
+
+def test_method_overloads_enter_the_selection():
+    pytest.importorskip("tree_sitter_typescript")
+    core, widest = typescript_context._selected_lines(TS_OVERLOADS, b"A.foo", False)
+    assert {3, 4, 5} <= set(core) and 2 not in widest
+
+
+def test_class_with_only_overloads_is_not_reduced():
+    pytest.importorskip("tree_sitter_typescript")
+    source = b"export declare class A {\n  foo(a: string): string;\n  foo(a: number): number;\n}\n"
+    assert typescript_context._selected_lines(source, b"A.foo", False) == ([], [])
+
+
+def test_undecorated_method_selection_is_unchanged():
+    pytest.importorskip("tree_sitter_typescript")
+    assert typescript_context._selected_lines(TS_DECORATED, b"A.plain", False) == ([3, 8], [3, 8])

@@ -28,7 +28,7 @@ anaconda-experiment = "anaconda_harness.experiment:main"
 include = ["anaconda_harness*"]
 
 [tool.setuptools.package-data]
-anaconda_harness = ["schema.json", "corpus-v1.json", "experiment-*.json", "JavaScope.java", "JavaScope.jar"]
+anaconda_harness = ["schema.json", "corpus-v1.json", "experiment-*.json", "JavaScope.java", "JavaScope.jar", "patch_schema.json", "rsi_protegidos.json", "catalog-v1.json", "lenses.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

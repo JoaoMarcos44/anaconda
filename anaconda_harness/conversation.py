@@ -13,7 +13,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from . import claude_code, codex
+from . import claude_code, codex, cross_file, question_focus
 from .commands import COMMANDS
 from .display import activity
 from .java_context import find_methods, is_java_identifier_part, is_java_identifier_start
@@ -23,7 +23,7 @@ from .planning import inventory_order, plan
 from .policy import ScopePolicy, policy_for
 from .privacy import privacy_flags
 from .provenance import Reply, finish, require_identity
-from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, validate_settings
+from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, ProviderError, validate_settings
 from .slicing import _conversation_source_variants, committed_slice, parse_source, physical_lines
 from .snapshot import CONFIG_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory, repository_revision
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
@@ -44,6 +44,13 @@ Comandos da sessão (consulte /ajuda COMANDO para detalhes):
 
 
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+_FULL_HEADER = "Fontes Git selecionadas em JSON (demais módulos omitidos)"
+_DEPENDENCY_SLACK = 1.25
+_DEPENDENCY_FLOOR = 8000
+# Ciclo C5 (experimental): fatia o corpo do alvo e as dependências pelo foco da pergunta. Único ponto de liga/desliga.
+# Desligado: no conjunto de desenvolvimento subiu a precisão de 0,51 para 0,58 mas derrubou casos completos de 25 para 21.
+FOCO_PERGUNTA = False
+_JSON_TITLE = " em JSON [número,texto]"
 
 
 def _json(value) -> str:
@@ -131,6 +138,16 @@ class SourceContext:
     base_context: SourceContext | None = None
     fallback_factory: Callable[[], SourceContext | None] | None = field(default=None, repr=False, compare=False)
     reference_paths: tuple[str, ...] = ()
+    lines_by_path: tuple[tuple[str, tuple[int, ...] | None], ...] | None = None
+
+    def __post_init__(self):
+        if self.lines_by_path is None:
+            object.__setattr__(self, "lines_by_path", tuple(
+                (path, None if not self.lines or path in self.reference_paths else self.lines)
+                for path in self.paths
+            ))
+        elif tuple(path for path, _ in self.lines_by_path) != self.paths:
+            raise ValueError("As linhas por arquivo devem seguir os caminhos do contexto.")
 
     @property
     def may_reduce(self) -> bool:
@@ -168,6 +185,16 @@ _NEW_JAVA_FILE_OR_CLASS = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
+_LANGUAGE_QUALIFIED_SUFFIXES = {".go", ".py", ".rs", ".ts", ".tsx"}
+_ADJACENT_BEFORE = re.compile(
+    r"\s*(?:[,:—–-]\s*)?(?:(?:em|de|do|da|no|na|in|of|from)\s+)?"
+    r"(?:(?:o\s+|the\s+)?(?:arquivo|file|m[óo]dulo|module)\s+)?\(?\s*", re.IGNORECASE)
+_ADJACENT_AFTER = re.compile(
+    r"\s*\)?\s*(?:[,:—–-]\s*)?(?:(?:a|o|the)\s+)?(?:(?:fun[çc][ãa]o|function|m[ée]todo|method)\s+)?", re.IGNORECASE)
+_QUALIFIER_AFTER = re.compile(r"\s*(?:\.|::)\s*[^\W\d]")
+_LINE_SUFFIX = re.compile(r"(?::\d+){1,2}$")
+_LINE_AFTER = re.compile(r"(?::\d+){1,2}(?![\w:/])")
+_PYTHON_FRAME_LINE = re.compile(r"\s*,\s*line\s+\d+")  # Python traceback: File "/abs/x.py", line N
 _GO_QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 # Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
@@ -367,6 +394,81 @@ def _go_qualified_reference(question, definitions, path_spans):
     return ""
 
 
+def _adjacent_name(text, suffix):
+    name = text.strip().removesuffix("()")
+    java = suffix == ".java"
+    if java and "::" in name:
+        return ""
+    parts = name.replace("::", ".").split(".")
+    if suffix == ".rs":
+        parts = [part.removeprefix("r#") for part in parts]
+    valid = _java_identifier if java else str.isidentifier
+    if not all(map(valid, parts)) or (not java and len(parts) > 2):
+        return ""
+    return ".".join(parts)
+
+
+def _outside(spans, start, end):
+    return not any(first <= start and end <= last for first, last in spans)
+
+
+def _preferred_method(question, name, path_spans):
+    """A type named beside the file yields to its single qualified method cited in the question."""
+    if "." in name:
+        return name
+    pattern = rf"(?<![\w.:]){re.escape(name)}\s*(?:\.|::)\s*([^\W\d]\w*)"
+    methods = {f"{name}.{match[1]}" for match in re.finditer(pattern, question)
+               if _outside(path_spans, match.start(), match.end())}
+    return methods.pop() if len(methods) == 1 else name
+
+
+class _AdjacentNames(tuple):
+    """Names recognized only beside the cited file: when unproven, the whole file is sent."""
+
+
+def _adjacent_target(question, path_spans, suffix):
+    """Return the backquoted symbol beside the cited file and whether it was written as a call or labeled."""
+    quoted = [match for match in _QUOTED_REFERENCE.finditer(question)
+              if match[1] and _outside(path_spans, match.start(), match.end())]
+    labeled = {match.span(2) for match in _NAMED_DEFINITION.finditer(question)}
+    names, explicit = set(), False
+    for path_start, path_end in path_spans:
+        for match in quoted:
+            if match.end() <= path_start:
+                gap, pattern = question[match.end():path_start], _ADJACENT_BEFORE
+            elif match.start() >= path_end:
+                gap, pattern = question[path_end:match.start()], _ADJACENT_AFTER
+            else:
+                continue
+            prefix = question[:match.start()]
+            qualified = (prefix.rstrip().endswith((".", "::")) or prefix[-1:].isalnum() or prefix[-1:] == "_"
+                         or _QUALIFIER_AFTER.match(question, match.end()))
+            if gap.strip() and pattern.fullmatch(gap) and not qualified:
+                names.add(_adjacent_name(match[1], suffix))
+                explicit = explicit or match.span(1) in labeled or match[1].strip().endswith("()")
+    if len(names) != 1 or not (name := names.pop()):
+        return "", False
+    return _preferred_method(question, name, path_spans), explicit
+
+
+class _Frame(str):
+    """A path cited as a trace frame (`path:line`, line already dropped): used only if it names one scoped file."""
+
+
+def _frame_file(frame, available):
+    """The one scoped file a frame names by its longest matching component suffix, else None."""
+    parts = frame.split("/")
+    if re.match(r"^[A-Za-z]:", frame) or frame.startswith("//") or ".." in parts:
+        return None
+    parts = [part for part in parts if part not in ("", ".")]
+    for start in range(len(parts)):
+        tail = "/".join(parts[start:])
+        matches = {p for p in available if p == tail or p.endswith("/" + tail)}
+        if matches:
+            return matches.pop() if len(matches) == 1 else None
+    return None
+
+
 def _question_target(question, *, java_scope="", go_scope=""):
     """Recognize literal filenames and explicit function notation only in scoped conversations."""
     definitions = list(_NAMED_DEFINITION.finditer(question))
@@ -390,6 +492,12 @@ def _question_target(question, *, java_scope="", go_scope=""):
                 name = name.rstrip(".?:!,")
             name = re.sub(r":\d+$", "", name)
         name = name.replace("\\", "/")
+        if not windows and (_LINE_SUFFIX.search(name) if quoted else _LINE_AFTER.match(question, end)):
+            stripped = _LINE_SUFFIX.sub("", name)
+            if PurePosixPath(stripped).suffix.casefold() in _SOURCE_SUFFIXES:
+                name = _Frame(stripped)
+        elif not windows and quoted and _PYTHON_FRAME_LINE.match(question, end):
+            name = _Frame(name)
         suffix = PurePosixPath(name).suffix.casefold()
         named_file = start > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, start - 20):start], re.I)
         parts = re.split(r"[/?:*<>|,']", name) if windows else ()
@@ -418,8 +526,14 @@ def _question_target(question, *, java_scope="", go_scope=""):
         match[1] in _JAVA_METHOD_LABELS for match in definitions
     )
     new_positions = set()
+    adjacent, explicit = _adjacent_target(question, path_spans, suffix) if len(paths) == 1 else ("", False)
+    if (method_requested and "." not in adjacent
+            or suffix == ".java" and _NEW_JAVA_METHOD_PREFIX.search(question)):
+        adjacent = ""
     go_method = _go_qualified_reference(question, definitions, path_spans) if suffix == ".go" else ""
-    if go_method:
+    if adjacent:
+        functions = {adjacent}
+    elif go_method:
         functions = {go_method}
         if not paths:
             paths.add(go_scope)
@@ -432,7 +546,8 @@ def _question_target(question, *, java_scope="", go_scope=""):
         paths.add(java_scope)
     if max(len(paths), len(functions)) > MAX_FILES:
         raise ValueError(f"O lote aceita até {MAX_FILES} alvos. Reduza o escopo da pergunta.")
-    return tuple(sorted(paths)), tuple(sorted(functions))
+    names = _AdjacentNames if adjacent and not explicit else tuple
+    return tuple(sorted(paths)), names(sorted(functions))
 
 
 def _source_json(files, header):
@@ -460,10 +575,22 @@ def _java_excerpt(files, path, methods, name, *, include_candidates=False, compa
     return {line: original[line - 1] for line in sorted({line for first, last in spans for line in range(first, last + 1)})}
 
 
+def _may_declare_java(source, name):
+    """A file that spells no part of the name, escapes or hidden characters cannot declare it."""
+    parts = ["".join(char for char in part if char.isprintable()) for part in name.split(".")]
+    return "\\u" in source or any(part in source for part in parts) or any(
+        not char.isprintable() and not char.isspace() for char in source)
+
+
 def _resolve_named_targets(files, root, functions, requested):
     """Add files containing the requested definitions and return Java spans."""
     resolved = {name: set() for name in functions}
     java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
+    possible = ({p: s for p, s in java_sources.items() if _may_declare_java(s, functions[0])}
+                if not requested and len(functions) == 1 and len(java_sources) > 1 else {})
+    if len(possible) == 1:
+        # Looking only at the one possible file runs the JVM once, already in its closure mode.
+        java_sources = possible
     java_methods = find_methods(java_sources, functions, root) if java_sources else {}
     if java_methods:
         if any(methods is None for methods in java_methods.values()):
@@ -507,31 +634,33 @@ def _resolve_named_targets(files, root, functions, requested):
     return java_methods
 
 
-def _target_context_variants(revision, path, rows, expansions, budget, header):
+class _MissingTarget(ValueError):
+    """The cited target is absent or unproven, so the whole file must not stand in for it."""
+
+
+def _target_context_variants(revision, path, source, expansions, budget, header):
+    expansions = [cross_file.lean_rows(path, source, lines) for lines in expansions]
+
     def render(lines):
         return _numbered_source(header,
             {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"})
 
-    if not rows:
+    # Each expansion is a complete closure, widest first; the bare target never stands in for a wider one.
+    # Narrower variants are subsets of the widest, so an empty widest means the target was not proven.
+    if not expansions[0]:
         return None
-    base = SourceContext(revision, (path,), render(rows), tuple(rows))
-    for expansion in expansions:
-        if expansion == rows:
-            continue
-        expanded = SourceContext(revision, (path,), render(expansion), tuple(expansion))
-        if expanded.size_bytes <= budget:
-            if base.size_bytes < expanded.size_bytes:
-                return SourceContext(revision, expanded.paths, expanded.text, expanded.lines, base)
-            return expanded
-    if base.size_bytes <= budget:
-        return base
+    for lines in expansions:
+        context = SourceContext(revision, (path,), render(lines), tuple(lines))
+        if context.size_bytes <= budget:
+            return context
     return None
 
 
 def _python_target_context(revision, path, source, name, budget):
-    rows, with_module, with_helper, with_mapping, external = _conversation_source_variants(source, name, budget)
-    if not rows:
+    *variants, external = _conversation_source_variants(source, name, budget)
+    if not variants[0]:
         return None
+    rows, with_module, with_helper, with_mapping = (cross_file.lean_rows(path, source, lines) for lines in variants)
 
     def render(lines):
         return _numbered_source("Função do commit", {"path": path, "lines": list(lines.items()),
@@ -579,24 +708,26 @@ def _python_target_context(revision, path, source, name, budget):
 
 
 def _typescript_target_context(revision, path, source, name, budget):
-    rows, relevant, with_imports = typescript_excerpt_variants(source, path, name, revision.root, relevant=True)
-    return _target_context_variants(revision, path, rows, (with_imports, relevant), budget,
+    _, relevant, with_imports = typescript_excerpt_variants(source, path, name, revision.root, relevant=True)
+    return _target_context_variants(revision, path, source, (with_imports, relevant), budget,
                                     "Declaração TypeScript do commit. Use TypeScript nas propostas de código.")
 
 
 def _go_target_context(revision, path, source, name, budget):
     rows, with_imports = go_excerpt_variants(source, name, revision.root)
     if "." in name and not rows:
-        raise ValueError("Método Go qualificado não pôde ser comprovado. Confira o receiver e o método "
-                         "ou a disponibilidade do parser Go.")
+        raise _MissingTarget("Método Go qualificado não pôde ser comprovado. Confira o receiver e o método "
+                             "ou a disponibilidade do parser Go.")
+    if not with_imports:
+        return None
     kind = "Método" if "." in name else "Função"
-    return _target_context_variants(revision, path, rows, (with_imports,), budget,
+    return _target_context_variants(revision, path, source, (with_imports,), budget,
                                     f"{kind} Go do commit. Use Go nas propostas de código.")
 
 
 def _rust_target_context(revision, path, source, name, budget):
     rows = rust_excerpt(source, name, revision.root)
-    return _target_context_variants(revision, path, rows, (), budget,
+    return _target_context_variants(revision, path, source, (rows,), budget,
                                     "Função Rust do commit. Use Rust nas propostas de código.")
 
 
@@ -608,7 +739,7 @@ _FILE_TARGET_CONTEXT = {
 }
 
 
-def _java_target_context(files, revision, path, name, budget, java_methods, full_text, full_bytes):
+def _java_target_context(files, revision, path, name, budget, java_methods):
     def render(lines, candidates=(), fields=()):
         payload = {"path": path, "lines": list(lines.items()), "omitted": "restante do arquivo"}
         note = ""
@@ -622,16 +753,16 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
         return note + _numbered_source("Método Java do commit. Use Java nas propostas de código.", payload)
 
     methods = (java_methods or {}).get(path, {})
-    rows = _java_excerpt(files, path, methods, name)
+
+    def excerpt(**options):
+        return cross_file.lean_rows(path, files[path], _java_excerpt(files, path, methods, name, **options))
+
+    rows = excerpt()
     text = render(rows)
     base_context = None
-    if full_text is not None:
-        if rows and len(text.encode("utf-8")) < full_bytes:
-            base_context = SourceContext(revision, (path,), text, tuple(rows))
-        return SourceContext(revision, (path,), full_text, base_context=base_context)
     candidates, fields = methods.get("+", ()), methods.get("=", ())
     if rows and (candidates or fields) and len(text.encode("utf-8")) <= budget:
-        with_candidates = _java_excerpt(files, path, methods, name, include_candidates=True)
+        with_candidates = excerpt(include_candidates=True)
         expanded = render(with_candidates, candidates, fields)
         if with_candidates and len(expanded.encode("utf-8")) <= budget:
             base_context = SourceContext(revision, (path,), text, tuple(rows))
@@ -639,7 +770,7 @@ def _java_target_context(files, revision, path, name, budget, java_methods, full
     if rows and len(text.encode("utf-8")) <= budget:
         return SourceContext(revision, (path,), text, tuple(rows), base_context)
     if len(files) == 1:
-        reduced = _java_excerpt(files, path, methods, name, compact_imports=True)
+        reduced = excerpt(compact_imports=True)
         if reduced and reduced.keys() <= rows.keys():
             text = render(reduced)
             if len(text.encode("utf-8")) <= budget:
@@ -653,7 +784,7 @@ def _java_reference_context(files, revision, name, budget, java_methods):
     reference = _source_json({python_path: files[python_path]},
                              "Referência Python integral do commit em JSON (apenas referência)")
     java_budget = budget - len(("\n" + reference).encode("utf-8"))
-    java = _java_target_context(files, revision, java_path, name, java_budget, java_methods, None, 0)
+    java = _java_target_context(files, revision, java_path, name, java_budget, java_methods)
     if java is None:
         raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
 
@@ -674,11 +805,229 @@ def _qualified_java_target(filenames, functions):
     return qualified, mixed
 
 
-def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False):
+def _excerpt_context(files, revision, filenames, cited_suffix, name, budget, java_methods):
+    (path, source), = files.items()
+    if path.casefold().endswith(".py"):
+        return _python_target_context(revision, path, source, name, budget)
+    suffix = PurePosixPath(path).suffix.casefold()
+    file_context = _FILE_TARGET_CONTEXT.get(suffix)
+    if len(filenames) == 1 and file_context is not None and (
+        suffix not in _EXPLICIT_FREE_FUNCTION_SUFFIXES or cited_suffix == suffix
+    ):
+        return file_context(revision, path, source, name, budget)
+    return _java_target_context(files, revision, path, name, budget, java_methods)
+
+
+def _single_target_context(files, revision, filenames, cited_suffix, name, budget, java_methods, full, adjacent):
+    """Prefer the proven excerpt; the whole file wins when the excerpt fails or is not smaller.
+
+    Returns (context, proven): only a proven target is worth a dependency analysis.
+    """
+    try:
+        context = _excerpt_context(files, revision, filenames, cited_suffix, name, budget, java_methods)
+    except (SyntaxError, ValueError, RecursionError, OverflowError) as error:
+        if full is None or (isinstance(error, _MissingTarget) and not adjacent):
+            raise
+        return full.context, False
+    if full is not None and (context is None or context.size_bytes >= full.json_bytes):
+        return full.context, context is not None
+    return context, context is not None
+
+
+def _dependency_payload(context, path, omitted):
+    """Names, kinds and paths already head each dependency block; only unresolved names are listed."""
+    if not omitted:
+        return context.text
+    missing = {"unresolved_dependencies": [{"name": item.name, "kind": item.kind, "reason": item.reason}
+                                           for item in omitted]}
+    head, _, last = context.text.rpartition("\n")
+    try:
+        payload = json.loads(last)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and payload.get("path") == path and "lines" in payload:
+        return head + "\n" + _json({**payload, **missing})
+    return (context.text + "\nDependências do alvo em outros arquivos do commit em JSON\n"
+            + _json({"path": path, **missing}))
+
+
+def _with_dependencies(context, path, selected, omitted, base):
+    """The cited block keeps its rows; each dependency file follows in its own numbered block."""
+    blocks = [_numbered_source(
+        "Dependência em outro arquivo do commit (" + "; ".join(f"nome `{name}`, {kind}" for name, kind in item.names) + ")",
+        {"path": item.path, "lines": list(item.rows), "omitted": "restante do arquivo"}) for item in selected]
+    return SourceContext(
+        context.revision, (path, *(item.path for item in selected)),
+        "\n".join([_dependency_payload(context, path, omitted), *blocks]), context.lines, base,
+        lines_by_path=(context.lines_by_path[0], *((item.path, tuple(n for n, _ in item.rows)) for item in selected)))
+
+
+def _cross_file_context(context, index, revision, path, source, name, budget):
+    """Add files defining names the target uses; the fallback chain drops them before shrinking the target."""
+    if context.paths != (path,) or context.reference_paths or not cross_file.has_candidates(path, index.entries):
+        return context
+    whole = len(_source_json({path: source}, _FULL_HEADER).encode("utf-8"))
+    limit = min(budget, max(int(whole * _DEPENDENCY_SLACK), whole + _DEPENDENCY_FLOOR))
+    smallest = cross_file.Dependency("", ((1, ""),), ())
+    if _with_dependencies(context, path, [smallest], [], None).size_bytes > limit:
+        return context
+    try:
+        with cross_file.question_cache():
+            unresolved = cross_file.unresolved_names(path, source, name, revision.root)
+            if not unresolved:
+                return context
+            dependencies, omitted = cross_file.collect(index, path, source, unresolved, revision.root)
+    except (OSError, ValueError, SyntaxError, RecursionError, OverflowError, ProviderError):
+        # Dependencies are a bonus: a Git, parser or provider failure leaves the proven target alone.
+        return context
+
+    def left_out(selected):
+        return [*omitted, *(cross_file.Omission(n, kind, cross_file.BUDGET)
+                            for item in dependencies if item not in selected for n, kind in item.names)]
+
+    selected = []
+    for item in dependencies:
+        trial = [*selected, item]
+        if _with_dependencies(context, path, trial, left_out(trial), None).size_bytes <= limit:
+            selected = trial
+    chained = context
+    for count in range(1, len(selected) + 1):
+        chained = _with_dependencies(context, path, selected[:count], left_out(selected[:count]), chained)
+    return chained
+
+
+@dataclass(frozen=True)
+class _WholeFile:
+    """The cited file as fallback: chosen by its JSON size, sent without structure-only lines when that fits."""
+    revision: Revision
+    path: str
+    source: str
+    budget: int
+    json_text: str
+
+    @property
+    def json_bytes(self) -> int:
+        return len(self.json_text.encode("utf-8"))
+
+    @cached_property
+    def context(self) -> SourceContext:
+        lines = physical_lines(self.source)
+        rows = cross_file.lean_rows(self.path, self.source, dict(enumerate(lines, 1)), keep_comments=True)
+        # Numbering costs bytes: it only pays when some line actually stays out.
+        if rows and len(rows) < len(lines) and sum(len(text.encode("utf-8")) for text in rows.values()) <= self.budget:
+            header = _source_json({self.path: ""}, "Arquivo citado inteiro do commit").partition("\n")[0]
+            text = _numbered_source(header, {
+                "path": self.path, "lines": list(rows.items()),
+                "omitted": "linhas vazias ou só de pontuação e imports sem uso"})
+            if len(text.encode("utf-8")) <= self.budget:
+                return SourceContext(self.revision, (self.path,), text, tuple(rows))
+        return SourceContext(self.revision, (self.path,), self.json_text)
+
+
+def _unpacked(lines):
+    rows = {}
+    for first, value in lines:
+        if isinstance(value, list):
+            rows.update(zip(range(first, first + len(value)), value))
+        else:
+            rows[first] = value
+    return rows
+
+
+def _runs(numbers, order):
+    """Ranges of consecutive sent rows, written as `a–b`."""
+    position = {n: i for i, n in enumerate(order)}
+    runs = []
+    for number in numbers:
+        if runs and position[number] == position[runs[-1][1]] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in runs)
+
+
+def _focus_blocks(text_lines):
+    blocks = {}
+    for i, line in enumerate(text_lines):
+        if i and line.startswith("{") and _JSON_TITLE in text_lines[i - 1]:
+            try:
+                payload = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(payload, dict) and isinstance(payload.get("path"), str) and isinstance(payload.get("lines"), list):
+                blocks[payload["path"]] = (i, payload)
+    return blocks
+
+
+def _question_focus(context, index, path, source, name, question):
+    """Keep the target statements the question points at; the context stays as is when nothing is proven."""
+    if not (FOCO_PERGUNTA and question) or context.reference_paths:
+        return context
+    terms = question_focus.focus_terms(question, (name, *context.paths))
+    text_lines = context.text.split("\n")
+    blocks = _focus_blocks(text_lines)
+    if not terms or path not in blocks or set(blocks) != set(context.paths):
+        return context
+    others = [p for p in blocks if p != path]
+    try:
+        sources = {path: source, **(read_inventory(index, others).files if others else {})}
+        payloads = {p: (sources[p], _unpacked(blocks[p][1]["lines"])) for p in blocks}
+        focus = question_focus.question_focus(path, name, terms, payloads)
+    except (OSError, ValueError, KeyError, IndexError, SyntaxError, RecursionError):
+        # The focus is a refinement: an unreadable dependency or an unexpected layout keeps the C4 context.
+        return context
+    if focus is None or path not in focus.rows or all(focus.rows.get(p) == payloads[p][1] for p in blocks):
+        return context
+    rendered, starts = [], {i - 1: p for p, (i, _) in blocks.items()}
+    skip = False
+    for i, line in enumerate(text_lines):
+        if skip:
+            skip = False
+            continue
+        current = starts.get(i)
+        if current is None:
+            rendered.append(line)
+            continue
+        skip = True
+        if current not in focus.rows:
+            continue
+        payload = {**blocks[current][1], "lines": list(focus.rows[current].items())}
+        if current == path:
+            payload = {**payload, **({"dependencies": [item for item in payload["dependencies"]
+                                                       if item.get("path") in focus.rows]}
+                                     if isinstance(payload.get("dependencies"), list) else {})}
+            if focus.omitted:
+                rendered.append("Corpo do alvo recortado pelo foco da pergunta: linhas omitidas "
+                                + _runs(focus.omitted, sorted(payloads[path][1])) + ".")
+        rendered.append(_numbered_source(line.split(_JSON_TITLE, 1)[0], payload))
+    paths = tuple(p for p in context.paths if p in focus.rows)
+    return SourceContext(context.revision, paths, "\n".join(rendered), tuple(focus.rows[path]),
+                         context.base_context, lines_by_path=tuple((p, tuple(focus.rows[p])) for p in paths))
+
+
+def _cited_scope(filename):
+    return None if isinstance(filename, _Frame) else _scope(filename)
+
+
+def _without_frames(target, available):
+    """Frames become the scoped file they name or vanish; a target made only of ignored frames is no target."""
     filenames, functions = target
+    if not any(isinstance(name, _Frame) for name in filenames):
+        return target
+    resolved = {name if not isinstance(name, _Frame) else _frame_file(name, available) for name in filenames}
+    resolved.discard(None)
+    if not resolved:
+        return (), ()
+    return tuple(sorted(resolved)), functions
+
+
+def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False, question=""):
+    filenames, functions = target
+    adjacent = isinstance(functions, _AdjacentNames)
     cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
-    go_qualified = cited_suffix == ".go" and len(functions) == 1 and "." in functions[0]
-    qualified, mixed = (False, False) if go_qualified else _qualified_java_target(filenames, functions)
+    language_qualified = (cited_suffix in _LANGUAGE_QUALIFIED_SUFFIXES
+                          and len(functions) == 1 and "." in functions[0])
+    qualified, mixed = (False, False) if language_qualified else _qualified_java_target(filenames, functions)
     available = index.entries
     if (not filenames and not qualified and len(functions) == 1 and index.scope in available
             and PurePosixPath(index.scope).suffix.casefold() in SOURCE_EXTENSIONS - {".py", ".java"}):
@@ -703,43 +1052,54 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
     if qualified and not filenames and set(paths) - snapshot.files.keys():
         raise ValueError("O lote Java ficou incompleto. Cite o arquivo Java para localizar o método qualificado.")
-    java_methods = (_resolve_named_targets(snapshot.files, revision.root, functions, requested)
-                    if functions and not go_qualified else {})
+    unresolved = None
+    java_methods = {}
+    if functions and not language_qualified:
+        try:
+            java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested)
+        except ValueError as error:
+            if adjacent:
+                # A name merely written beside the file may not be a method: answer as if only the file was cited.
+                return _targeted_context(index, revision, budget, (filenames, ()), exact_java=exact_java)
+            # An unproven plain name in one cited Python file keeps the general whole-file answer.
+            if (qualified or scoped_java or not filenames or len(requested) != 1 or len(functions) != 1
+                    or not next(iter(requested)).casefold().endswith(".py")):
+                raise
+            unresolved = error
     if scoped_java and functions and java_methods is None:
         raise ValueError("O JDK 17 ou superior é necessário para localizar os métodos Java existentes.")
     files = {p: snapshot.files[p] for p in sorted(requested)}
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    if (java_methods and not mixed and len(files) == len(functions) == 1
+            and next(iter(files)).casefold().endswith(".java")
+            and len(java_methods) > 1):
+        # Only a lookup restricted to the target file proves its same-file dependency closure.
+        java_methods = find_methods(files, functions, revision.root)
     if mixed:
         return _java_reference_context(files, revision, functions[0], budget, java_methods)
-    full_text, full_bytes = None, 0
+    full = None
     if oversized:
         budget = min(budget, MAX_FILE_BYTES)
-    if not qualified and not go_qualified and not oversized:
-        text = _source_json(files, "Fontes Git selecionadas em JSON (demais módulos omitidos)")
-        full_bytes = len(text.encode("utf-8"))
-        if full_bytes <= budget:
-            if not (len(filenames) == len(files) == len(functions) == 1 and java_methods):
+    if not qualified and not oversized:
+        text = _source_json(files, _FULL_HEADER)
+        if len(text.encode("utf-8")) <= budget:
+            if unresolved is None and not len(files) == len(functions) == 1:
                 return SourceContext(revision, tuple(files), text)
-            full_text = text
+            full = _WholeFile(revision, *next(iter(files.items())), budget, text)
+            if unresolved is not None:
+                return full.context
+    if unresolved is not None:
+        raise unresolved
     if len(files) == len(functions) == 1:
-        (path, source), = files.items()
-        if path.casefold().endswith(".py"):
-            context = _python_target_context(revision, path, source, functions[0], budget)
-            if context is not None:
+        context, proven = _single_target_context(files, revision, filenames, cited_suffix, functions[0], budget,
+                                                 java_methods, full, adjacent)
+        if context is not None:
+            (path, source), = files.items()
+            if not proven:
                 return context
-        else:
-            suffix = PurePosixPath(path).suffix.casefold()
-            file_context = _FILE_TARGET_CONTEXT.get(suffix)
-            if len(filenames) == 1 and file_context is not None and (
-                suffix not in _EXPLICIT_FREE_FUNCTION_SUFFIXES or cited_suffix == suffix
-            ):
-                context = file_context(revision, path, source, functions[0], budget)
-            else:
-                context = _java_target_context(files, revision, path, functions[0], budget,
-                                               java_methods, full_text, full_bytes)
-            if context is not None:
-                return context
+            context = _cross_file_context(context, index, revision, path, source, functions[0], budget)
+            return _question_focus(context, index, path, source, functions[0], question)
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
                          "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
@@ -761,22 +1121,25 @@ def _slice_context(revision: Revision, budget: int) -> SourceContext:
     return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
 
 
-def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False) -> SourceContext:
+def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
+                   question: str = "") -> SourceContext:
     if revision.line is not None:
         return _slice_context(revision, budget)
     filenames, functions = target
     exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
-                    and (not filenames or len(filenames) == 1 and _scope(filenames[0]) == revision.scope))
+                    and (not filenames or len(filenames) == 1 and _cited_scope(filenames[0]) == revision.scope))
     exact_java = (not scoped_java and len(filenames) == len(functions) == 1 and "." in functions[0]
-                  and revision.scope.casefold().endswith(".java") and _scope(filenames[0]) == revision.scope)
+                  and revision.scope.casefold().endswith(".java") and _cited_scope(filenames[0]) == revision.scope)
     index = inventory(revision.location, revision.scope, permits=revision.policy.includes,
                       include_config=revision.include_config, exact_python=exact_python, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     if scoped_java and index.scope not in index.entries:
         raise ValueError("O arquivo Java selecionado está ausente ou fora dos limites de captura.")
+    target = _without_frames(target, index.entries)
     if any(target):
-        return _targeted_context(index, revision, budget, target, exact_java=exact_java, scoped_java=scoped_java)
+        return _targeted_context(index, revision, budget, target, exact_java=exact_java, scoped_java=scoped_java,
+                                 question=question)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
 
@@ -798,6 +1161,15 @@ def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
     for user, assistant in history:
         messages.extend([{"role": "user", "content": user}, {"role": "assistant", "content": assistant}])
     return [*messages, {"role": "user", "content": question}]
+
+
+def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
+    """A fallback may only send files and lines the confirmed selection already covered (None = whole file)."""
+    lines = dict(confirmed.lines_by_path)
+    return all(
+        path in lines and (lines[path] is None or (rows is not None and set(rows) <= set(lines[path])))
+        for path, rows in base.lines_by_path
+    )
 
 
 @dataclass
@@ -832,6 +1204,8 @@ class Prompt:
         dropped = len(removed_sizes)
         changed_source = False
         while size > budget and self.sources and (base := self.sources.fallback_context):
+            if not _within_confirmed(base, self.sources):
+                break
             size += base.size_bytes - self.sources.size_bytes
             self.sources = base
             changed_source = True
@@ -901,6 +1275,10 @@ class Conversation:
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
         target = _question_target(question, go_scope=revision.scope) if revision and revision.line is None else ((), ())
+        if target[1] and _NEW_JAVA_METHOD_PREFIX.search(question) and any(
+            not path.casefold().endswith(".java") for path in target[0]
+        ):
+            raise ValueError("Um método novo só é aceito em um único arquivo Java citado.")
         binding = (settings, revision)
         if revision and revision.line is None:
             previous_paths = self.context.paths if self.context and self.binding == binding else ()
@@ -929,8 +1307,7 @@ class Conversation:
             available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             if any(target):
                 available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
-            self.context = (_build_context(revision, available, target, scoped_java=True) if scoped_java
-                            else _build_context(revision, available, target))
+            self.context = _build_context(revision, available, target, scoped_java=scoped_java, question=question)
             self.target = target
             self.builds += 1
         else:
@@ -988,5 +1365,5 @@ class Conversation:
         elapsed = execution.get("elapsed_ms")
         self.last_elapsed_ms = elapsed if type(elapsed) is int and elapsed >= 0 else None
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
-                "commit": revision.commit if revision else None, "selected": list(self.context.paths) if self.context else [],
+                "commit": revision.commit if revision else None, "selected": list(prompt.sources.paths) if prompt.sources else [],
                 "prompt_bytes": size, "provider_usage": usage, **metadata}
