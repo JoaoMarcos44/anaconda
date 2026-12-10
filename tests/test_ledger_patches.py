@@ -35,7 +35,7 @@ def test_registro_inicial_fica_proposto_e_selado(tmp_path):
 
 
 @pytest.mark.parametrize("caminho", [["PROPOSTO", "VALIDADO", "APLICADO"], ["PROPOSTO", "VALIDADO", "DESCARTADO"],
-                                     ["PROPOSTO", "REJEITADO"]])
+                                     ["PROPOSTO", "VALIDADO", "REJEITADO"], ["PROPOSTO", "REJEITADO"]])
 def test_transicoes_validas_gravam_data_e_recalculam_selo(tmp_path, caminho):
     patch_id = novo(tmp_path)
     selos = [patch_record(tmp_path, patch_id)["selo"]["root"]]
@@ -53,7 +53,7 @@ def test_transicoes_validas_gravam_data_e_recalculam_selo(tmp_path, caminho):
 
 
 @pytest.mark.parametrize("caminho", [["APLICADO"], ["DESCARTADO"], ["REJEITADO", "VALIDADO"],
-                                     ["VALIDADO", "REJEITADO"], ["VALIDADO", "APLICADO", "DESCARTADO"],
+                                     ["VALIDADO", "REJEITADO", "APLICADO"], ["VALIDADO", "APLICADO", "DESCARTADO"],
                                      ["PROPOSTO"], ["INEXISTENTE"]])
 def test_transicao_invalida_e_recusada_sem_alterar_registro(tmp_path, caminho):
     patch_id = novo(tmp_path)

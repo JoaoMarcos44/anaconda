@@ -539,7 +539,10 @@ def load(data_dir: Path, audit_id: str) -> dict:
             conn.rollback()
 
 
-_TRANSICOES_PATCH = {"PROPOSTO": {"VALIDADO", "REJEITADO"}, "VALIDADO": {"APLICADO", "DESCARTADO"}}
+_TRANSICOES_PATCH = {
+    "PROPOSTO": {"VALIDADO", "REJEITADO"},
+    "VALIDADO": {"APLICADO", "DESCARTADO", "REJEITADO"},
+}
 _COLUNAS_JSON_PATCH = ("arquivos", "recibo_provedor", "desfechos", "transicoes", "selo")
 _FALHA_SELO_PATCH = "Falha de integridade no registro do patch."
 

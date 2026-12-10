@@ -58,7 +58,7 @@ def _mostrar_resultado(resultado) -> None:
         print(f"Testes: {situacao} em {resultado.testes['tempo']:.1f} s")
         print(_safe(resultado.testes["saida"][-1500:]))
     if resultado.estado == "VALIDADO":
-        print("Nada foi aplicado. Revise o diff e use /aplicar ID ou /descartar ID.")
+        print("Nada foi aplicado ou executado. Revise o diff e use /aplicar ID ou /descartar ID.")
 
 
 def _implementar(session, arg: str, authorized: bool) -> None:
@@ -82,7 +82,9 @@ def _confirmar_aplicacao(session, patch_id: str) -> None:
     if not _interativo():
         raise ValueError("Aplicar exige confirmação em terminal interativo ou --yes-i-reviewed PATCH_ID. "
                          "Nada foi aplicado.")
-    if input("Aplicar este patch na árvore de trabalho (sem commit)? Digite sim: ").strip().casefold() != "sim":
+    pergunta = ("Revise o diff acima. Executar os testes do candidato com sua autoridade local e, se aprovados, "
+                "aplicar o patch (sem commit)? Digite sim: ")
+    if input(pergunta).strip().casefold() != "sim":
         raise ValueError("Aplicação cancelada.")
     if input("Digite o ID curto do patch para confirmar: ").strip() != implementation.id_curto(patch_id):
         raise ValueError("ID curto não confere. Aplicação cancelada.")
@@ -98,10 +100,21 @@ def _aplicar(session, arg: str) -> None:
         raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar. "
                          "Nada foi aplicado.")
     testes = (registro["desfechos"] or {}).get("testes") or {}
-    print(f"Testes na validação: código {testes.get('codigo')} · {_safe(' '.join(testes.get('comando', [])[3:]))}")
+    if testes:
+        print(f"Testes na validação: código {testes.get('codigo')} · "
+              f"{_safe(' '.join(testes.get('comando', [])[3:]))}")
+    else:
+        print("Testes: aguardando revisão do diff; nenhum código candidato foi executado.")
     _mostrar_diff(diff)
     _confirmar_aplicacao(session, patch_id)
-    implementation.aplicar(session.data_dir, session.repo, patch_id)
+    motivos, verificacao = implementation.verificar_apos_revisao(session.data_dir, session.repo, patch_id)
+    if motivos:
+        raise ValueError("Patch REJEITADO após os testes revisados: " + "; ".join(motivos))
+    if testes_revisados := verificacao.get("testes"):
+        situacao = ("prazo estourado" if testes_revisados["estourou_prazo"]
+                    else f"código {testes_revisados['codigo']}")
+        print(f"Testes após revisão: {situacao} em {testes_revisados['tempo']:.1f} s")
+    implementation.aplicar(session.data_dir, session.repo, patch_id, verificacao=verificacao)
     print(f"Patch {patch_id} APLICADO na árvore de trabalho. Nada foi commitado; revise com git diff.")
 
 
