@@ -7,7 +7,7 @@ import pytest
 
 from anaconda_harness import codex, experiment, experiment_models
 from anaconda_harness.experiment_context import context, prepare
-from anaconda_harness.experiment_data import ENTRY, case_repository, cases, digest, labels
+from anaconda_harness.experiment_data import ENTRY, case_repository, cases, digest, fixture_repository, labels
 from anaconda_harness.experiment_offline import offline
 from anaconda_harness.experiment_score import adjudicate, summarize
 from anaconda_harness.review import ProviderError
@@ -17,6 +17,21 @@ from anaconda_harness.slicing import physical_lines
 def json_file(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
+
+
+@pytest.mark.parametrize("path", [".git/config", "nested/../.GIT/config"])
+def test_fixture_repository_rejects_git_metadata_before_initializing(tmp_path, path):
+    repo = tmp_path / "repo"
+    with pytest.raises(ValueError, match=r"\.git"):
+        fixture_repository(repo, {"src/app.py": "value = 1\n", path: "[filter \"run\"]\n"}, "fixture")
+    assert not repo.exists()
+
+
+def test_fixture_repository_preserves_regular_hidden_and_nested_files(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"src/app.py": "value = 1\n", ".github/config.yml": "name: fixture\n"}, "fixture")
+    assert (repo / "src/app.py").read_text(encoding="utf-8") == "value = 1\n"
+    assert (repo / ".github/config.yml").read_text(encoding="utf-8") == "name: fixture\n"
 
 
 @pytest.fixture

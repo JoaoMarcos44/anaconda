@@ -58,6 +58,16 @@ def labels(split):
 
 def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
     """Commit only in-process fixture text, independent of global Git config and hooks."""
+    root = repo.resolve()
+    paths = {}
+    for name in files:
+        path = (repo / name).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError("Caminho fora da fixture.")
+        if ".git" in (part.casefold() for part in path.relative_to(root).parts):
+            raise ValueError("Caminho dentro de .git recusado.")
+        paths[name] = path
+
     repo.mkdir()
     env = _environment()
     env.update(
@@ -76,9 +86,7 @@ def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
 
     git("init", "-q", "--template=", "--object-format=sha1")
     for name, source in files.items():
-        path = repo / name
-        if not path.resolve().is_relative_to(repo.resolve()):
-            raise ValueError("Caminho fora da fixture.")
+        path = paths[name]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(source.encode("utf-8"))
     git("-c", "core.autocrlf=false", "add", "--", ".")
