@@ -24,6 +24,13 @@ LINGUAGENS = {
     ".py": "python", ".pyi": "python", ".java": "java", ".rs": "rust", ".go": "go",
     **dict.fromkeys((".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"), "typescript"),
 }
+CODIGO = frozenset(LINGUAGENS.values())
+CONFIG = "config"
+SUFIXOS_CONFIG = frozenset((".env", ".properties", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf"))
+ESCOPOS = ("funcao", "arquivo", "linha", "vizinhanca")
+VIZINHANCA = 3
+MAX_NEUTRALIZAR = 64
+MARCA_VARIAVEL = "@v@"
 PAPEIS = ("source", "sink", "guard", "impact", "preconditions")
 _CHAVES = {"id", "titulo", "resumo", "prioridade", "cwes", "checklist", "controles", "hipoteses_humanas", "sinais"}
 _PROIBIDO = re.compile(
@@ -47,6 +54,7 @@ _DEFINICOES = {
                    r"(?::\s*[^{=]+)?\{\s*$"),
     ),
     "java": (re.compile(r"^()\s*(?:[\w<>\[\],.?@]+\s+)+(\w+)\s*\([^;{]*\)?\s*(?:throws\s+[\w.,\s]+)?(?:\{.*\}|\{)?\s*$"),),
+    CONFIG: (),
 }
 _RESERVADAS = {"if", "for", "while", "switch", "catch", "return", "function", "new", "else", "main", "init",
                "__init__", "do", "try", "with", "match", "loop", "fn", "func", "def", "class", "struct", "impl"}
@@ -56,6 +64,17 @@ _RESERVADAS = {"if", "for", "while", "switch", "catch", "return", "function", "n
 class Item:
     papel: str
     texto: str
+
+
+@dataclass(frozen=True)
+class Neutralizador:
+    """A sink hit matching `sink` is neutralized when every `controles` template matches in `escopo`,
+    `veta` does not, and (with `apaga`) no sink pattern survives once the controlled text is removed."""
+    sink: re.Pattern
+    controles: tuple[str, ...] = ()
+    veta: str | None = None
+    escopo: str = "funcao"
+    apaga: re.Pattern | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +90,7 @@ class Lente:
     fontes: tuple[tuple[str, tuple[re.Pattern, ...]], ...]
     sinks: tuple[tuple[str, tuple[re.Pattern, ...]], ...]
     compostos: tuple[tuple[str, tuple[tuple[re.Pattern, re.Pattern], ...]], ...] = ()
+    neutralizadores: tuple[tuple[str, tuple[Neutralizador, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,16 +136,47 @@ def _compostos(valor, campo: str) -> tuple[tuple[re.Pattern, re.Pattern], ...]:
     return tuple((_padroes([c["sink"]], campo, False)[0], _padroes([c["exige"]], campo, False)[0]) for c in valor)
 
 
-def _sinais(valor, ident: str) -> tuple[tuple, tuple, tuple]:
-    _exigir(isinstance(valor, dict) and set(valor) == set(LINGUAGENS.values()), f"{ident}: sinais por linguagem")
-    fontes, sinks, compostos = {}, {}, {}
+def _modelo(texto, campo: str, variavel: bool) -> str:
+    _exigir(isinstance(texto, str) and texto, f"{campo} deve ser regex")
+    _exigir(variavel or MARCA_VARIAVEL not in texto, f"{campo}: {MARCA_VARIAVEL} exige grupo (?P<v>...) no sink")
+    _padroes([texto.replace(MARCA_VARIAVEL, "x")], campo, False)
+    return texto
+
+
+def _neutralizadores(valor, campo: str) -> tuple[Neutralizador, ...]:
+    _exigir(isinstance(valor, list) and all(
+        isinstance(n, dict) and "sink" in n and set(n) <= {"sink", "controle", "veta", "escopo", "apaga"}
+        for n in valor), f"{campo} deve ser lista de {{sink, controle?, veta?, escopo?, apaga?}}")
+    saida = []
+    for n in valor:
+        sink = _padroes([n["sink"]], campo, False)[0]
+        variavel = "v" in sink.groupindex
+        controles = n.get("controle", [])
+        _exigir(isinstance(controles, list), f"{campo}.controle deve ser lista")
+        _exigir(n.get("escopo", "funcao") in ESCOPOS, f"{campo}.escopo deve ser um de {ESCOPOS}")
+        saida.append(Neutralizador(
+            sink, tuple(_modelo(c, campo, variavel) for c in controles),
+            _modelo(n["veta"], campo, variavel) if "veta" in n else None, n.get("escopo", "funcao"),
+            _padroes([n["apaga"]], campo, False)[0] if "apaga" in n else None))
+    return tuple(saida)
+
+
+def _sinais(valor, ident: str) -> tuple[tuple, tuple, tuple, tuple]:
+    _exigir(isinstance(valor, dict) and CODIGO <= set(valor) <= CODIGO | {CONFIG}, f"{ident}: sinais por linguagem")
+    fontes, sinks, compostos, neutros = {}, {}, {}, {}
     for linguagem, grupo in sorted(valor.items()):
-        _exigir(isinstance(grupo, dict) and {"fontes", "sinks"} <= set(grupo) <= {"fontes", "sinks", "compostos"},
-                f"{ident}.{linguagem}: chaves")
+        if linguagem == CONFIG:
+            _exigir(isinstance(grupo, dict) and set(grupo) == {"sinks"}, f"{ident}.{linguagem}: só sinks")
+            sinks[linguagem] = _padroes(grupo["sinks"], f"{ident}.{linguagem}.sinks", False)
+            continue
+        _exigir(isinstance(grupo, dict) and {"fontes", "sinks"} <= set(grupo)
+                <= {"fontes", "sinks", "compostos", "neutralizadores"}, f"{ident}.{linguagem}: chaves")
         fontes[linguagem] = _padroes(grupo["fontes"], f"{ident}.{linguagem}.fontes", True)
         sinks[linguagem] = _padroes(grupo["sinks"], f"{ident}.{linguagem}.sinks", False)
         compostos[linguagem] = _compostos(grupo.get("compostos", []), f"{ident}.{linguagem}.compostos")
-    return tuple(fontes.items()), tuple(sinks.items()), tuple(compostos.items())
+        neutros[linguagem] = _neutralizadores(grupo.get("neutralizadores", []),
+                                              f"{ident}.{linguagem}.neutralizadores")
+    return tuple(fontes.items()), tuple(sinks.items()), tuple(compostos.items()), tuple(neutros.items())
 
 
 def _checklist(valor, ident: str) -> tuple[Item, ...]:
@@ -144,12 +195,13 @@ def _lente(dados) -> Lente:
     cwes = dados["cwes"]
     _exigir(isinstance(cwes, list) and cwes and all(type(c) is int and c > 0 for c in cwes)
             and len(set(cwes)) == len(cwes), f"{ident}: cwes")
-    fontes, sinks, compostos = _sinais(dados["sinais"], ident)
+    fontes, sinks, compostos, neutros = _sinais(dados["sinais"], ident)
     resumo = _textos([dados["resumo"]], f"{ident}.resumo")[0]
     _exigir(len(resumo) <= MAX_RESUMO, f"{ident}: resumo longo")
     return Lente(ident, _textos([dados["titulo"]], f"{ident}.titulo")[0], resumo, dados["prioridade"], tuple(cwes),
                  _checklist(dados["checklist"], ident), _textos(dados["controles"], f"{ident}.controles"),
-                 _textos(dados["hipoteses_humanas"], f"{ident}.hipoteses_humanas"), fontes, sinks, compostos)
+                 _textos(dados["hipoteses_humanas"], f"{ident}.hipoteses_humanas"), fontes, sinks, compostos,
+                 neutros)
 
 
 def validar(dados) -> tuple[Lente, ...]:
@@ -187,7 +239,10 @@ def lente(id_ou_cwe: str | int) -> Lente:
 
 
 def _linguagem(caminho: str) -> str | None:
-    return LINGUAGENS.get(PurePosixPath(caminho.replace("\\", "/")).suffix.lower())
+    arquivo = PurePosixPath(caminho.replace("\\", "/"))
+    if arquivo.suffix.lower() in SUFIXOS_CONFIG or arquivo.name.lower().startswith(".env"):
+        return CONFIG
+    return LINGUAGENS.get(arquivo.suffix.lower())
 
 
 def _saldo(texto: str) -> int:
@@ -215,15 +270,101 @@ def _casa(padroes, linhas: list[str], i: int, logica: tuple[str, int]) -> bool:
                            for p in padroes)
 
 
-def _achados(lente_: Lente, linguagem: str, caminho: str, linhas: list[str], logicas) -> list[Sinal]:
-    """Line signals; a composite sink counts only when its 'exige' pattern occurs in the same file."""
-    texto = "\n".join(linhas)
+def _padroes_sink(lente_: Lente, linguagem: str, texto: str) -> tuple[re.Pattern, ...]:
+    """Sink patterns of a language; a composite sink counts only when its 'exige' occurs in the same file."""
     contextuais = tuple(sink for sink, exige in dict(lente_.compostos).get(linguagem, ()) if exige.search(texto))
-    grupos = (("sink", dict(lente_.sinks)[linguagem] + contextuais), ("source", dict(lente_.fontes)[linguagem]))
-    return [Sinal(caminho, i + 1, papel)
-            for i in range(len(linhas))
-            for papel, padroes in grupos
-            if _casa(padroes, linhas, i, logicas[i])]
+    return dict(lente_.sinks).get(linguagem, ()) + contextuais
+
+
+def _achados(lente_: Lente, linguagem: str, caminho: str, linhas: list[str], logicas) -> list[Sinal]:
+    """Line signals; a sink neutralized by a recognized control is reported as 'guard'."""
+    texto = "\n".join(linhas)
+    sinks = _padroes_sink(lente_, linguagem, texto)
+    grupos = (("sink", sinks), ("source", dict(lente_.fontes).get(linguagem, ())))
+    achados = [Sinal(caminho, i + 1, papel)
+               for i in range(len(linhas))
+               for papel, padroes in grupos
+               if _casa(padroes, linhas, i, logicas[i])]
+    neutros = dict(lente_.neutralizadores).get(linguagem, ())
+    if not neutros or not any(s.papel == "sink" for s in achados):
+        return achados
+    contexto, saida, tentativas, aberto = _Contexto(linguagem, linhas, logicas, texto), [], 0, False
+    for s in achados:
+        # Once a sink stays open (or the attempt budget runs out) the lens is selected anyway: stop checking.
+        if s.papel == "sink" and not aberto and tentativas < MAX_NEUTRALIZAR:
+            tentativas += 1
+            if _neutralizado(neutros, sinks, contexto, s.linha - 1):
+                s = Sinal(s.caminho, s.linha, "guard")
+            else:
+                aberto = True
+        saida.append(s)
+    return saida
+
+
+class _Contexto:
+    """Lazy per-file view used to look for controls in the sink's line, function or file (memoized)."""
+
+    def __init__(self, linguagem: str, linhas: list[str], logicas, texto: str):
+        self.linguagem, self.linhas, self.logicas, self.texto = linguagem, linhas, logicas, texto
+        self._funcoes = None
+        self._textos: dict[tuple, str] = {}
+        self._buscas: dict[tuple, bool] = {}
+
+    def _chave(self, nome: str, i: int) -> tuple:
+        if nome in ("linha", "vizinhanca"):
+            return (nome, i)
+        if nome == "funcao":
+            if self._funcoes is None:
+                self._funcoes = _funcoes(self.linguagem, self.linhas)
+            dentro = [(fim - ini, ini, fim) for _, ini, fim in self._funcoes if ini <= i <= fim]
+            if dentro:
+                return ("funcao",) + min(dentro)[1:]
+        return ("arquivo",)
+
+    def _texto(self, chave: tuple) -> str:
+        if chave not in self._textos:
+            if chave[0] == "linha":
+                texto = self.logicas[chave[1]][0]
+            elif chave[0] == "vizinhanca":
+                i = chave[1]
+                texto = "\n".join(self.linhas[max(0, i - VIZINHANCA):i] + [self.logicas[i][0]])
+            elif chave[0] == "funcao":
+                texto = "\n".join(self.linhas[chave[1]:chave[2] + 1])
+            else:
+                texto = self.texto
+            self._textos[chave] = texto
+        return self._textos[chave]
+
+    def busca(self, modelo: str, valor: str, nome: str, i: int) -> bool:
+        chave = self._chave(nome, i)
+        memo = (modelo, valor, chave)
+        if memo not in self._buscas:
+            self._buscas[memo] = _compilar(modelo, valor).search(self._texto(chave)) is not None
+        return self._buscas[memo]
+
+
+@lru_cache(maxsize=4096)
+def _compilar(modelo: str, valor: str) -> re.Pattern:
+    return re.compile(modelo.replace(MARCA_VARIAVEL, re.escape(valor)))
+
+
+def _neutralizado(neutros, sinks, contexto: _Contexto, i: int) -> bool:
+    linha, logica = contexto.linhas[i], contexto.logicas[i][0]
+    for n in neutros:
+        m = n.sink.search(linha) or n.sink.search(logica)
+        if not m:
+            continue
+        valor = (m.groupdict().get("v") or "") if "v" in n.sink.groupindex else ""
+        if "v" in n.sink.groupindex and not valor:
+            continue
+        if not all(contexto.busca(c, valor, n.escopo, i) for c in n.controles):
+            continue
+        if n.veta is not None and contexto.busca(n.veta, valor, n.escopo, i):
+            continue
+        if n.apaga is not None and any(p.search(n.apaga.sub(" ", logica)) for p in sinks):
+            continue
+        return True
+    return False
 
 
 def _fim_python(linhas: list[str], inicio: int, recuo: int) -> int:

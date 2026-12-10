@@ -73,6 +73,20 @@
       "\\bimportlib\\.import_module\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\brender_template_string\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.execute(?:many)?\\(\\s*f[\\\"'][^\\\"'{}\\n]*\\{(?P<v>[A-Za-z_]\\w*)\\}[^\\\"'{}\\n]*[\\\"']",
+       "controle": [
+        "\\bif\\s+@v@\\s+not\\s+in\\s+[A-Z_][A-Z0-9_.]*\\s*:|\\b@v@\\s*=\\s*[A-Z_][A-Z0-9_]*\\[|\\bassert\\s+@v@\\s+in\\s+[A-Z_]"
+       ]
+      },
+      {
+       "sink": "\\bos\\.(?:execvp?e?|spawnvp?e?)\\(\\s*(?:os\\.P_\\w+\\s*,\\s*)?[\\\"'](?!(?:/bin/)?(?:sh|bash|zsh|dash|cmd|cmd\\.exe|powershell|pwsh)[\\\"'])[\\w./-]+[\\\"']\\s*,\\s*\\[",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ]
+      }
      ]
     },
     "java": {
@@ -100,6 +114,28 @@
       "\\b\\w*(?i:engine)\\w*\\.eval\\(",
       "\\bOgnl\\.getValue\\(",
       "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.(?:prepareStatement|prepareCall|createQuery|createNativeQuery)\\(\\s*(?P<v>[a-z]\\w*)\\s*[,)]",
+       "controle": [
+        "\\b@v@\\s*=\\s*\\\"[^\\\"\\n]{0,400}?(?:\\?|:\\w)[^\\\"\\n]{0,400}\\\"\\s*;",
+        "\\.set(?:String|Int|Long|Object|Double|Float|Boolean|Date|Timestamp|BigDecimal|Bytes|Short|Null)\\(\\s*\\d|\\.setParameter\\("
+       ],
+       "veta": "\\b@v@\\s*\\+=|\\b@v@\\s*=\\s*@v@\\s*\\+"
+      },
+      {
+       "sink": "\\bnew\\s+ProcessBuilder\\(\\s*(?:(?:List\\.of|Arrays\\.asList)\\(\\s*)?\\\"(?!(?:/bin/)?(?:sh|bash|zsh|dash|cmd|cmd\\.exe|powershell|pwsh)\\\")[\\w./-]+\\\"\\s*[,)]",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ]
+      },
+      {
+       "sink": "\\.exec\\(\\s*new\\s+String\\s*\\[\\s*\\]\\s*\\{\\s*\\\"(?!(?:/bin/)?(?:sh|bash|zsh|dash|cmd|cmd\\.exe|powershell|pwsh)\\\")[\\w./-]+\\\"\\s*,",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ]
+      }
      ]
     },
     "typescript": {
@@ -131,6 +167,38 @@
       "\\.find(?:One)?\\(\\s*req\\.(?:body|query)",
       "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']",
       "\\bset(?:Timeout|Interval|Immediate)\\(\\s*(?:`[^`]*\\$\\{|[\\\"'][^\\\"']*[\\\"']\\s*\\+)"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "^\\s*import\\s*\\{\\s*(?:execFile|execFileSync|spawn|spawnSync)(?:\\s*,\\s*(?:execFile|execFileSync|spawn|spawnSync)){0,3}\\s*\\}\\s*from\\s*[\\\"'](?:node:)?child_process[\\\"']",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ],
+       "veta": "\\b(?:execFile|execFileSync|spawn|spawnSync)\\(\\s*(?![\\\"'\\x60])|\\.(?:exec|execSync)\\(|shell\\s*:",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "^\\s*(?:const|let|var)\\s*\\{\\s*(?:execFile|execFileSync|spawn|spawnSync)(?:\\s*,\\s*(?:execFile|execFileSync|spawn|spawnSync)){0,3}\\s*\\}\\s*=\\s*require\\(\\s*[\\\"'](?:node:)?child_process[\\\"']",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ],
+       "veta": "\\b(?:execFile|execFileSync|spawn|spawnSync)\\(\\s*(?![\\\"'\\x60])|\\.(?:exec|execSync)\\(|shell\\s*:",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "\\b(?:cp|child_process|childProcess)\\.(?:execFile|execFileSync|spawn|spawnSync)\\(\\s*[\\\"'](?!(?:/bin/)?(?:sh|bash|zsh|dash|cmd|cmd\\.exe|powershell|pwsh)[\\\"'])[\\w./-]+[\\\"']",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ]
+      },
+      {
+       "sink": "(?:\\bsql|\\bSQL|\\bPrisma\\.sql|\\$queryRaw|\\$executeRaw)\\s*\\x60",
+       "escopo": "linha"
+      },
+      {
+       "sink": "(?<![\\w.])eval\\(\\s*[\\\"'\\x60]\\(\\s*[\\\"'\\x60]\\s*\\+|\\bnew\\s+Function\\(\\s*[\\\"'\\x60]return\\b",
+       "escopo": "linha"
+      }
      ]
     },
     "rust": {
@@ -148,6 +216,21 @@
       "format!\\(\\s*\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
       "\"(?=[^\"]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"]*\"\\s*(?:\\.to_(?:string|owned)\\(\\))?\\s*\\+",
       "\\.(?:execute|query|query_row|query_map|prepare|prepare_cached|execute_batch)\\(\\s*&(?:sql|query|consulta|q|stmt|comando|cmd)\\w*\\s*[,)]"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\bCommand::new\\(\\s*\\\"(?!(?:/bin/)?(?:sh|bash|zsh|dash|cmd|cmd\\.exe|powershell|pwsh)\\\")[\\w./-]+\\\"\\s*\\)",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ]
+      },
+      {
+       "sink": "\\.(?:execute|query|query_row|query_map)\\(\\s*&(?P<v>\\w+)\\s*,\\s*(?:params!|named_params!|rusqlite::params!|&?\\[|\\(\\s*&?\\w)",
+       "controle": [
+        "\\blet\\s+@v@\\s*(?::[^=\\n]{1,40})?=\\s*\\\"[^\\\"\\n]{0,400}?(?:\\?\\d*|\\$\\d|:\\w)"
+       ],
+       "veta": "\\b@v@\\.push_str\\(|\\b@v@\\s*\\+="
+      }
      ]
     },
     "go": {
@@ -167,6 +250,36 @@
       "\\bfmt\\.Sprintf\\(\\s*[\"`](?=[^\"`]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
       "\\bexec\\.Command(?:Context)?\\(",
       "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\bexec\\.Command(?:Context)?\\(\\s*(?:\\w+\\s*,\\s*)?\\\"(?!(?:/bin/)?(?:sh|bash|zsh|dash|cmd|cmd\\.exe|powershell|pwsh)\\\")[\\w./-]+\\\"\\s*[,)]",
+       "controle": [
+        "[\\\"']--[\\\"']|(?i:has_?prefix|starts_?with)\\(\\s*(?:\\w+\\s*,\\s*)?[\\\"']-[\\\"']\\s*\\)"
+       ]
+      },
+      {
+       "sink": "\\.(?:Query|QueryRow|Exec)(?:Context)?\\(\\s*(?:ctx\\s*,\\s*)?(?!ctx\\b)(?P<v>[a-z]\\w*)\\s*,\\s*\\w",
+       "controle": [
+        "\\b@v@\\s*(?::=|=)\\s*[\\\"\\x60][^\\\"\\x60\\n]{0,400}?(?:\\$\\d|\\?)"
+       ],
+       "veta": "\\b@v@\\s*\\+=|\\b@v@\\s*=\\s*@v@\\s*\\+|\\b@v@\\s*(?::=|=)\\s*fmt\\.Sprintf|\\b@v@\\s*(?::=|=)\\s*\\\"[^\\\"\\n]{0,400}\\\"\\s*\\+",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "\\.Prepare(?:Context)?\\(\\s*(?:ctx\\s*,\\s*)?(?!ctx\\b)(?P<v>[a-z]\\w*)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*(?::=|=)\\s*[\\\"\\x60][^\\\"\\x60\\n]{0,400}?(?:\\$\\d|\\?)"
+       ],
+       "veta": "\\b@v@\\s*\\+=|\\b@v@\\s*=\\s*@v@\\s*\\+|\\b@v@\\s*(?::=|=)\\s*fmt\\.Sprintf|\\b@v@\\s*(?::=|=)\\s*\\\"[^\\\"\\n]{0,400}\\\"\\s*\\+",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "\\b(?P<v>\\w+)\\.(?:Query|QueryRow|Exec)(?:Context)?\\(",
+       "controle": [
+        "\\b@v@\\s*,\\s*\\w+\\s*:?=\\s*\\w+\\.Prepare(?:Context)?\\("
+       ]
+      }
      ]
     }
    }
@@ -232,6 +345,31 @@
       "\\.(?:extractall|extract)\\(",
       "\\b(?:os\\.(?:remove|unlink|rename|replace|makedirs|mkdir|rmdir|listdir|scandir|chmod|symlink|link)|shutil\\.(?:copy\\w*|move|rmtree))\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\.save\\([^)]*\\.filename\\b"
+     ],
+     "neutralizadores": [
+      {
+       "sink": ".",
+       "controle": [
+        "\\b(?:os\\.path\\.)?(?:realpath|abspath|normpath)\\(|\\.resolve\\(\\s*(?:strict\\s*=\\s*\\w+\\s*)?\\)",
+        "\\.startswith\\(|\\bcommonpath\\(|\\.is_relative_to\\(|\\.relative_to\\("
+       ]
+      },
+      {
+       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*=\\s*(?:secure_filename|os\\.path\\.basename)\\(|\\bif\\s+@v@\\s+not\\s+in\\s+[A-Z_][A-Z0-9_.]*\\s*:"
+       ]
+      },
+      {
+       "sink": "\\bsend_from_directory\\(",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?:tarfile\\.open|tarfile\\.TarFile)\\(|\\.extract(?:all)?\\(",
+       "controle": [
+        "\\bfilter\\s*=\\s*[\\\"'](?:data|tar)[\\\"']"
+       ]
+      }
      ]
     },
     "java": {
@@ -252,6 +390,21 @@
       "\\.getResource(?:AsStream)?\\(\\s*(?![\\s\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\.getOriginalFilename\\(",
       "\\.getSubmittedFileName\\("
+     ],
+     "neutralizadores": [
+      {
+       "sink": ".",
+       "controle": [
+        "\\.normalize\\(\\)|\\.getCanonical(?:Path|File)\\(\\)|\\.toRealPath\\(",
+        "\\.startsWith\\("
+       ]
+      },
+      {
+       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*=\\s*(?:FilenameUtils\\.getName\\(|[^;\\n]{0,120}\\.getFileName\\(\\)\\.toString\\(\\))|\\bif\\s*\\(\\s*!\\s*[\\w.]+\\.contains\\(\\s*@v@\\s*\\)\\s*\\)"
+       ]
+      }
      ]
     },
     "typescript": {
@@ -266,6 +419,32 @@
       "\\bpath\\.(?:join|resolve|normalize)\\((?:[^)]*,)?\\s*(?!__dirname\\b|__filename\\b|process\\.|[\"\\'`\\s]|[A-Z_][A-Z0-9_]*\\s*[,)])[A-Za-z_$]",
       "\\bres\\.(?:sendFile|download)\\(",
       "\\.originalname\\b"
+     ],
+     "neutralizadores": [
+      {
+       "sink": ".",
+       "controle": [
+        "\\bpath\\.(?:resolve|normalize)\\(|\\brealpath(?:Sync)?\\(",
+        "\\.startsWith\\("
+       ]
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\bpath\\.relative\\(",
+        "startsWith\\(\\s*[\\\"']\\.\\.[\\\"']|\\bpath\\.isAbsolute\\("
+       ]
+      },
+      {
+       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*=\\s*path\\.basename\\(|\\bif\\s*\\(\\s*!\\s*[\\w$.]+\\.(?:includes|has)\\(\\s*@v@\\s*\\)\\s*\\)"
+       ]
+      },
+      {
+       "sink": "\\bres\\.(?:sendFile|download)\\([^;\\n]{0,300}\\broot\\s*:",
+       "escopo": "linha"
+      }
      ]
     },
     "rust": {
@@ -284,6 +463,27 @@
       "\\bZipArchive::new\\(",
       "\\btar::Archive::new\\(",
       "\\.by_index\\("
+     ],
+     "neutralizadores": [
+      {
+       "sink": ".",
+       "controle": [
+        "\\bcanonicalize\\(",
+        "\\.starts_with\\("
+       ]
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\.enclosed_name\\(\\)|\\bComponent::(?:ParentDir|RootDir|Prefix)\\b"
+       ]
+      },
+      {
+       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*=\\s*[^;\\n]{0,120}\\.file_name\\(\\)"
+       ]
+      }
      ]
     },
     "go": {
@@ -303,6 +503,38 @@
       "\\btar\\.NewReader\\(",
       "\\.FormFile\\(",
       "\\.Filename\\b"
+     ],
+     "neutralizadores": [
+      {
+       "sink": ".",
+       "controle": [
+        "\\bfilepath\\.(?:Clean|Abs|EvalSymlinks)\\(",
+        "\\bstrings\\.HasPrefix\\("
+       ]
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\bfilepath\\.Rel\\(",
+        "HasPrefix\\([^)\\n]{0,100}\\\"\\.\\.\\\""
+       ]
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\bos\\.OpenRoot\\(|\\bos\\.OpenInRoot\\("
+       ]
+      },
+      {
+       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*:?=\\s*filepath\\.Base\\(|\\bfilepath\\.IsLocal\\(\\s*@v@\\s*\\)|\\bif\\s+_\\s*,\\s*ok\\s*:=\\s*\\w+\\[\\s*@v@\\s*\\]\\s*;\\s*!ok"
+       ]
+      },
+      {
+       "sink": "\\bhttp\\.FileServer\\(\\s*http\\.(?:Dir\\(\\s*\\\"|FS\\()",
+       "escopo": "linha"
+      }
      ]
     }
    }
@@ -370,6 +602,20 @@
       "\\b(?:np|numpy)\\.load\\([^)]*allow_pickle\\s*=\\s*True",
       "\\bgetattr\\(\\s*[\\w.]+\\s*,\\s*[\\w.]+\\[\\s*[\\\"']",
       "\\bglobals\\(\\)\\[\\s*(?![\\s\\\"'])"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\b(?:pickle|cPickle|_pickle|dill|jsonpickle|marshal)\\.loads?\\(",
+       "controle": [
+        "\\bhmac\\.compare_digest\\("
+       ]
+      },
+      {
+       "sink": "\\bsetattr\\(\\s*[\\w.]+\\s*,\\s*(?P<v>[a-z_]\\w*)\\s*,",
+       "controle": [
+        "\\b@v@\\s+not\\s+in\\s+[A-Z_][A-Z0-9_.]*\\b|\\bfor\\s+@v@\\s+in\\s+[A-Z_][A-Z0-9_.]*\\b|\\bif\\s+@v@\\s+in\\s+[A-Z_][A-Z0-9_.]*\\b"
+       ]
+      }
      ]
     },
     "java": {
@@ -395,6 +641,47 @@
       "(?i)\\w+\\[\\s*[\\w.]+\\[\\s*[\\\"'](?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)[\\\"']\\s*\\]\\s*\\]\\s*\\)?\\s*\\(",
       "\\bClass\\.forName\\(\\s*(?![\\s\\\")]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\.readClassAndObject\\(|\\bHessian2?Input\\(|setAutoTypeSupport\\(\\s*true|LaissezFaireSubTypeValidator|Feature\\.SupportAutoType"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\bnew\\s+ObjectInputStream\\(|\\.readObject\\(\\s*\\)|\\.readUnshared\\(",
+       "controle": [
+        "\\bsetObjectInputFilter\\(|\\bValidatingObjectInputStream\\b"
+       ]
+      },
+      {
+       "sink": "\\bnew\\s+ObjectInputStream\\(|\\.readObject\\(\\s*\\)|\\.readUnshared\\(",
+       "controle": [
+        "\\bClass<\\?>\\s+resolveClass\\(|ObjectInputFilter\\.Config\\.setSerialFilter\\("
+       ],
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "\\bnew\\s+Yaml\\(\\s*new\\s+(?:SafeConstructor\\(|Constructor\\(\\s*\\w+\\.class)",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\bClass\\.forName\\(\\s*(?P<v>[a-z]\\w*)\\s*[,)]",
+       "controle": [
+        "!\\s*[\\w.]+\\.contains(?:Key)?\\(\\s*@v@\\s*\\)"
+       ]
+      },
+      {
+       "sink": "\\bnew\\s+XStream\\(|\\.fromXML\\(",
+       "controle": [
+        "\\.allowTypes(?:ByWildcard|ByRegExp)?\\(|\\.addPermission\\(\\s*NoTypePermission\\.NONE|XStream\\.setupDefaultSecurity\\("
+       ],
+       "veta": "AnyTypePermission",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "\\b(?:enable|activate)DefaultTyping\\(",
+       "controle": [
+        "\\.allowIf(?:SubType|BaseType)\\("
+       ],
+       "veta": "LaissezFaireSubTypeValidator",
+       "escopo": "arquivo"
+      }
      ]
     },
     "typescript": {
@@ -420,7 +707,41 @@
       "\\b(?:_|lodash)\\.(?:merge|mergeWith|defaultsDeep|set|setWith|zipObjectDeep)\\(",
       "\\b(?:deepmerge|deepMerge|mergeDeep|defaultsDeep)\\(",
       "\\b\\w+\\[\\s*\\w+\\s*\\]\\s*(?:\\?\\?|\\|\\|)?=\\s*(?:\\{\\s*\\}|\\w+\\[\\s*\\w+\\s*\\]\\s*(?:\\?\\?|\\|\\|)\\s*\\{\\s*\\})",
-      "\\bconstructor\\s*\\]?\\s*\\.?\\s*\\[?\\s*[\\\"']?prototype\\b|\\[\\s*[\\\"']constructor[\\\"']\\s*\\]"
+      "\\bconstructor\\s*\\]?\\s*\\.?\\s*\\[?\\s*[\\\"']?prototype\\b|\\[\\s*[\\\"']constructor[\\\"']\\s*\\]",
+      "\\.unserialize\\(",
+      "\\bplainTo(?:Instance|Class)\\(",
+      "\\bDEFAULT_FULL_SCHEMA\\b",
+      "\\b[\\w$]+\\[\\s*(?:k|key|chave|prop|campo|nome|name)\\s*\\]\\s*=\\s*(?:v|val|value|valor)\\s*[;,)]"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\bObject\\.assign\\(\\s*[\\w$.]+\\s*,\\s*(?P<v>[\\w$]+)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*=\\s*(?:await\\s+)?(?!JSON5?\\.|YAML\\.|yaml\\.|qs\\.|querystring\\.)[\\w$.]+\\.(?:parse|parseAsync|validateSync|cast)\\(|\\b@v@\\s*=\\s*(?:_\\.)?pick\\("
+       ],
+       "veta": "\\.passthrough\\(\\)|\\.catchall\\(|stripUnknown\\s*:\\s*false|allowUnknown\\s*:\\s*true"
+      },
+      {
+       "sink": "[\\\"']__proto__[\\\"']\\s*(?:===?|!==?|,|\\]|\\))|(?:===?|!==?)\\s*[\\\"']__proto__[\\\"']|\\[\\s*[\\\"']constructor[\\\"']\\s*\\]\\s*(?:===?|!==?)",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b[\\w$]+\\[\\s*(?P<v>[\\w$]+)\\s*\\]\\s*=",
+       "controle": [
+        "\\b@v@\\s*(?:===?|!==?)\\s*[\\\"']__proto__[\\\"']|[\\\"']__proto__[\\\"']\\s*(?:===?|!==?)\\s*@v@\\b|[\\\"']__proto__[\\\"'][^\\]\\n]{0,120}\\]\\s*\\.includes\\(\\s*@v@\\s*\\)",
+        "[\\\"']constructor[\\\"']"
+       ]
+      },
+      {
+       "sink": "\\b[\\w$]+\\[\\s*(?P<v>[\\w$]+)\\s*\\]\\s*=",
+       "controle": [
+        "\\bfor\\s*\\(\\s*(?:const|let|var)\\s+@v@\\s+of\\s+[A-Z_][A-Z0-9_]*\\b|\\b[A-Z_][A-Z0-9_]*\\.(?:includes|has)\\(\\s*@v@\\s*\\)"
+       ]
+      },
+      {
+       "sink": "\\bplainTo(?:Instance|Class)\\([^;\\n]{0,300}excludeExtraneousValues\\s*:\\s*true",
+       "escopo": "linha"
+      }
      ]
     },
     "rust": {
@@ -446,7 +767,20 @@
       "\\blibloading::Library::new\\(",
       "\\btypetag::|\\berased_serde::",
       "(?:\\[\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\"\\s*\\]|\\.get\\(\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\"\\s*\\))\\s*\\.(?:as_str\\(\\)|and_then\\()",
-      "\\bmatch\\s+[\\w.]+\\.get\\(\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\""
+      "\\bmatch\\s+[\\w.]+\\.get\\(\\s*\\\"(?:tipo|type|kind|classe|class|__class__|acao|action|op|cmd|comando|handler|metodo|method)\\\"",
+      "\\brkyv::(?:archived_root|archived_value|from_bytes_unchecked|access_unchecked)\\b",
+      "\\b(?:archived_root|from_bytes_unchecked|access_unchecked)\\s*(?:::<[^>\\n]{0,80}>)?\\(",
+      "\\bborsh::(?:from_slice|from_reader|BorshDeserialize::try_from_slice)\\b|\\btry_from_slice\\(",
+      "\\bbson::from_(?:slice|document|bson|reader)\\b",
+      "\\babomonation::decode\\b"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\bbincode::",
+       "controle": [
+        "\\.with_limit\\("
+       ]
+      }
      ]
     },
     "go": {
@@ -470,6 +804,20 @@
       {
        "sink": "\\byaml\\.Unmarshal\\(",
        "exige": "var\\s+\\w+\\s+(?:interface\\{\\}|any\\b)|map\\[string\\](?:interface\\{\\}|any\\b)"
+      }
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.(?:Bind|BindJSON|ShouldBind|ShouldBindJSON)\\(\\s*&(?P<v>\\w+)\\s*\\)",
+       "controle": [
+        "\\bvar\\s+@v@\\s+\\*?(?:\\w+\\.)?\\w*(?:Input|Request|Req|DTO|Dto|Form|Payload|Params|Body)\\b|\\b@v@\\s*:=\\s*&?(?:\\w+\\.)?\\w*(?:Input|Request|Req|DTO|Dto|Form|Payload|Params|Body)\\{"
+       ]
+      },
+      {
+       "sink": "\\.FieldByName\\(\\s*(?P<v>\\w+)\\s*\\)",
+       "controle": [
+        "\\b_\\s*,\\s*ok\\s*:=\\s*\\w+\\[\\s*@v@\\s*\\]\\s*;\\s*!ok|\\bslices\\.Contains\\(\\s*[\\w.]+\\s*,\\s*@v@\\s*\\)"
+       ]
       }
      ]
     }
@@ -542,6 +890,71 @@
       "(?i)location:\\s*(?:\\{|%s|%v)",
       "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
       "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|urlopen)\\(\\s*&?(?:[A-Z][A-Z0-9_]*(?:\\.|::))?[A-Z][A-Z0-9_]{2,}\\s*[,)]",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\(\\s*(?:[\\\"'][A-Z]+[\\\"']\\s*,\\s*)?[fFrR]{0,2}[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/|[\\\"'])",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?:get|post|put|patch|delete|head|request|urlopen|Request)\\(\\s*(?P<v>[a-z_]\\w*)\\s*[,)]",
+       "controle": [
+        "\\b@v@\\s*=\\s*[fF]?[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/|\\b@v@\\s*=\\s*f[\\\"']\\{[A-Z_][A-Z0-9_]*\\}/"
+       ],
+       "veta": "\\b@v@\\s*=(?!=)\\s*(?![fF]?[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/|f[\\\"']\\{[A-Z_][A-Z0-9_]*\\}/)"
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\b(?:urlparse|urlsplit)\\(",
+        "\\.(?:hostname|netloc)\\s+(?:not\\s+)?in\\s+[\\w.]+|\\.(?:hostname|netloc)\\s*(?:!=|==)\\s*[\\\"']"
+       ]
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\bipaddress\\.ip_address\\(|\\bgetaddrinfo\\(|\\bgethostbyname\\(",
+        "\\.is_(?:private|loopback|global|reserved|link_local)\\b"
+       ]
+      },
+      {
+       "sink": "\\b(?:ET|ElementTree|cElementTree|etree|minidom|pulldom|expatbuilder|sax)\\.(?:parse|parseString|fromstring|fromstringlist|XML|iterparse|XMLParser|make_parser)\\(",
+       "controle": [
+        "\\bfrom\\s+defusedxml\\b|\\bimport\\s+defusedxml\\b"
+       ],
+       "veta": "\\bfrom\\s+lxml\\b|\\bimport\\s+lxml\\b",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "\\betree\\.(?:XMLParser|parse|fromstring|XML)\\(",
+       "controle": [
+        "\\bresolve_entities\\s*=\\s*False"
+       ],
+       "veta": "\\bresolve_entities\\s*=\\s*True|\\bload_dtd\\s*=\\s*True|\\bno_network\\s*=\\s*False",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "feature_external_(?:ges|pes)\\s*,\\s*(?:False|0)\\b",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?:ET|ElementTree|cElementTree|etree|minidom|pulldom|expatbuilder|sax)\\.(?:parse|parseString|fromstring|fromstringlist|XML|iterparse|XMLParser|make_parser)\\(",
+       "controle": [
+        "feature_external_ges\\s*,\\s*(?:False|0)\\b"
+       ],
+       "veta": "feature_external_(?:ges|pes)\\s*,\\s*(?:True|1)\\b",
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "(?<![\\w.])(?:redirect|HttpResponseRedirect|HttpResponsePermanentRedirect|RedirectResponse)\\(",
+       "controle": [
+        "\\burl_has_allowed_host_and_scheme\\(|\\bis_safe_url\\(|\\.netloc\\b|startswith\\(\\s*[\\\"']//[\\\"']"
+       ]
+      }
      ]
     },
     "java": {
@@ -571,6 +984,39 @@
       "(?i)[\"\\']location[\"\\']\\s*(?:,|:|\\]\\s*=)\\s*(?![\\s\"\\'])",
       "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
       "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|urlopen)\\(\\s*&?(?:[A-Z][A-Z0-9_]*(?:\\.|::))?[A-Z][A-Z0-9_]{2,}\\s*[,)]",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?:DocumentBuilderFactory|SAXParserFactory|XMLInputFactory|TransformerFactory|SchemaFactory)\\.newInstance\\(|\\bXMLReaderFactory\\.createXMLReader\\(|\\bnew\\s+SAX(?:Builder|Reader)\\(|\\.createUnmarshaller\\(",
+       "controle": [
+        "disallow-doctype-decl\\\"\\s*,\\s*true|XMLInputFactory\\.SUPPORT_DTD\\s*,\\s*(?:false|Boolean\\.FALSE)|IS_SUPPORTING_EXTERNAL_ENTITIES\\s*,\\s*(?:false|Boolean\\.FALSE)|XMLConstants\\.ACCESS_EXTERNAL_(?:DTD|SCHEMA|STYLESHEET)\\s*,\\s*\\\"\\\"|external-general-entities\\\"\\s*,\\s*false"
+       ]
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\.getHost\\(\\)",
+        "\\.(?:contains|equals|equalsIgnoreCase)\\(\\s*[\\w.]*getHost\\(\\)|getHost\\(\\)\\s*\\)?\\s*\\.(?:equals|equalsIgnoreCase)\\("
+       ]
+      },
+      {
+       "sink": "\\.(?:getForObject|getForEntity|postForObject|exchange)\\(\\s*[A-Z][A-Z0-9_]*\\s*\\+\\s*\\\"/",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\.sendRedirect\\(\\s*(?:request|req)\\.getContextPath\\(\\)\\s*\\+\\s*\\\"/",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\.sendRedirect\\(|\\.location\\(",
+       "controle": [
+        "startsWith\\(\\s*\\\"//\\\"\\s*\\)|\\.getHost\\(\\)\\s*(?:==|!=)\\s*null|\\.isAbsolute\\(\\)"
+       ]
+      }
      ]
     },
     "typescript": {
@@ -593,6 +1039,34 @@
       "\\bres\\.location\\(\\s*(?![\\s\\\"'])",
       "\\bgot\\.(?:get|post|put|patch|delete|head|stream)\\(\\s*(?![\\s\\\"'])",
       "\\b(?:superagent|needle|undici)\\.(?:get|post|put|request|fetch)\\(\\s*(?![\\s\\\"'])"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|urlopen)\\(\\s*&?(?:[A-Z][A-Z0-9_]*(?:\\.|::))?[A-Z][A-Z0-9_]{2,}\\s*[,)]",
+       "escopo": "linha"
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\bnew\\s+URL\\(",
+        "\\.(?:hostname|host|origin)\\s*(?:===|!==)\\s*[\\\"'\\w]|\\.(?:includes|has)\\(\\s*[\\w$.]*\\.(?:hostname|host|origin)\\s*\\)|(?:===|!==)\\s*[\\w$.]*\\.(?:hostname|host|origin)\\b"
+       ]
+      },
+      {
+       "sink": "\\(\\s*\\x60https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/|\\x60)|\\(\\s*\\x60\\$\\{[A-Z_][A-Z0-9_]*\\}/|\\(\\s*[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/[^\\\"'\\n]*[\\\"']\\s*\\+",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?:res|reply|ctx)\\.redirect\\(\\s*(?:\\d{3}\\s*,\\s*)?[\\\"'\\x60]/(?![/\\\\])",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?:fetch|got|axios(?:\\.\\w+)?|[\\w$]+\\.(?:get|post|put|delete|request))\\(\\s*(?P<v>[a-z_$][\\w$]*)\\s*[,)]",
+       "controle": [
+        "\\b@v@\\s*=\\s*[\\x60\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/|\\b@v@\\s*=\\s*\\x60\\$\\{[A-Z_][A-Z0-9_]*\\}/"
+       ],
+       "veta": "\\b@v@\\s*=(?!=)\\s*(?![\\x60\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/|\\x60\\$\\{[A-Z_][A-Z0-9_]*\\}/)"
+      }
      ]
     },
     "rust": {
@@ -613,7 +1087,27 @@
       "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
       "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
       "\\.uri\\(\\s*&?(?![\\s\\\"])",
-      "\\b(?:surf|isahc|attohttpc)::(?:get|post)\\(\\s*(?![\\s\\\"])"
+      "\\b(?:surf|isahc|attohttpc)::(?:get|post)\\(\\s*(?![\\s\\\"])",
+      "\\.(?:get|post|put|patch|delete|head|request)\\(\\s*&?[a-z_]\\w{0,40}(?:\\.[a-z_]\\w{0,40}){0,3}\\.(?i:url|uri|endpoint|target|host|link|callback|webhook|destino|alvo|endereco)\\w*\\s*[,)]",
+      "\\.parse::<\\s*(?:hyper::|http::)?Uri\\s*>\\(",
+      ":\\s*(?:hyper::|http::)?Uri\\s*=\\s*[\\w.]+\\.parse\\("
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|urlopen)\\(\\s*&?(?:[A-Z][A-Z0-9_]*(?:\\.|::))?[A-Z][A-Z0-9_]{2,}\\s*[,)]",
+       "escopo": "linha"
+      },
+      {
+       "sink": "format!\\(\\s*\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/",
+       "escopo": "linha"
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\bUrl::parse\\(|\\.parse::<\\s*(?:url::)?Url\\s*>",
+        "\\.host_str\\(\\)\\s*(?:!=|==)|\\.contains\\(\\s*&?[\\w.]*host|matches!\\(\\s*[\\w.]*host_str|\\.domain\\(\\)\\s*(?:!=|==)"
+       ]
+      }
      ]
     },
     "go": {
@@ -635,6 +1129,52 @@
       "(?i)location:\\s*(?:\\{|%s|%v)",
       "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|Do)\\(\\s*&?(?i:\\w*(?:url|uri|endpoint|link|target|alvo|destino|endereco|webhook|callback)\\w*)\\s*[,)]",
       "[\\\"'`]https?://(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)"
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\.(?:get|post|put|patch|delete|head|request|fetch|Get|Post|Head|urlopen)\\(\\s*&?(?:[A-Z][A-Z0-9_]*(?:\\.|::))?[A-Z][A-Z0-9_]{2,}\\s*[,)]",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\bhttp\\.(?:Get|Post|Head|PostForm)\\(\\s*(?P<v>[a-z]\\w*)\\s*[,)]",
+       "controle": [
+        "\\b@v@\\s*:?=\\s*(?:fmt\\.Sprintf\\(\\s*)?\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/"
+       ],
+       "veta": "\\b@v@\\s*=(?!=)\\s*(?!(?:fmt\\.Sprintf\\(\\s*)?\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/)"
+      },
+      {
+       "sink": "\\bhttp\\.NewRequest(?:WithContext)?\\((?:[^,\\n]{1,80},){1,2}\\s*(?P<v>[a-z]\\w*)\\s*,",
+       "controle": [
+        "\\b@v@\\s*:?=\\s*(?:fmt\\.Sprintf\\(\\s*)?\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/"
+       ],
+       "veta": "\\b@v@\\s*=(?!=)\\s*(?!(?:fmt\\.Sprintf\\(\\s*)?\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?/)"
+      },
+      {
+       "sink": ".",
+       "controle": [
+        "\\burl\\.Parse(?:RequestURI)?\\(",
+        "\\.Hostname\\(\\)|\\.Host\\b",
+        "\\[\\s*\\w+\\.(?:Hostname\\(\\)|Host)\\s*\\]|\\.(?:Hostname\\(\\)|Host)\\s*(?:!=|==)\\s*\\\"|slices\\.Contains\\([^)\\n]{1,100}\\.(?:Hostname\\(\\)|Host)"
+       ]
+      },
+      {
+       "sink": "\\b\\w*(?i:client|cliente)\\.Do\\(\\s*(?P<v>\\w+)\\s*\\)",
+       "controle": [
+        "\\b@v@\\s*,\\s*\\w+\\s*:?=\\s*http\\.NewRequest(?:WithContext)?\\("
+       ]
+      },
+      {
+       "sink": "\\bhttp\\.Redirect\\(",
+       "controle": [
+        "HasPrefix\\(\\s*\\w+\\s*,\\s*\\\"//\\\"\\s*\\)|\\.IsAbs\\(\\)|\\.Host\\s*(?:!=|==)\\s*\\\"\\\""
+       ]
+      },
+      {
+       "sink": "\\bhttputil\\.(?:NewSingleHostReverseProxy|ReverseProxy)\\b",
+       "controle": [
+        "\\burl\\.Parse\\(\\s*\\\"https?://"
+       ]
+      }
      ]
     }
    }
@@ -713,7 +1253,15 @@
       "(?i)(?:\\.|[(,]\\s*)(?:password|passwd|senha|pwd)\\s*=\\s*(?:request|dados|data|form|payload|body|corpo|entrada|params)\\b[\\w.]*[\\[.(]",
       "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
       "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
-      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)",
+      "[\\\"'\\x60][a-z][a-z0-9+.-]{1,15}://[^\\s/:@\\\"'\\x60$]{1,64}:(?![$%{<*])[^\\s@\\\"'\\x60/]{3,128}@",
+      "(?i)[\\\"'\\x60](?:bearer|basic)\\s+(?![$%{<])[A-Za-z0-9._~+/=-]{12,}[\\\"'\\x60]",
+      "\\b(?:sk|rk|pk)_live_[0-9A-Za-z]{10,}|\\bgh[pousr]_[0-9A-Za-z]{20,}|\\bgithub_pat_\\w{20,}|\\bxox[abprs]-[\\w-]{10,}|\\bglpat-[\\w-]{20,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+      "(?i)\\[\\s*[\\\"'][^\\\"'\\n]{0,60}(?:secret|password|passwd|senha|token|api_?key|private_?key)[^\\\"'\\n]{0,60}[\\\"']\\s*\\]\\s*=\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)[\\\"'\\x60][^\\\"'\\x60\\n]{0,200}\\b(?:password|pwd)\\s*=\\s*(?![$%{<])[^\\s;\\\"'\\x60]{3,}",
+      "(?i)\\b(?:pwd|pass|db_?pass|user_?pass|auth_?pass)\\b[\\\"']?\\s*[:=]\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)\\.(?:set_?password|password|bearer_auth|basic_auth|with_?credentials|set_?api_?key|api_?key|set_?secret|set_?token)\\(\\s*(?:\\\"[^\\\"\\n]{0,80}\\\"\\s*,\\s*)?(?:Some\\(\\s*)?[\\\"'](?![{$%<])[^\\\"'\\s]{4,}[\\\"']",
+      "(?:jsonify|JSONResponse|HTTPException|abort|Response|make_response)\\((?:[^()\\n]|\\([^()\\n]{0,100}\\)){0,300}\\{(?:e|ex|err|erro|exc|error|exception)(?:![rs])?\\}"
      ],
      "compostos": [
       {
@@ -723,6 +1271,24 @@
       {
        "sink": "(?:jsonify|json\\.dumps|JSONResponse|Response|return)\\b[^#]*\\.(?:model_dump|dict|to_dict)\\(\\s*\\)",
        "exige": "(?im)^\\s*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
+      }
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(|\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\.length\\b",
+       "escopo": "linha",
+       "apaga": "(?<=\\()\\s*\\\"(?:[^\\\"\\n{}]|\\{(?::[^{}\\\"\\n]{0,10})?\\}){0,300}\\\"|(?<=\\()\\s*'(?:[^'\\n{}]|\\{(?::[^{}'\\n]{0,10})?\\}){0,300}'|\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(\\s*&?[\\w.\\[\\]\\\"']{0,80}\\)|\\b[\\w.]{1,80}\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\b[\\w.]{1,80}\\.length\\b"
+      },
+      {
+       "sink": "\\b(?:logger|logging|log|_log)\\.\\w+\\([^;\\n]{0,300}traceback\\.format_exc\\(|\\btraceback\\.print_exc\\(\\s*\\)",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?P<v>\\w+)\\s*(?::\\s*\\w+\\s*)?=\\s*[\\\"'\\x60][A-Z][A-Z0-9_]{2,}[\\\"'\\x60]",
+       "controle": [
+        "(?:process\\.env|os\\.environ|getenv|Getenv|LookupEnv|environ\\.get|env::var|System\\.getenv|get_secret_value|GetSecretValue|getSecret)\\W{1,4}@v@\\b"
+       ],
+       "escopo": "arquivo"
       }
      ]
     },
@@ -755,12 +1321,43 @@
       "(?i)\\.set(?:password|passwd|senha)\\(\\s*(?:\\w+\\.get(?:password|passwd|senha|parameter)\\(|request\\.)",
       "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
       "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
-      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)",
+      "[\\\"'\\x60][a-z][a-z0-9+.-]{1,15}://[^\\s/:@\\\"'\\x60$]{1,64}:(?![$%{<*])[^\\s@\\\"'\\x60/]{3,128}@",
+      "(?i)[\\\"'\\x60](?:bearer|basic)\\s+(?![$%{<])[A-Za-z0-9._~+/=-]{12,}[\\\"'\\x60]",
+      "\\b(?:sk|rk|pk)_live_[0-9A-Za-z]{10,}|\\bgh[pousr]_[0-9A-Za-z]{20,}|\\bgithub_pat_\\w{20,}|\\bxox[abprs]-[\\w-]{10,}|\\bglpat-[\\w-]{20,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+      "(?i)\\[\\s*[\\\"'][^\\\"'\\n]{0,60}(?:secret|password|passwd|senha|token|api_?key|private_?key)[^\\\"'\\n]{0,60}[\\\"']\\s*\\]\\s*=\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)[\\\"'\\x60][^\\\"'\\x60\\n]{0,200}\\b(?:password|pwd)\\s*=\\s*(?![$%{<])[^\\s;\\\"'\\x60]{3,}",
+      "(?i)\\b(?:pwd|pass|db_?pass|user_?pass|auth_?pass)\\b[\\\"']?\\s*[:=]\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)\\.(?:set_?password|password|bearer_auth|basic_auth|with_?credentials|set_?api_?key|api_?key|set_?secret|set_?token)\\(\\s*(?:\\\"[^\\\"\\n]{0,80}\\\"\\s*,\\s*)?(?:Some\\(\\s*)?[\\\"'](?![{$%<])[^\\\"'\\s]{4,}[\\\"']",
+      "\\.signWith\\([^;\\n]{0,120},\\s*\\\"(?![{$%<])[^\\\"\\s]{4,}\\\"|\\bAlgorithm\\.HMAC(?:256|384|512)\\(\\s*\\\"|\\bKeys\\.hmacShaKeyFor\\(\\s*\\\"",
+      "\\bDriverManager\\.getConnection\\([^;\\n]{0,200},\\s*\\\"[^\\\"\\n]{0,80}\\\"\\s*,\\s*\\\"(?![{$%<])[^\\\"\\s]{4,}\\\"\\s*\\)",
+      "\\$\\{[\\w.-]{0,80}(?i:secret|password|senha|token|key)[\\w.-]{0,40}:(?![$}])[^}\\s\\\"]{4,}\\}"
      ],
      "compostos": [
       {
        "sink": "(?i)^\\s*private\\s+[\\w<>\\[\\]]+\\s+\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?:=[^;]*)?;",
        "exige": "(?s)\\A(?!.*@JsonIgnore)(?=.*(?:@RestController|@ResponseBody|writeValueAsString|toJson\\(|ResponseEntity))"
+      }
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(|\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\.length\\b",
+       "escopo": "linha",
+       "apaga": "(?<=\\()\\s*\\\"(?:[^\\\"\\n{}]|\\{(?::[^{}\\\"\\n]{0,10})?\\}){0,300}\\\"|(?<=\\()\\s*'(?:[^'\\n{}]|\\{(?::[^{}'\\n]{0,10})?\\}){0,300}'|\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(\\s*&?[\\w.\\[\\]\\\"']{0,80}\\)|\\b[\\w.]{1,80}\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\b[\\w.]{1,80}\\.length\\b"
+      },
+      {
+       "sink": "\\b(?P<v>\\w+)\\s*(?::\\s*\\w+\\s*)?=\\s*[\\\"'\\x60][A-Z][A-Z0-9_]{2,}[\\\"'\\x60]",
+       "controle": [
+        "(?:process\\.env|os\\.environ|getenv|Getenv|LookupEnv|environ\\.get|env::var|System\\.getenv|get_secret_value|GetSecretValue|getSecret)\\W{1,4}@v@\\b"
+       ],
+       "escopo": "arquivo"
+      },
+      {
+       "sink": "^\\s*private\\s[^\\n=]{0,200};",
+       "controle": [
+        "(?:@Value\\(\\s*\\\"\\$\\{[^}:\\\"\\n]{1,100}\\}\\\"\\s*\\)|@JsonIgnore\\b|@JsonProperty\\([^)\\n]{0,80}WRITE_ONLY[^)\\n]{0,20}\\))[ \\t]*\\n?[ \\t]*private\\s[^\\n=]{0,200};\\s*\\Z"
+       ],
+       "escopo": "vizinhanca"
       }
      ]
     },
@@ -787,12 +1384,38 @@
       "(?i)(?:===?|!==?)\\s*[\\w.]*(?:\\.|\\[\\s*[\\\"'])(?:password|passwd|senha|pwd)[\\\"']?\\]?(?![\\w(])",
       "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
       "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
-      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)",
+      "[\\\"'\\x60][a-z][a-z0-9+.-]{1,15}://[^\\s/:@\\\"'\\x60$]{1,64}:(?![$%{<*])[^\\s@\\\"'\\x60/]{3,128}@",
+      "(?i)[\\\"'\\x60](?:bearer|basic)\\s+(?![$%{<])[A-Za-z0-9._~+/=-]{12,}[\\\"'\\x60]",
+      "\\b(?:sk|rk|pk)_live_[0-9A-Za-z]{10,}|\\bgh[pousr]_[0-9A-Za-z]{20,}|\\bgithub_pat_\\w{20,}|\\bxox[abprs]-[\\w-]{10,}|\\bglpat-[\\w-]{20,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+      "(?i)\\[\\s*[\\\"'][^\\\"'\\n]{0,60}(?:secret|password|passwd|senha|token|api_?key|private_?key)[^\\\"'\\n]{0,60}[\\\"']\\s*\\]\\s*=\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)[\\\"'\\x60][^\\\"'\\x60\\n]{0,200}\\b(?:password|pwd)\\s*=\\s*(?![$%{<])[^\\s;\\\"'\\x60]{3,}",
+      "(?i)\\b(?:pwd|pass|db_?pass|user_?pass|auth_?pass)\\b[\\\"']?\\s*[:=]\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)\\.(?:set_?password|password|bearer_auth|basic_auth|with_?credentials|set_?api_?key|api_?key|set_?secret|set_?token)\\(\\s*(?:\\\"[^\\\"\\n]{0,80}\\\"\\s*,\\s*)?(?:Some\\(\\s*)?[\\\"'](?![{$%<])[^\\\"'\\s]{4,}[\\\"']",
+      "\\bjwt\\.(?:sign|verify)\\([^;\\n]{0,200},\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]"
      ],
      "compostos": [
       {
        "sink": "(?i)^\\s*(?:(?:public|private|protected|readonly)\\s+)*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\??\\s*:\\s*(?:string|number|Buffer)\\b",
        "exige": "JSON\\.stringify\\(\\s*\\w+\\s*\\)|res\\.(?:json|send)\\(\\s*\\w+\\s*\\)"
+      }
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(|\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\.length\\b",
+       "escopo": "linha",
+       "apaga": "(?<=\\()\\s*\\\"(?:[^\\\"\\n{}]|\\{(?::[^{}\\\"\\n]{0,10})?\\}){0,300}\\\"|(?<=\\()\\s*'(?:[^'\\n{}]|\\{(?::[^{}'\\n]{0,10})?\\}){0,300}'|\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(\\s*&?[\\w.\\[\\]\\\"']{0,80}\\)|\\b[\\w.]{1,80}\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\b[\\w.]{1,80}\\.length\\b"
+      },
+      {
+       "sink": "\\b(?:logger|console|log)\\.\\w+\\([^;\\n]{0,300}\\berr(?:or)?\\.stack\\b",
+       "escopo": "linha"
+      },
+      {
+       "sink": "\\b(?P<v>\\w+)\\s*(?::\\s*\\w+\\s*)?=\\s*[\\\"'\\x60][A-Z][A-Z0-9_]{2,}[\\\"'\\x60]",
+       "controle": [
+        "(?:process\\.env|os\\.environ|getenv|Getenv|LookupEnv|environ\\.get|env::var|System\\.getenv|get_secret_value|GetSecretValue|getSecret)\\W{1,4}@v@\\b"
+       ],
+       "escopo": "arquivo"
       }
      ]
     },
@@ -817,7 +1440,16 @@
       "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
       "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
       "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)",
-      "(?i)include_(?:str|bytes)!\\(\\s*\\\"[^\\\"]*(?:secret|segredo|senha|key|chave|token|cred|\\.pem|\\.env|id_rsa|\\.p12|\\.pfx)"
+      "(?i)include_(?:str|bytes)!\\(\\s*\\\"[^\\\"]*(?:secret|segredo|senha|key|chave|token|cred|\\.pem|\\.env|id_rsa|\\.p12|\\.pfx)",
+      "[\\\"'\\x60][a-z][a-z0-9+.-]{1,15}://[^\\s/:@\\\"'\\x60$]{1,64}:(?![$%{<*])[^\\s@\\\"'\\x60/]{3,128}@",
+      "(?i)[\\\"'\\x60](?:bearer|basic)\\s+(?![$%{<])[A-Za-z0-9._~+/=-]{12,}[\\\"'\\x60]",
+      "\\b(?:sk|rk|pk)_live_[0-9A-Za-z]{10,}|\\bgh[pousr]_[0-9A-Za-z]{20,}|\\bgithub_pat_\\w{20,}|\\bxox[abprs]-[\\w-]{10,}|\\bglpat-[\\w-]{20,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+      "(?i)\\[\\s*[\\\"'][^\\\"'\\n]{0,60}(?:secret|password|passwd|senha|token|api_?key|private_?key)[^\\\"'\\n]{0,60}[\\\"']\\s*\\]\\s*=\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)[\\\"'\\x60][^\\\"'\\x60\\n]{0,200}\\b(?:password|pwd)\\s*=\\s*(?![$%{<])[^\\s;\\\"'\\x60]{3,}",
+      "(?i)\\b(?:pwd|pass|db_?pass|user_?pass|auth_?pass)\\b[\\\"']?\\s*[:=]\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)\\.(?:set_?password|password|bearer_auth|basic_auth|with_?credentials|set_?api_?key|api_?key|set_?secret|set_?token)\\(\\s*(?:\\\"[^\\\"\\n]{0,80}\\\"\\s*,\\s*)?(?:Some\\(\\s*)?[\\\"'](?![{$%<])[^\\\"'\\s]{4,}[\\\"']",
+      "\\b(?:from_secret|new_from_slice|from_base64_secret)\\(\\s*&?b?\\\"",
+      "(?i)\\b(?:const|static|let)\\s+(?:mut\\s+)?\\w*(?:pass(?:wd|word|phrase)|senha|segredo|credencial|chave_?(?:api|secreta|privada|jwt|acesso|mestra)|secret|api_?key|apikey|access_?key|private_?key|priv_?key|signing_?key|encryption_?key|master_?key|client_?secret|credential|(?<!max_)(?<!num_)(?<!max)(?<!n_)token(?!i[sz]|_?types?|s?_?(?:count|limit|len|ids?)\\b))\\w*\\s*(?::[^=\\n]{1,60})?=\\s*\\\"(?![{$%<])[^\\\"\\s]{4,}\\\""
      ],
      "compostos": [
       {
@@ -827,6 +1459,20 @@
       {
        "sink": "(?i)^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*[^,()]+,\\s*$",
        "exige": "(?s)\\A(?!.*serde\\(\\s*skip)(?=.*#\\[derive\\([^)]*\\bSerialize\\b)(?=.*(?:serde_json::to_|serde_yaml::to_|\\bJson\\(|json!\\())"
+      }
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(|\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\.length\\b",
+       "escopo": "linha",
+       "apaga": "(?<=\\()\\s*\\\"(?:[^\\\"\\n{}]|\\{(?::[^{}\\\"\\n]{0,10})?\\}){0,300}\\\"|(?<=\\()\\s*'(?:[^'\\n{}]|\\{(?::[^{}'\\n]{0,10})?\\}){0,300}'|\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(\\s*&?[\\w.\\[\\]\\\"']{0,80}\\)|\\b[\\w.]{1,80}\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\b[\\w.]{1,80}\\.length\\b"
+      },
+      {
+       "sink": "\\b(?P<v>\\w+)\\s*(?::\\s*\\w+\\s*)?=\\s*[\\\"'\\x60][A-Z][A-Z0-9_]{2,}[\\\"'\\x60]",
+       "controle": [
+        "(?:process\\.env|os\\.environ|getenv|Getenv|LookupEnv|environ\\.get|env::var|System\\.getenv|get_secret_value|GetSecretValue|getSecret)\\W{1,4}@v@\\b"
+       ],
+       "escopo": "arquivo"
       }
      ]
     },
@@ -853,13 +1499,45 @@
       "(?i)\\b\\w*(?:password|passwd|senha|pwd)\\s*:\\s*r\\.(?:FormValue|PostFormValue)\\(",
       "(?i)[?&](?:\\w*token|api_?key|apikey|key|senha|password|passwd|secret|segredo|auth|sig|signature)=(?:\\{|\\$\\{|%[sv]|[\\\"'`]\\s*\\+)",
       "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*[\\\"'](?:authorization|cookie|x-api-key|x-auth-token|proxy-authorization)[\\\"']",
-      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)"
+      "(?i)\\b(?:log\\w*|logger|console|print\\w*|fmt|slog|System\\.(?:out|err)|info|debug|warn|error|trace|eprint\\w*)[\\w.]*!?\\([^;]*(?:environ|getenv|env::var|process\\.env|System\\.getenv)\\W[^;]*?(?:SECRET|KEY|TOKEN|PASS|CRED|SENHA|CHAVE|SEGREDO)",
+      "[\\\"'\\x60][a-z][a-z0-9+.-]{1,15}://[^\\s/:@\\\"'\\x60$]{1,64}:(?![$%{<*])[^\\s@\\\"'\\x60/]{3,128}@",
+      "(?i)[\\\"'\\x60](?:bearer|basic)\\s+(?![$%{<])[A-Za-z0-9._~+/=-]{12,}[\\\"'\\x60]",
+      "\\b(?:sk|rk|pk)_live_[0-9A-Za-z]{10,}|\\bgh[pousr]_[0-9A-Za-z]{20,}|\\bgithub_pat_\\w{20,}|\\bxox[abprs]-[\\w-]{10,}|\\bglpat-[\\w-]{20,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+      "(?i)\\[\\s*[\\\"'][^\\\"'\\n]{0,60}(?:secret|password|passwd|senha|token|api_?key|private_?key)[^\\\"'\\n]{0,60}[\\\"']\\s*\\]\\s*=\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)[\\\"'\\x60][^\\\"'\\x60\\n]{0,200}\\b(?:password|pwd)\\s*=\\s*(?![$%{<])[^\\s;\\\"'\\x60]{3,}",
+      "(?i)\\b(?:pwd|pass|db_?pass|user_?pass|auth_?pass)\\b[\\\"']?\\s*[:=]\\s*[\\\"'\\x60](?![{$%<])[^\\\"'\\x60\\s]{4,}[\\\"'\\x60]",
+      "(?i)\\.(?:set_?password|password|bearer_auth|basic_auth|with_?credentials|set_?api_?key|api_?key|set_?secret|set_?token)\\(\\s*(?:\\\"[^\\\"\\n]{0,80}\\\"\\s*,\\s*)?(?:Some\\(\\s*)?[\\\"'](?![{$%<])[^\\\"'\\s]{4,}[\\\"']",
+      "\\b(?:SignedString|hmac\\.New\\([^;\\n]{0,60},)\\s*\\(?\\s*\\[\\]byte\\(\\s*\\\"(?![{$%<])[^\\\"\\s]{4,}\\\""
      ],
      "compostos": [
       {
        "sink": "^\\s*(?=[A-Z])\\w*(?i:(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b)))\\w*\\s+(?:string|\\[\\]byte|int\\w*|\\*?[\\w.]+)\\b(?!.*json:\\\"-\\\")",
        "exige": "%\\+v|%#v|json\\.Marshal|json\\.NewEncoder|\\.(?:JSON|IndentedJSON)\\("
       }
+     ],
+     "neutralizadores": [
+      {
+       "sink": "\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(|\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\.length\\b",
+       "escopo": "linha",
+       "apaga": "(?<=\\()\\s*\\\"(?:[^\\\"\\n{}]|\\{(?::[^{}\\\"\\n]{0,10})?\\}){0,300}\\\"|(?<=\\()\\s*'(?:[^'\\n{}]|\\{(?::[^{}'\\n]{0,10})?\\}){0,300}'|\\b(?:bool|len|mask\\w*|mascar\\w*|redact\\w*|ocult\\w*|hash\\w*|sha256|sha1|md5|fingerprint|truncar|censurar|anonimiz\\w*)\\(\\s*&?[\\w.\\[\\]\\\"']{0,80}\\)|\\b[\\w.]{1,80}\\.(?:len|is_empty|is_some|is_none|length|isEmpty)\\(\\)|\\b[\\w.]{1,80}\\.length\\b"
+      },
+      {
+       "sink": "\\b(?P<v>\\w+)\\s*(?::\\s*\\w+\\s*)?=\\s*[\\\"'\\x60][A-Z][A-Z0-9_]{2,}[\\\"'\\x60]",
+       "controle": [
+        "(?:process\\.env|os\\.environ|getenv|Getenv|LookupEnv|environ\\.get|env::var|System\\.getenv|get_secret_value|GetSecretValue|getSecret)\\W{1,4}@v@\\b"
+       ],
+       "escopo": "arquivo"
+      }
+     ]
+    },
+    "config": {
+     "sinks": [
+      "(?i)^\\s*(?:export\\s+)?[\\w.-]{0,60}(?:pass(?:wd|word|phrase)?|pwd|secret|token|api[_.-]?key|apikey|access[_.-]?key|private[_.-]?key|client[_.-]?secret|credential|senha|segredo)[\\w.-]{0,40}[\\\"']?\\s*[:=]\\s*[\\\"']?(?![$%{<]|\\d+[\\\"']?\\s*$|[\\\"']?\\s*$|(?:true|false|null|none|changeme)\\b|[a-z][a-z0-9+.-]{1,15}://)[^\\s\\\"'#]{4,}",
+      "\\b[a-z][a-z0-9+.-]{1,15}://[^\\s/:@\\\"'$]{1,64}:(?![$%{<*])[^\\s@\\\"'/]{3,128}@",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "\\bAKIA[0-9A-Z]{16}\\b",
+      "\\b(?:sk|rk|pk)_live_[0-9A-Za-z]{10,}|\\bgh[pousr]_[0-9A-Za-z]{20,}|\\bgithub_pat_\\w{20,}|\\bxox[abprs]-[\\w-]{10,}|\\bglpat-[\\w-]{20,}|\\bAIza[\\w-]{30,}|\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+      "\\$\\{[\\w.-]{0,80}(?i:secret|password|senha|token|key)[\\w.-]{0,40}:(?![$}])[^}\\s\\\"]{4,}\\}"
      ]
     }
    }
