@@ -106,3 +106,15 @@ def test_runtime_frame_outside_the_scope_is_ignored_without_error(tmp_path):
     revision = _revision(tmp_path, JAVA_FILES)
     context = _context(revision, "O que significa o frame em Divisor.java:1013?")
     assert _sent_paths(context) == set(JAVA_FILES)
+
+
+def test_python_traceback_frames_resolve_the_scoped_file(tmp_path):
+    files = {"svc/pagamento.py": "def pagar(valor):\n    return 100 / valor\n",
+             "svc/caixa.py": "from .pagamento import pagar\n"}
+    revision = _revision(tmp_path, files)
+    question = ("Traceback (most recent call last):\n"
+                '  File "/usr/lib/python3.12/runpy.py", line 198, in _run_module_as_main\n'
+                '  File "/home/ci/svc/pagamento.py", line 2, in pagar\n'
+                "ZeroDivisionError: division by zero")
+    context = _context(revision, question)
+    assert "svc/pagamento.py" in _sent_paths(context)

@@ -87,10 +87,7 @@ def test_target_brings_dependency_blocks_types_and_constants_first(tmp_path, dou
     assert "Dependência em outro arquivo do commit (nome `Pedido`, tipo)" in context.text
     assert "Dependência em outro arquivo do commit (nome `aplicar`, chamada)" in context.text
     cited = json.loads(next(line for line in context.text.splitlines() if f'"path":"{CITED}"' in line))
-    assert cited["dependencies"] == [{"name": "Pedido", "kind": "tipo", "path": "loja/modelo.py"},
-                                     {"name": "TAXA", "kind": "constante", "path": "loja/taxas.py"},
-                                     {"name": "aplicar", "kind": "chamada", "path": "loja/regras.py"}]
-    assert cited["unresolved_dependencies"] == []
+    assert "dependencies" not in cited and "unresolved_dependencies" not in cited
     assert dict(context.lines_by_path)["loja/modelo.py"] == (41, 42)
     _consistent(context)
 
@@ -115,14 +112,33 @@ def test_prompt_window_discards_dependencies_first(tmp_path, doubles):
     assert prompt.sources is target_only and "Dependência em outro arquivo" not in prompt.text
 
 
-def test_dependencies_never_exceed_a_quarter_over_the_whole_cited_file(tmp_path, doubles):
-    files = {**FILES, "loja/modelo.py": "class Pedido:\n" + "".join(f"    campo_{i} = {i}\n" for i in range(400))}
+def test_dependencies_never_exceed_the_floor_over_the_whole_cited_file(tmp_path, doubles):
+    files = {**FILES, "loja/modelo.py": "class Pedido:\n" + "".join(f"    campo_{i} = {i}\n" for i in range(900))}
     context = _context(_revision(tmp_path, files))
     whole = len(conversation._source_json({CITED: CITED_SOURCE}, conversation._FULL_HEADER).encode("utf-8"))
-    assert context.size_bytes <= whole * 1.25
+    assert context.size_bytes <= max(whole * 1.25, whole + conversation._DEPENDENCY_FLOOR)
     assert "loja/modelo.py" not in context.paths
     cited = json.loads(next(line for line in context.text.splitlines() if f'"path":"{CITED}"' in line))
     assert {"name": "Pedido", "kind": "tipo", "reason": cross_file.BUDGET} in cited["unresolved_dependencies"]
+
+
+def test_small_cited_file_still_fits_a_proven_dependency_of_a_few_kilobytes(tmp_path, doubles):
+    files = {**FILES, "loja/modelo.py": "class Pedido:\n" + "".join(f"    campo_{i} = {i}\n" for i in range(100))}
+    context = _context(_revision(tmp_path, files))
+    whole = len(conversation._source_json({CITED: CITED_SOURCE}, conversation._FULL_HEADER).encode("utf-8"))
+    assert context.size_bytes > whole * 1.25
+    assert "loja/modelo.py" in context.paths
+    _consistent(context)
+
+
+def test_fit_history_never_falls_back_to_lines_that_were_not_confirmed(doubles):
+    other_file = conversation.SourceContext(None, ("b.py",), "b" * 10, (1,))
+    other_lines = conversation.SourceContext(None, ("a.py",), "a" * 10, (7,))
+    for base in (other_file, other_lines):
+        sources = conversation.SourceContext(None, ("a.py",), "a" * 500, (1, 2), base)
+        prompt = Prompt("s", sources, conversation._messages([], "q"))
+        assert prompt.fit_history([], 200) > 200
+        assert prompt.sources is sources
 
 
 def test_at_most_three_dependency_files(tmp_path, doubles):

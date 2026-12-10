@@ -46,6 +46,7 @@ Comandos da sessão (consulte /ajuda COMANDO para detalhes):
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
 _FULL_HEADER = "Fontes Git selecionadas em JSON (demais módulos omitidos)"
 _DEPENDENCY_SLACK = 1.25
+_DEPENDENCY_FLOOR = 8000
 # Ciclo C5 (experimental): fatia o corpo do alvo e as dependências pelo foco da pergunta. Único ponto de liga/desliga.
 # Desligado: no conjunto de desenvolvimento subiu a precisão de 0,51 para 0,58 mas derrubou casos completos de 25 para 21.
 FOCO_PERGUNTA = False
@@ -193,6 +194,7 @@ _ADJACENT_AFTER = re.compile(
 _QUALIFIER_AFTER = re.compile(r"\s*(?:\.|::)\s*[^\W\d]")
 _LINE_SUFFIX = re.compile(r"(?::\d+){1,2}$")
 _LINE_AFTER = re.compile(r"(?::\d+){1,2}(?![\w:/])")
+_PYTHON_FRAME_LINE = re.compile(r"\s*,\s*line\s+\d+")  # Python traceback: File "/abs/x.py", line N
 _GO_QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 # Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
@@ -494,6 +496,8 @@ def _question_target(question, *, java_scope="", go_scope=""):
             stripped = _LINE_SUFFIX.sub("", name)
             if PurePosixPath(stripped).suffix.casefold() in _SOURCE_SUFFIXES:
                 name = _Frame(stripped)
+        elif not windows and quoted and _PYTHON_FRAME_LINE.match(question, end):
+            name = _Frame(name)
         suffix = PurePosixPath(name).suffix.casefold()
         named_file = start > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, start - 20):start], re.I)
         parts = re.split(r"[/?:*<>|,']", name) if windows else ()
@@ -830,18 +834,21 @@ def _single_target_context(files, revision, filenames, cited_suffix, name, budge
     return context, context is not None
 
 
-def _dependency_payload(context, path, selected, omitted):
-    listed = [{"name": name, "kind": kind, "path": item.path} for item in selected for name, kind in item.names]
-    missing = [{"name": item.name, "kind": item.kind, "reason": item.reason} for item in omitted]
+def _dependency_payload(context, path, omitted):
+    """Names, kinds and paths already head each dependency block; only unresolved names are listed."""
+    if not omitted:
+        return context.text
+    missing = {"unresolved_dependencies": [{"name": item.name, "kind": item.kind, "reason": item.reason}
+                                           for item in omitted]}
     head, _, last = context.text.rpartition("\n")
     try:
         payload = json.loads(last)
     except ValueError:
         payload = None
     if isinstance(payload, dict) and payload.get("path") == path and "lines" in payload:
-        return head + "\n" + _json({**payload, "dependencies": listed, "unresolved_dependencies": missing})
+        return head + "\n" + _json({**payload, **missing})
     return (context.text + "\nDependências do alvo em outros arquivos do commit em JSON\n"
-            + _json({"path": path, "dependencies": listed, "unresolved_dependencies": missing}))
+            + _json({"path": path, **missing}))
 
 
 def _with_dependencies(context, path, selected, omitted, base):
@@ -851,7 +858,7 @@ def _with_dependencies(context, path, selected, omitted, base):
         {"path": item.path, "lines": list(item.rows), "omitted": "restante do arquivo"}) for item in selected]
     return SourceContext(
         context.revision, (path, *(item.path for item in selected)),
-        "\n".join([_dependency_payload(context, path, selected, omitted), *blocks]), context.lines, base,
+        "\n".join([_dependency_payload(context, path, omitted), *blocks]), context.lines, base,
         lines_by_path=(context.lines_by_path[0], *((item.path, tuple(n for n, _ in item.rows)) for item in selected)))
 
 
@@ -859,7 +866,8 @@ def _cross_file_context(context, index, revision, path, source, name, budget):
     """Add files defining names the target uses; the fallback chain drops them before shrinking the target."""
     if context.paths != (path,) or context.reference_paths or not cross_file.has_candidates(path, index.entries):
         return context
-    limit = min(budget, int(len(_source_json({path: source}, _FULL_HEADER).encode("utf-8")) * _DEPENDENCY_SLACK))
+    whole = len(_source_json({path: source}, _FULL_HEADER).encode("utf-8"))
+    limit = min(budget, max(int(whole * _DEPENDENCY_SLACK), whole + _DEPENDENCY_FLOOR))
     smallest = cross_file.Dependency("", ((1, ""),), ())
     if _with_dependencies(context, path, [smallest], [], None).size_bytes > limit:
         return context
@@ -1155,6 +1163,15 @@ def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
     return [*messages, {"role": "user", "content": question}]
 
 
+def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
+    """A fallback may only send files and lines the confirmed selection already covered (None = whole file)."""
+    lines = dict(confirmed.lines_by_path)
+    return all(
+        path in lines and (lines[path] is None or (rows is not None and set(rows) <= set(lines[path])))
+        for path, rows in base.lines_by_path
+    )
+
+
 @dataclass
 class Prompt:
     system: str
@@ -1187,6 +1204,8 @@ class Prompt:
         dropped = len(removed_sizes)
         changed_source = False
         while size > budget and self.sources and (base := self.sources.fallback_context):
+            if not _within_confirmed(base, self.sources):
+                break
             size += base.size_bytes - self.sources.size_bytes
             self.sources = base
             changed_source = True
