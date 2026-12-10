@@ -641,7 +641,7 @@ class Session:
                 handle_investigate(self, arg, authorized=authorized)
             else:
                 handle_classify(self, arg)
-        elif command in {"/implementar", "/aplicar", "/descartar", "/patches"}:
+        elif command in {"/implementar", "/validar", "/aplicar", "/descartar", "/patches"}:
             from .patch_ui import handle_patch
             handle_patch(self, command, arg, authorized=authorized)
         elif command == "/cache":

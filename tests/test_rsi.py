@@ -108,7 +108,7 @@ class Falsos:
 def rodar(ambiente, falsos, orcamento=FOLGA, suite=SUITE_OK):
     repo, dev, perfil = ambiente
     return rsi.executar_ciclo(repo, dev, gerar_patch=falsos.gerar, avaliar=falsos.avaliar, orcamento=orcamento,
-                              data_dir=perfil, comando_suite=suite)
+                              data_dir=perfil, comando_suite=suite, revisar=lambda patch_id, diff: True)
 
 
 def diario(perfil) -> list[dict]:
@@ -166,6 +166,18 @@ def test_orcamento_recusa_limites_invalidos():
 
 
 # --- Ciclo ----------------------------------------------------------------
+
+def test_candidato_sem_revisao_separada_nao_alcanca_execucao(ambiente):
+    repo, dev, perfil = ambiente
+    falsos = Falsos(diff_nivel(completos=6))
+    with patch.object(rsi, "_candidato", side_effect=AssertionError("execução antes da revisão")) as candidato:
+        relatorio = rsi.executar_ciclo(repo, dev, gerar_patch=falsos.gerar, avaliar=falsos.avaliar,
+                                       orcamento=FOLGA, data_dir=perfil, comando_suite=SUITE_OK)
+
+    [ciclo] = relatorio.ciclos
+    assert ciclo.estado == "REJEITADO" and ciclo.motivos == (rsi.REVISAO_NAO_AUTORIZADA,)
+    candidato.assert_not_called()
+
 
 def test_patch_que_melhora_fica_validado_sem_tocar_o_repositorio(ambiente):
     repo, dev, perfil = ambiente
@@ -382,6 +394,21 @@ def test_cli_ciclo_confirmado_executa_com_orcamento(ambiente):
     assert codigo == 0 and "max_ciclos" in saida
     orcamento = executar.call_args.kwargs["orcamento"]
     assert orcamento.max_ciclos == 3 and orcamento.max_custo_usd == 0.5
+    assert executar.call_args.kwargs["revisar"] is rsi._revisar_candidato
+
+
+def test_revisao_do_candidato_exibe_diff_antes_de_pedir_id():
+    patch_id = "patch_" + "a" * 32
+    diff = "diff --git a/calc.py b/calc.py\n+SENTINELA-DO-DIFF\n"
+    saida, visto_ao_confirmar = io.StringIO(), []
+
+    def confirmar(_prompt):
+        visto_ao_confirmar.append(saida.getvalue())
+        return patch_id
+
+    with patch("builtins.input", side_effect=confirmar), redirect_stdout(saida):
+        assert rsi._revisar_candidato(patch_id, diff)
+    assert visto_ao_confirmar and "SENTINELA-DO-DIFF" in visto_ao_confirmar[0]
 
 
 def test_cli_status_verifica_o_diario(ambiente):

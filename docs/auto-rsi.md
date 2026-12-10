@@ -1,6 +1,6 @@
 # Auto-RSI: guia do operador
 
-O auto-RSI propõe patches para o próprio ANACONDA a partir de métricas agregadas e mede cada candidato com um avaliador congelado. Uma guarda decide se o candidato supera a base. Nenhum candidato é aplicado automaticamente. O patch aceito fica `VALIDADO` no ledger e não é aplicado, commitado nem enviado. A aplicação depende sempre de revisão humana.
+O auto-RSI propõe patches para o próprio ANACONDA a partir de métricas agregadas. Depois que o operador revisa e autoriza um diff específico, o ciclo mede esse candidato com um avaliador congelado. Uma guarda decide se ele supera a base. Nenhum candidato é executado ou aplicado automaticamente. O patch aceito fica `VALIDADO` no ledger e não é aplicado, commitado nem enviado. A execução dos testes e a aplicação dependem de decisões humanas separadas.
 
 Este guia descreve o comportamento da CLI. Os detalhes internos, como a guarda, o orçamento e o bloqueio, estão em `anaconda_harness/rsi.py`.
 
@@ -42,13 +42,13 @@ anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness 
 | `--blue` | desligado | Solicitar o programa Daybreak Blue. |
 | `--ledger-dir DIR` | `.anaconda` | Diretório do ledger e do diário. |
 
-Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
+Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal para iniciar os pedidos:
 
 ```text
 Digite RSI para iniciar:
 ```
 
-Qualquer outra resposta, ou a entrada fechada, cancela com código 1 e nada é enviado. Ao final, o comando mostra o motivo da parada, as métricas da base, os tokens e o custo somados e uma linha por ciclo com o ID do patch, o estado e os motivos de rejeição.
+Qualquer outra resposta, ou a entrada fechada, cancela com código 1 e nada é enviado. Essa confirmação não autoriza executar as respostas. Em cada ciclo, o diff completo recebido é exibido ainda inerte; os testes só começam se o operador revisar esse diff e digitar o ID completo do candidato. Uma resposta diferente ou a entrada fechada registra a rejeição sem aplicar nem executar o patch. Ao final, o comando mostra o motivo da parada, as métricas da base, os tokens e o custo somados e uma linha por ciclo com o ID do patch, o estado e os motivos de rejeição.
 
 ## Consultar o diário
 
@@ -95,7 +95,7 @@ anaconda aplicar patch_<32 hexadecimais> --repo . --ledger-dir .anaconda --yes-i
 
 ## Limitações
 
-Não há isolamento de rede nem de sistema de arquivos. Os testes e o avaliador executam o código do candidato na máquina local, com ambiente mínimo, diretório de trabalho num worktree descartável e prazo. Isso limita danos acidentais, mas não contém um patch malicioso.
+Não há isolamento de rede nem de sistema de arquivos. Depois da exibição do diff e da confirmação separada pelo ID completo, os testes e o avaliador executam o código aprovado na máquina local, com ambiente mínimo, diretório de trabalho num worktree descartável e prazo. Isso limita danos acidentais, mas não contém um patch malicioso; recuse a validação se o diff não for confiável.
 
 O código do candidato roda no mesmo processo do avaliador. Um candidato pode, em princípio, interferir na própria medição. O hash do avaliador congelado e o selo do conjunto detectam alterações em disco, mas não em memória.
 
@@ -112,7 +112,7 @@ O campo `parada` da entrada `fim` traz um destes motivos, conferidos nesta ordem
 | `max_tokens_previsto` | Os tokens somados mais a reserva de tokens passariam de `--max-tokens`. |
 | `max_custo_previsto` | O custo somado mais a reserva de custo passaria de `--max-custo`. |
 
-A revisão humana é obrigatória. A guarda aceita um candidato com base nas métricas do conjunto de desenvolvimento, e isso não garante que o patch esteja correto, seguro ou alinhado ao projeto.
+A revisão humana é obrigatória antes dos testes e novamente antes da aplicação. A guarda aceita um candidato com base nas métricas do conjunto de desenvolvimento, e isso não garante que o patch esteja correto, seguro ou alinhado ao projeto.
 
 ## Módulos congelados na prática
 

@@ -539,7 +539,8 @@ def load(data_dir: Path, audit_id: str) -> dict:
             conn.rollback()
 
 
-_TRANSICOES_PATCH = {"PROPOSTO": {"VALIDADO", "REJEITADO"}, "VALIDADO": {"APLICADO", "DESCARTADO"}}
+_TRANSICOES_PATCH = {"PROPOSTO": {"VALIDADO", "REJEITADO", "DESCARTADO"},
+                     "VALIDADO": {"APLICADO", "DESCARTADO"}}
 _COLUNAS_JSON_PATCH = ("arquivos", "recibo_provedor", "desfechos", "transicoes", "selo")
 _FALHA_SELO_PATCH = "Falha de integridade no registro do patch."
 
@@ -638,6 +639,31 @@ def registrar_patch(data_dir: Path, *, commit_base: str, pedido_sha256: str, dif
         _create_tables(conn)
         _gravar_patch(conn, registro, novo=True)
     return registro["id"]
+
+
+def vincular_proposta(data_dir: Path, patch_id: str, *, diff_sha256: str, arquivos,
+                      recibo_provedor, desfechos) -> dict:
+    """Vincula uma resposta imutável ao estado PROPOSTO, antes de qualquer execução do candidato."""
+    store = _store(data_dir)
+    with store.connect() as conn, store.transaction(conn):
+        store._checked_version(conn)
+        _create_tables(conn)
+        row = conn.execute("SELECT * FROM anaconda_patches WHERE id=?", (patch_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"Patch desconhecido: {patch_id}")
+        atual = _registro_patch(row)
+        if atual["estado"] != "PROPOSTO":
+            raise ValueError(f"Só patches PROPOSTO podem receber a resposta; este está {atual['estado']}.")
+        if atual["diff_sha256"] is not None or atual["desfechos"] is not None:
+            raise ValueError("A resposta do patch PROPOSTO já foi registrada e não pode ser trocada.")
+        novo = {
+            **atual,
+            "diff_sha256": _hex(diff_sha256, "diff_sha256"),
+            "arquivos": _arquivos_patch(arquivos),
+            "recibo_provedor": _json_opcional(recibo_provedor, "recibo_provedor"),
+            "desfechos": _json_opcional(desfechos, "desfechos"),
+        }
+        return _gravar_patch(conn, novo, novo=False)
 
 
 def _transicao(atual: dict, estado: str, *, diff_sha256=None, arquivos=None, recibo_provedor=None,

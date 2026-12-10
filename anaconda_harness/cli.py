@@ -355,13 +355,13 @@ def _repository_action(args):
 
 
 def _patch_command(args, command):
-    """Gates of the patch commands: nothing is sent without --authorized, apply never uses it."""
+    """Gates of the patch commands: send and post-response review are separate authorizations."""
     name = command[0] if command else None
     if args.testes and name != "/implementar":
         raise ValueError("--testes se aplica somente a anaconda implementar.")
-    if args.yes_i_reviewed is not None and (name != "/aplicar"
+    if args.yes_i_reviewed is not None and (name not in {"/validar", "/aplicar"}
                                             or not re.fullmatch(r"patch_[0-9a-f]{32}", args.yes_i_reviewed)):
-        raise ValueError("--yes-i-reviewed se aplica somente a anaconda aplicar e exige o ID completo do patch.")
+        raise ValueError("--yes-i-reviewed se aplica somente a anaconda validar ou aplicar e exige o ID completo do patch.")
     if name == "/implementar" and not args.console:
         if not args.authorized or args.repo is None or not args.scope:
             raise ValueError("Para pedir um patch pela CLI, informe --repo, --scope e --authorized. Nada foi enviado.")
@@ -446,7 +446,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     parser.add_argument("--testes", action="append", metavar="CAMINHO",
                         help="com implementar: alvo pytest extra a rodar no worktree descartável, repetível")
     parser.add_argument("--yes-i-reviewed", metavar="PATCH_ID",
-                        help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
+                        help="com validar ou aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
     parser.add_argument("--expect-selection", metavar="SHA256",
                         help="enviar somente o lote e destino identificados pela prévia --privacy")
     parser.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"),

@@ -1,4 +1,4 @@
-"""Modo implementação com patch: /implementar, /aplicar, /descartar, /patches e a CLI, só com transporte falso."""
+"""Modo patch: /implementar, /validar, /aplicar, /descartar, /patches e CLI, só com transporte falso."""
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -88,19 +88,21 @@ def unico_patch(perfil) -> dict:
     return registros[0]
 
 
-def test_implementar_confirma_envia_valida_em_worktree_e_nao_toca_a_arvore(ambiente):
+def test_implementar_exibe_diff_e_nao_executa_antes_da_revisao(ambiente):
     repo, perfil = ambiente
-    codigo, out, err, envios = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"])
+    with patch("anaconda_harness.implementation._verificar_em_worktree",
+               side_effect=AssertionError("código do candidato executado antes da revisão")) as executar:
+        codigo, out, err, envios = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"])
     assert codigo == 0, err
     assert len(envios) == 1 and "corrigir a soma" in envios[0][0] and "ALVO: calc.py" in envios[0][0]
     assert "bytes" in out and "tokens" in out and "calc.py" in out
     registro = unico_patch(perfil)
-    assert registro["estado"] == "VALIDADO"
-    assert registro["desfechos"]["testes"]["codigo"] == 0
-    assert "+    return a + b" in out and "VALIDADO" in out
+    assert registro["estado"] == "PROPOSTO" and "testes" not in registro["desfechos"]
+    assert "+    return a + b" in out and "Nenhum código do patch foi executado" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert not (repo / "tests" / "test_soma_novo.py").exists()
     assert git(repo, "worktree", "list").count("\n") == 1
+    executar.assert_not_called()
 
 
 def test_implementar_recusado_nada_envia_nem_registra(ambiente):
@@ -134,8 +136,8 @@ def test_patch_em_arquivo_protegido_e_rejeitado_de_ponta_a_ponta(ambiente):
 
 def test_testes_reprovados_rejeitam_o_patch(ambiente):
     repo, perfil = ambiente
-    _, out, _, _ = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
-                           texto=resposta(DIFF_CALC.format(op="*") + DIFF_TESTE))
+    pid = propor(repo, perfil, texto=resposta(DIFF_CALC.format(op="*") + DIFF_TESTE))
+    _, out, _, _ = console(repo, perfil, [f"/validar {pid}", "sim", pid[6:14], "/sair"])
     registro = unico_patch(perfil)
     assert registro["estado"] == "REJEITADO"
     assert registro["desfechos"]["testes"]["codigo"] != 0
@@ -158,11 +160,50 @@ def test_arquivo_novo_que_nao_e_teste_e_rejeitado(ambiente):
     assert any("não é teste" in m for m in registro["desfechos"]["motivos"])
 
 
-def validar(repo, perfil) -> str:
-    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"])
+def propor(repo, perfil, *, texto=BOM) -> str:
+    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"], texto=texto)
     registro = unico_patch(perfil)
-    assert registro["estado"] == "VALIDADO"
+    assert registro["estado"] == "PROPOSTO"
     return registro["id"]
+
+
+def validar(repo, perfil) -> str:
+    pid = propor(repo, perfil)
+    console(repo, perfil, [f"/validar {pid}", "sim", pid[6:14], "/sair"])
+    assert unico_patch(perfil)["estado"] == "VALIDADO"
+    return pid
+
+
+def test_validar_exige_id_revisado_antes_de_alcancar_o_executor(ambiente):
+    repo, perfil = ambiente
+    pid = propor(repo, perfil)
+    with patch("anaconda_harness.implementation._verificar_em_worktree") as executar:
+        with pytest.raises(ValueError, match="revisão separada"):
+            implementation.validar(perfil, repo, pid, reviewed_patch_id="patch_" + "0" * 32)
+    executar.assert_not_called()
+    assert unico_patch(perfil)["estado"] == "PROPOSTO"
+
+
+def test_validar_sem_terminal_exige_confirmacao_separada(ambiente):
+    repo, perfil = ambiente
+    pid = propor(repo, perfil)
+    with patch("anaconda_harness.implementation._verificar_em_worktree") as executar:
+        _, out, _, _ = console(repo, perfil, [f"/validar {pid}", "/sair"], interativo=False)
+    assert "--yes-i-reviewed" in out and unico_patch(perfil)["estado"] == "PROPOSTO"
+    executar.assert_not_called()
+
+
+def test_validar_reexibe_diff_confirma_id_e_preserva_o_fluxo_legitimo(ambiente):
+    repo, perfil = ambiente
+    pid = propor(repo, perfil)
+
+    _, out, err, envios = console(repo, perfil, [f"/validar {pid}", "sim", pid[6:14], "/sair"])
+
+    assert not err and envios == [] and "+    return a + b" in out
+    registro = unico_patch(perfil)
+    assert registro["estado"] == "VALIDADO" and registro["desfechos"]["testes"]["codigo"] == 0
+    assert (repo / "calc.py").read_text("utf-8") == CALC
+    assert not (repo / "tests" / "test_soma_novo.py").exists()
 
 
 def test_aplicar_exige_dupla_confirmacao_e_aplica_so_na_arvore(ambiente):
@@ -229,6 +270,15 @@ def test_descartar_e_listar(ambiente):
     assert (repo / "calc.py").read_text("utf-8") == CALC
 
 
+def test_descartar_proposta_nao_executa_o_candidato(ambiente):
+    repo, perfil = ambiente
+    pid = propor(repo, perfil)
+    with patch("anaconda_harness.implementation._verificar_em_worktree") as executar:
+        _, out, _, _ = console(repo, perfil, [f"/descartar {pid}", "/sair"])
+    assert "DESCARTADO" in out and unico_patch(perfil)["estado"] == "DESCARTADO"
+    executar.assert_not_called()
+
+
 def test_cli_implementar_sem_authorized_nada_envia(ambiente):
     repo, perfil = ambiente
     codigo, _, err, envios = rodar(base(repo, perfil, "implementar", "corrigir a soma"), ["sim"])
@@ -243,9 +293,14 @@ def test_cli_implementar_authorized_e_aplicar_com_yes_i_reviewed(ambiente):
     assert codigo == 0, err
     assert len(envios) == 1
     registro = unico_patch(perfil)
+    assert registro["estado"] == "PROPOSTO" and registro["desfechos"]["testes_solicitados"] == ["tests/test_base.py"]
+    pid = registro["id"]
+    codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil),
+                               "--yes-i-reviewed", pid, "validar", pid], interativo=False)
+    assert codigo == 0, err
+    registro = unico_patch(perfil)
     assert registro["estado"] == "VALIDADO"
     assert "tests/test_base.py" in registro["desfechos"]["testes"]["comando"]
-    pid = registro["id"]
     codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "aplicar", pid], interativo=False)
     assert codigo != 0 and "--yes-i-reviewed" in err
     codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "--authorized", "aplicar", pid],
@@ -283,6 +338,7 @@ def test_claude_code_usa_o_mesmo_transporte_da_conversa(ambiente):
                                             "--model", "fixture-model", "implementar", "corrigir a soma"))
     assert codigo == 0, err
     assert chamadas == [True] and envios == []
+    assert unico_patch(perfil)["estado"] == "PROPOSTO"
     assert unico_patch(perfil)["recibo_provedor"]["identity_status"] == "matched"
 
 
@@ -293,8 +349,8 @@ DIFF_TRIVIAL = ("diff --git a/tests/test_trivial_novo.py b/tests/test_trivial_no
 
 def test_teste_novo_que_passa_na_base_e_rejeitado_sem_red(ambiente):
     repo, perfil = ambiente
-    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
-            texto=resposta(DIFF_CALC.format(op="+") + DIFF_TRIVIAL))
+    pid = propor(repo, perfil, texto=resposta(DIFF_CALC.format(op="+") + DIFF_TRIVIAL))
+    console(repo, perfil, [f"/validar {pid}", "sim", pid[6:14], "/sair"])
     registro = unico_patch(perfil)
     assert registro["estado"] == "REJEITADO"
     assert any("não falha na base" in m for m in registro["desfechos"]["motivos"])
