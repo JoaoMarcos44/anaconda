@@ -1201,3 +1201,15 @@ def test_java_proposal_compiles_in_isolation(tmp_path):
                              capture_output=True, timeout=30)
     assert process.returncode == 0, process.stderr.decode("utf-8", errors="replace")
     assert (compiled / "contas/Total.class").is_file()
+
+
+def test_find_methods_rejects_spans_past_the_last_physical_line(monkeypatch):
+    from anaconda_harness import java_context
+
+    source = ("class Sample { void sample() {} }\n/* fim */").ljust(100)
+    assert len(source) == 100 and len(source.splitlines()) == 2
+    monkeypatch.setattr(java_context, "select", lambda *_args, **_kwargs: "java")
+    monkeypatch.setattr(java_context, "capture",
+                        lambda _argv, _work, _payload, read, *_args, **_kwargs:
+                        read(io.BytesIO(b"0\tsample\t40\t40\n")))
+    assert java_context.find_methods({"Sample.java": source}, ("sample",), ".") is None

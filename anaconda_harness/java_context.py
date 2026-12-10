@@ -122,6 +122,9 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
     if compact_imports:
         env["ANACONDA_JAVA_IMPORTS"] = "1"
     matches = {path: _MethodSpans() if compact_imports else {} for path in paths}
+    from .slicing import physical_lines
+
+    line_counts = {path: len(physical_lines(sources[path])) for path in paths}
 
     def read(stream):
         raw = stream.read(96 * 1024 + 1)
@@ -139,7 +142,7 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
                 continue
             # A qualified symbol with no source lines has an ambiguous declaring type.
             ambiguous_owner = first == last == 0 and "." in symbol and symbol in original_names
-            if not ambiguous_owner and not 1 <= first <= last <= len(sources[path]) + 1:
+            if not ambiguous_owner and not 1 <= first <= last <= line_counts[path] + 1:
                 raise ValueError("A análise Java retornou linhas inválidas.")
             if (symbol != "-" and symbol not in original_names and not (include_helpers and symbol in {"+", "="})
                     and not (compact_imports and symbol in {"%", "~"})
@@ -158,16 +161,9 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
 
     try:
         with temporary_workdir(prefix="anaconda-java-") as work:
-            snapshot = Path(work) / "JavaScope.jar"
-            # Java splits classpaths on the platform separator even inside a single argument.
-            bundle = _verified_bundle() if os.pathsep not in str(snapshot) else None
-            if bundle is not None:
-                snapshot.write_bytes(bundle)
-                launcher = ["-cp", str(snapshot), "JavaScope"]
-            elif require_bundle:
+            launcher = _java_launcher(work, require_bundle)
+            if launcher is None:
                 return None
-            else:
-                launcher = ["--source", "17", str(_PARSER)]
             argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, *encoded_names]
             return capture(argv, work, payload, read, time.monotonic() + 20, label="Java", env=env)
     except (OSError, ProviderError, ValueError):

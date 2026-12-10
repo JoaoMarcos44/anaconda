@@ -18,6 +18,7 @@ import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.LabeledStatementTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.LiteralTree;
+import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
@@ -468,6 +469,8 @@ class JavaScope {
         private final Map<Tree, TreeSet<Long>> partial = new HashMap<>();
         private final Map<Tree, Set<String>> writes = new HashMap<>();
         private final ArrayDeque<Work> pending = new ArrayDeque<>();
+        // Type variables in scope of the work being processed, mapped to their first bound ("" when unbounded).
+        private Map<String, String> bounds = Map.of();
 
         private Closure(CompilationUnitTree unit, String source, SourcePositions positions) {
             this.unit = unit;
@@ -1111,6 +1114,7 @@ class JavaScope {
         }
 
         private void process(Work work) {
+            bounds = typeBounds(work);
             var variables = new HashMap<String, String>();
             var unknown = new HashSet<String>();
             new TreeScanner<Void, Void>() {
@@ -1187,6 +1191,14 @@ class JavaScope {
                 }
 
                 @Override
+                public Void visitMemberReference(MemberReferenceTree reference, Void unused) {
+                    if (work.mode() != Mode.LEAF) {
+                        methodReference(reference, work.context(), variables, unknown, callees);
+                    }
+                    return super.visitMemberReference(reference, unused);
+                }
+
+                @Override
                 public Void visitNewClass(NewClassTree creation, Void unused) {
                     String type = simpleType(creation.getIdentifier());
                     for (ClassTree candidate : type == null ? List.<ClassTree>of() : named(type)) {
@@ -1250,6 +1262,70 @@ class JavaScope {
             }
         }
 
+        // A method reference carries no arity, so every overload with the name is a candidate.
+        private void methodReference(MemberReferenceTree reference, ClassTree context, Map<String, String> variables,
+                                     Set<String> unknown, Mode mode) {
+            Tree qualifier = reference.getQualifierExpression();
+            if (reference.getMode() == MemberReferenceTree.ReferenceMode.NEW) {
+                String type = simpleType(qualifier);
+                for (ClassTree candidate : type == null ? List.<ClassTree>of() : named(type)) {
+                    if (!ancestry.contains(candidate) && size(candidate) <= SMALL_TYPE_LINES) {
+                        include(candidate, candidate, Mode.LEAF);
+                    } else {
+                        methods(List.of(candidate), "<init>", -1, mode);
+                    }
+                }
+                return;
+            }
+            if (!(qualifier instanceof IdentifierTree identifier)) {
+                return;
+            }
+            String name = reference.getName().toString();
+            String root = identifier.getName().toString();
+            boolean self = root.equals("this") || root.equals("super");
+            boolean found = false;
+            String type = null;
+            if (root.equals("super")) {
+                found = methods(supers(context), name, -1, mode);
+            } else {
+                type = receiver(qualifier, context, variables, unknown);
+                for (ClassTree candidate : type == null ? List.<ClassTree>of() : type.isEmpty() ? types : named(type)) {
+                    found |= methods(lineage(candidate), name, -1, mode);
+                }
+            }
+            if (!tracking || found) {
+                return;
+            }
+            if (self) {
+                record("chamada", name, staticOrigins(name));
+            } else if (type == null && Character.isUpperCase(root.charAt(0)) && !variables.containsKey(root)
+                    && !unknown.contains(root) && !known.contains(root)) {
+                record("membro", root + "." + name, typeOrigins(root));
+            }
+        }
+
+        private Map<String, String> typeBounds(Work work) {
+            var found = new HashMap<String, String>();
+            var scopes = new ArrayList<List<? extends TypeParameterTree>>();
+            if (work.tree() instanceof MethodTree method) {
+                scopes.add(method.getTypeParameters());
+            }
+            for (ClassTree scope = work.context(); scope != null; scope = outer.get(scope)) {
+                scopes.add(scope.getTypeParameters());
+            }
+            for (var parameters : scopes) {
+                for (TypeParameterTree parameter : parameters) {
+                    String bound = parameter.getBounds().isEmpty() ? null : simpleType(parameter.getBounds().get(0));
+                    found.putIfAbsent(parameter.getName().toString(), bound == null || bound.equals("#") ? "" : bound);
+                }
+            }
+            return found;
+        }
+
+        private String bounded(String type) {
+            return type != null && bounds.containsKey(type) ? bounds.get(type) : type;
+        }
+
         private String receiver(Tree expression, ClassTree context, Map<String, String> variables,
                                 Set<String> unknown) {
             if (expression instanceof ParenthesizedTree parenthesized) {
@@ -1268,7 +1344,7 @@ class JavaScope {
                     return "";
                 }
                 if (variables.containsKey(name)) {
-                    return variables.get(name);
+                    return bounded(variables.get(name));
                 }
                 var declared = fieldType(name, context);
                 if (declared != null) {
@@ -1289,7 +1365,7 @@ class JavaScope {
                 for (ClassTree type : lineage(scope)) {
                     for (Tree member : type.getMembers()) {
                         if (member instanceof VariableTree field && field.getName().contentEquals(name)) {
-                            String declared = simpleType(field.getType());
+                            String declared = bounded(simpleType(field.getType()));
                             return declared == null ? "" : declared;
                         }
                     }
@@ -1344,7 +1420,7 @@ class JavaScope {
                 for (Tree member : type.getMembers()) {
                     if (member instanceof MethodTree method && method.getName().contentEquals(name)) {
                         found = true;
-                        if (compatible(method, arity)) {
+                        if (arity < 0 || compatible(method, arity)) {
                             include(method, type, mode);
                         }
                     }

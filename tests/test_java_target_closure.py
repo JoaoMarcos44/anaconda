@@ -219,3 +219,127 @@ def test_called_method_brings_static_state_it_reads():
     for expected in ("private int ajuda(int v) {", "TAXA = BASE * 3;", "BASE = 2;"):
         assert expected in text, expected
     assert "FORA" not in text
+
+
+def test_method_references_bring_methods_and_constructor():
+    source = """import java.util.List;
+
+class Fluxo {
+    void alvo(List<String> itens) {
+        itens.forEach(this::validar);
+        itens.stream().map(Util::normalizar).map(Caixa::new).count();
+    }
+
+    void validar(String item) {
+        item.length();
+    }
+
+    void avulso() {
+    }
+}
+
+class Util {
+    static String normalizar(String texto) {
+        return texto.trim();
+    }
+
+    static String outro(String texto) {
+        return texto;
+    }
+}
+
+class Caixa {
+    private final String valor;
+    private int extra1;
+    private int extra2;
+    private int extra3;
+    private int extra4;
+    private int extra5;
+    private int extra6;
+    private int extra7;
+    private int extra8;
+    private int extra9;
+    private int extra10;
+    private int extra11;
+
+    Caixa(String valor) {
+        this.valor = valor;
+    }
+
+    int tamanho() {
+        return 0;
+    }
+}
+"""
+    text = _excerpt(source, "Fluxo.alvo", path="Fluxo.java")
+    for expected in ("void validar(String item) {", "static String normalizar(String texto) {",
+                     "Caixa(String valor) {"):
+        assert expected in text, expected
+    for absent in ("avulso", "outro", "int tamanho()"):
+        assert absent not in text, absent
+
+
+def test_bounded_type_variable_receiver_resolves_to_its_bound():
+    source = """class Calculo {
+    <T extends Forma> double total(T f) {
+        return f.area();
+    }
+}
+
+class Forma {
+    double area() {
+        return 1;
+    }
+
+    double perimetro() {
+        return 2;
+    }
+
+    int a1; int a2; int a3; int a4; int a5; int a6;
+    int a7; int a8; int a9; int a10; int a11; int a12;
+}
+"""
+    text = _excerpt(source, "Calculo.total", path="Calculo.java")
+    assert "double area() {" in text
+    assert "perimetro" not in text
+
+
+def test_bounded_class_type_variable_field_resolves_to_its_bound():
+    source = """class Caixa<T extends Item> {
+    private T item;
+
+    void abrir() {
+        item.usar();
+    }
+}
+
+class Item {
+    void usar() {
+    }
+
+    void guardar() {
+    }
+
+    int a1; int a2; int a3; int a4; int a5; int a6;
+    int a7; int a8; int a9; int a10; int a11; int a12;
+}
+"""
+    text = _excerpt(source, "Caixa.abrir", path="Caixa.java")
+    assert "void usar() {" in text
+    assert "guardar" not in text
+
+
+def test_unbounded_type_variable_does_not_break_the_closure():
+    source = """class Lista {
+    <T> int contar(T valor) {
+        valor.hashCode();
+        return ajuda();
+    }
+
+    int ajuda() {
+        return 1;
+    }
+}
+"""
+    text = _excerpt(source, "Lista.contar", path="Lista.java")
+    assert "int ajuda() {" in text and "<T> int contar(T valor) {" in text
