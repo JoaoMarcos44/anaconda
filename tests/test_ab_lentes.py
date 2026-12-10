@@ -228,3 +228,21 @@ def test_main_gera_json_deterministico_e_resumo(tmp_path, capsys):
     assert dados["agregados"]["geral"]["acerto"] == 2
     assert str(tmp_path) not in primeira.read_text(encoding="utf-8")
     assert "| geral |" in resumo and "precisão" in resumo
+
+
+def test_esgotado_relatado_por_caso_e_agregado_sem_mudar_metricas(tmp_path, monkeypatch):
+    raiz = montar(tmp_path / "raiz", [
+        ("p1", "python", {"m.py": INJECAO_PY}, pos("injecao")),
+        ("n1", "python", {"m.py": NEUTRO_PY}, neg("injecao"))])
+    normal = ab.medir(raiz)
+    assert [c["esgotado"] for c in normal["casos"]] == [False, False]
+    assert normal["agregados"]["geral"]["esgotado"] == 0
+    assert "esgotado (falha aberta): 0/2 casos" in ab.resumo_markdown(normal)
+    monkeypatch.setattr(lenses, "ORCAMENTO_TRABALHO", 1)
+    esgotado = ab.medir(raiz)
+    assert [c["esgotado"] for c in esgotado["casos"]] == [True, True]
+    assert esgotado["agregados"]["geral"]["esgotado"] == 2
+    assert esgotado["agregados"]["por_familia"]["injecao"]["esgotado"] == 2
+    sem = {k: v for k, v in esgotado["agregados"]["geral"].items() if k != "esgotado"}
+    refeito = ab.metricas([{**c, "esgotado": False} for c in esgotado["casos"]])
+    assert sem == {k: v for k, v in refeito.items() if k != "esgotado"}

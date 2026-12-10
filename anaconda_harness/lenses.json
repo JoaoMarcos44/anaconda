@@ -78,7 +78,7 @@
       {
        "sink": "\\.execute(?:many)?\\(\\s*f[\\\"'][^\\\"'{}\\n]*\\{(?P<v>[A-Za-z_]\\w*)\\}[^\\\"'{}\\n]*[\\\"']",
        "controle": [
-        "\\bif\\s+@v@\\s+not\\s+in\\s+[A-Z_][A-Z0-9_.]*\\s*:|\\b@v@\\s*=\\s*[A-Z_][A-Z0-9_]*\\[|\\bassert\\s+@v@\\s+in\\s+[A-Z_]"
+        "\\bassert\\s+@v@\\s+in\\s+[A-Z_]"
        ]
       },
       {
@@ -118,7 +118,8 @@
       "\\.getEngineByName\\(",
       "\\b\\w*(?i:engine)\\w*\\.eval\\(",
       "\\bOgnl\\.getValue\\(",
-      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']",
+      "(?<![\\w.$])getRuntime\\(\\)\\s*\\.\\s*exec\\("
      ],
      "neutralizadores": [
       {
@@ -372,12 +373,6 @@
      ],
      "neutralizadores": [
       {
-       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
-       "controle": [
-        "\\b@v@\\s*=\\s*(?:secure_filename|os\\.path\\.basename)\\(|\\bif\\s+@v@\\s+not\\s+in\\s+[A-Z_][A-Z0-9_.]*\\s*:"
-       ]
-      },
-      {
        "sink": "\\bsend_from_directory\\(",
        "escopo": "linha"
       },
@@ -391,15 +386,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\s*=\\s*(?:os\\.path\\.)?(?:realpath|abspath|normpath)\\(|\\b@v@\\s*=\\s*[^\\n]{0,200}\\.resolve\\(\\s*(?:strict\\s*=\\s*\\w+\\s*)?\\)))(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.startswith\\(|\\bcommonpath\\(\\s*[\\[(][^\\])\\n]{0,200}\\b@v@\\b|\\b@v@\\.is_relative_to\\(|\\b@v@\\.relative_to\\()))|(?:\\A(?=[\\s\\S]{0,40000}?(?:[\\\"']\\.\\.[\\\"']\\s+in\\s+@v@\\b))(?=[\\s\\S]{0,40000}?(?:[\\\"'](?:/|\\\\\\\\|\\\\\\\\\\\\\\\\)[\\\"']\\s+in\\s+@v@\\b|\\bisabs\\(\\s*@v@\\s*\\))))|(?:\\bif\\s+not\\s+re\\.fullmatch\\(\\s*r?(?P<q>[\\\"'])(?:(?!(?P=q))[^/\\n]){1,120}(?P=q)\\s*,\\s*@v@\\s*\\))|(?:\\b@v@\\s*=\\s*(?:secure_filename|os\\.path\\.basename)\\()|(?:\\b@v@\\s*=\\s*f[\\\"'][^\\\"'{\\n]{0,40}\\{\\s*(?:uuid\\.)?uuid4\\(\\)(?:\\.hex)?\\s*\\}[^\\\"'{\\n]{0,40}[\\\"']|\\b@v@\\s*=\\s*str\\(\\s*(?:uuid\\.)?uuid4\\(\\)\\s*\\))|(?:\\b@v@\\s*=\\s*[A-Z_][A-Z0-9_]*(?:\\[|\\.get\\())|(?:\\bif\\s+@v@\\s+not\\s+in\\s+[A-Z_][A-Z0-9_.]*\\s*:)"
-       ]
-      },
-      {
-       "sink": ".",
-       "vincular": "todos",
-       "escopo": "arquivo",
-       "controle": [
-        "\\b(?P<rx>[A-Z_][A-Z0-9_]*)\\s*=\\s*re\\.compile\\(\\s*r?(?P<q>[\\\"'])(?:(?!(?P=q))[^/\\n]){1,120}(?P=q)\\s*\\)[\\s\\S]{0,8000}?\\bif\\s+not\\s+(?P=rx)\\.fullmatch\\(\\s*@v@\\s*\\)"
+        "(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\s*=\\s*(?:os\\.path\\.)?(?:realpath|abspath|normpath)\\(|\\b@v@\\s*=\\s*[^\\n]{0,200}\\.resolve\\(\\s*(?:strict\\s*=\\s*\\w+\\s*)?\\)))(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.startswith\\(|\\bcommonpath\\(\\s*[\\[(][^\\])\\n]{0,200}\\b@v@\\b|\\b@v@\\.is_relative_to\\(|\\b@v@\\.relative_to\\()))|(?:\\A(?=[\\s\\S]{0,40000}?(?:[\\\"']\\.\\.[\\\"']\\s+in\\s+@v@\\b))(?=[\\s\\S]{0,40000}?(?:[\\\"'](?:/|\\\\\\\\|\\\\\\\\\\\\\\\\)[\\\"']\\s+in\\s+@v@\\b|\\bisabs\\(\\s*@v@\\s*\\))))|(?:\\b@v@\\s*=\\s*(?:secure_filename|os\\.path\\.basename)\\()|\\b@v@\\s*=\\s*f[\\\"'][^\\\"'{\\n]{0,40}\\{\\s*(?:uuid\\.)?uuid4\\(\\)(?:\\.hex)?\\s*\\}[^\\\"'{\\n]{0,40}[\\\"']|\\b@v@\\s*=\\s*str\\(\\s*(?:uuid\\.)?uuid4\\(\\)\\s*\\)"
        ]
       }
      ]
@@ -434,7 +421,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\s*=\\s*[^;\\n]{0,200}(?:\\.normalize\\(\\)|\\.getCanonical(?:Path|File)\\(\\)|\\.toRealPath\\()))(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.startsWith\\()))|(?:\\b@v@\\.(?:getCanonicalPath\\(\\)|getCanonicalFile\\(\\)|toRealPath\\([^)\\n]{0,40}\\)|normalize\\(\\))\\s*\\.\\s*startsWith\\()|(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.contains\\(\\s*\\\"\\.\\.\\\"\\s*\\)))(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.(?:contains|indexOf)\\(\\s*(?:\\\"/\\\"|'/'|File\\.separator))))|(?:!\\s*@v@\\.matches\\(\\s*\\\"[^\\\"/\\n]{1,120}\\\"\\s*\\))|(?:\\b@v@\\s*=\\s*(?:FilenameUtils\\.getName\\(|UUID\\.randomUUID\\(\\)|[^;\\n]{0,120}\\.getFileName\\(\\)\\.toString\\(\\)))|(?:\\b@v@\\s*=\\s*[A-Z_][A-Z0-9_]*\\.get\\()"
+        "(?:\\b@v@\\s*=\\s*(?:FilenameUtils\\.getName\\(|UUID\\.randomUUID\\(\\)|[^;\\n]{0,120}\\.getFileName\\(\\)\\.toString\\(\\)))"
        ]
       }
      ]
@@ -454,12 +441,6 @@
      ],
      "neutralizadores": [
       {
-       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
-       "controle": [
-        "\\b@v@\\s*=\\s*path\\.basename\\(|\\bif\\s*\\(\\s*!\\s*[\\w$.]+\\.(?:includes|has)\\(\\s*@v@\\s*\\)\\s*\\)"
-       ]
-      },
-      {
        "sink": "\\bres\\.(?:sendFile|download)\\([^;\\n]{0,300}\\broot\\s*:",
        "escopo": "linha"
       },
@@ -467,7 +448,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\s*=\\s*(?:await\\s+)?(?:path\\.(?:resolve|normalize)|(?:fs\\.|fsp\\.)?(?:promises\\.)?realpath(?:Sync)?)\\())(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.startsWith\\()))|(?:\\A(?=[\\s\\S]{0,40000}?(?:\\bpath\\.relative\\([^)\\n]{0,200}\\b@v@\\b))(?=[\\s\\S]{0,40000}?(?:startsWith\\(\\s*[\\\"']\\.\\.[\\\"']|\\bpath\\.isAbsolute\\()))|(?:!\\s*/\\^[^/\\n]{1,120}\\$/[a-z]{0,3}\\.test\\(\\s*@v@\\s*\\))|(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.includes\\(\\s*[\\\"']\\.\\.[\\\"']\\s*\\)))(?=[\\s\\S]{0,40000}?(?:\\b@v@\\.includes\\(\\s*[\\\"'](?:/|\\\\\\\\\\\\\\\\)[\\\"']\\s*\\)|\\bpath\\.isAbsolute\\(\\s*@v@\\s*\\))))|(?:\\b@v@\\s*=\\s*(?:path\\.basename\\(|(?:crypto\\.)?randomUUID\\(|uuidv4\\(|[A-Z_][A-Z0-9_]*\\[))"
+        "(?:\\b@v@\\s*=\\s*(?:path\\.basename\\(|(?:crypto\\.)?randomUUID\\(|uuidv4\\())|(?:\\b@v@\\s*=\\s*path\\.basename\\()|(?:\\bif\\s*\\(\\s*!\\s*[\\w$.]+\\.(?:includes|has)\\(\\s*@v@\\s*\\)\\s*\\))"
        ]
       }
      ]
@@ -531,12 +512,6 @@
        ]
       },
       {
-       "sink": "(?:\\(|,)\\s*(?P<v>[a-z_]\\w*)\\s*\\)",
-       "controle": [
-        "\\b@v@\\s*:?=\\s*filepath\\.Base\\(|\\bfilepath\\.IsLocal\\(\\s*@v@\\s*\\)|\\bif\\s+_\\s*,\\s*ok\\s*:=\\s*\\w+\\[\\s*@v@\\s*\\]\\s*;\\s*!ok"
-       ]
-      },
-      {
        "sink": "\\bhttp\\.FileServer\\(\\s*http\\.(?:Dir\\(\\s*\\\"|FS\\()",
        "escopo": "linha"
       },
@@ -544,15 +519,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\s*(?:,\\s*\\w+\\s*)?:?=\\s*[^\\n]{0,200}filepath\\.(?:Clean|Abs|EvalSymlinks)\\())(?=[\\s\\S]{0,40000}?(?:strings\\.HasPrefix\\(\\s*@v@\\s*,)))|(?:\\A(?=[\\s\\S]{0,40000}?(?:filepath\\.Rel\\([^)\\n]{0,200}\\b@v@\\b))(?=[\\s\\S]{0,40000}?(?:HasPrefix\\([^)\\n]{0,100}\\\"\\.\\.\\\")))|(?:filepath\\.IsLocal\\(\\s*@v@\\s*\\)|\\b@v@\\s*:?=\\s*filepath\\.Base\\(|\\b@v@\\s*:?=\\s*uuid\\.New(?:String)?\\(\\))|(?:\\A(?=[\\s\\S]{0,40000}?(?:strings\\.Contains\\(\\s*@v@\\s*,\\s*\\\"\\.\\.\\\"\\s*\\)))(?=[\\s\\S]{0,40000}?(?:strings\\.Contains(?:Any|Rune)?\\(\\s*@v@\\s*,\\s*(?:\\\"[^\\\"\\n]{0,8}/|'/'))))"
-       ]
-      },
-      {
-       "sink": ".",
-       "vincular": "todos",
-       "escopo": "arquivo",
-       "controle": [
-        "\\b(?P<rx>\\w+)\\s*=\\s*regexp\\.MustCompile\\(\\s*\\x60\\^[^/\\x60\\n]{1,120}\\$\\x60\\s*\\)[\\s\\S]{0,8000}?!\\s*(?P=rx)\\.MatchString\\(\\s*@v@\\s*\\)"
+        "(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b@v@\\s*(?:,\\s*\\w+\\s*)?:?=\\s*[^\\n]{0,200}filepath\\.(?:Clean|Abs|EvalSymlinks)\\())(?=[\\s\\S]{0,40000}?(?:strings\\.HasPrefix\\(\\s*@v@\\s*,)))|(?:\\A(?=[\\s\\S]{0,40000}?(?:filepath\\.Rel\\([^)\\n]{0,200}\\b@v@\\b))(?=[\\s\\S]{0,40000}?(?:HasPrefix\\([^)\\n]{0,100}\\\"\\.\\.\\\")))|filepath\\.IsLocal\\(\\s*@v@\\s*\\)|\\b@v@\\s*:?=\\s*filepath\\.Base\\(|\\b@v@\\s*:?=\\s*uuid\\.New(?:String)?\\(\\)|(?:\\A(?=[\\s\\S]{0,40000}?(?:strings\\.Contains\\(\\s*@v@\\s*,\\s*\\\"\\.\\.\\\"\\s*\\)))(?=[\\s\\S]{0,40000}?(?:strings\\.Contains(?:Any|Rune)?\\(\\s*@v@\\s*,\\s*(?:\\\"[^\\\"\\n]{0,8}/|'/'))))|(?:\\bfilepath\\.IsLocal\\(\\s*@v@\\s*\\))|(?:\\bif\\s+_\\s*,\\s*ok\\s*:=\\s*\\w+\\[\\s*@v@\\s*\\]\\s*;\\s*!ok)"
        ]
       }
      ]
@@ -623,21 +590,7 @@
       "\\bgetattr\\(\\s*[\\w.]+\\s*,\\s*[\\w.]+\\[\\s*[\\\"']",
       "\\bglobals\\(\\)\\[\\s*(?![\\s\\\"'])"
      ],
-     "neutralizadores": [
-      {
-       "sink": "\\bsetattr\\(\\s*[\\w.]+\\s*,\\s*(?P<v>[a-z_]\\w*)\\s*,",
-       "controle": [
-        "\\b@v@\\s+not\\s+in\\s+[A-Z_][A-Z0-9_.]*\\b|\\bfor\\s+@v@\\s+in\\s+[A-Z_][A-Z0-9_.]*\\b|\\bif\\s+@v@\\s+in\\s+[A-Z_][A-Z0-9_.]*\\b"
-       ]
-      },
-      {
-       "sink": "\\b(?:pickle|cPickle|_pickle|dill|jsonpickle|marshal)\\.loads?\\(",
-       "vincular": "todos",
-       "controle": [
-        "\\A(?=[\\s\\S]{0,40000}?(?:\\bhmac\\.(?:new|digest)\\([^\\n]{0,200}\\b@v@\\b))(?=[\\s\\S]{0,40000}?(?:\\bhmac\\.compare_digest\\())"
-       ]
-      }
-     ]
+     "neutralizadores": []
     },
     "java": {
      "fontes": [
@@ -664,13 +617,6 @@
       "\\.readClassAndObject\\(|\\bHessian2?Input\\(|setAutoTypeSupport\\(\\s*true|LaissezFaireSubTypeValidator|Feature\\.SupportAutoType"
      ],
      "neutralizadores": [
-      {
-       "sink": "\\bnew\\s+ObjectInputStream\\(|\\.readObject\\(\\s*\\)|\\.readUnshared\\(",
-       "controle": [
-        "\\bClass<\\?>\\s+resolveClass\\(|ObjectInputFilter\\.Config\\.setSerialFilter\\("
-       ],
-       "escopo": "arquivo"
-      },
       {
        "sink": "\\bnew\\s+Yaml\\(\\s*new\\s+(?:SafeConstructor\\(|Constructor\\(\\s*\\w+\\.class)",
        "escopo": "linha"
@@ -701,7 +647,7 @@
        "sink": "\\bnew\\s+ObjectInputStream\\(|\\.readObject\\(\\s*\\)|\\.readUnshared\\(",
        "vincular": "todos",
        "controle": [
-        "\\b@v@\\.setObjectInputFilter\\(|\\b@v@\\s*=\\s*new\\s+ValidatingObjectInputStream\\b|\\bValidatingObjectInputStream\\s+@v@\\b"
+        "\\b@v@\\s*=\\s*new\\s+ValidatingObjectInputStream\\b|\\bValidatingObjectInputStream\\s+@v@\\b"
        ]
       }
      ]
@@ -757,12 +703,6 @@
        "controle": [
         "\\b@v@\\s*(?:===?|!==?)\\s*[\\\"']__proto__[\\\"']|[\\\"']__proto__[\\\"']\\s*(?:===?|!==?)\\s*@v@\\b|[\\\"']__proto__[\\\"'][^\\]\\n]{0,120}\\]\\s*\\.includes\\(\\s*@v@\\s*\\)",
         "[\\\"']constructor[\\\"']"
-       ]
-      },
-      {
-       "sink": "\\b[\\w$]+\\[\\s*(?P<v>[\\w$]+)\\s*\\]\\s*=",
-       "controle": [
-        "\\bfor\\s*\\(\\s*(?:const|let|var)\\s+@v@\\s+of\\s+[A-Z_][A-Z0-9_]*\\b|\\b[A-Z_][A-Z0-9_]*\\.(?:includes|has)\\(\\s*@v@\\s*\\)"
        ]
       },
       {
@@ -957,7 +897,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\b(?P<pu>\\w+)\\s*=\\s*(?:urllib\\.parse\\.)?(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)[\\s\\S]{0,4000}?\\b(?P=pu)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b(?:gethostbyname|getaddrinfo|ip_address)\\([^\\n]{0,160}\\b@v@\\b))(?=[\\s\\S]{0,40000}?(?:\\.is_(?:private|loopback|global|reserved|link_local)\\b)))|(?:\\b@v@\\s*:?=\\s*[A-Z_][A-Z0-9_]*(?:\\[|\\.get\\())|(?:\\b@v@\\s*=\\s*[fF]?[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?[\\\"'])"
+        "(?:\\b(?P<pu>\\w+)\\s*=\\s*(?:urllib\\.parse\\.)?(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)[\\s\\S]{0,4000}?\\b(?P=pu)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b(?:gethostbyname|getaddrinfo|ip_address)\\([^\\n]{0,160}\\b@v@\\b))(?=[\\s\\S]{0,40000}?(?:\\.is_(?:private|loopback|global|reserved|link_local)\\b)))|(?:\\b@v@\\s*=\\s*[fF]?[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?[\\\"'])|(?:\\b@v@\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))"
        ]
       },
       {
@@ -1039,7 +979,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\.(?:contains|containsKey|equals|equalsIgnoreCase)\\(\\s*@v@\\.getHost\\(\\)|\\b@v@\\.getHost\\(\\)\\s*\\)?\\s*\\.(?:equals|equalsIgnoreCase)\\()|(?:\\b@v@\\s*=\\s*[A-Z_][A-Z0-9_]*\\.get\\()|(?:\\b@v@\\s*=\\s*\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?\\\")"
+        "(?:\\.(?:contains|containsKey|equals|equalsIgnoreCase)\\(\\s*@v@\\.getHost\\(\\)|\\b@v@\\.getHost\\(\\)\\s*\\)?\\s*\\.(?:equals|equalsIgnoreCase)\\()|(?:\\b@v@\\s*=\\s*\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?\\\")"
        ]
       },
       {
@@ -1108,7 +1048,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\b@v@\\.(?:hostname|host|origin)\\s*(?:===|!==)|\\.(?:includes|has)\\(\\s*@v@\\.(?:hostname|host|origin)\\s*\\)|(?:===|!==)\\s*@v@\\.(?:hostname|host|origin)\\b)|(?:\\b@v@\\s*=\\s*[A-Z_][A-Z0-9_]*(?:\\[|\\.get\\())|(?:\\b@v@\\s*=\\s*[\\x60\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?[\\x60\\\"'])"
+        "(?:\\b@v@\\.(?:hostname|host|origin)\\s*(?:===|!==)|\\.(?:includes|has)\\(\\s*@v@\\.(?:hostname|host|origin)\\s*\\)|(?:===|!==)\\s*@v@\\.(?:hostname|host|origin)\\b)|(?:\\b@v@\\s*=\\s*[\\x60\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?[\\x60\\\"'])"
        ]
       },
       {
@@ -1340,11 +1280,11 @@
      "compostos": [
       {
        "sink": "(?:jsonify|json\\.dumps|JSONResponse|Response)\\((?:[^()]|\\([^()]*\\))*(?:__dict__|\\bvars\\(|\\basdict\\()",
-       "exige": "(?im)^\\s*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
+       "exige": "(?im)^[ \\t]*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
       },
       {
        "sink": "(?:jsonify|json\\.dumps|JSONResponse|Response|return)\\b[^#]*\\.(?:model_dump|dict|to_dict)\\(\\s*\\)",
-       "exige": "(?im)^\\s*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
+       "exige": "(?im)^[ \\t]*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
       }
      ],
      "neutralizadores": [
@@ -1552,13 +1492,6 @@
         "(?:process\\.env|os\\.environ|getenv|Getenv|LookupEnv|environ\\.get|env::var|System\\.getenv|get_secret_value|GetSecretValue|getSecret)\\W{1,4}@v@\\b"
        ],
        "escopo": "arquivo"
-      },
-      {
-       "sink": "\\b(?:println|eprintln|print|info|debug|warn|error|trace)!\\([^;\\n]{0,200}\\{:#?\\?\\}[^;\\n]{0,200}[,(]\\s*&?(?:self\\.)?(?P<v>config|cfg|settings|configuracao|credenciais|credentials|creds)\\s*\\)",
-       "escopo": "arquivo",
-       "controle": [
-        "\\A(?=[\\s\\S]{0,200000}?\\b@v@\\s*:\\s*&?(?:'\\w+\\s+)?(?:mut\\s+)?(?P<ty>[A-Z]\\w*)\\b)(?=[\\s\\S]{0,200000}?\\bimpl\\s+(?:std::)?(?:fmt::)?Debug\\s+for\\s+(?P=ty)\\b)"
-       ]
       }
      ]
     },

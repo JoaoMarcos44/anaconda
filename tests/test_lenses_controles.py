@@ -6,6 +6,8 @@ ambíguo mantém a lente. Segredos são sentinelas falsas; hosts usam example.te
 """
 import copy
 import json
+import re
+import textwrap
 import time
 
 import pytest
@@ -24,7 +26,7 @@ def _ids(linguagem: str, codigo: str) -> list[str]:
 
 NEGATIVOS_COM_CONTROLE = {
     ("injecao", "python"): [
-        'COLUNAS = {"nome", "criado_em"}\n\n'
+        'COLUNAS = frozenset({"nome", "criado_em"})\n\n'
         'def listar(cur, ordem):\n    if ordem not in COLUNAS:\n        raise ValueError("ordem invalida")\n'
         '    cur.execute(f"SELECT id FROM itens ORDER BY {ordem}")\n    return cur.fetchall()\n',
         'import os\n\ndef reiniciar(servico):\n    os.execvp("systemctl", ["systemctl", "restart", "--", servico])\n',
@@ -103,12 +105,6 @@ NEGATIVOS_COM_CONTROLE = {
         '    if !alvo.starts_with(base.canonicalize()?) {\n'
         '        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "fora"));\n    }\n'
         '    fs::read(&alvo)\n}\n',
-        'fn extrair(arquivo: File, destino: &Path) -> zip::result::ZipResult<()> {\n'
-        '    let mut zip = ZipArchive::new(arquivo)?;\n    for i in 0..zip.len() {\n'
-        '        let mut item = zip.by_index(i)?;\n'
-        '        let Some(rel) = item.enclosed_name() else { continue };\n'
-        '        let mut saida = File::create(destino.join(rel))?;\n        io::copy(&mut item, &mut saida)?;\n'
-        '    }\n    Ok(())\n}\n',
     ],
     ("caminho", "go"): [
         'func ler(base, nome string) ([]byte, error) {\n'
@@ -121,13 +117,6 @@ NEGATIVOS_COM_CONTROLE = {
         '\treturn os.ReadFile(filepath.Join(base, nome))\n}\n',
     ],
     ("desserializacao", "python"): [
-        'def carregar(dados, assinatura):\n'
-        '    esperado = hmac.new(CHAVE, dados, hashlib.sha256).digest()\n'
-        '    if not hmac.compare_digest(esperado, assinatura):\n        raise ValueError("assinatura")\n'
-        '    return pickle.loads(dados)\n',
-        'CAMPOS = ("nome", "email")\n\ndef atualizar(usuario, dados):\n'
-        '    for campo, valor in dados.items():\n        if campo not in CAMPOS:\n            continue\n'
-        '        setattr(usuario, campo, valor)\n',
     ],
     ("desserializacao", "java"): [
         'public Object ler(InputStream fluxo) throws Exception {\n'
@@ -137,6 +126,7 @@ NEGATIVOS_COM_CONTROLE = {
         'public Config ler(String texto) {\n'
         '    Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));\n'
         '    return mapear(yaml.load(texto));\n}\n',
+        'private static final Set<String> PERMITIDAS = Set.of("com.exemplo.Dto");\n\n'
         'public Object criar(String nome) throws Exception {\n'
         '    if (!PERMITIDAS.contains(nome)) {\n        throw new IllegalArgumentException(nome);\n    }\n'
         '    return Class.forName(nome).getDeclaredConstructor().newInstance();\n}\n',
@@ -145,9 +135,6 @@ NEGATIVOS_COM_CONTROLE = {
         'const Esquema = z.object({ nome: z.string(), email: z.string().email() });\n\n'
         'export function atualizar(usuario: Usuario, corpo: unknown) {\n'
         '  const dados = Esquema.parse(corpo);\n  Object.assign(usuario, dados);\n}\n',
-        'export function mesclar(alvo: any, origem: any) {\n  for (const chave of Object.keys(origem)) {\n'
-        '    if (chave === "__proto__" || chave === "constructor" || chave === "prototype") continue;\n'
-        '    alvo[chave] = origem[chave];\n  }\n  return alvo;\n}\n',
         'export function paraDto(corpo: object) {\n'
         '  return plainToInstance(CriarUsuarioDto, corpo, { excludeExtraneousValues: true });\n}\n',
     ],
@@ -163,21 +150,19 @@ NEGATIVOS_COM_CONTROLE = {
         '\tdb.Create(&Usuario{Nome: in.Nome, Email: in.Email})\n}\n',
     ],
     ("ssrf_xxe_redirect", "python"): [
-        'PERMITIDOS = {"api.example.test", "cdn.example.test"}\n\ndef buscar(url):\n'
+        'PERMITIDOS = frozenset({"api.example.test", "cdn.example.test"})\n\ndef buscar(url):\n'
         '    partes = urlparse(url)\n'
         '    if partes.scheme != "https" or partes.hostname not in PERMITIDOS:\n        raise ValueError(url)\n'
         '    return requests.get(url, timeout=5, allow_redirects=False)\n',
         'def perfil(uid):\n    return requests.get(f"https://api.example.test/usuarios/{uid}", timeout=5)\n',
         'from defusedxml import ElementTree as ET\n\ndef ler(texto):\n    return ET.fromstring(texto)\n',
-        'def voltar(request):\n    proximo = request.GET.get("next", "/")\n'
-        '    if not url_has_allowed_host_and_scheme(proximo, allowed_hosts={request.get_host()}):\n'
-        '        proximo = "/"\n    return redirect(proximo)\n',
     ],
     ("ssrf_xxe_redirect", "java"): [
         'public Document ler(InputStream fluxo) throws Exception {\n'
         '    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n'
         '    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);\n'
         '    return f.newDocumentBuilder().parse(fluxo);\n}\n',
+        'private static final Set<String> HOSTS_PERMITIDOS = Set.of("api.example.test");\n\n'
         'public String buscar(String endereco) throws Exception {\n    URI uri = URI.create(endereco);\n'
         '    if (!HOSTS_PERMITIDOS.contains(uri.getHost())) {\n        throw new IllegalArgumentException(endereco);\n'
         '    }\n    return rest.getForObject(uri, String.class);\n}\n',
@@ -186,7 +171,7 @@ NEGATIVOS_COM_CONTROLE = {
         '    f.setProperty(XMLInputFactory.SUPPORT_DTD, false);\n    return f.createXMLStreamReader(fluxo);\n}\n',
     ],
     ("ssrf_xxe_redirect", "typescript"): [
-        'const PERMITIDOS = new Set(["api.example.test"]);\n\nexport async function buscar(endereco: string) {\n'
+        'const PERMITIDOS: ReadonlySet<string> = new Set(["api.example.test"]);\n\nexport async function buscar(endereco: string) {\n'
         '  const url = new URL(endereco);\n  if (!PERMITIDOS.has(url.hostname)) throw new Error("host");\n'
         '  return fetch(url, { redirect: "manual" });\n}\n',
         'export async function perfil(id: string) {\n'
@@ -204,10 +189,6 @@ NEGATIVOS_COM_CONTROLE = {
         'func perfil(id string) (*http.Response, error) {\n'
         '\turl := fmt.Sprintf("https://api.example.test/usuarios/%s", url.PathEscape(id))\n'
         '\treturn http.Get(url)\n}\n',
-        'var permitidos = map[string]bool{"api.example.test": true}\n\n'
-        'func buscar(bruto string) (*http.Response, error) {\n\tu, err := url.Parse(bruto)\n'
-        '\tif err != nil || !permitidos[u.Hostname()] {\n\t\treturn nil, errors.New("host")\n\t}\n'
-        '\treturn http.Get(u.String())\n}\n',
         'func chamar(ctx context.Context, cliente *http.Client) (*http.Response, error) {\n'
         '\treq, err := http.NewRequestWithContext(ctx, "GET", "https://api.example.test/estado", nil)\n'
         '\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn cliente.Do(req)\n}\n',
@@ -522,8 +503,6 @@ IDIOMAS_SEGUROS = {
         '    with open(os.path.join(BASE, nome + ".json")) as f:\n        return f.read()\n',
         'def salvar(conteudo):\n    nome = f"{uuid.uuid4()}.png"\n'
         '    with open(os.path.join(PASTA, nome), "wb") as f:\n        f.write(conteudo)\n',
-        'ARQUIVOS = {1: "/srv/relatorios/a.pdf", 2: "/srv/relatorios/b.pdf"}\n\ndef baixar(arquivo_id):\n'
-        '    caminho = ARQUIVOS[arquivo_id]\n    with open(caminho, "rb") as f:\n        return f.read()\n',
     ],
     ("caminho", "java"): [
         'public byte[] ler(String nome) throws IOException {\n'
@@ -588,8 +567,6 @@ IDIOMAS_SEGUROS = {
         '\treturn db.Query("SELECT id FROM itens WHERE nome = $1", nome)\n}\n',
     ],
     ("ssrf_xxe_redirect", "python"): [
-        'SERVICOS = {"estoque": "https://estoque.example.test", "fiscal": "https://fiscal.example.test"}\n\n'
-        'def estado(nome):\n    base = SERVICOS[nome]\n    return requests.get(f"{base}/estado", timeout=5)\n',
         'API_BASE = "https://api.example.test"\n\ndef perfil(uid):\n'
         '    return requests.get(f"{API_BASE}/usuarios/{quote(uid, safe=\'\')}", timeout=5)\n',
     ],
@@ -699,12 +676,8 @@ CONTEXTO_NAO_DESLOCA_PROGRAMA = [
 
 DECLARACAO_EM_VARIAS_LINHAS = {
     ("desserializacao", "java"): [
-        'public Object ler(byte[] bytes) throws Exception {\n'
-        '    try (ObjectInputStream ois = new ObjectInputStream(\n'
-        '            new ByteArrayInputStream(bytes))) {\n'
-        '        ois.setObjectInputFilter(FILTRO);\n        return ois.readObject();\n    }\n}\n',
         'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream ois =\n'
-        '        new ObjectInputStream(fluxo);\n    ois.setObjectInputFilter(FILTRO);\n'
+        '        new ObjectInputStream(fluxo);\n    ois.setObjectInputFilter(ObjectInputFilter.Config.createFilter(\"com.exemplo.dto.*;!*\"));\n'
         '    return ois.readObject();\n}\n',
     ],
     ("caminho", "typescript"): [
@@ -712,13 +685,6 @@ DECLARACAO_EM_VARIAS_LINHAS = {
         '  if (!alvo.startsWith(RAIZ + path.sep)) throw new Error("fora");\n  return fs.readFileSync(alvo);\n}\n',
     ],
 }
-
-DEBUG_REDIGIDO = [
-    'use std::fmt;\n\nstruct Config {\n    endpoint: String,\n}\n\n'
-    'impl fmt::Debug for Config {\n    fn fmt(&self, f: &mut fmt::Formatter<\'_>) -> fmt::Result {\n'
-    '        f.debug_struct("Config").field("endpoint", &"<redigido>").finish()\n    }\n}\n\n'
-    'fn iniciar(cfg: &Config) {\n    eprintln!("config carregada: {:?}", cfg);\n}\n',
-]
 
 DEBUG_DERIVADO = [
     '#[derive(Debug)]\nstruct Config {\n    endpoint: String,\n}\n\n'
@@ -739,11 +705,6 @@ def test_argumento_de_contexto_nao_desloca_o_programa(codigo):
 @pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(DECLARACAO_EM_VARIAS_LINHAS))
 def test_declaracao_em_varias_linhas_vincula_a_variavel(familia, linguagem, indice, codigo):
     assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
-
-
-@pytest.mark.parametrize("codigo", DEBUG_REDIGIDO)
-def test_debug_manual_redigido_nao_expoe_segredo(codigo):
-    assert "segredos" not in _ids("rust", codigo)
 
 
 @pytest.mark.parametrize("codigo", DEBUG_DERIVADO)
@@ -789,6 +750,2116 @@ def test_vinculo_validado(estragar):
     estragar(dados["lentes"][0]["sinais"]["python"])
     with pytest.raises(ValueError):
         lenses.validar(dados)
+
+
+# --- Ciclo 3: funções auxiliares, imports, SQL composto, campos e Debug redigido ---
+
+AJUDANTES_SEGUROS = {
+    ("caminho", "java"): [
+        'private static final Pattern NOME = Pattern.compile("[a-z0-9_-]{1,40}");\n\n'
+        'private void validar(String nome) {\n    if (!NOME.matcher(nome).matches()) {\n'
+        '        throw new IllegalArgumentException(nome);\n    }\n}\n\n'
+        'public byte[] ler(String nome) throws IOException {\n    validar(nome);\n'
+        '    return Files.readAllBytes(BASE.resolve(nome));\n}\n',
+    ],
+    ("caminho", "go"): [
+        'var nomeValido = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)\n\n'
+        'func validar(nome string) error {\n\tif !nomeValido.MatchString(nome) {\n\t\treturn errors.New("nome")\n\t}\n'
+        '\treturn nil\n}\n\nfunc ler(base, nome string) ([]byte, error) {\n'
+        '\tif err := validar(nome); err != nil {\n\t\treturn nil, err\n\t}\n'
+        '\treturn os.ReadFile(filepath.Join(base, nome))\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "typescript"): [
+        'const PERMITIDOS: ReadonlySet<string> = new Set(["a.example.test"]);\n\nfunction aceito(host: string): boolean {\n'
+        '  return PERMITIDOS.has(host);\n}\n\nexport async function proxy(req: Request, res: Response) {\n'
+        '  const host = String(req.query.host);\n  if (!aceito(host)) {\n    res.status(400).end();\n    return;\n  }\n'
+        '  return fetch(`https://${host}/estado`);\n}\n',
+    ],
+    ("injecao", "rust"): [
+        'fn valid_label(label: &str) -> bool {\n'
+        '    !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == \'_\')\n}\n\n'
+        'fn marcar(label: String) -> Result<()> {\n    if !valid_label(&label) {\n        return Err(anyhow!("label"));\n    }\n'
+        '    Command::new("git").arg("tag").arg(&label).status()?;\n    Ok(())\n}\n',
+    ],
+}
+
+AJUDANTES_INSUFICIENTES = {
+    ("caminho", "java"): [
+        'private void validar(String nome) {\n    if (!NOME.matcher(nome).matches()) {\n'
+        '        throw new IllegalArgumentException(nome);\n    }\n}\n\n'
+        'public byte[] ler(String nome, String outro) throws IOException {\n    validar(nome);\n'
+        '    return Files.readAllBytes(BASE.resolve(outro));\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "typescript"): [
+        'export async function buscar(url: string, admin: boolean) {\n'
+        '  if (PERMITIDOS.has(url) && !admin) return null;\n  return fetch(url);\n}\n',
+    ],
+    ("caminho", "python"): [
+        'def localizar(rel):\n    return BASE / rel\n\ndef baixar(rel):\n'
+        '    with open(localizar(rel), "rb") as f:\n        return f.read()\n',
+        'def localizar(rel, cru=False):\n    if cru:\n        return BASE / rel\n    alvo = (BASE / rel).resolve()\n'
+        '    if not alvo.is_relative_to(BASE):\n        raise PermissionError(rel)\n    return alvo\n\n'
+        'def baixar(rel):\n    with open(localizar(rel, True), "rb") as f:\n        return f.read()\n',
+    ],
+    ("ssrf_xxe_redirect", "python"): [
+        'def permitido(url):\n    return urlparse(url).hostname in PERMITIDOS\n\n'
+        'def buscar(url, outro):\n    if not permitido(outro):\n        raise ValueError(outro)\n'
+        '    return requests.get(url, timeout=5)\n',
+        'def permitido(url):\n    return urlparse(url).hostname in PERMITIDOS\n\n'
+        'def buscar(url):\n    if not permitido(url):\n        logger.warning("host fora da lista")\n'
+        '    return requests.get(url, timeout=5)\n',
+        'def permitido(url):\n    return urlparse(url).hostname in PERMITIDOS\n\n'
+        'def buscar(url, modo):\n    if modo == "estrito":\n        if not permitido(url):\n            raise ValueError(url)\n'
+        '    return requests.get(url, timeout=5)\n',
+        'def permitido(host, url):\n    return host in PERMITIDOS\n\n'
+        'def buscar(host, url):\n    if not permitido(host, url):\n        raise ValueError(url)\n'
+        '    return requests.get(url, timeout=5)\n',
+    ],
+}
+
+IMPORTS_SEM_USO = {
+    "typescript": 'import { exec } from "node:child_process";\n\nexport function versao() {\n  return "1";\n}\n',
+    "go": 'package main\n\nimport (\n\t"encoding/gob"\n\t"fmt"\n)\n\nfunc main() {\n\tfmt.Println("ok")\n}\n',
+    "python": 'import pickle\n\ndef versao():\n    return "1"\n',
+}
+
+MAC_EM_OUTRO_DADO = {
+    "go": 'func ler(corpo, outro, assinatura []byte) (*Pedido, error) {\n\tmac := hmac.New(sha256.New, chave)\n'
+          '\tmac.Write(outro)\n\tif !hmac.Equal(mac.Sum(nil), assinatura) {\n\t\treturn nil, errors.New("assinatura")\n\t}\n'
+          '\tvar p Pedido\n\terr := gob.NewDecoder(bytes.NewReader(corpo)).Decode(&p)\n\treturn &p, err\n}\n',
+    "typescript": 'export function ler(corpo: Buffer, outro: Buffer, assinatura: Buffer) {\n'
+                  '  const esperado = crypto.createHmac("sha256", CHAVE).update(outro).digest();\n'
+                  '  if (!crypto.timingSafeEqual(esperado, assinatura)) throw new Error("assinatura");\n'
+                  '  return serialize.unserialize(corpo.toString());\n}\n',
+}
+
+SQL_COMPOSTO_SEGURO = {
+    "python": 'COLUNAS = frozenset({"nome", "email"})\n\ndef filtrar(cur, filtros):\n    partes, valores = [], []\n'
+              '    for coluna in COLUNAS:\n        if coluna in filtros:\n'
+              '            partes.append(f"{coluna} = ?")\n            valores.append(filtros[coluna])\n'
+              '    sql = "SELECT id FROM usuarios WHERE " + " AND ".join(partes)\n    cur.execute(sql, valores)\n',
+    "typescript": 'const ORDENS: ReadonlySet<string> = new Set(["nome", "criado_em"]);\n\nexport async function listar(pool: Pool, ordem: string) {\n'
+                  '  if (!ORDENS.has(ordem)) throw new Error("ordem");\n'
+                  '  return pool.query(`SELECT id FROM itens ORDER BY ${ordem}`);\n}\n',
+    "java": 'public ResultSet listar(Connection c, String dir) throws SQLException {\n    String d = switch (dir) {\n'
+            '        case "asc" -> "ASC";\n        case "desc" -> "DESC";\n'
+            '        default -> throw new IllegalArgumentException(dir);\n    };\n'
+            '    return c.createStatement().executeQuery("SELECT id FROM itens ORDER BY nome " + d);\n}\n',
+    "rust": 'async fn listar(pool: &PgPool, dir: &str) -> Result<Vec<Item>> {\n    let d = match dir {\n'
+            '        "asc" => "ASC",\n        "desc" => "DESC",\n        _ => bail!("dir"),\n    };\n'
+            '    Ok(sqlx::query_as::<_, Item>(&format!("SELECT id FROM itens ORDER BY nome {}", d)).fetch_all(pool).await?)\n}\n',
+}
+
+SQL_COMPOSTO_INSEGURO = {
+    "python": 'def filtrar(cur, filtros):\n    partes, valores = [], []\n    for coluna, valor in filtros.items():\n'
+              '        partes.append(f"{coluna} = ?")\n        valores.append(valor)\n'
+              '    sql = "SELECT id FROM usuarios WHERE " + " AND ".join(partes)\n    cur.execute(sql, valores)\n',
+    "go": 'func listar(db *sql.DB, dir string) (*sql.Rows, error) {\n'
+          '\treturn db.Query("SELECT id FROM itens ORDER BY nome " + dir)\n}\n',
+}
+
+CAMPOS_SEM_VALOR = {
+    "typescript": 'export interface Usuario {\n  id: string;\n  passwordHash: string;\n  mfaSecret: string | null;\n}\n',
+    "rust": 'pub struct Credenciais {\n    pub usuario: String,\n    pub api_key: String,\n}\n',
+    "java": 'public class Conta {\n    private String passwordHash;\n    private String apiToken;\n}\n',
+    "go": 'type Config struct {\n\tUsuario string\n\tSenha   string `json:"senha"`\n}\n',
+    "python": 'class Config(BaseModel):\n    usuario: str\n    senha: str\n    api_key: SecretStr\n',
+}
+
+CAMPOS_COM_LITERAL = {
+    "typescript": 'export const cfg = {\n  password: "SENTINELA_FALSA_SENHA",\n};\n',
+    "rust": 'fn cfg() -> Credenciais {\n    Credenciais {\n        api_key: "SENTINELA_FALSA_CHAVE".into(),\n    }\n}\n',
+}
+
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(AJUDANTES_SEGUROS))
+def test_ajudante_com_controle_suprime(familia, linguagem, indice, codigo):
+    assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(AJUDANTES_INSUFICIENTES))
+def test_ajudante_sem_controle_dominante_mantem(familia, linguagem, indice, codigo):
+    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+
+
+def test_ajudante_em_outro_arquivo():
+    ajudas = ('PERMITIDOS = frozenset({"a.pdf", "b.pdf"})\n\ndef seguro(rel):\n'
+              '    if rel not in PERMITIDOS:\n        raise PermissionError(rel)\n    return rel\n')
+    uso = 'from ajudas import seguro\n\ndef baixar(rel):\n    p = seguro(rel)\n    with open(p, "rb") as f:\n        return f.read()\n'
+    assert lenses.selecionar({"src/ajudas.py": ajudas, "src/uso.py": uso}).lentes == ()
+    assert [l.id for l in lenses.selecionar({"src/uso.py": uso}).lentes] == ["caminho"]
+
+
+@pytest.mark.parametrize("linguagem", sorted(IMPORTS_SEM_USO))
+def test_import_sozinho_nao_e_sink(linguagem):
+    assert _ids(linguagem, IMPORTS_SEM_USO[linguagem]) == []
+
+
+def test_import_com_chamada_continua_sink():
+    codigo = 'from pickle import loads\n\ndef ler(b):\n    return loads(b)\n'
+    assert _ids("python", codigo) == ["desserializacao"]
+
+
+@pytest.mark.parametrize("linguagem", sorted(MAC_EM_OUTRO_DADO))
+def test_mac_em_outro_dado_mantem(linguagem):
+    assert "desserializacao" in _ids(linguagem, MAC_EM_OUTRO_DADO[linguagem])
+
+
+@pytest.mark.parametrize("linguagem", sorted(SQL_COMPOSTO_SEGURO))
+def test_sql_composto_com_lista_permitida(linguagem):
+    assert _ids(linguagem, SQL_COMPOSTO_SEGURO[linguagem]) == []
+
+
+@pytest.mark.parametrize("linguagem", sorted(SQL_COMPOSTO_INSEGURO))
+def test_sql_composto_sem_lista_mantem(linguagem):
+    assert "injecao" in _ids(linguagem, SQL_COMPOSTO_INSEGURO[linguagem])
+
+
+@pytest.mark.parametrize("linguagem", sorted(CAMPOS_SEM_VALOR))
+def test_declaracao_de_campo_nao_e_exposicao(linguagem):
+    assert "segredos" not in _ids(linguagem, CAMPOS_SEM_VALOR[linguagem])
+
+
+@pytest.mark.parametrize("linguagem", sorted(CAMPOS_COM_LITERAL))
+def test_campo_com_literal_continua_segredo(linguagem):
+    assert "segredos" in _ids(linguagem, CAMPOS_COM_LITERAL[linguagem])
+
+
+def test_muitas_funcoes_auxiliares_terminam_rapido(monkeypatch):
+    py = "PERMITIDOS = {'a'}\n\n" + "".join(
+        f"def h{i}(x):\n    if x not in PERMITIDOS:\n        raise ValueError(x)\n    return x\n\n"
+        f"def c{i}(x, y):\n    if not h{i}(y):\n        raise ValueError(y)\n    return requests.get(h{i}(x) + y)\n\n"
+        for i in range(3000))
+    escolha, gasto = _medido({"a.py": py}, monkeypatch)
+    assert not escolha.esgotado
+    assert gasto <= 700_000  # measured 465_152 deterministic units (12k lines, 6000 helpers)
+
+
+def _medido(arquivos, monkeypatch):
+    """Selection plus the deterministic work units it spent (machine-independent, unlike wall-clock time)."""
+    indices = []
+    original = lenses._Indice.__init__
+
+    def guardar(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        indices.append(self)
+
+    monkeypatch.setattr(lenses._Indice, "__init__", guardar)
+    escolha = lenses.selecionar(arquivos)
+    return escolha, indices[-1].gasto
+
+
+# --- Ciclo 3b: nenhum falso negativo novo (a lente de injeção continua) ---
+
+INJECAO_QUE_CONTINUA = {
+    ("injecao", "python"): [
+        'def f(cur):\n    col = request.args.get("c")\n    if col not in request.args:\n        raise ValueError()\n'
+        '    cur.execute(f"SELECT {col} FROM t")\n',
+        'COLS = carregar()\n\ndef f(cur, col):\n    if col not in COLS:\n        raise ValueError()\n'
+        '    cur.execute(f"SELECT {col} FROM t")\n',
+        '@app.get("/u")\ndef usuario():\n    name = request.args.get("name", "")\n    cur = db.cursor()\n'
+        '    cur.execute(f"SELECT id FROM users WHERE name = \'{name}\'")\n    return jsonify(cur.fetchall())\n',
+        'def listar(cur, params):\n    ordem = params.get("ordem", "id")\n'
+        '    cur.execute(f"SELECT id FROM itens ORDER BY {ordem}")\n',
+        'def converter(job):\n    cmd = f"convert \'{job.source}\' -resize {job.size} \'{job.target}\'"\n'
+        '    subprocess.run(cmd, shell=True, check=True)\n',
+        'def converter(origem):\n    os.system("convert \'" + origem + "\' saida.png")\n',
+        'def listar(cur, ordem):\n    sql = ("SELECT id FROM itens "\n           "ORDER BY " + ordem)\n    cur.execute(sql)\n',
+        'COLUNAS = {"nome", "email"}\n\ndef listar(cur, coluna, ordem):\n    if coluna not in COLUNAS:\n'
+        '        raise ValueError(coluna)\n    cur.execute(f"SELECT {coluna} FROM itens ORDER BY {ordem}")\n',
+    ],
+    ("injecao", "java"): [
+        'public List<Item> listar(Connection c, String termo, String sortField, String direction) throws SQLException {\n'
+        '    String sql = "SELECT id FROM itens WHERE nome LIKE ? ORDER BY "\n        + sortField + " " + direction;\n'
+        '    PreparedStatement ps = c.prepareStatement(sql);\n    ps.setString(1, termo);\n'
+        '    return mapear(ps.executeQuery());\n}\n',
+        'public void converter(String origem) throws IOException {\n'
+        '    Runtime.getRuntime().exec("convert " + origem + " saida.png");\n}\n',
+    ],
+    ("injecao", "typescript"): [
+        'import { exec } from "node:child_process";\n\nexport function log(opts: Opts) {\n'
+        '  if (!/^[a-z0-9_-]+$/i.test(opts.repo)) return;\n'
+        '  exec(`git -C ${opts.repo} log --since=${opts.since} -n ${opts.limit}`);\n}\n',
+        'import { execSync } from "node:child_process";\n\nexport function log(ref: string) {\n'
+        '  return execSync("git log " + ref).toString();\n}\n',
+        'export async function listar(pool: Pool, req: Request) {\n  const ordem = req.query.ordem;\n'
+        '  return pool.query(`SELECT id FROM itens ORDER BY ${ordem}`);\n}\n',
+    ],
+    ("injecao", "go"): [
+        'func listar(db *sql.DB, ordem string) (*sql.Rows, error) {\n'
+        '\tquery := "SELECT id FROM itens ORDER BY " +\n\t\tordem\n\treturn db.Query(query)\n}\n',
+    ],
+    ("injecao", "rust"): [
+        'fn listar(conn: &Connection, ordem: &str) -> Result<()> {\n'
+        '    let sql = format!("SELECT id FROM itens ORDER BY {}",\n        ordem);\n'
+        '    conn.execute(&sql, [])?;\n    Ok(())\n}\n',
+    ],
+}
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(INJECAO_QUE_CONTINUA))
+def test_injecao_continua_sem_falso_negativo(familia, linguagem, indice, codigo):
+    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+
+
+def test_import_sem_uso_aparece_como_guard():
+    codigo = 'from pickle import loads\n\ndef ler(texto):\n    return yaml.load(texto)\n'
+    selecao = lenses.selecionar({"a.py": codigo})
+    papeis = {(s.linha, s.papel) for s in selecao.sinais_por_lente["desserializacao"]}
+    assert (1, "guard") in papeis and (4, "sink") in papeis
+
+
+# --- Ciclo 3c: apelidos de funções perigosas são o mesmo sink ---
+
+APELIDO_QUE_CONTINUA = {
+    "typescript": [
+        'import { exec } from "node:child_process";\nimport { promisify } from "node:util";\n\n'
+        'const run = promisify(exec);\n\nexport async function log(opts: Opts) {\n'
+        '  const cmd = `git -C ${BASE}/${opts.repo} log --since="${opts.since}" -n ${opts.limit}`;\n'
+        '  return run(cmd, { timeout: 10_000 });\n}\n',
+        'import * as cp from "node:child_process";\n\nconst rodar = cp.exec.bind(cp);\n\n'
+        'export function log(ramo: string) {\n  rodar("git log " + ramo);\n}\n',
+    ],
+    "python": [
+        'import functools\nimport subprocess\n\nexecutar = functools.partial(subprocess.run, shell=True)\n\n'
+        'def converter(job):\n    executar(f"convert {job.source} saida.png")\n',
+        'import subprocess\n\nsaida = subprocess.check_output\n\ndef log(ramo):\n    return saida(["git", "log", ramo])\n',
+    ],
+    "java": [
+        'public Process rodar(String origem) throws IOException {\n'
+        '    Function<String, Process> exec = Runtime.getRuntime()::exec;\n'
+        '    return exec.apply("convert " + origem + " saida.png");\n}\n',
+    ],
+    "go": [
+        'var run = exec.Command\n\nfunc rodar(a string) error {\n\treturn run("sh", "-c", "tool "+a).Run()\n}\n',
+    ],
+    "rust": [
+        'fn rodar(a: &str) -> std::io::Result<()> {\n    let novo = Command::new;\n'
+        '    novo("sh").arg("-c").arg(format!("tool {}", a)).status()?;\n    Ok(())\n}\n',
+    ],
+}
+
+APELIDO_SEGURO = {
+    "typescript": 'import { exec } from "node:child_process";\nimport { promisify } from "node:util";\n\n'
+                  'const run = promisify(exec);\n\nexport async function estado() {\n'
+                  '  return run("git status --short", { timeout: 10_000 });\n}\n',
+    "python": 'import subprocess\n\nsaida = subprocess.check_output\n\ndef estado():\n    return saida(["git", "status"])\n',
+    "go": 'var run = exec.Command\n\nfunc estado() error {\n\treturn run("git", "status").Run()\n}\n',
+}
+
+
+@pytest.mark.parametrize("linguagem,indice,codigo", [(l, i, c) for l, cs in sorted(APELIDO_QUE_CONTINUA.items())
+                                                      for i, c in enumerate(cs)])
+def test_apelido_de_funcao_perigosa_mantem_injecao(linguagem, indice, codigo):
+    assert "injecao" in _ids(linguagem, codigo), (linguagem, indice)
+
+
+@pytest.mark.parametrize("linguagem", sorted(APELIDO_SEGURO))
+def test_apelido_com_comando_literal_nao_seleciona(linguagem):
+    assert "injecao" not in _ids(linguagem, APELIDO_SEGURO[linguagem])
+
+
+# --- Ciclo 3d: supressão só com prova positiva (falha fechada) ---
+
+_D = textwrap.dedent
+
+CETICO_3D = [
+    # 1. escopo: guarda de outra função, código de módulo, nomes curtos, funções anônimas
+    ("1-outra-funcao", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def check(col):
+            if col not in ALLOWED:
+                raise ValueError(col)
+
+        def go(cur, col):
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("1-modulo", "python", "injecao", _D('''
+        import sys
+        ALLOWED = {"a", "b"}
+
+        def checar(col):
+            if col not in ALLOWED:
+                raise ValueError(col)
+
+        col = sys.argv[1]
+        cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("1-arrow", "typescript", "injecao", _D('''
+        const ALLOWED = new Set(["a", "b"]);
+        function checar(col: string) {
+          if (!ALLOWED.has(col)) throw new Error(col);
+        }
+        app.get("/x", (req, res) => {
+          const col = req.query.c;
+          db.query("SELECT * FROM t ORDER BY " + col);
+        });
+        ''')),
+    ("1-go-func-var", "go", "injecao", _D('''
+        var permitidos = map[string]bool{"a": true, "b": true}
+
+        func checar(col string) error {
+        	if !permitidos[col] {
+        		return errors.New("x")
+        	}
+        	return nil
+        }
+
+        var h = func(db *sql.DB, col string) {
+        	db.Query("SELECT * FROM t ORDER BY " + col)
+        }
+        ''')),
+    # 2. dominância: ramos, try, reatribuição, .get com padrão
+    ("2-else", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, col, mode):
+            if mode:
+                if col not in ALLOWED:
+                    raise ValueError(col)
+            else:
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("2-else-ts", "typescript", "injecao", _D('''
+        const ALLOWED = new Set(["a", "b"]);
+        export function ordenar(db: Db, col: string, mode: boolean) {
+          if (mode) {
+            if (!ALLOWED.has(col)) throw new Error(col);
+          } else {
+            db.query("SELECT * FROM t ORDER BY " + col);
+          }
+        }
+        ''')),
+    ("2-except", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, col):
+            try:
+                if col not in ALLOWED:
+                    raise ValueError(col)
+            except ValueError:
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("2-reatribuido", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, req, col):
+            if col not in ALLOWED:
+                raise ValueError(col)
+            col = req.args["c"]
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("2-depois-do-for", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, req):
+            for col in ALLOWED:
+                pass
+            col = req.args["c"]
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("2-get-com-padrao", "python", "injecao", _D('''
+        COLS = {"a": "a", "b": "b"}
+
+        def ordenar(cur, k):
+            col = COLS.get(k, k)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    # 3. bloco do guard que não sai
+    ("3-log", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, col):
+            if col not in ALLOWED:
+                log.warning("bad col, should return 400")
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("3-comentario", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, col):
+            if col not in ALLOWED:  # TODO return error
+                log.warning("bad col")
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("3-console", "typescript", "injecao", _D('''
+        const ALLOWED = new Set(["a", "b"]);
+        export function ordenar(db: Db, col: string) {
+          if (!ALLOWED.has(col)) {
+            console.warn("should return 400");
+          }
+          db.query("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')),
+    # 4. guarda conjuntiva
+    ("4-and", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, col, strict):
+            if col not in ALLOWED and strict:
+                raise ValueError(col)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("4-e-ts", "typescript", "injecao", _D('''
+        const ALLOWED = ["a", "b"];
+        export function ordenar(db: Db, name: string, strict: boolean) {
+          if (!ALLOWED.includes(name) && strict) throw new Error(name);
+          db.query("SELECT * FROM t ORDER BY " + name);
+        }
+        ''')),
+    # 5. resumos de ajudantes sensíveis ao caminho
+    ("5-pick", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def pick(col):
+            if col in ALLOWED:
+                return col
+            log.warning("x")
+            return col
+
+        def ordenar(cur, raw):
+            col = pick(raw)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("5-pick-ts", "typescript", "injecao", _D('''
+        const ALLOWED = new Set(["a", "b"]);
+        function pick(col: string): string {
+          if (ALLOWED.has(col)) {
+            return col;
+          }
+          console.warn("x");
+          return col;
+        }
+        export function ordenar(db: Db, raw: string) {
+          const col = pick(raw);
+          db.query("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')),
+    ("5-invertido", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def is_bad(col):
+            return col not in ALLOWED
+
+        def ordenar(cur, col):
+            if not is_bad(col):
+                return None
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("5-invertido-ts", "typescript", "injecao", _D('''
+        const ALLOWED = new Set(["a", "b"]);
+        function bad(n: string) { return !ALLOWED.has(n); }
+        export function ordenar(db: Db, col: string) {
+          if (!bad(col)) return;
+          db.query("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')),
+    ("5-so-loga", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def validar(col, n):
+            if col not in ALLOWED:
+                log.warning("x")
+            if n < 0:
+                raise ValueError(n)
+
+        def ordenar(cur, col, n):
+            validar(col, n)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("5-positivo", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def validar(col, n):
+            if col in ALLOWED:
+                metrics.inc()
+            if n < 0:
+                raise ValueError(n)
+
+        def ordenar(cur, col, n):
+            validar(col, n)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("5-go-so-loga", "go", "caminho", _D('''
+        var nomeValido = regexp.MustCompile(`^[a-z]+$`)
+
+        func validar(nome string) error {
+        	if !nomeValido.MatchString(nome) {
+        		log.Printf("nome ruim")
+        	}
+        	if len(nome) > 10 {
+        		return errors.New("longo")
+        	}
+        	return nil
+        }
+
+        func ler(nome string) ([]byte, error) {
+        	if err := validar(nome); err != nil {
+        		return nil, err
+        	}
+        	return os.ReadFile(filepath.Join(base, nome))
+        }
+        ''')),
+    # 6. coleções mutadas ou religadas
+    ("6-add", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def registrar(req):
+            ALLOWED.add(req.args["extra"])
+
+        def ordenar(cur, col):
+            if col not in ALLOWED:
+                raise ValueError(col)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("6-append", "python", "injecao", _D('''
+        allowed_cols = ["a", "b"]
+
+        def registrar(req):
+            allowed_cols.append(req.args["extra"])
+
+        def ordenar(cur, col):
+            if col not in allowed_cols:
+                raise ValueError(col)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("6-push", "typescript", "injecao", _D('''
+        const ALLOWED = ["a", "b"];
+        export function registrar(extra: string) { ALLOWED.push(extra); }
+        export function ordenar(db: Db, col: string) {
+          if (!ALLOWED.includes(col)) throw new Error(col);
+          db.query("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')),
+    ("6-go-mapa", "go", "injecao", _D('''
+        var permitidos = map[string]bool{"a": true, "b": true}
+
+        func registrar(extra string) {
+        	permitidos[extra] = true
+        }
+
+        func ordenar(db *sql.DB, col string) error {
+        	if !permitidos[col] {
+        		return errors.New("x")
+        	}
+        	_, err := db.Query("SELECT * FROM t ORDER BY " + col)
+        	return err
+        }
+        ''')),
+    ("6-elemento-nao-literal", "python", "injecao", _D('''
+        import os
+        ALLOWED = ["a", os.environ.get("X")]
+
+        def ordenar(cur, col):
+            if col not in ALLOWED:
+                raise ValueError(col)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    ("6-global", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def configurar(req):
+            global ALLOWED
+            ALLOWED = set(req.args.getlist("c"))
+
+        def ordenar(cur, col):
+            if col not in ALLOWED:
+                raise ValueError(col)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+    # 7. apelidos repassados
+    ("7-cadeia", "typescript", "injecao", _D('''
+        import { exec } from "child_process";
+        const run = exec;
+        const r2 = run;
+        export function handler(cmd: string) { r2(cmd); }
+        ''')),
+    ("7-callback", "typescript", "injecao", _D('''
+        import { exec } from "child_process";
+        const run = exec;
+        export function todos(cmds: string[]) { cmds.forEach(run); }
+        ''')),
+    ("7-getattr", "python", "injecao", _D('''
+        import subprocess
+
+        def rodar(cmd):
+            getattr(subprocess, "run")(cmd, shell=True)
+        ''')),
+    ("7-r2", "python", "injecao", _D('''
+        import subprocess
+        runner = subprocess.run
+        r2 = runner
+
+        def rodar(cmd):
+            r2(cmd, shell=True)
+        ''')),
+    ("7-apply", "python", "injecao", _D('''
+        import subprocess
+        runner = subprocess.run
+
+        def rodar(cmd):
+            apply(runner, cmd)
+        ''')),
+    # 8. MAC antes de desserializar
+    ("8-hash-sem-chave", "python", "desserializacao", _D('''
+        import hashlib, hmac, pickle
+
+        def carregar(data, tok, exp):
+            h = hashlib.sha256()
+            h.update(data)
+            if not hmac.compare_digest(tok, exp):
+                raise ValueError("x")
+            return pickle.loads(data)
+        ''')),
+    ("8-go-hash", "go", "desserializacao", _D('''
+        func carregar(data []byte, a, b []byte) (T, error) {
+        	h := sha256.New()
+        	h.Write(data)
+        	if !hmac.Equal(a, b) {
+        		return T{}, errors.New("x")
+        	}
+        	var v T
+        	err := gob.NewDecoder(bytes.NewReader(data)).Decode(&v)
+        	return v, err
+        }
+        ''')),
+    ("8-mac-de-outro", "python", "desserializacao", _D('''
+        import hashlib, hmac, pickle
+
+        def carregar(hdr, data, sig, key):
+            mac = hmac.new(key, hdr, hashlib.sha256)
+            h = hashlib.sha256()
+            h.update(data)
+            if not hmac.compare_digest(mac.hexdigest(), sig):
+                raise ValueError("x")
+            return pickle.loads(data)
+        ''')),
+    ("8-resultado-ignorado", "python", "desserializacao", _D('''
+        import hashlib, hmac, pickle
+
+        def carregar(data, sig, key):
+            mac = hmac.new(key, data, hashlib.sha256).hexdigest()
+            hmac.compare_digest(mac, sig)
+            return pickle.loads(data)
+        ''')),
+    ("8-depois", "python", "desserializacao", _D('''
+        import hashlib, hmac, pickle
+
+        def carregar(data, sig, key):
+            obj = pickle.loads(data)
+            mac = hmac.new(key, data, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(mac, sig):
+                raise ValueError("x")
+            return obj
+        ''')),
+    # 9. formato: regex sem âncora ou permissiva demais
+    ("9-go-sem-ancora", "go", "caminho", _D('''
+        var nomeValido = regexp.MustCompile("[a-z]+")
+
+        func ler(nome string) ([]byte, error) {
+        	if !nomeValido.MatchString(nome) {
+        		return nil, errors.New("x")
+        	}
+        	return os.ReadFile(filepath.Join(base, nome))
+        }
+        ''')),
+    ("9-classe-com-barra", "python", "caminho", _D('''
+        import os, re
+
+        def ler(name):
+            if not re.fullmatch(r"[\\w./]+", name):
+                raise ValueError(name)
+            return open(os.path.join(BASE, name)).read()
+        ''')),
+    ("9-ponto-mais", "python", "caminho", _D('''
+        import os, re
+
+        def ler(name):
+            if not re.fullmatch(r".+", name):
+                raise ValueError(name)
+            return open(os.path.join(BASE, name)).read()
+        ''')),
+    ("9-flag-m", "typescript", "caminho", _D('''
+        import * as fs from "fs";
+        import * as path from "path";
+        export function ler(name: string) {
+          if (!/^[a-z]+$/m.test(name)) throw new Error(name);
+          return fs.readFileSync(path.join(BASE, name));
+        }
+        ''')),
+    ("9-alternancia", "typescript", "caminho", _D('''
+        import * as fs from "fs";
+        import * as path from "path";
+        export function ler(name: string) {
+          if (!/^a|b$/.test(name)) throw new Error(name);
+          return fs.readFileSync(path.join(BASE, name));
+        }
+        ''')),
+    # 10. construtor de SQL com escritas não reconhecidas
+    ("10-indice", "python", "injecao", _D('''
+        def atualizar(cur, col, v):
+            parts = ["a = %s"]
+            parts[0] = "a = " + col
+            sql = "UPDATE t SET " + ", ".join(parts)
+            cur.execute(sql, (v,))
+        ''')),
+    ("10-insert", "python", "injecao", _D('''
+        def atualizar(cur, col, v):
+            parts = ["a = %s"]
+            parts.insert(0, "b = " + col)
+            sql = "UPDATE t SET " + ", ".join(parts)
+            cur.execute(sql, (v,))
+        ''')),
+    ("10-dict", "python", "injecao", _D('''
+        def atualizar(cur, col, v):
+            parts = {}
+            parts["a"] = "a = " + col
+            sql = "UPDATE t SET " + ", ".join(parts.values())
+            cur.execute(sql, (v,))
+        ''')),
+    # 11. guarda dentro de docstring
+    ("11-docstring", "python", "injecao", _D('''
+        ALLOWED = {"a", "b"}
+
+        def ordenar(cur, col):
+            """Exemplo:
+            if col not in ALLOWED:
+                raise ValueError(col)
+            """
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+        ''')),
+]
+
+
+@pytest.mark.parametrize("nome,linguagem,lente,codigo", CETICO_3D, ids=[c[0] for c in CETICO_3D])
+def test_cetico_3d_mantem_lente(nome, linguagem, lente, codigo):
+    assert lente in _ids(linguagem, codigo), nome
+
+
+def _j(corpo: str, cabeca: str = "") -> str:
+    """A Java class around `corpo` (methods), with optional members in `cabeca`."""
+    return "class Rel {\n" + textwrap.indent(_D(cabeca), "    ") + textwrap.indent(_D(corpo), "    ") + "}\n"
+
+
+_PERMITIDOS_J = 'static final Set<String> ALLOWED = Set.of("a", "b");\n'
+
+CETICO_3E = [
+    # 1. SQL composto: chamadas qualificadas, identificadores maiúsculos, `in`
+    ("1-request", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st) throws SQLException {
+            String col = Request.current().getParameter("c");
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')}),
+    ("1-getenv", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st) throws SQLException {
+            String col = System.getenv("C");
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')}),
+    ("1-in", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String in) throws SQLException {
+            String col = Util.clean(in);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')}),
+    ("1-estatico-mutavel", "injecao", {"src/Rel.java": _j('''
+        void configurar(HttpServletRequest r) {
+            COLUMN = r.getParameter("c");
+        }
+
+        ResultSet listar(Statement st) throws SQLException {
+            String col = COLUMN;
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', "static String COLUMN = \"a\";\n")}),
+    # 2. resolução de ajudantes por nome
+    ("2-arquivo-de-teste", "injecao", {
+        "src/test/java/Util.java": _j('''
+            static String clean(String c) {
+                if (!ALLOWED.contains(c)) throw new IllegalArgumentException(c);
+                return c;
+            }
+            ''', _PERMITIDOS_J).replace("class Rel", "class Util"),
+        "src/main/java/Rel.java": _j('''
+            ResultSet listar(Statement st, String raw) throws SQLException {
+                String col = Util.clean(raw);
+                return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+            }
+            ''')}),
+    ("2-receptor-campo", "injecao", {"src/Rel.java": _j('''
+        static String clean(String c) {
+            if (!ALLOWED.contains(c)) throw new IllegalArgumentException(c);
+            return c;
+        }
+
+        ResultSet listar(Statement st, String raw) throws SQLException {
+            String col = this.formatter.clean(raw);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("2-outro-crate", "injecao", {"src/caso.rs": _D('''
+        const ALLOWED: [&str; 2] = ["a", "b"];
+
+        fn clean(c: &str) -> Result<String> {
+            if !ALLOWED.contains(&c) {
+                bail!("x");
+            }
+            Ok(c.to_string())
+        }
+
+        fn listar(conn: &Connection, inp: &str) -> Result<()> {
+            let col = other_crate::clean(inp)?;
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+        ''')}),
+    ("2-qualificador-errado", "injecao", {
+        "src/V.java": _j('''
+            static boolean valid(String c) {
+                return ALLOWED.contains(c);
+            }
+            ''', _PERMITIDOS_J).replace("class Rel", "class V"),
+        "src/Rel.java": _j('''
+            ResultSet listar(Statement st, String col) throws SQLException {
+                if (!Lax.valid(col)) throw new IllegalArgumentException(col);
+                return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+            }
+            ''')}),
+    # 3. resumos: retorno antes do teste, catch, parâmetro de modo, throw não relacionado
+    ("3-retorno-antecipado", "injecao", {"src/Rel.java": _j('''
+        static String clean(String c) {
+            if (c.isEmpty()) return c;
+            if (!ALLOWED.contains(c)) throw new IllegalArgumentException(c);
+            return c;
+        }
+
+        ResultSet listar(Statement st, String raw) throws SQLException {
+            String col = clean(raw);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("3-catch", "injecao", {"src/Rel.java": _j('''
+        static String clean(String c) {
+            try {
+                if (!ALLOWED.contains(c)) throw new IllegalArgumentException(c);
+            } catch (Exception e) {
+                return c;
+            }
+            return c;
+        }
+
+        ResultSet listar(Statement st, String raw) throws SQLException {
+            String col = clean(raw);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("3-modo", "injecao", {"src/Rel.java": _j('''
+        static void ensure(String c, boolean strict) {
+            if (!strict) return;
+            if (!ALLOWED.contains(c)) throw new IllegalArgumentException(c);
+        }
+
+        ResultSet listar(Statement st, String col, boolean strict) throws SQLException {
+            ensure(col, strict);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("3-throw-alheio", "injecao", {"src/Rel.java": _j('''
+        static void check(String a) {
+            boolean ok = ALLOWED.contains(a);
+            if (a == null) throw new IllegalArgumentException("x");
+        }
+
+        ResultSet listar(Statement st, String col) throws SQLException {
+            check(col);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    # 4. dominância
+    ("4-aninhado-na-linha", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String col, boolean x) throws SQLException {
+            if (x) { if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col); }
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("4-else-if", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String col, boolean x) throws SQLException {
+            if (x) {
+                log.info("x");
+            } else if (!ALLOWED.contains(col)) {
+                throw new IllegalArgumentException(col);
+            }
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("4-try-loga", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String col) throws SQLException {
+            try {
+                if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            } catch (IllegalArgumentException e) {
+                log.warn("x");
+            }
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("4-e-java", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String col, boolean admin) throws SQLException {
+            if (!admin && !ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("4-e-rust", "injecao", {"src/caso.rs": _D('''
+        const ALLOWED: [&str; 2] = ["a", "b"];
+
+        fn listar(conn: &Connection, col: &str, admin: bool) -> Result<()> {
+            if !admin && !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+        ''')}),
+    ("4-break", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String col, List<String> parts) throws SQLException {
+            for (String p : parts) {
+                if (!ALLOWED.contains(col)) break;
+            }
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("4-reatribuido-java", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String col, String raw) throws SQLException {
+            if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            col = raw;
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    ("4-sombra-rust", "injecao", {"src/caso.rs": _D('''
+        const ALLOWED: [&str; 2] = ["a", "b"];
+
+        fn listar(conn: &Connection, col: &str, raw: &str) -> Result<()> {
+            if !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            let col = raw;
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+        ''')}),
+    ("4-parte-do-valor", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String col) throws SQLException {
+            if (!ALLOWED.contains(col.split(" ")[0])) throw new IllegalArgumentException(col);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', _PERMITIDOS_J)}),
+    # 5. switch/match com braço que devolve a entrada
+    ("5-switch", "injecao", {"src/Rel.java": _j('''
+        ResultSet listar(Statement st, String in) throws SQLException {
+            String col = switch (in) { case "a" -> in; default -> throw new IllegalArgumentException(); };
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''')}),
+    ("5-match", "injecao", {"src/caso.rs": _D('''
+        fn listar(conn: &Connection, x: String) -> Result<()> {
+            let col = match x.as_str() {
+                "a" => x.clone(),
+                s => s.to_string(),
+                _ => bail!("x"),
+            };
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+        ''')}),
+    # 6. MAC em Java com resultado ignorado
+    ("6-mac-ignorado", "desserializacao", {"src/Rel.java": _j('''
+        Object ler(byte[] data, byte[] sig, Mac mac) throws Exception {
+            MessageDigest.isEqual(mac.doFinal(data), sig);
+            return new ObjectInputStream(new ByteArrayInputStream(data)).readObject();
+        }
+        ''')}),
+    # 7. Debug manual que imprime o segredo
+    ("7-debug-vaza", "segredos", {"src/caso.rs": _D('''
+        struct Config { password: String }
+
+        impl fmt::Debug for Config {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "{}", self.password)
+            }
+        }
+
+        fn mostrar(config: &Config) {
+            println!("{:?}", config);
+        }
+        ''')}),
+    # 8. chars().all com aspas e espaço
+    ("8-chars-all", "injecao", {"src/caso.rs": _D('''
+        fn listar(conn: &Connection, col: &str) -> Result<()> {
+            if !col.chars().all(|c| c.is_alphanumeric() || c == '\\'' || c == ' ') {
+                bail!("x");
+            }
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+        ''')}),
+    # 9. allowlist de outra linguagem / mutável
+    ("9-outra-linguagem", "injecao", {
+        "src/a.py": 'ALLOWED = frozenset({"a", "b"})\n',
+        "src/Rel.java": _j('''
+            ResultSet listar(Statement st, String col) throws SQLException {
+                if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+                return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+            }
+            ''', "static Set<String> ALLOWED = loadFromRequest();\n")}),
+    ("9-hashset-mutado", "injecao", {"src/Rel.java": _j('''
+        void registrar(String c) {
+            ALLOWED.add(c);
+        }
+
+        ResultSet listar(Statement st, String col) throws SQLException {
+            if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+        ''', 'static final Set<String> ALLOWED = new HashSet<>(Arrays.asList("a", "b"));\n')}),
+]
+
+
+
+def _com_lista_imutavel(codigo: str) -> str:
+    """Same probe with an immutable allowlist, so the guard logic itself (not mutability) is what is tested."""
+    codigo = re.sub(r"^(\s*)(ALLOWED|allowed_cols) = (\{[^\n]*\}|\[[^\n]*\])$", r"\1\2 = frozenset(\3)", codigo, flags=re.M)
+    codigo = codigo.replace("const ALLOWED = new Set(", "const ALLOWED: ReadonlySet<string> = new Set(")
+    return re.sub(r"const ALLOWED = (\[[^\n]*\]);", r"const ALLOWED = \1 as const;", codigo)
+
+
+_GUARDAS_3D = [c for c in CETICO_3D if c[0].split("-")[0] in ("1", "2", "3", "4", "5", "10", "11")
+               and c[1] in ("python", "typescript") and _com_lista_imutavel(c[3]) != c[3]]
+
+
+@pytest.mark.parametrize("nome,linguagem,lente,codigo", _GUARDAS_3D, ids=[c[0] for c in _GUARDAS_3D])
+def test_cetico_3d_com_lista_imutavel_mantem_lente(nome, linguagem, lente, codigo):
+    assert lente in _ids(linguagem, _com_lista_imutavel(codigo)), nome
+
+@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3E, ids=[c[0] for c in CETICO_3E])
+def test_cetico_3e_mantem_lente(nome, lente, arquivos):
+    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+
+
+# Fail closed: the stream is built in a try-with-resources header (not a top-level statement), so a filter
+# set afterwards is not proof enough; also a filter that allows everything, or set after reading, is no control.
+OIS_SEM_PROVA = [
+    'public Object ler(byte[] bytes) throws Exception {\n'
+    '    try (ObjectInputStream ois = new ObjectInputStream(\n'
+    '            new ByteArrayInputStream(bytes))) {\n'
+    '        ois.setObjectInputFilter(ObjectInputFilter.Config.createFilter("com.exemplo.dto.*;!*"));\n'
+    '        return ois.readObject();\n    }\n}\n',
+    'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream o = new ObjectInputStream(fluxo);\n'
+    '    o.setObjectInputFilter(ObjectInputFilter.Config.createFilter("*"));\n    return o.readObject();\n}\n',
+    'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream o = new ObjectInputStream(fluxo);\n'
+    '    Object r = o.readObject();\n'
+    '    o.setObjectInputFilter(ObjectInputFilter.Config.createFilter("com.example.*;!*"));\n    return r;\n}\n',
+    'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream o = new ObjectInputStream(fluxo);\n'
+    '    o.setObjectInputFilter(FILTRO);\n    return o.readObject();\n}\n',
+]
+
+STARTSWITH_IGNORADO = {
+    "java": 'public byte[] ler(String rel) throws IOException {\n    Path p = BASE.resolve(rel).normalize();\n'
+            '    p.startsWith(BASE);\n    return Files.readAllBytes(p);\n}\n',
+    "typescript": 'export function ler(rel: string) {\n  const p = path.resolve(RAIZ, rel);\n'
+                  '  const ok = p.startsWith(RAIZ + path.sep);\n  return fs.readFileSync(p);\n}\n',
+}
+
+
+@pytest.mark.parametrize("codigo", OIS_SEM_PROVA)
+def test_filtro_ois_sem_prova_mantem_lente(codigo):
+    assert "desserializacao" in _ids("java", codigo)
+
+
+@pytest.mark.parametrize("linguagem", sorted(STARTSWITH_IGNORADO))
+def test_startswith_com_resultado_ignorado_mantem_lente(linguagem):
+    assert "caminho" in _ids(linguagem, STARTSWITH_IGNORADO[linguagem])
+
+
+_PY_GUARDA = 'ALLOWED = frozenset({"a", "b"})\n\n\ndef listar(cur, req):\n    col = req.args["c"]\n    if col not in ALLOWED:\n        raise ValueError(col)\n'
+_PY_SINK = '    cur.execute("SELECT * FROM t ORDER BY " + col)\n'
+_TS_GUARDA = ('const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);\n\n'
+              'export function listar(db: Db, req: Req) {\n  let name = String(req.query.a);\n'
+              '  if (!ALLOWED.has(name)) {\n    throw new Error("x");\n  }\n')
+_TS_SINK = '  return db.query("SELECT * FROM t ORDER BY " + name);\n}\n'
+_JV_CAB = 'static final Set<String> ALLOWED = Set.of("a", "b");\n'
+_RS_CAB = 'const ALLOWED: [&str; 2] = ["a", "b"];\n\n'
+
+
+def _jv(corpo: str) -> dict:
+    return {"src/Rel.java": _j(corpo, _JV_CAB)}
+
+
+def _py(meio: str) -> dict:
+    return {"src/caso.py": _PY_GUARDA + textwrap.indent(_D(meio), "    ") + _PY_SINK}
+
+
+def _ts(meio: str) -> dict:
+    return {"src/caso.ts": _TS_GUARDA + textwrap.indent(_D(meio), "  ") + _TS_SINK}
+
+
+_SAFE_JAVA = _D('''
+    class Safe {
+        static final Set<String> ALLOWED = Set.of("a", "b");
+        static String clean(String s) {
+            if (!ALLOWED.contains(s)) {
+                throw new IllegalArgumentException(s);
+            }
+            return s;
+        }
+    }
+''')
+_APP_JAVA = _D('''
+    {imports}
+    class App {{
+        ResultSet q(Statement st, String raw) throws SQLException {{
+            return st.executeQuery("SELECT * FROM t ORDER BY " + {chamada});
+        }}
+    }}
+''')
+_CHECK_PY = 'ALLOWED = frozenset({"a", "b"})\n\n\ndef check(col):\n    if col not in ALLOWED:\n        raise ValueError(col)\n'
+
+CETICO_3F = [
+    # 1. reatribuição: toda atribuição da linha, operadores compostos, vírgula, encadeada, closures
+    ("1-py-ponto-virgula", "injecao", _py('''
+        n = 0; col = req.args["d"]
+    ''')),
+    ("1-py-composta", "injecao", _py('''
+        d = {}; col += req.args["d"]
+    ''')),
+    ("1-ts-ponto-virgula", "injecao", _ts('''
+        let tmp = 0; name = String(req.query.b);
+    ''')),
+    ("1-ts-virgula", "injecao", _ts('''
+        const x = 1, y = (name = String(req.query.b));
+    ''')),
+    ("1-ts-closure", "injecao", {"src/caso.ts": _D('''
+        const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+        export function listar(db: Db, req: Req) {
+          let name = String(req.query.a);
+          const reset = () => { name = String(req.query.b); };
+          if (!ALLOWED.has(name)) {
+            throw new Error("x");
+          }
+          reset();
+          return db.query("SELECT * FROM t ORDER BY " + name);
+        }
+    ''')}),
+    ("1-java-ponto-virgula", "injecao", _jv('''
+        ResultSet q(Statement st, String col, String raw) throws SQLException {
+            if (!ALLOWED.contains(col)) {
+                throw new IllegalArgumentException(col);
+            }
+            int z = 1; col = raw;
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("1-java-encadeada", "injecao", _jv('''
+        ResultSet q(Statement st, String col, String raw) throws SQLException {
+            if (!ALLOWED.contains(col)) {
+                throw new IllegalArgumentException(col);
+            }
+            String a = col = raw;
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("1-rust-ponto-virgula", "injecao", {"src/caso.rs": _RS_CAB + _D('''
+        fn listar(conn: &Connection, col: &str, raw: &str) -> Result<()> {
+            if !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            let q = 1; let col = raw;
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+    ''')}),
+    ("1-rust-parametro-closure", "injecao", {"src/caso.rs": _RS_CAB + _D('''
+        fn listar(conn: &Connection, col: &str, raw: &str) -> Result<()> {
+            if !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            raw.split(',').try_for_each(|col| conn.execute(&format!("SELECT {}", col), []).map(|_| ()))?;
+            Ok(())
+        }
+    ''')}),
+    # 2. blanking: regex literal, template aninhado, continuação, f-string aninhada, raw/text block/unicode
+    ("2-ts-regex-crase", "injecao", _ts('''
+        const fence = /```/;
+        name = String(req.query.b);
+        const fim = /```/;
+    ''')),
+    ("2-ts-regex-comentario", "injecao", _ts('''
+        const glob = /[/*]/;
+        name = String(req.query.b);
+        const g2 = /[*/]/;
+    ''')),
+    ("2-ts-template-aninhado", "injecao", {"src/caso.ts": _D('''
+        const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+        export function listar(db: Db, req: Req) {
+          const name = String(req.query.a);
+          const msg = `${"`"}
+          if (!ALLOWED.has(name)) { throw new Error("x"); }
+          `;
+          return db.query("SELECT * FROM t ORDER BY " + name);
+        }
+    ''')}),
+    ("2-py-continuacao", "injecao", {"src/caso.py": 'ALLOWED = frozenset({"a", "b"})\n\n\ndef listar(cur, req):\n'
+                                     '    col = req.args["c"]\n    s = "x\\\n    if col not in ALLOWED:\\\n'
+                                     '        raise ValueError(col)\\\n    "\n' + _PY_SINK}),
+    ("2-py-fstring-aninhada", "injecao", _py('''
+        t = f"{"\'\'\'"}"
+        col = req.args["d"]
+        u = f"{"\'\'\'"}"
+    ''')),
+    ("2-rust-raw-bytes", "injecao", {"src/caso.rs": _RS_CAB + _D(r'''
+        fn listar(conn: &Connection, col: &str, raw: &str) -> Result<()> {
+            if !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            let p = br"C:\";
+            let col = raw;
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+    ''')}),
+    ("2-java-text-block", "injecao", _jv(r'''
+        ResultSet q(Statement st, String col, String raw) throws SQLException {
+            if (!ALLOWED.contains(col)) {
+                throw new IllegalArgumentException(col);
+            }
+            String doc = """
+                a \""" b
+                """;
+            col = raw;
+            String doc2 = """
+                x""";
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("2-java-unicode", "injecao", _jv(r'''
+        ResultSet q(Statement st, String col, String raw) throws SQLException {
+            if (!ALLOWED.contains(col)) {
+                throw new IllegalArgumentException(col);
+            }
+            String s = "\u0022; col = raw; //";
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    # 3. ajudante assíncrono chamado sem await
+    ("3-py-async", "injecao", {"src/caso.py": _CHECK_PY.replace("def check", "async def check") + _D('''
+
+
+        async def listar(cur, col):
+            check(col)
+            await cur.execute("SELECT * FROM t ORDER BY " + col)
+    ''')}),
+    ("3-ts-async", "injecao", {"src/caso.ts": _D('''
+        const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+        async function check(col: string) {
+          if (!ALLOWED.has(col)) {
+            throw new Error(col);
+          }
+        }
+
+        export async function listar(db: Db, col: string) {
+          check(col);
+          return db.query("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')}),
+    # 4/B. resolução de nomes
+    ("4-py-import-externo", "injecao", {"src/helpers.py": _CHECK_PY, "src/app.py": _D('''
+        from thirdparty import check
+
+
+        def listar(cur, col):
+            check(col)
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+    ''')}),
+    ("4-ts-import-externo", "injecao", {"src/helpers.ts": _D('''
+        const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+        export function check(col: string) {
+          if (!ALLOWED.has(col)) {
+            throw new Error(col);
+          }
+        }
+    '''), "src/app.ts": _D('''
+        import { check } from "some-lib";
+
+        export function listar(db: Db, col: string) {
+          check(col);
+          return db.query("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')}),
+    ("4-py-self-outra-classe", "injecao", {"src/caso.py": _D('''
+        ALLOWED = frozenset({"a", "b"})
+
+
+        class A:
+            def check(self, col):
+                if col not in ALLOWED:
+                    raise ValueError(col)
+
+
+        class B(Base):
+            def listar(self, cur, col):
+                self.check(col)
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+    ''')}),
+    ("B-java-import-estatico", "injecao", {"src/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
+        imports="import static org.lib.Strings.clean;", chamada="clean(raw)")}),
+    ("B-java-sem-qualificador", "injecao", {"src/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
+        imports="", chamada="clean(raw)")}),
+    ("B-java-variavel-minuscula", "injecao", {"src/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
+        imports="", chamada="safe.clean(raw)")}),
+    ("B-java-diretorio", "injecao", {"src/util/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
+        imports="", chamada="util.clean(raw)")}),
+    ("B-java-import-outro-pacote", "injecao", {"src/x/Safe.java": _SAFE_JAVA, "src/y/App.java": _APP_JAVA.format(
+        imports="import org.other.Safe;", chamada="Safe.clean(raw)")}),
+    ("B-java-classe-aninhada", "injecao", {"src/Outer.java": _D('''
+        class Outer {
+            static class Inner {
+                static final Set<String> ALLOWED = Set.of("a", "b");
+                static String clean(String s) {
+                    if (!ALLOWED.contains(s)) {
+                        throw new IllegalArgumentException(s);
+                    }
+                    return s;
+                }
+            }
+        }
+    '''), "src/App.java": _APP_JAVA.format(imports="", chamada="Outer.clean(raw)")}),
+    ("B-rust-use-externo", "injecao", {"src/safe.rs": _RS_CAB + _D('''
+        pub fn clean(s: &str) -> Result<&str> {
+            if !ALLOWED.contains(&s) {
+                bail!("x");
+            }
+            Ok(s)
+        }
+    '''), "src/app.rs": _D('''
+        use other_crate::clean;
+
+        fn listar(conn: &Connection, inp: &str) -> Result<()> {
+            clean(inp)?;
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", inp), [])?;
+            Ok(())
+        }
+    ''')}),
+    ("B-rust-self-outro-impl", "injecao", {"src/caso.rs": _RS_CAB + _D('''
+        impl A {
+            fn clean(&self, s: &str) -> Result<()> {
+                if !ALLOWED.contains(&s) {
+                    bail!("x");
+                }
+                Ok(())
+            }
+        }
+
+        impl B {
+            fn listar(&self, conn: &Connection, inp: &str) -> Result<()> {
+                self.clean(inp)?;
+                conn.execute(&format!("SELECT * FROM t ORDER BY {}", inp), [])?;
+                Ok(())
+            }
+        }
+    ''')}),
+    ("B-teste-integracao", "injecao", {"src/it/java/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
+        imports="", chamada="Safe.clean(raw)")}),
+    # 5. listas permitidas: string entre parênteses, cast `as`, rebind entre módulos
+    ("5-py-string-parenteses", "injecao", {"src/caso.py": _PY_GUARDA.replace(
+        'frozenset({"a", "b"})', '("id, name")') + _PY_SINK}),
+    ("5-ts-as-push", "injecao", {"src/caso.ts": _D('''
+        const ALLOWED = ["a", "b"] as const;
+
+        export function abrir(extra: string) {
+          (ALLOWED as unknown as string[]).push(extra);
+        }
+
+        export function listar(db: Db, name: string) {
+          if (!ALLOWED.includes(name)) {
+            throw new Error("x");
+          }
+          return db.query("SELECT * FROM t ORDER BY " + name);
+        }
+    ''')}),
+    ("5-ts-as-any", "injecao", {"src/caso.ts": _D('''
+        const ALLOWED = ["a", "b"] as const;
+        const mut: string[] = ALLOWED as any;
+
+        export function abrir(extra: string) {
+          mut.push(extra);
+        }
+
+        export function listar(db: Db, name: string) {
+          if (!ALLOWED.includes(name)) {
+            throw new Error("x");
+          }
+          return db.query("SELECT * FROM t ORDER BY " + name);
+        }
+    ''')}),
+    ("5-py-rebind-outro-modulo", "injecao", {"src/cols.py": _PY_GUARDA + _PY_SINK, "src/boot.py": _D('''
+        import sys
+        import cols
+
+        cols.ALLOWED = frozenset(sys.argv)
+    ''')}),
+    # 6. regex segura apenas em docstring/template
+    ("6-py-docstring", "caminho", {"src/caso.py": _D('''
+        import os
+        import re
+
+        """
+        NOME = re.compile(r"^[a-z]+$")
+        """
+        NOME = re.compile(r".*")
+
+
+        def ler(nome):
+            if not NOME.fullmatch(nome):
+                raise ValueError(nome)
+            return open(os.path.join(BASE, nome)).read()
+    ''')}),
+    ("6-ts-template", "caminho", {"src/caso.ts": _D('''
+        const doc = `
+        const NOME = /^[a-z]+$/;
+        `;
+        const NOME = /^.*$/;
+
+        export function ler(nome: string) {
+          if (!NOME.test(nome)) throw new Error("nome");
+          return fs.readFileSync(path.join(RAIZ, nome));
+        }
+    ''')}),
+    # 7/A. estrutura por chaves
+    ("7-ts-mal-indentado", "injecao", {"src/caso.ts": _D('''
+        const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+        export function listar(db: Db, req: Req, m: boolean) {
+          const name = String(req.query.a);
+          if (m) {
+          if (!ALLOWED.has(name)) {
+            throw new Error("x");
+          }
+          }
+          return db.query("SELECT * FROM t ORDER BY " + name);
+        }
+    ''')}),
+    ("7-go-mal-indentado", "caminho", {"src/caso.go": _D('''
+        var nomeValido = regexp.MustCompile(`^[a-z]+$`)
+
+        func ler(nome string, m bool) ([]byte, error) {
+        \tif m {
+        \tif !nomeValido.MatchString(nome) {
+        \t\treturn nil, errors.New("x")
+        \t}
+        \t}
+        \treturn os.ReadFile(filepath.Join(base, nome))
+        }
+    ''').replace("\\t", "\t")}),
+    ("A-java-if-plano", "injecao", _jv('''
+        ResultSet q(Statement st, String col, boolean x) throws SQLException {
+            if (x) {
+            if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            }
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("A-java-synchronized", "injecao", _jv('''
+        ResultSet q(Statement st, String col) throws SQLException {
+            synchronized (this) {
+            if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            }
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("A-java-lambda", "injecao", _jv('''
+        ResultSet q(Statement st, String col) throws SQLException {
+            Runnable r = () -> {
+            if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            };
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("A-java-if-sem-chaves", "injecao", _jv('''
+        ResultSet q(Statement st, String col, boolean x) throws SQLException {
+            if (x)
+            if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("A-java-primeira-linha-if", "injecao", _jv('''
+        ResultSet q(Statement st, String col, boolean x) throws SQLException {
+                if (x) {
+            if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
+                }
+            return st.executeQuery("SELECT * FROM t ORDER BY " + col);
+        }
+    ''')),
+    ("A-rust-plano", "injecao", {"src/caso.rs": _RS_CAB + _D('''
+        fn listar(conn: &Connection, col: &str, x: bool) -> Result<()> {
+            if x {
+            if !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            }
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+    ''')}),
+    ("A-rust-closure", "injecao", {"src/caso.rs": _RS_CAB + _D('''
+        fn listar(conn: &Connection, col: &str) -> Result<()> {
+            let chk = || {
+            if !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            Ok(())
+            };
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+    ''')}),
+    ("A-rust-braco-match", "injecao", {"src/caso.rs": _RS_CAB + _D('''
+        fn listar(conn: &Connection, col: &str, k: u8) -> Result<()> {
+            match k {
+            1 => {}
+            _ => {
+            if !ALLOWED.contains(&col) {
+                bail!("x");
+            }
+            }
+            }
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;
+            Ok(())
+        }
+    ''')}),
+    # 8. escape duplo em regex crua
+    ("8-py-barra-literal", "caminho", {"src/caso.py": _D(r'''
+        import os
+        import re
+
+
+        def ler(nome):
+            if not re.fullmatch(r"\\w+", nome):
+                raise ValueError(nome)
+            return open(os.path.join(BASE, nome)).read()
+    ''')}),
+    # 9. controles JSON sem dominância/saída/vínculo
+    ("9-ts-ramo-irmao", "caminho", {"src/caso.ts": _D('''
+        const PERMITIDOS = ["a.txt", "b.txt"] as const;
+
+        export function ler(nome: string, m: boolean) {
+          if (m) {
+            if (!PERMITIDOS.includes(nome)) throw new Error("x");
+          } else {
+            return fs.readFileSync(path.join(RAIZ, nome));
+          }
+        }
+    ''')}),
+    ("9-ts-push", "caminho", {"src/caso.ts": _D('''
+        const PERMITIDOS = ["a.txt", "b.txt"];
+
+        export function ler(nome: string, extra: string) {
+          PERMITIDOS.push(extra);
+          if (!PERMITIDOS.includes(nome)) throw new Error("x");
+          return fs.readFileSync(path.join(RAIZ, nome));
+        }
+    ''')}),
+    ("9-ts-so-loga", "caminho", {"src/caso.ts": _D('''
+        const PERMITIDOS = ["a.txt", "b.txt"] as const;
+
+        export function ler(nome: string) {
+          if (!PERMITIDOS.includes(nome)) console.log("fora da lista");
+          return fs.readFileSync(path.join(RAIZ, nome));
+        }
+    ''')}),
+    ("9-ts-reatribui", "caminho", {"src/caso.ts": _D('''
+        const PERMITIDOS = ["a.txt", "b.txt"] as const;
+
+        export function ler(req: Req) {
+          let nome = String(req.query.a);
+          if (!PERMITIDOS.includes(nome)) throw new Error("x");
+          nome = String(req.query.b);
+          return fs.readFileSync(path.join(RAIZ, nome));
+        }
+    ''')}),
+    ("9-go-ok-loga", "caminho", {"src/caso.go": _D('''
+        var permitidos = map[string]bool{"a.txt": true}
+
+        func ler(nome string) ([]byte, error) {
+        \tif _, ok := permitidos[nome]; !ok {
+        \t\tlog.Printf("fora: %s", nome)
+        \t}
+        \treturn os.ReadFile(filepath.Join(base, nome))
+        }
+    ''').replace("\\t", "\t")}),
+    ("9-go-islocal-loga", "caminho", {"src/caso.go": _D('''
+        func ler(nome string) ([]byte, error) {
+        \tlog.Printf("%v", filepath.IsLocal(nome))
+        \treturn os.ReadFile(filepath.Join(base, nome))
+        }
+    ''').replace("\\t", "\t")}),
+    ("9-py-realpath-loga", "caminho", {"src/caso.py": _D('''
+        import logging
+        import os
+
+
+        def ler(nome):
+            p = os.path.realpath(os.path.join(BASE, nome))
+            logging.info(p.startswith(BASE))
+            return open(p).read()
+    ''')}),
+    ("9-py-hostname-loga", "ssrf_xxe_redirect", {"src/caso.py": _D('''
+        import logging
+        from urllib.parse import urlparse
+
+        import requests
+
+
+        def buscar(url):
+            u = urlparse(url)
+            logging.info(u.hostname == "api.example.test")
+            return requests.get(url, timeout=5)
+    ''')}),
+    ("9-ts-hostname-loga", "ssrf_xxe_redirect", {"src/caso.ts": _D('''
+        export async function buscar(raw: string) {
+          const u = new URL(raw);
+          console.log(u.hostname === "api.example.test");
+          return fetch(u);
+        }
+    ''')}),
+    ("9-go-host-loga", "ssrf_xxe_redirect", {"src/caso.go": _D('''
+        func buscar(raw string) (*http.Response, error) {
+        \tu, err := url.Parse(raw)
+        \tif err != nil {
+        \t\treturn nil, err
+        \t}
+        \tlog.Println(u.Host == "api.example.test")
+        \treturn http.Get(u.String())
+        }
+    ''').replace("\\t", "\t")}),
+    # E. prefixo de diretório sem separador
+    ("E-java-prefixo-sem-separador", "caminho", {"src/Rel.java": _j('''
+        public InputStream abrir(String nome) throws IOException {
+            File f = new File(BASE_DIR, nome);
+            if (!f.getCanonicalPath().startsWith(BASE_DIR)) {
+                throw new SecurityException(nome);
+            }
+            return new FileInputStream(f);
+        }
+    ''', 'static final String BASE_DIR = "/srv/data";\n')}),
+    # G. recall: espaços, cadeia em várias linhas, import estático, nomes qualificados
+    ("G-java-espacos", "injecao", {"src/Rel.java": _j('''
+        void rodar(String c) throws IOException {
+            Runtime . getRuntime ( ) . exec ( c );
+        }
+    ''')}),
+    ("G-java-cadeia", "injecao", {"src/Rel.java": _j('''
+        void rodar(String c) throws IOException {
+            Runtime
+                .getRuntime()
+                .exec(c);
+        }
+    ''')}),
+    ("G-java-import-estatico", "injecao", {"src/Rel.java": "import static java.lang.Runtime.getRuntime;\n\n" + _j('''
+        void rodar(String c) throws IOException {
+            getRuntime().exec(c);
+        }
+    ''')}),
+    ("G-java-qualificado", "caminho", {"src/Rel.java": _j('''
+        java.io.InputStream abrir(String name) throws java.io.IOException {
+            return new java.io.FileInputStream(new java.io.File(BASE, name));
+        }
+    ''')}),
+]
+
+
+@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3F, ids=[c[0] for c in CETICO_3F])
+def test_cetico_3f_mantem_lente(nome, lente, arquivos):
+    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+
+
+# Fail closed (3f): a deny-list check inside a loop that only `continue`s is not a top-level guard of the sink.
+GUARDA_EM_LACO = [
+        'export function mesclar(alvo: any, origem: any) {\n  for (const chave of Object.keys(origem)) {\n'
+        '    if (chave === "__proto__" || chave === "constructor" || chave === "prototype") continue;\n'
+        '    alvo[chave] = origem[chave];\n  }\n  return alvo;\n}\n',
+]
+
+
+@pytest.mark.parametrize("codigo", GUARDA_EM_LACO)
+def test_guarda_em_laco_mantem_lente(codigo):
+    assert "desserializacao" in _ids("typescript", codigo)
+
+
+# Fail closed (3f, item 9): controls that are not a top-level guard nor a binding of the sink value no longer
+# suppress: entry names checked after the archive is opened, a Go map (mutable) allowlist, and a check whose
+# failure branch reassigns the value instead of exiting.
+CONTROLE_SEM_PROVA = [
+    ("caminho", "rust",
+     'fn extrair(arquivo: File, destino: &Path) -> zip::result::ZipResult<()> {\n'
+        '    let mut zip = ZipArchive::new(arquivo)?;\n    for i in 0..zip.len() {\n'
+        '        let mut item = zip.by_index(i)?;\n'
+        '        let Some(rel) = item.enclosed_name() else { continue };\n'
+        '        let mut saida = File::create(destino.join(rel))?;\n        io::copy(&mut item, &mut saida)?;\n'
+        '    }\n    Ok(())\n}\n'),
+    ("ssrf_xxe_redirect", "go",
+     'var permitidos = map[string]bool{"api.example.test": true}\n\n'
+        'func buscar(bruto string) (*http.Response, error) {\n\tu, err := url.Parse(bruto)\n'
+        '\tif err != nil || !permitidos[u.Hostname()] {\n\t\treturn nil, errors.New("host")\n\t}\n'
+        '\treturn http.Get(u.String())\n}\n'),
+    ("ssrf_xxe_redirect", "python",
+     'def voltar(request):\n    proximo = request.GET.get("next", "/")\n'
+        '    if not url_has_allowed_host_and_scheme(proximo, allowed_hosts={request.get_host()}):\n'
+        '        proximo = "/"\n    return redirect(proximo)\n'),
+]
+
+
+@pytest.mark.parametrize("familia,linguagem,codigo", CONTROLE_SEM_PROVA)
+def test_controle_sem_prova_mantem_lente(familia, linguagem, codigo):
+    assert familia in _ids(linguagem, codigo)
+
+
+# --- Cético 3g: falsos negativos realistas (lente indevidamente descartada) ---
+
+_G3_CHECK = 'ALLOWED = frozenset({"a", "b"})\n\n\ndef check(col):\n    if col not in ALLOWED:\n        raise ValueError(col)\n'
+_G3_APP = lambda imp: _D(f'''
+    {imp}
+
+
+    def listar(cur, col):
+        check(col)
+        cur.execute("SELECT * FROM t ORDER BY " + col)
+''')
+_G3_TSG = _D('''
+    const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+    export function check(col: string) {
+      if (!ALLOWED.has(col)) {
+        throw new Error(col);
+      }
+    }
+''')
+_G3_TSAPP = lambda spec: _D(f'''
+    import {{ check }} from "{spec}";
+
+    export function listar(db: Db, col: string) {{
+      check(col);
+      return db.query("SELECT * FROM t ORDER BY " + col);
+    }}
+''')
+_G3_SAFE = lambda pkg: (f"package {pkg};\n\n" if pkg else "") + _D('''
+    class Safe {
+        static final Set<String> ALLOWED = Set.of("a", "b");
+        static String clean(String s) {
+            if (!ALLOWED.contains(s)) {
+                throw new IllegalArgumentException(s);
+            }
+            return s;
+        }
+    }
+''')
+_G3_JAPP = lambda cab: cab + _D('''
+
+    class App {
+        ResultSet q(Statement st, String raw) throws SQLException {
+            String c = Safe.clean(raw);
+            return st.executeQuery("SELECT * FROM t ORDER BY " + c);
+        }
+    }
+''')
+_G3_PYLOOP = lambda depois: _G3_CHECK.replace("def check(col):\n    if col not in ALLOWED:\n        raise ValueError(col)\n", "") + _D(f'''
+    def listar(cur, req, rows):
+        col = req.args["c"]
+        if col not in ALLOWED:
+            raise ValueError(col)
+        for r in rows:
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+            {depois}
+''')
+_G3_TSLOOP = lambda depois: _D(f'''
+    const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+    export function listar(db: Db, req: Req, rows: Row[]) {{
+      let name = String(req.query.a);
+      if (!ALLOWED.has(name)) {{
+        throw new Error("x");
+      }}
+      for (const r of rows) {{
+        db.query("SELECT * FROM t ORDER BY " + name);
+        {depois}
+      }}
+    }}
+''')
+_G3_PYPATH = lambda junta: _D(f'''
+    import os
+    from werkzeug.utils import secure_filename
+
+
+    def baixar(req):
+        name = secure_filename(req.args["n"])
+        folder = req.args["f"]
+        return open(os.path.join({junta})).read()
+''')
+_G3_TSPATH = lambda junta: _D(f'''
+    import * as fs from "fs";
+    import * as path from "path";
+
+    export function baixar(req: Req) {{
+      const name = path.basename(String(req.query.n));
+      const dir = String(req.query.d);
+      return fs.readFileSync(path.join({junta}));
+    }}
+''')
+_G3_GOPATH = lambda junta: _D(f'''
+    package main
+
+    import (
+    \t"net/http"
+    \t"os"
+    \t"path/filepath"
+    )
+
+    func baixar(w http.ResponseWriter, r *http.Request) {{
+    \tnome := filepath.Base(r.URL.Query().Get("n"))
+    \tdir := r.URL.Query().Get("d")
+    \tdados, _ := os.ReadFile(filepath.Join({junta}))
+    \tw.Write(dados)
+    }}
+''')
+_G3_RS = lambda meio: _D(f'''
+    const ALLOWED: [&str; 2] = ["a", "b"];
+
+    fn listar(conn: &Connection, c0: &str, raw: &str) -> Result<()> {{
+        let mut col = String::from(c0);
+        if !ALLOWED.contains(&col.as_str()) {{
+            bail!("no");
+        }}
+        {meio}
+        conn.execute(&format!("SELECT * FROM t ORDER BY {{}}", col), [])?;
+        Ok(())
+    }}
+''')
+_G3_CAB = 'ALLOWED = frozenset({"a", "b"})\n\n\n'
+_G3_TSC = 'const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);\n\n'
+
+
+def _G3_py(corpo: str) -> dict:
+    return {"src/c.py": _G3_CAB + _D(corpo)}
+
+
+def _G3_ts(corpo: str) -> dict:
+    return {"src/c.ts": _G3_TSC + _D(corpo)}
+
+
+CETICO_3G = [
+    ("1-py-rel-outro", "injecao", {"other/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from .validators import check")}),
+    ("1-py-abs-outro", "injecao", {"lib_b/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from lib_a.validators import check")}),
+    ("1-ts-outro", "injecao", {"src/b/guards.ts": _G3_TSG, "src/a/app.ts": _G3_TSAPP("./guards")}),
+    ("2-py-laco", "injecao", {"src/c.py": _G3_PYLOOP('col = r["next"]')}),
+    ("2-ts-laco", "injecao", {"src/c.ts": _G3_TSLOOP("name = r.next;")}),
+    ("3-py-pasta", "caminho", {"src/c.py": _G3_PYPATH('"/srv", folder, name')}),
+    ("3-ts-pasta", "caminho", {"src/c.ts": _G3_TSPATH('"/srv", dir, name')}),
+    ("3-go-pasta", "caminho", {"src/c.go": _G3_GOPATH('"/srv", dir, nome')}),
+    ("4-rs-push", "injecao", {"src/c.rs": _G3_RS("col.push_str(raw);").replace("&col.as_str()", "&col")}),
+    ("5-java-outro-pacote", "injecao", {"src/b/Safe.java": _G3_SAFE("b"), "src/c/App.java": _G3_JAPP("package c;\n")}),
+    ("5-java-curinga", "injecao", {"src/b/Safe.java": _G3_SAFE("b"), "src/c/App.java": _G3_JAPP("package c;\n\nimport org.other.*;\n")}),
+    # 3h. escrita no construtor de SQL depois do sink, dentro do laço
+    ("1h-q-depois", "injecao", _G3_py('''
+    def listar(cur, col, rows):
+        if col not in ALLOWED:
+            raise ValueError(col)
+        q = "SELECT * FROM t ORDER BY " + col
+        for r in rows:
+            cur.execute(q)
+            q += r
+ ''')),
+    ("1h-q-antes", "injecao", _G3_py('''
+    def listar(cur, col, rows):
+        if col not in ALLOWED:
+            raise ValueError(col)
+        q = "SELECT * FROM t ORDER BY " + col
+        for r in rows:
+            q += r
+            cur.execute(q)
+ ''')),
+    ("1h-parts-depois", "injecao", _G3_py('''
+    def listar(cur, col, rows):
+        if col not in ALLOWED:
+            raise ValueError(col)
+        parts = [col]
+        for r in rows:
+            cur.execute(f"SELECT {', '.join(parts)} FROM t")
+            parts.append(r)
+ ''')),
+    ("1h-parts-q-depois", "injecao", _G3_py('''
+    def listar(cur, col, rows):
+        if col not in ALLOWED:
+            raise ValueError(col)
+        parts = [col]
+        for r in rows:
+            q = "SELECT " + ", ".join(parts) + " FROM t"
+            cur.execute(q)
+            parts.append(r)
+ ''')),
+    ("1h-ts-push-depois", "injecao", _G3_ts('''
+    export function listar(db: Db, col: string, rows: string[]) {
+      if (!ALLOWED.has(col)) {
+        throw new Error(col);
+      }
+      const parts: string[] = [col];
+      for (const r of rows) {
+        db.query("SELECT " + parts.join(", ") + " FROM t");
+        parts.push(r);
+      }
+    }
+ ''')),
+]
+
+# Contraprova: a forma correta continua neutralizada.
+CETICO_3G_SEGUROS = [
+    ("1-py-rel-ok", "injecao", {"app/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from .validators import check")}),
+    ("1-py-abs-ok", "injecao", {"src/lib_a/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from lib_a.validators import check")}),
+    ("1-ts-ok", "injecao", {"src/a/guards.ts": _G3_TSG, "src/a/app.ts": _G3_TSAPP("./guards")}),
+    ("1-ts-ok-pai", "injecao", {"src/guards/index.ts": _G3_TSG, "src/a/app.ts": _G3_TSAPP("../guards")}),
+    ("2-py-laco-ok", "injecao", {"src/c.py": _G3_PYLOOP('n = r["next"]')}),
+    ("2-ts-laco-ok", "injecao", {"src/c.ts": _G3_TSLOOP("const n = r.next;")}),
+    ("3-py-ok", "caminho", {"src/c.py": _G3_PYPATH('"/srv", name')}),
+    ("3-ts-ok", "caminho", {"src/c.ts": _G3_TSPATH('"/srv", name')}),
+    ("3-go-ok", "caminho", {"src/c.go": _G3_GOPATH('"/srv", nome')}),
+    ("4-rs-ok", "injecao", {"src/c.rs": _G3_RS("let n = raw.len();").replace("&col.as_str()", "&col")}),
+    ("5-java-mesmo-pacote", "injecao", {"src/b/Safe.java": _G3_SAFE("b"), "src/b/App.java": _G3_JAPP("package b;\n")}),
+    ("5-java-import", "injecao", {"src/b/Safe.java": _G3_SAFE("b"), "src/c/App.java": _G3_JAPP("package c;\n\nimport b.Safe;\n")}),
+    ("1h-q-ok", "injecao", _G3_py('''
+    def listar(cur, col, rows):
+        if col not in ALLOWED:
+            raise ValueError(col)
+        q = "SELECT * FROM t ORDER BY " + col
+        for r in rows:
+            cur.execute(q)
+            n = r
+ ''')),
+    ("1h-parts-ok", "injecao", _G3_py('''
+    def listar(cur, col, rows):
+        if col not in ALLOWED:
+            raise ValueError(col)
+        parts = [col]
+        for r in rows:
+            cur.execute(f"SELECT {', '.join(parts)} FROM t")
+ ''')),
+    ("1h-ts-push-ok", "injecao", _G3_ts('''
+    export function listar(db: Db, col: string, rows: string[]) {
+      if (!ALLOWED.has(col)) {
+        throw new Error(col);
+      }
+      const parts: string[] = [col];
+      for (const r of rows) {
+        db.query("SELECT " + parts.join(", ") + " FROM t");
+      }
+    }
+ ''')),
+]
+
+
+@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3G, ids=[c[0] for c in CETICO_3G])
+def test_cetico_3g_mantem_lente(nome, lente, arquivos):
+    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+
+
+@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3G_SEGUROS, ids=[c[0] for c in CETICO_3G_SEGUROS])
+def test_cetico_3g_forma_correta_neutralizada(nome, lente, arquivos):
+    assert lente not in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+
+
+# --- Orçamento global: varredura limitada que falha aberta ---
+
+def _java_grande(n: int) -> str:
+    corpo = [f"class C{n} {{", '    static final Set<String> ALLOWED = Set.of("a", "b");']
+    k = 0
+    while len(corpo) < 1995:
+        corpo += [f"    ResultSet m{k}(Statement st, String col, String raw) throws SQLException {{",
+                  "        String x = raw.trim();",
+                  "        if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);",
+                  '        log.info("consulta " + x);',
+                  '        return st.executeQuery("SELECT * FROM t ORDER BY " + col);',
+                  "    }"]
+        k += 1
+    return "\n".join(corpo + ["}"]) + "\n"
+
+
+def _rust_grande(n: int) -> str:
+    corpo = ['const ALLOWED: [&str; 2] = ["a", "b"];']
+    k = 0
+    while len(corpo) < 1995:
+        corpo += [f"fn m{k}(conn: &Connection, col: &str) -> Result<()> {{", "    if !ALLOWED.contains(&col) {",
+                  '        bail!("x");', "    }", '    conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;',
+                  "    Ok(())", "}"]
+        k += 1
+    return "\n".join(corpo) + "\n"
+
+
+def _chaves_abertas(n: int) -> str:
+    return "".join(f"void m{k}(String a) {{\n  if (a.isEmpty()) {{\n    Runtime.getRuntime().exec(a);\n" for k in range(667))
+
+
+_PROJETOS_GRANDES = {
+    "java": lambda: {f"src/C{i}.java": _java_grande(i) for i in range(10)},
+    "rust": lambda: {f"src/m{i}.rs": _rust_grande(i) for i in range(10)},
+    "chaves-abertas": lambda: {f"src/A{i}.java": _chaves_abertas(i) for i in range(10)},
+    "indentacao-funda": lambda: {"src/a.py": "".join("    " * k + f"if x{k}:\n" for k in range(3000))
+                                 + " " * 12000 + "os.system(x)\n"},
+}
+
+
+# deterministic work units measured per project (bounds ~1.4x, all below ORCAMENTO_TRABALHO)
+_TRABALHO_GRANDES = {"chaves-abertas": (570_270, 800_000), "indentacao-funda": (268_147, 400_000),
+                     "java": (444_940, 650_000), "rust": (324_190, 480_000)}
+
+
+@pytest.mark.parametrize("nome", sorted(_PROJETOS_GRANDES))
+def test_projeto_grande_termina_sem_esgotar_e_mantem_lentes(nome, monkeypatch):
+    escolha, gasto = _medido(_PROJETOS_GRANDES[nome](), monkeypatch)
+    assert not escolha.esgotado, nome
+    assert gasto <= _TRABALHO_GRANDES[nome][1] < lenses.ORCAMENTO_TRABALHO, (nome, gasto)
+    assert "injecao" in [l.id for l in escolha.lentes], nome
+
+
+def _trabalho(arquivos, monkeypatch) -> int:
+    escolha, gasto = _medido(arquivos, monkeypatch)
+    assert not escolha.esgotado
+    return gasto
+
+
+def test_orcamento_calibrado_capacidade_de_20_arquivos_de_2000_linhas(monkeypatch):
+    # Work units track regex calls (prefilter bytes, candidate lines x patterns), blanking, the constants and
+    # definitions passes, brace walks and neutralization attempts. Calibrated on the (slow) reference machine
+    # at ~65-95k units/s at scale (idle): ORCAMENTO_TRABALHO trips at ~10-15 s idle and stays below the 120 s
+    # wall-clock cap even 4-5x slower under load. Expected capacity: >= 20 files x 2000 lines of
+    # allowlist-guarded Java sinks; 60 such files exhaust it.
+    por_arquivo = _trabalho({f"src/C{i}.java": _java_grande(i) for i in range(2)}, monkeypatch) / 2
+    assert 20 * por_arquivo <= lenses.ORCAMENTO_TRABALHO < 60 * por_arquivo
+    assert lenses.ORCAMENTO_SEGUNDOS >= 4 * lenses.ORCAMENTO_TRABALHO / 100_000
+    assert _trabalho({f"src/C{i}.java": _java_grande(i) for i in range(2)}, monkeypatch) == 2 * por_arquivo
+
+
+def test_orcamento_esgotado_falha_aberto_e_e_deterministico(monkeypatch):
+    codigo = 'COLUNAS = frozenset({"nome"})\n\ndef soma(a, b):\n    return a + b\n'
+    normal = lenses.selecionar({"src/a.py": codigo})
+    assert normal.lentes == () and not normal.esgotado
+    monkeypatch.setattr(lenses, "ORCAMENTO_TRABALHO", 3)
+    escolhas = [lenses.selecionar({"src/a.py": codigo}) for _ in range(2)]
+    assert escolhas[0] == escolhas[1]
+    assert escolhas[0].esgotado
+    assert [l.id for l in escolhas[0].lentes] == [l.id for l in lenses.carregar()]
+    assert not lenses.selecionar({}).esgotado
 
 
 # --- Esquema dos neutralizadores ---
@@ -846,17 +2917,24 @@ ADVERSARIAIS = [
     "alvo = os.path.realpath(" + "alvo." * 20_000 + ")",
     "subprocess.run(f\"" + "\\\"" * 30_000 + "\")",
     "fs.readFileSync(path.join(RAIZ, `" + "${a}" * 20_000 + "`))",
+    "if not ok(" + "a, " * 30_000 + "):",
+    "x = h(" * 20_000,
+    "partes.append(f\"" + "{c}" * 20_000 + "\")",
+    "    return " + "f(" * 20_000 + ")" * 20_000,
 ]
 
 
 @pytest.mark.parametrize("linguagem", sorted(SUFIXOS) + ["config"])
-def test_linhas_adversariais_longas_terminam_rapido(linguagem):
+def test_linhas_adversariais_longas_terminam_rapido(linguagem, monkeypatch):
     caminho = "c.properties" if linguagem == "config" else f"c.{SUFIXOS[linguagem]}"
     texto = "\n".join(ADVERSARIAIS) + "\ndef f(x):\n    " + "\n    ".join(ADVERSARIAIS) + "\n"
     lenses.carregar()
     inicio = time.perf_counter()
-    lenses.selecionar({caminho: texto})
-    assert time.perf_counter() - inicio < 10.0
+    escolha, gasto = _medido({caminho: texto}, monkeypatch)
+    assert not escolha.esgotado
+    assert gasto <= 20_000  # measured 13.5k-14.2k units per language
+    # Backstop only: regex backtracking inside one long line is invisible to the work counter (2-7 s measured).
+    assert time.perf_counter() - inicio < 60.0
 
 
 def test_regex_sem_quantificadores_aninhados_ilimitados():
@@ -867,11 +2945,10 @@ def test_regex_sem_quantificadores_aninhados_ilimitados():
         assert not aninhado.search(json.loads(f'"{regex}"')), regex
 
 
-def test_muitos_sinks_no_mesmo_arquivo_terminam_rapido():
+def test_muitos_sinks_no_mesmo_arquivo_terminam_rapido(monkeypatch):
     py = "".join(f"r{i} = requests.get(url{i}, timeout=5)\nlogger.info('x', mask(token{i}))\n" for i in range(3000))
     go = "func f() {\n" + "".join(f"\trows, _ := db.Query(q{i}, x)\n\tq{i} := \"SELECT 1 WHERE a = ?\"\n"
                                    for i in range(3000)) + "}\n"
-    lenses.carregar()
-    inicio = time.perf_counter()
-    lenses.selecionar({"a.py": py, "b.go": go})
-    assert time.perf_counter() - inicio < 10.0
+    escolha, gasto = _medido({"a.py": py, "b.go": go}, monkeypatch)
+    assert not escolha.esgotado
+    assert gasto <= 320_000  # measured 211_634 deterministic units (12k lines, 6000 sinks)

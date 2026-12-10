@@ -29,7 +29,9 @@ Definições (resultado por caso em `resultado_caso`, agregados em `metricas`):
 - precisao_lentes = acertos nos positivos / total de lentes selecionadas em todos os casos;
   recall = acertos / positivos; f1 = média harmônica das duas;
 - investigacao_certa = (positivos com acerto e 0 extras + negativos sem lente) / casos;
-- bytes_foco = bytes UTF-8 do texto de `lenses.foco`; média separada para positivos e negativos.
+- bytes_foco = bytes UTF-8 do texto de `lenses.foco`; média separada para positivos e negativos;
+- esgotado: `Selecao.esgotado` (orçamento de trabalho esgotado: todas as lentes, falha aberta); só relatado,
+  não entra em nenhuma outra métrica.
 """
 import argparse
 import hashlib
@@ -126,7 +128,7 @@ def carregar_casos(raiz: Path) -> list[Caso]:
 
 def resultado_caso(ident: str, linguagem: str, positivo: bool, familia: str, dificil: bool,
                    esperada: str | None, isca: str | None, selecionadas: list[str], indice: bool,
-                   bytes_foco: int) -> dict:
+                   bytes_foco: int, esgotado: bool = False) -> dict:
     acerto = positivo and esperada in selecionadas
     return {
         "id": ident, "linguagem": linguagem, "positivo": positivo, "familia": familia, "dificil": dificil,
@@ -137,6 +139,7 @@ def resultado_caso(ident: str, linguagem: str, positivo: bool, familia: str, dif
         "falso_alarme_qualquer": not positivo and bool(selecionadas),
         "falso_alarme_isca": not positivo and isca in selecionadas,
         "bytes_foco": bytes_foco,
+        "esgotado": esgotado,
     }
 
 
@@ -147,7 +150,7 @@ def avaliar_caso(caso: Caso) -> dict:
     lente = lente_da_familia(caso.familia)
     return resultado_caso(caso.id, caso.linguagem, caso.positivo, caso.familia, caso.dificil,
                           lente if caso.positivo else None, None if caso.positivo else lente,
-                          ids, escolha.indice, len(texto.encode("utf-8")))
+                          ids, escolha.indice, len(texto.encode("utf-8")), escolha.esgotado)
 
 
 def _razao(a, b):
@@ -179,6 +182,7 @@ def metricas(resultados: list[dict]) -> dict:
         "investigacao_certa": certas, "fracao_investigacao_certa": _razao(certas, len(resultados)),
         "bytes_foco_medio_positivos": _media([r["bytes_foco"] for r in positivos]),
         "bytes_foco_medio_negativos": _media([r["bytes_foco"] for r in negativos]),
+        "esgotado": sum(1 for r in resultados if r.get("esgotado")),
     }
 
 
@@ -215,6 +219,8 @@ def resumo_markdown(resultado: dict) -> str:
               _linha("geral", agregados["geral"])]
     for rotulo, chave in (("família", "por_familia"), ("linguagem", "por_linguagem"), ("difícil", "por_dificil")):
         linhas += [_linha(f"{rotulo}: {g}", m) for g, m in agregados[chave].items()]
+    linhas += ["", f"Orçamento de trabalho esgotado (falha aberta): {agregados['geral']['esgotado']}/"
+                   f"{agregados['geral']['casos']} casos."]
     return "\n".join(linhas)
 
 
