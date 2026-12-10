@@ -15,6 +15,7 @@ from importlib import import_module
 import io
 from pathlib import PurePosixPath
 import re
+import time
 import tokenize
 
 from .architecture import _aliases, _module, _relative_base
@@ -37,7 +38,10 @@ PRIVATE = "bloqueado pela verificação de privacidade"
 LIMIT = "limite de arquivos dependentes"
 BUDGET = "excede o orçamento"
 
-_GO_PACKAGE = re.compile(r"^\s*package\s+(\w+)", re.MULTILINE)
+_GO_PACKAGE = re.compile(r"^[ \t]*package[ \t]+(\w+)", re.MULTILINE)
+# Repository text is untrusted: line scans skip longer lines, and every pattern below is linear on the rest.
+_MAX_LINE = 2000
+_MAX_STATEMENT_LINES = 50
 
 
 @dataclass(frozen=True)
@@ -160,6 +164,29 @@ def _rust_root(cited):
         directory = PurePosixPath(directory).parent.as_posix()
 
 
+def _ancestors(directory):
+    while True:
+        yield directory
+        if directory in ("", "."):
+            return
+        directory = PurePosixPath(directory).parent.as_posix()
+
+
+def _rust_without_root(cited, segments):
+    """No lib.rs/main.rs above: `crate::a::b` is `a/b.rs` or `a/b/mod.rs` under one ancestor, only if unique."""
+    if segments[0] == "crate":
+        module = "/".join(segments[1:])
+        if not module:
+            return OUTSIDE
+        return _unique(cited, [path for directory in _ancestors(cited.directory)
+                               for path in (_under(directory, module + ".rs"), _under(directory, module + "/mod.rs"))])
+    # `self`/`super` are relative to the cited module itself, so its directory stands in for the crate root.
+    directory = cited.directory
+    if PurePosixPath(cited.path).name == "mod.rs":
+        directory = PurePosixPath(directory).parent.as_posix()
+    return _rust_module(cited, directory, segments, [])
+
+
 def _rust(cited, item):
     if not item.origin:
         return NOT_IMPORTED
@@ -169,8 +196,11 @@ def _rust(cited, item):
     if segments[0] not in ("crate", "super", "self"):
         return EXTERNAL
     root, roots = _rust_root(cited)
-    if root is None:
-        return OUTSIDE
+    found = _rust_without_root(cited, segments) if root is None else _rust_module(cited, root, segments, roots)
+    return found if found in (OUTSIDE, AMBIGUOUS) else ((found, item.name),)
+
+
+def _rust_module(cited, root, segments, roots):
     relative = cited.path[len(root) + 1:] if root not in ("", ".") else cited.path
     module = relative[:-3].split("/")
     if module[-1] == "mod" or module in (["lib"], ["main"]):
@@ -184,10 +214,8 @@ def _rust(cited, item):
             module.pop()
     module += segments
     if not module:
-        found = _unique(cited, roots)
-    else:
-        found = _unique(cited, (_under(root, "/".join(module) + ".rs"), _under(root, "/".join(module) + "/mod.rs")))
-    return found if found in (OUTSIDE, AMBIGUOUS) else ((found, item.name),)
+        return _unique(cited, roots)
+    return _unique(cited, (_under(root, "/".join(module) + ".rs"), _under(root, "/".join(module) + "/mod.rs")))
 
 
 def _go(cited, item):
@@ -256,6 +284,12 @@ def resolve(path, unresolved, entries, scope):
     return found, omitted
 
 
+def _in_time(deadline):
+    """A dependency analysis past its deadline stops; callers already treat ValueError as "no dependencies"."""
+    if deadline is not None and time.monotonic() > deadline:
+        raise ValueError("Análise de dependências excedeu o tempo.")
+
+
 def _mentions(source, symbol):
     return all(re.search(rf"(?<![\w$]){re.escape(part)}(?![\w$])", source) for part in symbol.split("."))
 
@@ -275,11 +309,22 @@ def _checks(found, files, private, package):
     return checks, reasons
 
 
-def collect(index, path, source, unresolved, root):
-    """Read candidate files once and keep the single proven definition of each name, up to MAX_FILES files."""
-    found, omitted = resolve(path, unresolved, index.entries, index.scope)
+def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None):
+    """Read candidate files once and keep the single proven definition of each name, up to MAX_FILES files.
+
+    Lower priority, and never reported when unproven: producers of the target's parameter/receiver values
+    (only when `name` is given) and constants the cited file imports without the target using them. Such a
+    constant is sent only when it is within reach: named in `question`, used by a dependency already sent, or
+    referenced anywhere in the cited file outside its imports (a sibling function counts).
+    """
+    extras = imported_values(path, source, unresolved)
+    found, omitted = resolve(path, [*unresolved, *extras], index.entries, index.scope)
+    extra = {(item.name, item.kind) for item in extras}
+    found = sorted(found, key=lambda item: (item.name, item.kind) in extra)
+    omitted = [item for item in omitted if (item.name, item.kind) not in extra]
     wanted = list(dict.fromkeys(option for item in found for option, _ in item.options))
     files = read_inventory(index, wanted).files if wanted else {}
+    _in_time(deadline)
     private = {name for name in files if privacy_flags({name: files[name]})}
     package = _GO_PACKAGE.search(source) if path.endswith(".go") else None
     checks, reasons = _checks(found, files, private, package)
@@ -288,8 +333,18 @@ def collect(index, path, source, unresolved, root):
     for (number, option, _, stage), rows in zip(checks, proven):
         if rows:
             proofs[number].append((stage, option, rows))
-    selected, names = {}, {}
+    selected, names, constants = {}, {}, 0
+    _in_time(deadline)
+    producers = value_producers(index, path, source, name, unresolved) if name else None
+    _in_time(deadline)
+
+    def add(option, rows, label):
+        selected[option] = {**selected.get(option, {}), **rows}
+        names[option] = [*names.get(option, ()), label]
+
     for item, candidates, reason in zip(found, proofs, reasons):
+        if (item.name, item.kind) in extra:
+            continue
         # The best stage among all inventory candidates decides; an unproven best one hides the rest.
         first = [entry for entry in candidates if entry[0] == min(item.stages)]
         if len(first) != 1:
@@ -299,10 +354,33 @@ def collect(index, path, source, unresolved, root):
         if option not in selected and len(selected) >= MAX_FILES:
             omitted.append(Omission(item.name, item.kind, LIMIT))
             continue
-        selected[option] = {**selected.get(option, {}), **rows}
-        names[option] = [*names.get(option, ()), (item.name, item.kind)]
+        add(option, rows, (item.name, item.kind))
+    for dependency in producers.dependencies if producers else ():
+        files.setdefault(dependency.path, producers.sources[dependency.path])
+        for label in dependency.names:
+            if dependency.path not in selected and len(selected) >= MAX_FILES:
+                omitted.append(Omission(label[0], label[1], LIMIT))
+            else:
+                add(dependency.path, dict(dependency.rows), label)
+    layout = _layout(PurePosixPath(path).suffix.casefold(), source)
+    import_lines = {n for lines, _ in layout.imports for n in lines} if layout else set()
+    reach = set(re.findall(r"[\w$]+", question)) | {
+        word for option in selected for text in selected[option].values() for word in re.findall(r"[\w$]+", text)
+    } | {word for number, text in enumerate(_normalized(source).split("\n"), 1) if number not in import_lines
+         for word in re.findall(r"[\w$]+", text)}
+    for item, candidates in zip(found, proofs):
+        first = [entry for entry in candidates if entry[0] == min(item.stages)]
+        if (item.name, item.kind) not in extra or len(first) != 1 or constants >= MAX_IMPORTED:
+            continue
+        if item.name.split(".")[-1] not in reach:
+            continue
+        (_, option, rows), = first
+        suffix = PurePosixPath(option).suffix.casefold()
+        if _defines_constant(suffix, item.name, rows) and (option in selected or len(selected) < MAX_FILES):
+            add(option, rows, (item.name, IMPORTED_CONSTANT))
+            constants += 1
     dependencies = tuple(Dependency(option, tuple(sorted(lean_rows(option, files[option], selected[option]).items())),
-                                    tuple(names[option])) for option in selected)
+                                    tuple(dict.fromkeys(names[option]))) for option in selected)
     return dependencies, omitted
 
 
@@ -454,9 +532,7 @@ _LANGUAGES = {".py": "python", ".ts": "script", ".tsx": "script", ".rs": "script
 # Contexto mínimo suficiente: the line numbers show the gaps, so structure-only lines are not sent.
 _STRUCTURE = re.compile(r"^[\s{}()\[\];,]*$")
 _JAVA_IMPORT = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;\s*$")
-_TS_IMPORT = re.compile(r"""^\s*import\s+(?:type\s+)?(.+?)\s+from\s+(['"])[^'"]*\2\s*;?\s*$""")
 _GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
-_RUST_USE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);\s*$")
 _RUST_RAW = re.compile(r'b?r(#*)"')
 _CHAR = re.compile(r"'(?:\\[^']*|[^\\'\n])'")
 _IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
@@ -604,10 +680,74 @@ def _go_name(alias, path):
     return frozenset({last.replace("-", "_")})
 
 
+def _squeezed(text):
+    """One space for each whitespace run: boolean matches on it cannot backtrack over long runs."""
+    return " ".join(text.split())
+
+
+def ts_import(statement):
+    """(clause, module) of `import CLAUSE from "module"`, parsed by hand; None for anything else."""
+    text = _squeezed(statement)
+    if text.endswith(";"):
+        text = text[:-1].rstrip()
+    if not text.startswith("import ") or len(text) < 2 or text[-1] not in "'\"":
+        return None
+    opening = text.rfind(text[-1], 0, len(text) - 1)
+    module = text[opening + 1:-1]
+    head = text[:opening].rstrip()
+    if opening < 0 or "'" in module or '"' in module or not head.endswith(" from"):
+        return None
+    clause = head[len("import "):-len(" from")].strip()
+    clause = clause[len("type "):].strip() if clause.startswith("type ") else clause
+    return (clause, module) if clause and not any(char in clause for char in ";'\"") else None
+
+
+def rust_use(statement):
+    """The path of `[pub[(..)]] use PATH;`, parsed by hand; None for anything else."""
+    text = _squeezed(statement)
+    if not text.endswith(";"):
+        return None
+    text = text[:-1].rstrip()
+    if text.startswith("pub"):
+        rest = text[3:]
+        if rest.startswith("("):
+            close = rest.find(")")
+            if close < 0:
+                return None
+            rest = rest[close + 1:]
+        if not rest.startswith(" "):
+            return None
+        text = rest.lstrip()
+    if not text.startswith("use "):
+        return None
+    path = text[4:].strip()
+    return path if path and ";" not in path else None
+
+
+def statements(source, starts, ends):
+    """Statements beginning on a line that starts with one of `starts`, joined until a line ends with `ends`.
+
+    Each statement spans at most _MAX_STATEMENT_LINES lines; longer lines are skipped, so the scan is linear.
+    """
+    lines = _normalized(source).split("\n")
+    for number, line in enumerate(lines):
+        stripped = line.lstrip()
+        if len(line) > _MAX_LINE or not stripped.startswith(starts):
+            continue
+        parts = []
+        for following in lines[number:number + _MAX_STATEMENT_LINES]:
+            if len(following) > _MAX_LINE:
+                break
+            parts.append(following)
+            if following.rstrip().endswith(ends):
+                yield " ".join(parts)
+                break
+
+
 def _c_like_imports(lines, suffix, skipped):
     imports, block = [], None
     for number, line in enumerate(lines, 1):
-        if number in skipped:
+        if number in skipped or len(line) > _MAX_LINE:
             continue
         if suffix == ".go":
             if block is not None:
@@ -618,28 +758,28 @@ def _c_like_imports(lines, suffix, skipped):
                     imports.extend(block[1])
                     block = None
                     continue
-                entry = _GO_IMPORT.match(line.split("//")[0])
+                entry = _GO_IMPORT.match(_squeezed(line.split("//")[0]))
                 if entry:
                     block[1].append(((number,), _go_name(entry.group(1), entry.group(2))))
                 continue
-            if re.match(r"^\s*import\s*\(\s*$", line):
+            if _squeezed(line) in ("import (", "import("):
                 block = (number, [])
             elif line.lstrip().startswith("import"):
-                single = _GO_IMPORT.match(line)
+                single = _GO_IMPORT.match(_squeezed(line))
                 if single:
                     imports.append(((number,), _go_name(single.group(1), single.group(2))))
         elif suffix == ".java":
-            found = _JAVA_IMPORT.match(line)
+            found = _JAVA_IMPORT.match(_squeezed(line))
             if found:
                 imports.append(((number,), None if found.group(2) else frozenset({found.group(1).split(".")[-1]})))
         elif suffix == ".rs":
-            found = _RUST_USE.match(line)
+            found = rust_use(line)
             if found:
-                imports.append(((number,), _rust_names(found.group(1))))
+                imports.append(((number,), _rust_names(found)))
         else:
-            found = _TS_IMPORT.match(line)
+            found = ts_import(line)
             if found:
-                imports.append(((number,), _ts_names(found.group(1))))
+                imports.append(((number,), _ts_names(found[0])))
     return imports
 
 
@@ -698,11 +838,358 @@ def lean_rows(path, source, rows, *, keep_comments=False):
     comments = (layout.comments - layout.protected) & rows.keys()
     imported = {n for lines, _ in layout.imports for n in lines}
     code = rows.keys() - structure - comments
-    used = "\n".join(rows[n] for n in sorted(code - imported))
+    used = set(re.findall(r"[\w$]+", "\n".join(rows[n] for n in sorted(code - imported))))
     dropped = set()
     for lines, names in layout.imports:
-        if names is not None and not any(re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", used) for name in names):
+        if names is not None and not names & used:
             dropped.update(lines)
     code -= dropped
     kept = code | (comments if keep_comments else _kept_comments(rows, comments, code))
     return {n: rows[n] for n in sorted(kept)} if kept else rows
+
+
+# Classe 4: constants the cited file imports, even when the target itself does not use them.
+
+IMPORTED_CONSTANT = "constante importada sem uso no alvo"
+MAX_IMPORTED = 5
+MAX_IMPORTED_SCAN = 8
+_CONSTANT_ROWS = 6
+_JAVA_STATIC = re.compile(r"import static ([\w.]+)\.(\w+) ?;")
+_CONSTANT_DEFINITIONS = {
+    ".py": r"^(?!.*\blambda\b)(?:{0}\s*(?::[^=]*)?=(?!=)|class\s+{0}\s*\([^)]*Enum)",
+    ".ts": r"^(?!.*=>)(?!.*\bfunction\b).*(?:\b(?:const|let|var)\s+{0}\b|\benum\s+{0}\b)",
+    ".rs": r"\b(?:const|static)\s+{0}\s*:|\benum\s+{0}\b",
+    ".java": r"\bfinal\b[^=(]*\b{0}\s*=|\benum\s+{0}\b",
+}
+_CONSTANT_DEFINITIONS[".tsx"] = _CONSTANT_DEFINITIONS[".ts"]
+
+
+def _python_imported(source):
+    try:
+        tree = ast.parse(_normalized(source))
+    except _PARSE_ERRORS:
+        return []
+    return [(alias.name, "." * node.level + (node.module or "")) for node in tree.body
+            if isinstance(node, ast.ImportFrom) for alias in node.names if alias.name != "*"]
+
+
+def _script_imported(source):
+    found = []
+    for statement in statements(source, ("import ", "import\t", "import{"), ("'", '"', ";")):
+        parsed = ts_import(statement.replace("import{", "import {", 1))
+        if parsed is None:
+            continue
+        inner = re.search(r"\{([^{}]*)\}", parsed[0])
+        for part in inner.group(1).split(",") if inner else ():
+            original = re.sub(r"^\s*type\s+", "", part).split(" as ")[0].strip()
+            if _IDENTIFIER.match(original):
+                found.append((original, parsed[1]))
+    return found
+
+
+def _rust_imported(source):
+    found = []
+    for statement in statements(source, ("use ", "pub "), (";",)):
+        path = rust_use(statement)
+        if path is None:
+            continue
+        head, brace, group = path.partition("{")
+        if "{" in group or "*" in path or not head.startswith(("crate::", "super::", "self::")):
+            continue
+        for item in group.rstrip(" }").split(",") if brace else [path]:
+            full = (head if brace else "") + item.strip().split(" as ")[0].strip()
+            name = full.rsplit("::", 1)[-1]
+            if name != "self" and _IDENTIFIER.match(name):
+                found.append((name, full))
+    return found
+
+
+def imported_values(path, source, unresolved):
+    """Names imported by the cited file that the target does not use: candidates for unused-constant defects."""
+    suffix = PurePosixPath(path).suffix.casefold()
+    if suffix == ".py":
+        found = _python_imported(source)
+    elif suffix in (".ts", ".tsx"):
+        found = _script_imported(_normalized(source))
+    elif suffix == ".rs":
+        found = _rust_imported(_normalized(source))
+    elif suffix == ".java":
+        found = [(f"{match.group(1).rsplit('.', 1)[-1]}.{match.group(2)}", match.group(1))
+                 for statement in statements(source, ("import ",), (";",))
+                 if (match := _JAVA_STATIC.fullmatch(_squeezed(statement)))]
+    else:
+        return ()
+    used = {item.name.split(".")[0] for item in unresolved} | {item.name for item in unresolved}
+    kept = [Unresolved(name, "constante", origin) for name, origin in dict.fromkeys(found) if name not in used]
+    return tuple(kept[:MAX_IMPORTED_SCAN])
+
+
+def _defines_constant(suffix, symbol, rows):
+    """A short proven definition that is a constant or an enum, never a function or other type."""
+    pattern = _CONSTANT_DEFINITIONS.get(suffix)
+    if not pattern or not rows or len(rows) > _CONSTANT_ROWS or any(len(text) > _MAX_LINE for text in rows.values()):
+        return False
+    definition = re.compile(pattern.format(re.escape(symbol.split(".")[-1])))
+    return any(definition.search(text) for text in rows.values())
+
+
+# Classe 6: who builds the values the target receives (parameter and receiver types).
+
+PRODUCER = "produtor do valor"
+MANY_PRODUCERS = "mais de 2 produtores"
+MAX_PRODUCERS = 2
+_MAX_PRODUCED_TYPES = 2
+_MAX_SCANNED = 32  # snapshot.MAX_FILES: one capture reads them all; a partial read proves no producer
+_MAX_STATEMENT = 6
+_MAX_ARGUMENTS = 3
+_ARGUMENT_WINDOW = 30
+_TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*\.py$|_test\.(?:py|go)$|"
+                        r"\.(?:test|spec)\.tsx?$|Tests?\.java$")
+_MODIFIERS = r"(?:(?:public|private|protected|static|final|abstract|synchronized|native|default|async|readonly|override)\s+)*"
+_CONTROL = re.compile(r"^\s*(?:if|for|while|switch|catch|return|new|throw|else|do|try|case|await|yield)\b")
+_FUNCTION_HEADERS = {
+    ".py": re.compile(r"^\s*(?:async\s+)?def\s"),
+    ".go": re.compile(r"^func\b"),
+    ".rs": re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s"),
+    ".ts": re.compile(r"\bfunction\b|=>\s*\{\s*$|^\s*" + _MODIFIERS + r"[\w$]+\s*(?:<[^>]*>)?\([^;]*\)\s*(?::[^;=]*)?\{\s*$"),
+    ".java": re.compile(r"^\s*(?:@\w+\s+)*" + _MODIFIERS + r"(?:<[^>]*>\s*)?(?:[\w.<>\[\], ?]+\s+)?\w+\s*\([^;]*$"),
+}
+_FUNCTION_HEADERS[".tsx"] = _FUNCTION_HEADERS[".ts"]
+_OWNER_HEADER = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:pub(?:\([^)]*\))?\s+)?" + _MODIFIERS
+                           + r"(?:sealed\s+)?(?:class|interface|enum|record|impl|object|trait)\b")
+# Text right before the target name in its own declaration.
+_NAME_PREFIX = {
+    ".py": re.compile(r"^\s*(?:async\s+)?def\s+$"),
+    ".go": re.compile(r"^func\s+(?:\([^)]*\)\s*)?$"),
+    ".rs": re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+$"),
+    ".ts": re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?\s+|" + _MODIFIERS
+                      + r"|(?:const|let|var)\s+)$"),
+    ".java": re.compile(r"^\s*(?:@\w+\s+)*" + _MODIFIERS + r"(?:<[^>]*>\s*)?(?:[\w.<>\[\], ?]+\s+)?$"),
+}
+_NAME_PREFIX[".tsx"] = _NAME_PREFIX[".ts"]
+_PRODUCER_PATTERNS = {
+    ".py": r"(?<![\w.]){0}\s*\(",
+    ".ts": r"\bnew\s+{0}\s*[(<]|:\s*{0}\s*=(?![=>])|\bas\s+{0}\b|\bsatisfies\s+{0}\b",
+    ".java": r"\bnew\s+{0}\s*[(<{{]",
+    ".go": r"(?<![\w\].*]){0}\s*\{{",
+    ".rs": r"(?<![\w:]){0}\s*\{{",
+}
+_PRODUCER_PATTERNS[".tsx"] = _PRODUCER_PATTERNS[".ts"]
+_NOT_PRODUCER_PREFIX = re.compile(r"(?:\)|->|\bimpl|\bfor|\bstruct|\benum|\bunion|\btrait|\btype|\bclass|\bdef|>)\s*$")
+_LOCAL_TYPE = r"(?:class|struct|interface|enum|record|type|trait)\s+{0}\b"
+
+
+@dataclass(frozen=True)
+class Producers:
+    """Producer statements of the target's argument types: other files as dependencies, the cited file apart."""
+    dependencies: tuple[Dependency, ...]
+    omitted: tuple[Omission, ...]
+    local_rows: dict
+    sources: dict
+
+
+_NO_PRODUCERS = Producers((), (), {}, {})
+
+
+def _indent(text):
+    return len(text) - len(text.lstrip())
+
+
+def _comment(text):
+    return text.lstrip().startswith(("//", "#", "*", "/*"))
+
+
+def _balance(text):
+    return sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
+
+
+def _block_end(suffix, lines, start):
+    """Last line index of the block opened at `start` (indentation for Python, braces elsewhere)."""
+    if suffix == ".py":
+        end = start
+        for number in range(start + 1, len(lines)):
+            if lines[number].strip() and _indent(lines[number]) <= _indent(lines[start]):
+                break
+            end = number
+        return end
+    depth, opened = 0, False
+    for number in range(start, len(lines)):
+        depth += lines[number].count("{") - lines[number].count("}")
+        opened = opened or "{" in lines[number]
+        if opened and depth <= 0:
+            return number
+    return len(lines) - 1
+
+
+def _enclosing(suffix, lines, number, pattern):
+    """Nearest line above with less indentation matching `pattern`; block openers in between are skipped."""
+    threshold = _indent(lines[number])
+    for above in range(number - 1, -1, -1):
+        text = lines[above]
+        if not text.strip() or _comment(text) or _indent(text) >= threshold:
+            continue
+        if len(text) <= _MAX_LINE and pattern.search(_squeezed(text)) and not (suffix != ".py" and _CONTROL.match(text)):
+            return above
+        threshold = _indent(text)
+        if threshold == 0:
+            return None
+    return None
+
+
+def _target_header(suffix, lines, name):
+    """(line index, parameter text) of the target's unique declaration, None when unproven."""
+    prefix = _NAME_PREFIX.get(suffix)
+    owner, _, member = name.rpartition(".")
+    if prefix is None or not member:
+        return None
+    use = re.compile(rf"(?<![\w$.]){re.escape(member)}[ \t]*(?:<[^<>]*>[ \t]*)?(?:\(|(?::[^=]*)?=[ \t]*(?:async[ \t]+)?(?:\(|function))")
+    found = []
+    for number, text in enumerate(lines):
+        match = use.search(text) if len(text) <= _MAX_LINE else None
+        if not match or not prefix.match(_squeezed(text[:match.start()]) + " ") or _CONTROL.match(text):
+            continue
+        tail = " ".join(line[:_MAX_LINE] for line in lines[number:number + 8])
+        start = text.index("(", match.start()) if "(" in text[match.start():] else None
+        if start is None:
+            continue
+        depth, end = 0, None
+        for offset, char in enumerate(tail[start:], start):
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if depth == 0:
+                end = offset
+                break
+        rest = tail[end + 1:end + 200] if end else ""
+        if end is None or (suffix not in (".py", ".go", ".rs") and rest.lstrip().startswith(";")):
+            continue
+        found.append((number, (text[:match.start()] if suffix == ".go" else "") + tail[start:end + 1]))
+    if owner and len(found) > 1:
+        owned = re.compile(rf"\b{re.escape(owner.split('.')[-1])}\b")
+        found = [(number, params) for number, params in found if owned.search(
+            params if suffix == ".go" else lines[_owner_line(suffix, lines, number)])]
+    return found[0] if len(found) == 1 else None
+
+
+def _owner_line(suffix, lines, number):
+    owner = _enclosing(suffix, lines, number, _OWNER_HEADER)
+    return number if owner is None else owner
+
+
+def _signature_types(index, path, source, lines, name, unresolved):
+    """Parameter (and Go receiver) types defined in the commit: in the cited file or resolved to another file."""
+    suffix = PurePosixPath(path).suffix.casefold()
+    header = _target_header(suffix, lines, name)
+    if header is None:
+        return None, []
+    found, _ = resolve(path, [item for item in unresolved if "." not in item.name], index.entries, index.scope)
+    known = {item.name for item in found}
+    types = []
+    squeezed = [_squeezed(line) for line in lines if len(line) <= _MAX_LINE]
+    for word in dict.fromkeys(re.findall(r"(?<![\w$.])([A-Z][\w$]*)", header[1])):
+        local = re.compile(r"(?:export )?(?:pub(?:\([^)]*\))? )?" + _MODIFIERS + _LOCAL_TYPE.format(re.escape(word)))
+        if word in known or any(local.match(line) for line in squeezed):
+            types.append(word)
+    return header[0], types[:_MAX_PRODUCED_TYPES]
+
+
+def _producer_lines(suffix, lines, kind):
+    pattern = re.compile(_PRODUCER_PATTERNS[suffix].format(re.escape(kind)))
+    for number, text in enumerate(lines):
+        if _comment(text) or len(text) > _MAX_LINE:
+            continue
+        for match in pattern.finditer(text):
+            if suffix in (".go", ".rs", ".py") and _NOT_PRODUCER_PREFIX.search(_squeezed(text[:match.start()])):
+                continue
+            yield number, match.start()
+            break
+
+
+def _producer_rows(suffix, lines, number, column):
+    """The producer statement, the lines above defining names it uses, and the headers locating it."""
+    end, depth = number, _balance(lines[number][column:])
+    while depth > 0 and end + 1 < len(lines) and end - number < _MAX_STATEMENT - 1:
+        end += 1
+        depth += _balance(lines[end])
+    rows = set(range(number, end + 1))
+    header = _enclosing(suffix, lines, number, _FUNCTION_HEADERS[suffix])
+    if header is not None:
+        rows.add(header)
+        owner = _enclosing(suffix, lines, header, _OWNER_HEADER) if _indent(lines[header]) else None
+        rows.update(() if owner is None else (owner,))
+    floor = header + 1 if header is not None else max(0, number - _ARGUMENT_WINDOW)
+    statement = " ".join(line[:_MAX_LINE] for line in lines[number:end + 1])[column:]
+    defined = 0
+    for word in dict.fromkeys(re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)", statement)):
+        if defined >= _MAX_ARGUMENTS:
+            break
+        assignment = re.compile(rf"(?<![\w$.]){re.escape(word)}[ \t]*(?::[^=;]{{0,200}})?(?::=|=(?![=>]))")
+        line = next((above for above in range(number - 1, floor - 1, -1)
+                     if not _comment(lines[above]) and len(lines[above]) <= _MAX_LINE
+                     and assignment.search(lines[above])), None)
+        if line is not None:
+            rows.add(line)
+            defined += 1
+    return {line + 1: lines[line] for line in sorted(rows)}
+
+
+def _scanned(index, path, family):
+    """Same-language, non-test inventory files, nearest directories first."""
+    parts = PurePosixPath(path).parent.parts
+
+    def distance(other):
+        shared = 0
+        for mine, theirs in zip(parts, PurePosixPath(other).parent.parts):
+            if mine != theirs:
+                break
+            shared += 1
+        return -shared, other
+
+    others = [other for other in index.entries if other != path and other.casefold().endswith(family)
+              and not _TEST_PATH.search(other) and _safe(other, index.entries)]
+    return sorted(others, key=distance)[:_MAX_SCANNED]
+
+
+def value_producers(index, path, source, name, unresolved):
+    """Up to 2 producers per parameter/receiver type of the target (`new T(`, `T{`, `&T{`, `: T =`, `T(`).
+
+    `dependencies` holds producers in other files; `local_rows` those in the cited file outside the target,
+    to be merged into the target block. More than 2 producers of a type send none (an unproven omission that
+    `collect` does not report), and nothing is concluded unless every scanned file was actually read.
+    """
+    key = (path, name, tuple(unresolved))
+    return _cached("producers", path, source, key, lambda: _value_producers(index, path, source, name, unresolved))
+
+
+def _value_producers(index, path, source, name, unresolved):
+    suffix = PurePosixPath(path).suffix.casefold()
+    if suffix not in _PRODUCER_PATTERNS or not _safe(path, index.entries):
+        return _NO_PRODUCERS
+    lines = _normalized(source).split("\n")
+    header, types = _signature_types(index, path, source, lines, name, unresolved)
+    if not types:
+        return _NO_PRODUCERS
+    target = range(header, _block_end(suffix, lines, header) + 1)
+    wanted = _scanned(index, path, _FAMILIES[suffix])
+    files = read_inventory(index, wanted).files if wanted else {}
+    if set(wanted) - files.keys() or any(privacy_flags({other: files[other]}) for other in wanted):
+        # A file left out by the capture limits or the privacy check could hold a producer: prove nothing.
+        return _NO_PRODUCERS
+    texts = {path: lines, **{other: _normalized(files[other]).split("\n") for other in wanted}}
+    found, omitted, local = {}, [], {}
+    for kind in types:
+        places = [(other, number, column) for other, text in texts.items()
+                  for number, column in _producer_lines(suffix, text, kind)
+                  if not (other == path and number in target)]
+        if len(places) > MAX_PRODUCERS:
+            omitted.append(Omission(kind, PRODUCER, MANY_PRODUCERS))
+            continue
+        for other, number, column in places:
+            rows = _producer_rows(suffix, texts[other], number, column)
+            if other == path:
+                local.update(rows)
+            else:
+                rows_before, labels = found.get(other, ({}, []))
+                found[other] = ({**rows_before, **rows}, [*labels, (kind, PRODUCER)])
+    dependencies = tuple(Dependency(other, tuple(sorted(rows.items())), tuple(dict.fromkeys(labels)))
+                         for other, (rows, labels) in found.items())
+    local = lean_rows(path, source, local) if local else {}
+    return Producers(dependencies, tuple(omitted), local, {other: files[other] for other in found})

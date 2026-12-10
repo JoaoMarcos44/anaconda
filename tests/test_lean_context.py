@@ -179,7 +179,7 @@ def test_dependency_analysis_errors_keep_the_question(tmp_path, monkeypatch):
     revision = _scope(tmp_path, {"src/a.py": "from .b import g\ndef f():\n    return g()\n" + ("# " + "y" * 80 + "\n") * 20,
                                  "src/b.py": "def g():\n    return 1\n"}, "src")
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise OSError("git indisponível")
 
     monkeypatch.setattr(cross_file, "collect", broken)

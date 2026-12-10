@@ -717,3 +717,294 @@ def question_focus(target, name, terms, payloads):
         candidate = {n: path_rows[n] for n in sorted(path_rows) if n in kept[path] or n in extra}
         result[path] = lean_rows(path, text, candidate)
     return Focus(result, tuple(n for n in omitted if n in rows))
+
+
+# --- Definitions named by the question without a cited file (R5) ---
+
+_DEFINITION_SUFFIXES = frozenset({".py", ".java", ".ts", ".tsx", ".go", ".rs"})
+# Repository text is untrusted: every per-line pattern below is anchored and free of adjacent optional runs
+# that could match the same characters, and lines longer than _MAX_LINE are never matched.
+_MAX_LINE = 2000
+_HEADER_LINES = 16
+_GO_FUNC = re.compile(r"[ \t]*func\b[ \t]*(?:\([ \t]*(?:[\w$]+[ \t]+)?(?:\*[ \t]*)?([A-Za-z_]\w*)[ \t]*"
+                      r"(?:\[[^\]]*\][ \t]*)?\)[ \t]*)?([A-Za-z_]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(")
+_RUST_FN = re.compile(r"[ \t]*(?:pub(?:[ \t]*\([^)]*\))?[ \t]+)?(?:(?:const|async|unsafe|extern)[ \t]+)*fn[ \t]+"
+                      r"([A-Za-z_]\w*)")
+_RUST_IMPL = re.compile(r"[ \t]*(?:unsafe[ \t]+)?impl\b")
+_RUST_IMPL_NAME = re.compile(r"[ \t]*&?[ \t]*(?:\w+::)*([A-Za-z_]\w*)")
+_TS_FUNCTION = re.compile(r"[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?function\b[ \t]*(?:\*[ \t]*)?"
+                          r"([A-Za-z_$][\w$]*)")
+_TS_ARROW = re.compile(r"[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)[ \t]*(?::[^=]*)?=[ \t]*"
+                       r"(?:async[ \t]+)?(?:function\b|\([^)]*\)[ \t]*(?::[^=]*)?=>|[A-Za-z_$][\w$]*[ \t]*=>)")
+_TYPE_HEADER = re.compile(r"\b(?:class|interface|enum|record|object|trait)[ \t]+([A-Za-z_$][\w$]*)")
+_ANNOTATION = re.compile(r"[ \t]*@[\w.]+(?:\([^)]*\))?")
+_TYPE_TOKEN = re.compile(r"[\w$<>\[\],.?]+")
+_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+_NOT_MEMBER = frozenset({"if", "for", "while", "switch", "catch", "return", "new", "throw", "else", "do", "try",
+                         "synchronized", "super", "this", "function", "await", "yield", "case"})
+
+
+class _Header:
+    """A container header: `group(1)` is its name, like a match object."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def group(self, _):
+        return self.name
+
+
+def _rust_impl(text):
+    """`impl X`, `impl<T> X<T>` or `impl Trait for X` names X; parsed by hand, without backtracking."""
+    found = _RUST_IMPL.match(text)
+    if not found:
+        return None
+    head = text[found.end():].split("{", 1)[0]
+    if " for " in head:
+        head = head.rsplit(" for ", 1)[1]
+    else:
+        stripped = head.lstrip()
+        if stripped.startswith("<"):
+            depth, index = 0, 0
+            for index, char in enumerate(stripped):
+                depth += char == "<"
+                depth -= char == ">"
+                if depth == 0:
+                    break
+            head = stripped[index + 1:]
+    name = _RUST_IMPL_NAME.match(head)
+    return _Header(name.group(1)) if name else None
+
+
+def _declared_member(text):
+    """The method a Java/TS class-body line declares, parsed token by token; None when it is not a declaration."""
+    index = 0
+    while (annotation := _ANNOTATION.match(text, index)) and annotation.end() > index:
+        index = annotation.end()
+    paren = text.find("(", index)
+    if paren < 0 or text.rstrip().endswith(";"):
+        return None
+    head = text[index:paren].rstrip()
+    if head.endswith(">"):  # generic method: name<T>(
+        cut = head.rfind("<")
+        head = head[:cut].rstrip() if cut > 0 else head
+    tokens = head.split()
+    if not tokens or not _IDENT.fullmatch(tokens[-1]) or tokens[-1] in _NOT_MEMBER:
+        return None
+    if not all(_TYPE_TOKEN.fullmatch(token) for token in tokens[:-1]):
+        return None
+    return tokens[-1]
+
+
+@dataclass(frozen=True)
+class Definition:
+    """A function or method: `name` routes it (`Tipo.metodo` or `funcao`), lines are 1-based and inclusive."""
+    path: str
+    name: str
+    owner: str
+    leaf: str
+    first: int
+    signature_end: int
+    last: int
+
+
+def _python_definitions(path, source):
+    try:
+        tree = ast.parse(_normalized(source))
+    except _PARSE_ERRORS:
+        return []
+    found = []
+
+    def add(node, owner):
+        first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+        name = f"{owner}.{node.name}" if owner else node.name
+        found.append(Definition(path, name, owner, node.name, first, max(node.lineno, node.body[0].lineno - 1),
+                                node.end_lineno))
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add(node, "")
+        elif isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    add(member, node.name)
+    return found
+
+
+def _c_like_definition(suffix, text, owner):
+    """(owner, leaf) declared by one masked line, else None."""
+    if suffix == ".go":
+        found = _GO_FUNC.match(text)
+        return (found.group(1) or "", found.group(2)) if found else None
+    if suffix == ".rs":
+        found = _RUST_FN.match(text)
+        return (owner, found.group(1)) if found else None
+    if suffix in (".ts", ".tsx"):
+        found = _TS_FUNCTION.match(text) or (None if owner else _TS_ARROW.match(text))
+        if found:
+            return "", found.group(1)
+    if not owner:
+        return None
+    name = _declared_member(text)
+    return (owner, name) if name else None
+
+
+def _brace_pairs(masked):
+    """One pass: (line, column) of each `{` -> line of its matching `}`; unmatched braces are left out."""
+    pairs, stack = {}, []
+    for number, line in enumerate(masked, 1):
+        for column, char in enumerate(line):
+            if char == "{":
+                stack.append((number, column))
+            elif char == "}" and stack:
+                pairs[stack.pop()] = number
+    return pairs
+
+
+def _brace_span(masked, pairs, start):
+    """(line of the opening brace, line of its match) for a declaration at `start`; None for `;` first.
+
+    The signature is looked for within _HEADER_LINES lines; the body end comes from the precomputed pairs.
+    """
+    parens = 0
+    for number in range(start, min(len(masked), start + _HEADER_LINES - 1) + 1):
+        for column, char in enumerate(masked[number - 1]):
+            if char in "([":
+                parens += 1
+            elif char in ")]":
+                parens -= 1
+            elif char == ";" and parens == 0:
+                return None
+            elif char == "{" and parens <= 0:
+                close = pairs.get((number, column))
+                return (number, close) if close else None
+    return None
+
+
+def _c_like_definitions(path, suffix, source):
+    masked = _masked(suffix, source)
+    if masked is None:
+        return []
+    pairs = _brace_pairs(masked)
+    found, containers, number = [], [], 1
+    while number <= len(masked):
+        while containers and containers[-1][1] < number:
+            containers.pop()
+        text = masked[number - 1]
+        if len(text) > _MAX_LINE:
+            number += 1
+            continue
+        owner = containers[-1][0] if containers else ""
+        header = (_rust_impl(text) if suffix == ".rs" else None) or (
+            _TYPE_HEADER.search(text) if suffix != ".go" else None)
+        declared = None if header else _c_like_definition(suffix, text, owner)
+        span = _brace_span(masked, pairs, number) if header or declared else None
+        if header and span:
+            containers.append((header.group(1), span[1]))
+        elif declared and span:
+            declared_owner, leaf = declared
+            name = f"{declared_owner}.{leaf}" if declared_owner else leaf
+            found.append(Definition(path, name, declared_owner, leaf, number, span[0], span[1]))
+            number = span[1]
+        number += 1
+    return found
+
+
+def definitions(path, source):
+    """Functions and methods of one supported file, in source order; [] when the file cannot be read."""
+    suffix = PurePosixPath(path).suffix.casefold()
+    if suffix == ".py":
+        return _python_definitions(path, source)
+    return _c_like_definitions(path, suffix, source) if suffix in _DEFINITION_SUFFIXES else []
+
+
+def enclosing(found, line):
+    """The innermost definition holding `line`, else None."""
+    holding = [d for d in found if d.first <= line <= d.last]
+    return min(holding, key=lambda d: d.last - d.first) if holding else None
+
+
+def _key(name):
+    return _ascii(name).replace("_", "").replace("$", "").casefold()
+
+
+def _near(left, right):
+    """Equal keys, or one edit (insert, delete, substitute, swap) apart for names of at least six characters."""
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 6 or abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        diff = [i for i, (a, b) in enumerate(zip(left, right)) if a != b]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
+                                  and left[diff[0]] == right[diff[1]] and left[diff[1]] == right[diff[0]])
+    short, long_ = sorted((left, right), key=len)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+_QUALIFIED_MENTION = re.compile(r"(?<![\w$.:/\\])([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
+                                r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
+_PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]*)`?(?![\w$.:/\\])")
+
+
+def _code_like(word, quoted):
+    return quoted or ("_" in word.strip("_") or re.search(r"[a-z][A-Z]", word) is not None)
+
+
+def _mentions(question, suffixes):
+    """(position, owner, leaf, fuzzy) mentions: `Tipo.metodo`/`Tipo::metodo`, then names that look like code.
+
+    Only qualified or backquoted mentions may match a near spelling; a bare word must match exactly.
+    """
+    found, taken = [], []
+    for match in _QUALIFIED_MENTION.finditer(question):
+        if "." + match.group(2).casefold() in suffixes:
+            continue
+        found.append((match.start(), match.group(1), match.group(2), True))
+        taken.append(match.span())
+    for match in _PLAIN_MENTION.finditer(question):
+        word = match.group(1)
+        quoted = match.group(0).startswith("`") and match.group(0).endswith("`")
+        if any(a <= match.start() < b for a, b in taken) or not _code_like(word, quoted) or len(word) < 3:
+            continue
+        found.append((match.start(), "", word, quoted))
+    return sorted(found)
+
+
+def mentions_code(question, suffixes=frozenset()):
+    """Whether the question writes any `Tipo.metodo` or code-like name worth looking up."""
+    return bool(_mentions(question, suffixes))
+
+
+def _candidates(owner, leaf, found, fuzzy):
+    leaf_key, owner_key = _key(leaf), _key(owner)
+    same = (lambda a, b: _near(a, b)) if fuzzy else (lambda a, b: a == b)
+    if owner:
+        return [d for d in found if d.owner and same(_key(d.owner), owner_key) and same(_key(d.leaf), leaf_key)]
+    return [d for d in found if same(_key(d.leaf), leaf_key)]
+
+
+def named_definitions(question, found, suffixes=frozenset(), limit=3):
+    """Definitions the question names, in mention order; () when a name is ambiguous or too many are named."""
+    named = []
+    for _, owner, leaf, fuzzy in _mentions(question, suffixes):
+        matches = _candidates(owner, leaf, found, False) or (_candidates(owner, leaf, found, True) if fuzzy else [])
+        if len({(d.path, d.name, d.first) for d in matches}) > 1:
+            return ()
+        if matches and matches[0] not in named:
+            named.append(matches[0])
+    return tuple(named) if len(named) <= limit else ()
+
+
+def call_rows(source, caller, callee_leaf, after=5):
+    """Signature plus each line of `caller` calling `callee_leaf` and up to `after` following body lines."""
+    lines = _normalized(source).split("\n")
+    pattern = re.compile(rf"(?<![\w$]){re.escape(callee_leaf)}[ \t]*(?:<[^()<>]*>[ \t]*)?!?\(")
+    calls = [n for n in range(caller.signature_end + 1, caller.last + 1)
+             if len(lines[n - 1]) <= _MAX_LINE and pattern.search(lines[n - 1])]
+    if not calls:
+        return {}
+    wanted = set(range(caller.first, caller.signature_end + 1))
+    for n in calls:
+        wanted.update(range(n, min(caller.last, n + after) + 1))
+    return {n: lines[n - 1] for n in sorted(wanted) if lines[n - 1].strip()}

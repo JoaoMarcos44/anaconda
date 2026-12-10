@@ -164,11 +164,15 @@ def test_private_dependency_is_omitted(tmp_path, doubles):
 
 
 def test_without_unresolved_list_the_context_is_unchanged(tmp_path, doubles):
+    # R5: only None (unproven target) skips the analysis; an empty list still runs it, and an imported
+    # constant referenced in the cited file outside its imports is within reach.
     revision = _revision(tmp_path)
     doubles["unresolved"] = None
     without = _context(revision)
     doubles["unresolved"] = ()
-    assert _context(revision).text == without.text and without.paths == (CITED,)
+    empty = _context(revision)
+    assert without.paths == (CITED,) and empty.text.startswith(without.text)
+    assert "constante importada sem uso no alvo" in empty.text
 
 
 def test_whole_cited_file_also_gains_dependencies(tmp_path, doubles):

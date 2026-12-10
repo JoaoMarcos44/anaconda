@@ -53,7 +53,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/update` | Atualizar o pacote no ambiente Python desta instalação. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
-| `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. |
+| `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. Mesmo desligado, um arquivo de dados citado por caminho na pergunta pode ir; arquivos citados só por literal no código e caminhos ocultos exigem `/config on`. |
 | `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
 | `/cache` | Mostrar os bytes do último prompt, do contexto e do histórico, as reutilizações locais e os tokens informados pelo provedor na última resposta. |
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
@@ -206,7 +206,7 @@ anaconda --repo . --scope .github/workflows --include-config --authorized --priv
 anaconda --repo . --scope anaconda_harness/schema.json --include-config --authorized --index
 ```
 
-`--include-config` e `/config on` habilitam arquivos JSON, TOML ou YAML escolhidos por caminho. O escopo literal `.github/workflows` inclui seus arquivos YAML diretos. Um escopo amplo como `.` conserva o inventário padrão de código. Filtros de nomes sensíveis, política, objetos Git, links, tamanho, codificação e privacidade continuam ativos. A leitura local passa pelo filtro de conteúdo. Regras AST trabalham com Python. A análise de uma configuração depende de leitura textual ou da revisão autorizada do lote.
+`--include-config` e `/config on` habilitam arquivos JSON, TOML ou YAML escolhidos por caminho. Na conversa, com a configuração desligada, um arquivo JSON, TOML, YAML, `.properties` ou `go.mod` citado por caminho na própria pergunta é escolha explícita do operador e entra no contexto, numerado e sujeito à confirmação; caminhos ocultos (como `.github/...`) e nomes ou rótulos sensíveis continuam fora. Arquivos de dados nomeados apenas por um literal de caminho no código enviado (por exemplo `open("config/limites.json")`) só entram com `--include-config` ou `/config on`; desligada, a referência é ignorada em silêncio. O escopo literal `.github/workflows` inclui seus arquivos YAML diretos. Um escopo amplo como `.` conserva o inventário padrão de código. Filtros de nomes sensíveis, política, objetos Git, links, tamanho, codificação e privacidade continuam ativos. A leitura local passa pelo filtro de conteúdo. Regras AST trabalham com Python. A análise de uma configuração depende de leitura textual ou da revisão autorizada do lote.
 
 ## Política e privacidade
 
