@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from anaconda_harness import classes, reporting
+from anaconda_harness import classes, lenses, reporting
 from anaconda_harness.ledger import (achados_da_classe, classes_do_achado, classes_por_achado, classificar_achado,
                                      load, save)
 
@@ -89,6 +89,16 @@ def test_resolucao_por_cwe_familia_capec_e_classe_sem_lente():
     assert humano.lente is None and humano.humana
     with pytest.raises(ValueError):
         classes.resolver("CWE-999999")
+
+
+def test_familia_do_catalogo_coerente_com_a_lente_que_declara_o_cwe():
+    entradas = classes._entradas()
+    divergentes = [(lente.id, f"CWE-{c}", entradas[f"CWE-{c}"]["familia"])
+                   for lente in lenses.carregar() for c in lente.cwes
+                   if f"CWE-{c}" in entradas and entradas[f"CWE-{c}"]["familia"] != lente.id]
+    assert divergentes == []
+    resolucao = classes.resolver("CWE-915")
+    assert (resolucao.lente.id, resolucao.familia) == ("desserializacao", "desserializacao")
 
 
 def test_cobertura_conta_somente_estatico_e_config():

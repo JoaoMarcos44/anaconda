@@ -101,6 +101,15 @@ def test_triagem_e_deterministica_sobre_nome_sintetico():
     assert modulo.triar("cwe", "Qualquer Coisa", "Base", "Deprecated") == ("nao_aplicavel", "")
 
 
+def test_atributos_dinamicos_de_objeto_sao_desserializacao(por_id):
+    modulo = _construtor()
+    nome = "Improperly Controlled Modification of Dynamically-Determined Object Attributes"
+    assert modulo.familia_de(nome) == "desserializacao"
+    assert por_id["CWE-915"]["familia"] == "desserializacao"
+    assert modulo.familia_de(por_id["CWE-1321"]["nome"]) == "injecao"
+    assert por_id["CWE-1321"]["familia"] == "injecao"
+
+
 @pytest.mark.skipif(not FONTE_MD.exists(), reason="fonte .md ausente (CI)")
 def test_regeneracao_identica_ao_versionado():
     modulo = _construtor()

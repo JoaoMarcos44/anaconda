@@ -96,6 +96,8 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
     if resolucao.entrada is not None:
         _registro(resolucao.entrada)
     if resolucao.lente is not None:
+        if len(partes) == 2:
+            raise ValueError("Esta classe tem lente; use /investigar CLASSE sem criar para ativá-la.")
         session.lentes = tuple(dict.fromkeys([*session.lentes, resolucao.lente.id]))
         print(lenses.foco([resolucao.lente]))
         print(f"Lentes ativas: {_ativas(session)}. /plano e /auditar usam este foco após a confirmação.")
@@ -108,6 +110,12 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
             _criar_hipotese(session, resolucao.entrada, authorized=authorized)
     elif len(partes) == 2:
         raise ValueError("Somente classes dinâmicas ou não aplicáveis viram caso de hipótese.")
+    else:
+        linha = next((l for l in classes.cobertura() if l["familia"] == resolucao.familia), None)
+        if linha is not None:
+            print(f"Cobertura da família: {linha['familia']} {linha['com_lente']}/{linha['total']} com lente.")
+        print("Só referência (nenhuma lente foi ativada; as lentes ativas não mudam):")
+        print(lenses.texto_indice())
 
 
 def handle_classify(session, arg: str) -> None:

@@ -9,10 +9,11 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from anaconda_harness import cli
+from anaconda_harness import cli, lens_ui
 from anaconda_harness.ledger import classes_do_achado
 from anaconda_harness.provenance import Reply
 
@@ -198,6 +199,26 @@ class CatalogoCliTests(unittest.TestCase):
         self.assertRegex(out, r"investigation_[0-9a-f]{32}")
         self.assertIn("CWE-208", out.split("/caso")[-1] if "/caso" in out else out)
         self.assertEqual(self.envios, [])
+
+    def test_investigar_criar_em_classe_com_lente_e_rejeitado_sem_mudar_lentes(self):
+        session = SimpleNamespace(lentes=())
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "tem lente"):
+            lens_ui.handle_investigate(session, "CWE-89 criar")
+        self.assertEqual(session.lentes, ())
+
+    def test_investigar_classe_estatica_sem_lente_mostra_cobertura_e_indice(self):
+        session = SimpleNamespace(lentes=("caminho",))
+        saida = io.StringIO()
+        with redirect_stdout(saida):
+            lens_ui.handle_investigate(session, "CWE-862")
+        out = saida.getvalue()
+        self.assertIn("sem lente nesta versão", out)
+        self.assertIn("Índice de lentes", out)
+        self.assertIn("authz 0/", out)
+        self.assertEqual(session.lentes, ("caminho",))
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "Somente classes dinâmicas"):
+            lens_ui.handle_investigate(session, "CWE-862 criar")
+        self.assertEqual(session.lentes, ("caminho",))
 
     def test_console_lentes_auto_e_off(self):
         code, out, err = self.console([f'/repo "{self.repo}"', "/escopo src", "/lentes auto", "/lentes",
