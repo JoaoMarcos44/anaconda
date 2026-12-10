@@ -106,7 +106,8 @@ _LITERAIS = r"(?:[\"'][^\"'\n]{0,80}[\"']\s*,?\s*){1,30}"
 _PERTENCE = (
     r"(?<![\w.$])@v@\s+(?:not\s+)?in\s+(?<![\w.$])" + _LISTA + r"\b",
     r"(?<![\w.$])@v@\s+(?:not\s+)?in\s*[\[{(]\s*" + _LITERAIS + r"[\]})]",
-    r"(?<![\w.$])" + _LISTA + r"\.(?:contains|contains_key|containsKey|has|includes)\(\s*&?\*?@v@\s*\)",
+    r"(?<![\w.$])" + _LISTA + r"\.(?:contains|contains_key|containsKey|has|includes)\(\s*&?\*?@v@"
+    r"(?:\.as_(?:str|ref|slice)\(\))?\s*\)",  # K17: borrow/view adapters still check v itself
     r"\[\s*" + _LITERAIS + r"\]\s*\.includes\(\s*@v@\s*\)",
     r"\bslices\.Contains\(\s*" + _LISTA + r"\s*,\s*@v@\s*\)",
     r"(?<![\w.$])" + _LISTA + r"\[\s*@v@\s*\]",
@@ -516,7 +517,31 @@ def _padroes_sink(lente_: Lente, linguagem: str, texto: str) -> tuple[re.Pattern
     if compostos:  # runs of indentation collapsed: scanning deep indentation with `\s*`-led patterns is quadratic
         texto = _BRANCOS.sub(" ", texto)
     contextuais = tuple(sink for sink, exige in compostos if exige.search(texto))
+    if lente_.id == "ssrf_xxe_redirect" and linguagem == "python":
+        contextuais += _clientes_http(texto)
     return dict(lente_.sinks).get(linguagem, ()) + contextuais
+
+
+_REQUEST_POR_NOME = re.compile(r"(?<![\w$])(?:[\w$]+\.)*\w*(?i:client|session|http|pool)\w*\.request\(")
+
+
+def _clientes_http(texto: str) -> tuple[re.Pattern, ...]:
+    """Python `.request(` on an HTTP client: a receiver whose name contains client/session/http/pool, or a name the
+    file binds to a client constructor (`s = requests.Session()`, `with httpx.Client() as c`)."""
+    nomes = set()
+    for linha in texto.splitlines():
+        if not re.search(r"Session\(|Client\(|PoolManager\(|ConnectionPool\(", linha):
+            continue
+        a = re.match(r"\s*(?:self\.)?(?P<a>[A-Za-z_]\w*)\s*=\s*(?:await\s+)?(?:requests\.Session|httpx\.(?:Async)?Client|urllib3\."
+                     r"(?:PoolManager|HTTPS?ConnectionPool)|aiohttp\.ClientSession)\(", linha)
+        if a:
+            nomes.add(a.group("a"))
+        nomes.update(re.findall(r"(?:requests\.Session|httpx\.(?:Async)?Client|urllib3\.(?:PoolManager|HTTPS?ConnectionPool)|"
+                                r"aiohttp\.ClientSession)\([^()\n]{0,200}\)\s+as\s+([A-Za-z_]\w*)", linha))
+    padroes = [_REQUEST_POR_NOME]
+    if nomes:
+        padroes.append(re.compile(r"(?<![\w$.])(?:self\.)?(?:" + "|".join(map(re.escape, sorted(nomes))) + r")\.request\("))
+    return tuple(padroes)
 
 
 _BRANCOS = re.compile(r"[ \t]{2,}")
@@ -570,6 +595,10 @@ def _achados(lente_: Lente, linguagem: str, caminho: str, linhas: list[str], log
                     for (papel, padroes), cand in zip(grupos, candidatas)
                     if (cand is None or i in cand) and (_casa(padroes, linhas, i, logicas[i]) or (
                         i in normais and any(p.search(normais[i]) for p in _uniao(tuple(padroes)))))]
+    # K8: an import line is never a sink by itself when every use of what it imports is a sink line of its own
+    linhas_sink = {s.linha - 1 for s in achados if s.papel == "sink"}
+    achados = [Sinal(s.caminho, s.linha, "guard") if s.papel == "sink" and _import_coberto(
+        linguagem, linhas, s.linha - 1, linhas_sink) else s for s in achados]
     duros: set[int] = set()
     if lente_.id == "injecao" and linguagem in _APELIDOS:
         achados, duros = _chamadas_de_apelidos(linguagem, caminho, linhas, logicas, achados, indice)
@@ -614,6 +643,8 @@ def _chamadas_de_apelidos(linguagem: str, caminho: str, linhas: list[str], logic
                 novos.append(Sinal(caminho, i + 1, "sink"))
     if not nomes:
         return _ordenados(achados + novos), duros
+    # K10: an alias of a non-shell API defined in this file keeps direct-call semantics (argv checked like a call)
+    nao_shell = {n for n in nomes if linguagem == "typescript" and _apelido_nao_shell(codigo, n)}
     alternativa = "|".join(map(re.escape, sorted(nomes)))
     chamada = re.compile(r"(?<![\w.$])(?:" + alternativa + r")(?:\s*\(|\.(?:apply|accept|call|run|get|exec)\()")
     uso = re.compile(r"(?<![\w.$])(?:" + alternativa + r")\b")
@@ -634,7 +665,7 @@ def _chamadas_de_apelidos(linguagem: str, caminho: str, linhas: list[str], logic
         logica = logicas[i][0]
         inicio = logica.find(m.group(0))
         dados = _identificadores(_ESCAPES.sub(" ", logica[max(0, inicio) + len(m.group(0)) - 1:]), None, True)
-        if dados:
+        if dados and not (nao_shell and re.match(r"(?:" + "|".join(map(re.escape, nao_shell)) + r")\b", m.group(0))):
             duros.add(i + 1)
         if i + 1 not in sinks:
             novos.append(Sinal(caminho, i + 1, "sink" if dados else "guard"))
@@ -806,23 +837,70 @@ def _declaracao(contexto: _Contexto, i: int) -> str:
     return logica
 
 
+def _campo_mutavel(contexto: _Contexto, valor: str) -> bool:
+    """`this.x`/`self.x`: a field not declared `final` in the file (any call may rebind it)."""
+    m = re.fullmatch(r"(?:this|self)\.(?P<n>\w+)", valor)
+    if not m:
+        return False
+    return not any(re.search(r"\bfinal\b[^=;(\n]*\b" + re.escape(m.group("n")) + r"\s*[;=]", l) for l in contexto.codigo)
+
+
+def _chama_metodo(linha: str) -> bool:
+    """The line calls something other than an exception constructor or a control keyword."""
+    sem = re.sub(r"\bnew\s+[\w.]+\s*\(|\b(?:if|for|while|switch|catch|return|throw|synchronized)\s*\(", " ", _sem_textos(linha))
+    return re.search(r"[\w$]\s*\(", sem) is not None
+
+
+def _url_mutada(contexto: _Contexto, nome: str, i: int) -> bool:
+    """A URL object's host/origin parts are written (`u.host = ..`, `Object.assign(u, ..)`) in the function before
+    line i: a host check made on it no longer holds."""
+    ini, _, _ = _escopo(contexto, i)
+    n = re.escape(nome)
+    mutacao = re.compile(r"(?<![\w$.])" + n + r"\.(?:host|hostname|href|port|protocol|origin|username|password|pathname)\s*"
+                         r"(?:\+)?=(?!=)|\bObject\.assign\(\s*" + n + r"\b")
+    return any(mutacao.search(_sem_textos(contexto.codigo[j])) for j in range(ini, i))
+
+
+def _derivado_estavel(contexto: _Contexto, derivado: str, valor: str, i: int) -> bool:
+    """`derivado` was last assigned from `valor` before line i, and neither name is rebound from there to the sink
+    (a check on `u = new URL(base)` says nothing about `base` once `base = base + path`)."""
+    uso = re.compile(r"(?<![\w.$])" + re.escape(valor) + r"\b")
+    linhas = contexto.linhas
+    for d in range(i - 1, -1, -1):
+        m = _ATRIBUICAO.match(linhas[d])
+        if m and m.group("t") == derivado:
+            if not uso.search(linhas[d][m.end():]):
+                return False
+            if any(_reatribui(linhas[k], valor) or _reatribui(linhas[k], derivado) for k in range(d + 1, i)):
+                return False
+            return not _campo_mutavel(contexto, valor) or not any(
+                _chama_metodo(linhas[k]) for k in range(d + 1, i) if not re.search(r"(?<![\w$.])" + re.escape(derivado)
+                                                                                      + r"\b", linhas[k]))
+    return False
+
+
 def _vinculado(n: Neutralizador, contexto: _Contexto, i: int, inicio: int) -> bool:
     logica = contexto.logicas[i][0]
     if n.vincular == "nenhum":
         argumento = _primeiro_argumento(logica[inicio:])
         return (n.limpa is not None and n.limpa.search(argumento) is not None and argumento.strip() != ""
                 and not _identificadores(argumento, n.limpa, True))
-    alvo, args = _candidatos(_declaracao(contexto, i), n.limpa)
+    alvo, args = _candidatos(_reduzir_papeis(contexto, _declaracao(contexto, i)), n.limpa)
 
     def direto(valor: str) -> bool:
         return (all(_controle_ok(contexto, c, valor, n.escopo, i) for c in n.controles)
                 and not (n.veta is not None and contexto.busca(n.veta, valor, n.escopo, i)))
 
     def passa(valor: str) -> bool:
-        if direto(valor):
+        if direto(valor) and not _url_mutada(contexto, valor, i):
             return True
         derivados, origens = contexto.apelidos(valor, i)
-        return any(direto(y) for y in derivados) or bool(origens and all(direto(o) for o in origens))
+        if any(direto(y) for y in derivados if _derivado_estavel(contexto, y, valor, i)) \
+                or bool(origens and all(direto(o) for o in origens)):
+            return True
+        # each argument may carry its own proof: a JSON control above, or a code-level guard/allowlist of its own
+        return n.vincular == "todos" and contexto.lente is not None and contexto.indice is not None \
+            and _protegido(contexto, valor, i)
 
     return bool(alvo and passa(alvo)) or bool(args and all(passa(v) for v in args))
 
@@ -930,7 +1008,8 @@ def _guarda_json(contexto: _Contexto, padrao: re.Pattern, valor: str, i: int) ->
     for k in range(i - 1, ini, -1):
         if ultima is not None and k <= ultima:
             return False
-        if _IF_SIMPLES.match(codigo[k]) and _no_topo(contexto, k, i) and _linha_guarda(contexto, padrao, valor, k):
+        if _IF_SIMPLES.match(codigo[k]) and (_no_topo(contexto, k, i) or _no_topo_laco(contexto, k, i)) \
+                and _linha_guarda(contexto, padrao, valor, k):
             return True
     return False
 
@@ -1076,6 +1155,18 @@ def _import_sem_uso(linguagem: str, linhas: list[str], i: int, texto: str) -> bo
     return not any(re.search(r"(?<![\w$.])" + re.escape(n) + r"\b", resto) for n in nomes)
 
 
+def _import_coberto(linguagem: str, linhas: list[str], i: int, linhas_sink: set[int]) -> bool:
+    """The import at line i is used, and only on lines that are sinks themselves (the call sites decide)."""
+    padrao = _IMPORTS.get(linguagem)
+    m = padrao.match(linhas[i]) if padrao else None
+    if not m:
+        return False
+    nomes = [n for n in _nomes_importados(linguagem, m) if n and n != "_"]
+    uso = re.compile(r"(?<![\w$.])(?:" + "|".join(map(re.escape, nomes)) + r")\b") if nomes else None
+    usos = [k for k, l in enumerate(linhas) if k != i and uso is not None and not padrao.match(l) and uso.search(l)]
+    return bool(usos) and all(k in linhas_sink for k in usos)
+
+
 def _parametros(linguagem: str, linhas: list[str], ini: int, nome: str) -> list[str]:
     cabeca = " ".join(linhas[ini:ini + 6])
     pos = re.search(r"\b" + re.escape(nome) + r"\s*(?:<[^()\n]{0,80}>)?\s*\(", cabeca)
@@ -1101,6 +1192,7 @@ class _Resumo(NamedTuple):
     err: frozenset
     pred: frozenset
     retorna: bool
+    sentinela: bool = False  # some return is only a null/false sentinel: callers must exclude it before the sink
 
 
 _RESUMO_VAZIO = _Resumo(frozenset(), frozenset(), frozenset(), False)
@@ -1115,7 +1207,7 @@ _CAST_OU_ATRIBUTO = re.compile(  # `NAME as T` casts, and `module.NAME = ...` re
     r"(?<![\w$.])(?P<n>[A-Za-z_]\w*)\s+as\b(?!\s+const\b)|(?<=[\w$\])])(?<!self)(?<!this)(?<!cls)\.\s*(?P<n2>[A-Za-z_]\w*)\s*"
     r"(?:(?:<<|>>|\*\*|//|[-+*/%&|^:])?=)(?![=>])")
 _USO_SOLTO = re.compile(
-    r"(?:(?P<f>\b(?:sorted|len|list|tuple|frozenset|set|iter|enumerate|Contains|repr|str|keys|values|freeze|"
+    r"(?:(?P<f>\b(?:sorted|join|Join|len|list|tuple|frozenset|set|iter|enumerate|Contains|repr|str|keys|values|freeze|"
     r"unmodifiable\w*)\s*)?\(|[,=]|\breturn)\s*(?:(?:self|this|cls)\.)?(?P<n>[A-Za-z_]\w*)\s*(?=[,);\]}]|$)")
 _EMBRULHOS = re.compile(
     r"\bnew\s+\w+(?:<[^>\n]{0,80}>)?|\b(?:frozenset|set|tuple|dict|Set\.of|List\.of|Map\.of|Map\.entry|Arrays\.asList|"
@@ -1304,12 +1396,13 @@ class _Indice:
         return self._regexes[caminho]
 
     def defs(self, linguagem: str, nome: str) -> list[tuple[str, int, list[str], list[str]]]:
-        """(file, first line, parameters, blanked body) of each definition; test files are never indexed."""
+        """(file, first line, parameters, blanked body) of each definition (test files included: `resumo` keeps
+        them for same-file calls only)."""
         if self._defs is None:
             self._defs, self._defs_prontas = {}, {}
             self.gasto += sum(len(linhas) for _, linhas in self.arquivos.values())
             for c, (ling, _) in self.arquivos.items():
-                if ling == CONFIG or _TESTE.search(c):
+                if ling == CONFIG:  # test files are indexed for same-file calls only (see resumo)
                     continue
                 if self.esgotado():  # an incomplete index could hide a second candidate: report none at all
                     self._defs = {}
@@ -1326,6 +1419,24 @@ class _Indice:
             self._defs_prontas[chave] = [(c, ini, _parametros(linguagem, self.codigo(c), ini, nome),
                                           self.codigo(c)[ini:fim + 1]) for c, ini, fim in self._defs.get(chave, [])]
         return self._defs_prontas[chave]
+
+    def citado_fora(self, nome: str, caminho: str) -> bool:
+        """`nome` occurs (as a whole word) in some analysed file other than `caminho`."""
+        chave = ("citado", nome)
+        if chave not in self._resumos:
+            ref = re.compile(r"(?<![\w$])" + re.escape(nome) + r"(?![\w$])")
+            self.gastar(sum(len(linhas) for _, linhas in self.arquivos.values()) // 8)
+            self._resumos[chave] = frozenset(c for c in self.arquivos if ref.search("\n".join(self.codigo(c))))
+        return bool(self._resumos[chave] - {caminho})
+
+    def atributo_religado(self, nome: str) -> bool:
+        """Some analysed file rebinds `x.nome = ...`."""
+        chave = ("religado", nome)
+        if chave not in self._resumos:
+            rebind = re.compile(r"\.\s*" + re.escape(nome) + r"\s*=(?!=)")
+            self.gastar(sum(len(linhas) for _, linhas in self.arquivos.values()) // 8)
+            self._resumos[chave] = any(rebind.search("\n".join(self.codigo(c))) for c in self.arquivos)
+        return self._resumos[chave]
 
     def classes(self, caminho: str, linha: int) -> tuple[str, ...]:
         """Names of the classes/impl blocks enclosing `linha`, innermost first."""
@@ -1345,7 +1456,9 @@ class _Indice:
         Anything else, an async helper called without await, or uncertain lexing in the helper → empty summary."""
         if linha is None or caminho not in self.arquivos:
             return _RESUMO_VAZIO
-        candidatos = self.defs(linguagem, nome)
+        # K16: a helper in a test-named file resolves only for calls from that same file (test doubles never
+        # resolve across files)
+        candidatos = [d for d in self.defs(linguagem, nome) if d[0] == caminho or not _TESTE.search(d[0])]
         q = (qualificador or "").strip()
         q = q[:-2] if q.endswith("::") else q[:-1] if q.endswith(".") else q
         meu = self.classes(caminho, linha)
@@ -1520,10 +1633,30 @@ def _imutavel(linguagem: str, linhas: list[str], k: int, inicio: int) -> bool:
         return False
     if linguagem == "typescript" and re.search(r":\s*(?:Readonly\w*<|readonly\b)", linhas[k][:inicio]):
         return True
+    if linguagem == "typescript" and _ts_privada_lida(linhas, k, inicio):
+        return True
     if linguagem == "python" and texto.lstrip().startswith("("):
         args = _argumentos(_sem_textos(texto))  # a parenthesized str is not a tuple: needs a top-level comma
         return len(args) >= 2
     return padrao.search(texto) is not None
+
+
+def _ts_privada_lida(linhas: list[str], k: int, inicio: int) -> bool:
+    """K5: a module-level non-exported `const X = new Set([..])` / `new Map([..])` / array literal of a TS/JS ES
+    module whose every other occurrence in the file is a read-only lookup (`X.has(`, `X.includes(`, `X.get(`). Not
+    exported, so no unanalysed file can mutate it; a classic script (no import/export) shares globals: no credit."""
+    m = re.match(r"const\s+(?P<n>[A-Za-z_$][\w$]*)\s*(?::\s*[^=\n]{1,80})?=\s*(?:new\s+(?:Set|Map)\s*(?:<[^>\n]{0,80}>)?"
+                 r"\s*\(\s*\[|\[)", linhas[k])
+    if not m or m.end() > inicio + 20 or not any(re.match(r"(?:import|export)\b", linha) for linha in linhas):
+        return False
+    ref = re.compile(r"(?<![\w$.])" + re.escape(m.group("n")) + r"(?![\w$])")
+    for j, linha in enumerate(linhas):
+        for r in ref.finditer(_sem_textos(linha)):
+            if j == k and r.start() == m.start("n"):
+                continue
+            if not re.match(r"\s*\.\s*(?:has|includes|get)\(", linha[r.end():]):
+                return False
+    return True
 
 
 def _preencher(modelo: str, indice, caminho: str | None = None) -> str:
@@ -1846,6 +1979,12 @@ def _reatribui(linha: str, valor: str) -> bool:
         return True
     if re.search(nome + _MUTA, texto):  # in-place mutation of the value
         return True
+    # tuple / destructuring targets: `v, err := f()`, `a, v = g()`, `let (v, n) = h()`, `const [v] = xs`
+    v = re.escape(valor)
+    alvo = r"(?:mut\s+)?[\w.$*&]{1,80}\s*(?::\s*\w{1,40}\s*)?"
+    if re.search(r"(?:^|[;{]|\b(?:let|const|var|val)\b)\s*[\[({]?\s*(?:" + alvo + r",\s*){0,20}(?:mut\s+)?(?<![\w.$])" + v
+                 + r"\s*(?::\s*\w{1,40}\s*)?(?:,\s*" + alvo + r"){0,20}[\])}]?\s*:?=(?![=>])", texto):
+        return True
     return _parametro_closure(texto, valor)
 
 
@@ -1945,11 +2084,27 @@ def _tipo_saida(instrucao: str) -> str:
 
 
 def _sai_em(texto: str) -> str:
-    """Exit kind of a guard body made only of log calls followed by one exit statement, else ''."""
+    """Exit kind of a guard body made only of straight-line call statements (log, response writes, any call that
+    assigns nothing, K15) followed by one exit statement, else ''."""
     partes = [parte for parte in _topo(texto) if parte.strip()]
-    if not partes or not all(_LOG.match(parte) for parte in partes[:-1]):
+    if not partes or not all(_LOG.match(parte) or _chamada_benigna(parte) for parte in partes[:-1]):
         return ""
     return _tipo_saida(partes[-1])
+
+
+_CHAMADA_INICIO = re.compile(r"^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\s*(?:\.|::)\s*[A-Za-z_$][\w$]*){0,6}\s*!?\s*\(")
+_CONTROLE_EM = re.compile(r"\b(?:if|else|for|while|switch|match|loop|break|continue|goto|return|throw|raise|yield|"
+                          r"function|func|lambda|def|fn)\b|=>|[{}]")
+
+
+def _chamada_benigna(parte: str) -> bool:
+    """A call statement (possibly chained) that assigns nothing and holds no control flow or closure."""
+    sem = _sem_textos(parte)
+    if not _CHAMADA_INICIO.match(sem) or _ATRIBUI_EM.search(sem) or _CONTROLE_EM.search(sem):
+        return False
+    if _SAIDA.search(sem):
+        return False
+    return sem.rstrip().endswith(")")
 
 
 def _corpo_na_linha(sem: str, python: bool) -> str | None:
@@ -1987,6 +2142,8 @@ def _saida(contexto: _Contexto, k: int) -> str:
     corpo = _corpo_na_linha(_sem_textos(codigo[k]), python)
     if corpo is None:
         return ""
+    if _sink_no_ramo(contexto, k, len(codigo[k]) - len(corpo)):
+        return ""  # K15/L1: a guard whose failure branch itself reaches a sink earns no credit
     texto = corpo.strip()
     if texto.startswith("{"):
         texto = texto[1:]
@@ -2003,6 +2160,16 @@ def _saida(contexto: _Contexto, k: int) -> str:
             break
         corpo_linhas.append(_sem_textos(linha).strip())
     return _sai_em(";".join(corpo_linhas))
+
+
+def _sink_no_ramo(contexto: _Contexto, k: int, inicio: int) -> bool:
+    """Some lens sink pattern matches the body of the `if` at line k (its text from column `inicio`)."""
+    if contexto.lente is None:
+        return False
+    sinks = dict(contexto.lente.sinks).get(contexto.linguagem, ())
+    fim = _fim_do_if(contexto, k)
+    trechos = [contexto.codigo[k][inicio:]] + contexto.codigo[k + 1:fim + 1]
+    return any(p.search(t) for t in trechos for p in sinks)
 
 
 def _guarda_em_linha(contexto: _Contexto, valor: str, k: int) -> str:
@@ -2075,10 +2242,42 @@ def _base(contexto: _Contexto, ini: int, fim: int) -> int | None:
     return None
 
 
+def _fim_do_if(contexto: _Contexto, k: int) -> int:
+    """Last line of the body of the `if` at line k (k itself for a one-line body)."""
+    codigo, python = contexto.codigo, contexto.linguagem == "python"
+    corpo = _corpo_na_linha(_sem_textos(codigo[k]), python)
+    if corpo is None:
+        return k
+    texto = corpo.strip()
+    if python:
+        if texto:
+            return k
+        fim = k
+        for j in range(k + 1, len(codigo)):
+            if not codigo[j].strip():
+                continue
+            if _recuo(codigo[j]) <= _recuo(codigo[k]):
+                break
+            fim = j
+        return fim
+    if texto.startswith("{"):
+        return k if texto.count("{") <= texto.count("}") else _fim_chaves(codigo, k)
+    if texto:
+        return k
+    # brace-less body on the next statement
+    return next((j for j in range(k + 1, len(codigo)) if codigo[j].strip()), k)
+
+
+def _depois_do_if(contexto: _Contexto, k: int, i: int) -> bool:
+    """When line k is an `if`, line i lies after the end of its body (a sink inside the guard's own failure
+    branch is not guarded by it)."""
+    return not _IF_SIMPLES.match(contexto.codigo[k]) or i > _fim_do_if(contexto, k)
+
+
 def _no_topo(contexto: _Contexto, k: int, i: int) -> bool:
     """Line k is a top-level statement of the function enclosing line i (not inside if/try/loop/switch/closure)."""
     ini, fim, proprio = _escopo(contexto, i)
-    if not (proprio and ini < k < i):
+    if not (proprio and ini < k < i) or not _depois_do_if(contexto, k, i):
         return False
     if contexto.linguagem == "python":
         return _recuo(contexto.codigo[k]) == _base(contexto, ini, fim) and _domina(contexto, k, i)
@@ -2087,6 +2286,32 @@ def _no_topo(contexto: _Contexto, k: int, i: int) -> bool:
         return False
     anterior = next((_sem_textos(contexto.codigo[j]).strip() for j in range(k - 1, ini - 1, -1)
                      if contexto.codigo[j].strip()), "")
+    if _CABECA_SEM_CHAVES.match(anterior) and not anterior.endswith(("{", ";", "}")):
+        return False
+    return all(niveis[j][0] >= base[0] for j in range(k + 1, i + 1))
+
+
+def _no_topo_laco(contexto: _Contexto, k: int, i: int) -> bool:
+    """Line k is a top-level statement of the body of the innermost loop enclosing line i and dominates i within
+    that body (callers separately require that nothing writes the value between k and i)."""
+    ini, fim, proprio = _escopo(contexto, i)
+    lacos = _lacos(contexto, ini, i) if proprio else []
+    if not lacos:
+        return False
+    h, _ = lacos[0]
+    if not h < k < i or not _depois_do_if(contexto, k, i):
+        return False
+    codigo = contexto.codigo
+    if contexto.linguagem == "python":
+        base = next((_recuo(codigo[j]) for j in range(h + 1, i + 1) if codigo[j].strip()), None)
+        return base is not None and base > _recuo(codigo[h]) and _recuo(codigo[k]) == base and _domina(contexto, k, i)
+    if "{" not in _sem_textos(codigo[h]) or codigo[k].lstrip().startswith("}"):
+        return False
+    niveis, _ = _niveis(contexto, ini, fim)
+    base = niveis.get(h + 1)
+    if base is None or base[0] <= niveis[h][0] or niveis.get(k) != base:
+        return False
+    anterior = next((_sem_textos(codigo[j]).strip() for j in range(k - 1, h - 1, -1) if codigo[j].strip()), "")
     if _CABECA_SEM_CHAVES.match(anterior) and not anterior.endswith(("{", ";", "}")):
         return False
     return all(niveis[j][0] >= base[0] for j in range(k + 1, i + 1))
@@ -2130,8 +2355,9 @@ def _guardado(contexto: _Contexto, valor: str, i: int) -> bool:
             return False
         if not contexto.codigo[k].strip():
             continue
-        if _no_topo(contexto, k, i) and (_guarda_em_linha(contexto, valor, k) or _guarda_ajudante(contexto, valor, k)
-                                         or _guarda_da_lente(contexto, valor, k, ultima)):
+        if (_no_topo(contexto, k, i) or _no_topo_laco(contexto, k, i)) and (
+                _guarda_em_linha(contexto, valor, k) or _guarda_ajudante(contexto, valor, k)
+                or _guarda_da_lente(contexto, valor, k, ultima)):
             return True
     return False
 
@@ -2140,8 +2366,8 @@ _NORMALIZA = {
     "java": re.compile(r"\.normalize\(\)|\.toRealPath\(|\.getCanonical(?:Path|File)\(\)"),
     "typescript": re.compile(r"=\s*(?:await\s+)?(?:path\.(?:resolve|normalize)|(?:fs\.|fsp\.)?(?:promises\.)?realpath(?:Sync)?)\("),
     "python": re.compile(r"=\s*(?:os\.path\.)?(?:realpath|abspath|normpath)\(|=.*\.resolve\(\s*(?:strict\s*=\s*\w+\s*)?\)\s*$"),
-    "go": re.compile(r":?=\s*.*filepath\.(?:Clean|Abs|EvalSymlinks)\("),
-    "rust": re.compile(r"=.*\.canonicalize\(\)"),
+    "go": re.compile(r":?=\s*.*filepath\.(?:Clean|Abs|EvalSymlinks|Join)\("),
+    "rust": re.compile(r"=.*(?:\.canonicalize\(\)|\bfs::canonicalize\(.*\))\s*(?:\.ok\(\)|\.map_err\(.*\))?\s*\?\s*;?\s*$"),
 }
 # Path containment checks: (negated condition, whether the check compares strings, so the prefix must end with a
 # separator: "/srv/data" would let "/srv/data-evil/x" through).
@@ -2166,6 +2392,145 @@ _FILTRO_OIS = re.compile(r"^\s*(?P<v>\w+)\.setObjectInputFilter\(\s*ObjectInputF
                          r"\"(?P<f>[^\"\n]{1,400})\"\s*\)\s*\)\s*;\s*$")
 
 
+_COMPARA_MAC = re.compile(r"(?:\bhmac\.(?:Equal|compare_digest)|\bMessageDigest\.isEqual|(?<![\w$.])(?:crypto\.)?"
+                          r"timingSafeEqual)\(")
+_SEM_LITERAL = r"[^,()\"'\x60\n]{1,80}?"
+_MAC_EM_LINHA = (
+    r"hmac\.new\(\s*(?P<k>" + _SEM_LITERAL + r")\s*,\s*(?:msg\s*=\s*)?@v@\s*,\s*[\w.=\s]{1,80}\)\.(?:hex)?digest\(\)",
+    r"hmac\.digest\(\s*(?P<k>" + _SEM_LITERAL + r")\s*,\s*@v@\s*,\s*[^()\n]{1,80}\)",
+    r"(?:crypto\.)?createHmac\(\s*[^,()\n]{1,80},\s*(?P<k>" + _SEM_LITERAL + r")\s*\)\.update\(\s*@v@\s*\)\.digest\([^()\n]{0,20}\)",
+)
+# Helper bodies computing a keyed MAC of a parameter (@k@ key, @m@ message), per language.
+_MAC_AJUDANTE = {
+    "go": (r"\bhmac\.New\(\s*[\w.]+\s*,\s*@k@\s*\)", r"\.Write\(\s*@m@\s*\)", r"\.Sum\("),
+    "python": (r"\bhmac\.new\(\s*@k@\s*,\s*(?:msg\s*=\s*)?@m@\s*[,)]",),
+    "typescript": (r"\bcreateHmac\([^,()\n]{1,80},\s*@k@\s*\)\.update\(\s*@m@\s*\)",),
+    "java": (r"\bnew\s+SecretKeySpec\(\s*@k@\b", r"\.doFinal\(\s*@m@\s*\)"),
+    "rust": (r"\bnew_from_slice\(\s*&?@k@\b", r"\.update\(\s*&?@m@\s*\)", r"\.(?:finalize|verify_slice)\("),
+}
+
+
+def _mac_verificado(contexto: _Contexto, valor: str, k: int) -> bool:
+    """K8: line k is `if !<constant-time compare>(a, b) <exit>` where a or b is a keyed MAC of `valor` (inline, or
+    through a strictly resolved same-file helper), the key is not a literal, and the other operand is not itself a
+    MAC. Known limit (skeptic L1, adversarial only): a key that is a function parameter is accepted, since verifier
+    helpers legitimately take their key as an argument."""
+    condicao = _condicao(contexto, k)
+    if condicao is None or not _saida(contexto, k):
+        return False
+    negada = re.fullmatch(r"\s*(?:!\s*|not\s+)(?P<x>.*?)\s*", condicao)
+    m = _COMPARA_MAC.match(negada.group("x")) if negada else None
+    if not m:
+        return False
+    x = negada.group("x")
+    fim = m.end() - 1 + _fim_chamada(x[m.end() - 1:])
+    if x[fim:].strip():
+        return False
+    args = [a.strip() for a in _argumentos(x[m.end() - 1:fim])]
+    if len(args) != 2:
+        return False
+    # the expected tag must come from outside: a MAC compared with another MAC of the data is always equal
+    return any(_mac_de(contexto, a, valor) and not _parece_mac(contexto, b, k) for a, b in (args, args[::-1]))
+
+
+def _parece_mac(contexto: _Contexto, expressao: str, k: int) -> bool:
+    """`expressao` is a MAC computation (inline or a same-file MAC helper over any argument), or a name bound to one
+    in the function before line k."""
+    nomes = re.findall(r"(?<![\w$.])[A-Za-z_]\w*", expressao)
+    if any(_mac_de(contexto, expressao, n) for n in nomes) or re.search(r"\b(?:hmac\.(?:new|digest|New)|createHmac|"
+                                                                        r"doFinal|new_from_slice)\b", expressao):
+        return True
+    if re.fullmatch(r"[A-Za-z_]\w*", expressao):
+        ini, _, _ = _escopo(contexto, k)
+        for j in range(ini, k):
+            m = _ATRIBUICAO.match(contexto.codigo[j])
+            if m and m.group("t") == expressao and _parece_mac(contexto, contexto.codigo[j][m.end():].strip().rstrip(";"), j):
+                return True
+    return False
+
+
+def _mac_de(contexto: _Contexto, expressao: str, valor: str) -> bool:
+    v = re.escape(valor)
+    if any(re.fullmatch(f.replace("@v@", v), expressao) for f in _MAC_EM_LINHA):
+        return True
+    chamada = re.fullmatch(r"(?P<f>[A-Za-z_]\w*)(?P<a>\(.*\))", expressao)
+    modelos = _MAC_AJUDANTE.get(contexto.linguagem)
+    if not chamada or not modelos or contexto.indice is None or contexto.caminho not in contexto.indice.arquivos:
+        return False
+    definicoes = [(a, b) for n, a, b in contexto.indice.funcoes(contexto.caminho) if n == chamada.group("f")]
+    if len(definicoes) != 1:
+        return False
+    ini, fim = definicoes[0]
+    codigo = contexto.codigo
+    params = _parametros(contexto.linguagem, codigo, ini, chamada.group("f"))
+    args = [a.strip() for a in _argumentos(chamada.group("a"))]
+    if len(args) != len(params) or valor not in args:
+        return False
+    m = params[args.index(valor)]
+    corpo = "\n".join(_sem_textos(l) for l in codigo[ini + 1:fim + 1])
+    if any(_reatribui(l, p) for l in codigo[ini + 1:fim + 1] for p in params):
+        return False
+    for chave, arg in zip(params, args):
+        if chave == m or re.search(r"[\"'\x60]", arg):
+            continue
+        if all(re.search(f.replace("@k@", re.escape(chave)).replace("@m@", re.escape(m)), corpo) for f in modelos):
+            return True
+    return False
+
+
+_GADGETS = ("org.apache.commons.collections", "org.apache.commons.beanutils", "com.sun.", "sun.",
+             "org.springframework.", "org.codehaus.groovy.", "com.mchange.", "org.hibernate.", "net.sf.json",
+             "com.alibaba.fastjson", "org.apache.xalan", "javax.management.", "java.rmi.", "org.python.", "bsh.",
+             "clojure.", "org.apache.commons.fileupload.", "org.jboss.", "org.mozilla.javascript.",
+             "org.apache.myfaces.", "com.sun.syndication.", "com.rometools.", "com.vaadin.", "org.apache.wicket.",
+             "org.apache.click.", "org.aspectj.", "com.fasterxml.jackson.databind.")
+# A gadget deny-list is inherently incomplete: an explicitly allowed exotic gadget class stays an accepted residual risk.
+_GADGETS_EXATOS = frozenset(("java.net.URL",))  # URLDNS
+
+
+def _regra_estreita(regra: str) -> bool:
+    """One clause of an ObjectInputFilter before the final `!*`: a limit (`maxdepth=..`), a rejection (`!..`), a
+    class name, a package pattern with at least 3 segments before the wildcard, or a basic java.lang/util/time/math
+    package or class; never a known gadget prefix."""
+    if not regra or regra.startswith("!") or re.fullmatch(r"max\w+=\d+", regra):
+        return True
+    if regra.startswith(_GADGETS) or regra in _GADGETS_EXATOS or "/" in regra:
+        return False
+    basicos = r"java\.(?:lang|util|time|math)"
+    if re.fullmatch(basicos + r"\.\*|" + basicos + r"\.[A-Z][\w$]*", regra):
+        return True
+    pacote = re.fullmatch(r"(?P<p>[a-z_]\w*(?:\.[a-z_]\w*)*)\.\*\*?", regra)
+    if pacote:
+        return pacote.group("p").count(".") >= 2
+    return re.fullmatch(r"[a-z_]\w*(?:\.[a-z_]\w*)+\.[A-Z][\w$]*", regra) is not None
+
+
+def _sombreado(contexto: _Contexto, nome: str, k: int) -> bool:
+    """`nome` is declared as a local or a parameter of the function enclosing line k (it shadows the field)."""
+    ini, _, proprio = _escopo(contexto, k)
+    if not proprio:
+        return True
+    declaracao = re.compile(r"(?<![\w.$])[A-Za-z_][\w.]*(?:<[^<>\n]{0,80}>)?(?:\[\])?\s+" + re.escape(nome) + r"\s*[,);=:]")
+    return any(declaracao.search(_sem_textos(l)) for l in contexto.codigo[ini:k + 1])
+
+
+def _filtro_constante(codigo: list[str], nome: str) -> str | None:
+    """K7: the folded pattern of `static final .. NOME = ObjectInputFilter.Config.createFilter("a" + "b" ..);`, a
+    field bound once whose initializer concatenates only string literals."""
+    n = re.escape(nome)
+    definicoes = [k for k, linha in enumerate(codigo) if re.search(r"(?<![\w.$])" + n + r"\s*=(?!=)", _sem_textos(linha))]
+    if len(definicoes) != 1:
+        return None
+    k = definicoes[0]
+    texto = " ".join(linha.strip() for linha in codigo[k:k + 6])
+    m = re.match(r"(?:(?:private|public|protected|static|final)\s+){2,4}(?:ObjectInputFilter|var)\s+" + n
+                 + r"\s*=\s*ObjectInputFilter\.Config\.createFilter\(\s*(?P<l>\"[^\"\n]{0,400}\"(?:\s*\+\s*\"[^\"\n]{0,400}\"){0,20})"
+                 r"\s*\)\s*;", texto)
+    if not m or not re.search(r"\bstatic\b", texto[:m.start("l")]) or not re.search(r"\bfinal\b", texto[:m.start("l")]):
+        return None
+    return "".join(re.findall(r"\"([^\"\n]*)\"", m.group("l")))
+
+
 def _condicao(contexto: _Contexto, k: int) -> str | None:
     """Text of the condition of the `if` at line k (comments blanked, strings kept), or None."""
     linha, sem = contexto.codigo[k], _sem_textos(contexto.codigo[k])
@@ -2183,10 +2548,17 @@ def _guarda_da_lente(contexto: _Contexto, valor: str, k: int, ultima: int | None
     """Lens-specific top-level guards whose meaning is fixed: path containment after normalization, a rejection
     list of traversal characters, and a deny-by-default ObjectInputStream filter set before reading."""
     ling, lente_id, v = contexto.linguagem, contexto.lente.id, re.escape(valor)
+    if lente_id == "desserializacao" and _mac_verificado(contexto, valor, k):
+        return True
     if lente_id == "desserializacao" and ling == "java":
         m = _FILTRO_OIS.match(contexto.codigo[k])
-        regras = [r.strip() for r in m.group("f").split(";")] if m and m.group("v") == valor else []
-        return bool(regras) and regras[-1] == "!*" and "*" not in regras
+        filtro = m.group("f") if m and m.group("v") == valor else None
+        if filtro is None:
+            c = re.match(r"\s*(?P<v>\w+)\.setObjectInputFilter\(\s*(?P<n>[A-Z_][A-Z0-9_]*)\s*\)\s*;\s*$", contexto.codigo[k])
+            filtro = _filtro_constante(contexto.codigo, c.group("n")) if c and c.group("v") == valor \
+                and not _sombreado(contexto, c.group("n"), k) else None
+        regras = [r.strip() for r in filtro.split(";")] if filtro else []
+        return bool(regras) and regras[-1] == "!*" and "*" not in regras and all(map(_regra_estreita, regras[:-1]))
     if lente_id != "caminho" or ling not in _NORMALIZA:
         return False
     condicao = _condicao(contexto, k)
@@ -2196,18 +2568,15 @@ def _guarda_da_lente(contexto: _Contexto, valor: str, k: int, ultima: int | None
     if condicao.startswith("(") and condicao.endswith(")") and ling not in ("java", "typescript"):
         condicao = condicao[1:-1].strip()
     if _CONJUNCAO.search(_sem_textos(condicao)):
-        return False
-    forma, textual = _CONTIDO[ling]
-    contido = re.fullmatch(forma.replace("@v@", v), condicao)
-    if contido and _argumentos("(" + contido.group("a") + ")")[0] == contido.group("a"):
-        canonico = "c" in contido.groupdict() and bool(contido.group("c"))
-        normalizado = canonico or (ultima is not None and bool(_NORMALIZA[ling].search(contexto.logicas[ultima][0])))
-        if textual is None:  # java: String unless the value is a Path; python: str.startswith vs Path
-            textual = canonico or (ling == "java" and ultima is not None
-                                   and ".getCanonicalPath()" in contexto.logicas[ultima][0]) \
-                or (ling == "python" and contido.group("m") == "startswith")
-        return normalizado and (not textual or bool(_SEPARADOR.search(contido.group("a"))))
-    partes = [x.strip() for x in re.split(_OU.get(ling, r"\|\|"), condicao)]
+        return _raiz_ou_contido(contexto, valor, condicao, ultima)
+    if _contido(contexto, valor, condicao, ultima):
+        return True
+    partes = _disjuntos(condicao, ling)
+    if all(not _ATRIBUI_EM.search(_sem_textos(parte)) for parte in partes):
+        # extra disjuncts never weaken an exit guard (none of them assigns anything)
+        if any(_contido(contexto, valor, parte, ultima) for parte in partes) \
+                or _relativo(contexto, valor, partes, k, ultima):
+            return True
     if len(partes) < 2:
         return False
     padrao, vistos = re.compile(_REJEITA[ling].replace("@v@", v)), set()
@@ -2218,6 +2587,166 @@ def _guarda_da_lente(contexto: _Contexto, valor: str, k: int, ultima: int | None
         x = m.groupdict().get("x") or m.groupdict().get("y")
         vistos.update(("/" if "/" in x else x,) if x else ("abs",))
     return ".." in vistos and bool(vistos & {"/", "abs"})
+
+
+_ATRIBUI_EM = re.compile(r"(?<![=!<>])=(?![=>])|:=|\+\+|--|\+=|-=")
+
+
+def _disjuntos(condicao: str, ling: str) -> list[str]:
+    """Top-level `||` / `or` operands of a condition (parentheses and string literals respected)."""
+    sem, partes, nivel, inicio, k = _sem_textos(condicao), [], 0, 0, 0
+    while k < len(sem):
+        c = sem[k]
+        if c in "([{":
+            nivel += 1
+        elif c in ")]}":
+            nivel -= 1
+        elif nivel == 0 and sem.startswith("||", k):
+            partes.append(condicao[inicio:k])
+            inicio = k = k + 2
+            continue
+        elif nivel == 0 and ling == "python" and re.match(r"\sor\s", sem[k:k + 4]):
+            partes.append(condicao[inicio:k])
+            inicio = k = k + 4
+            continue
+        k += 1
+    return [x.strip() for x in partes + [condicao[inicio:]] if x.strip()]
+
+
+def _normalizado(contexto: _Contexto, ultima: int | None) -> bool:
+    if ultima is None:
+        return False
+    logica = contexto.logicas[ultima][0]
+    if _NORMALIZA[contexto.linguagem].search(logica):
+        return True
+    m = re.search(r"=\s*(?:await\s+)?(?P<f>resolve|normalize)\(", logica) if contexto.linguagem == "typescript" else None
+    return bool(m) and _importado_de_path(contexto, m.group("f"))
+
+
+def _contido(contexto: _Contexto, valor: str, condicao: str, ultima: int | None) -> bool:
+    """One negated containment check of the normalized value (string prefixes must end with a separator), or the
+    Python `os.path.commonpath([v, B]) != B` component-wise form against a constant base."""
+    ling, v = contexto.linguagem, re.escape(valor)
+    if ling == "python":
+        m = re.fullmatch(r"os\.path\.commonpath\(\s*[\[(]\s*(?:" + v + r"\s*,\s*(?P<a>[\w.]+)|(?P<b>[\w.]+)\s*,\s*" + v
+                         + r")\s*[\])]\s*\)\s*!=\s*(?P<c>[\w.]+)", condicao)
+        if m:
+            base = m.group("a") or m.group("b")
+            return base == m.group("c") and _base_constante(contexto, base) and _normalizado(contexto, ultima)
+    forma, textual = _CONTIDO[ling]
+    contido = re.fullmatch(forma.replace("@v@", v), condicao)
+    if not (contido and _argumentos("(" + contido.group("a") + ")")[0] == contido.group("a")):
+        return False
+    canonico = "c" in contido.groupdict() and bool(contido.group("c"))
+    normalizado = canonico or _normalizado(contexto, ultima)
+    if textual is None:  # java: String unless the value is a Path; python: str.startswith vs Path
+        textual = canonico or (ling == "java" and ultima is not None
+                               and ".getCanonicalPath()" in contexto.logicas[ultima][0]) \
+            or (ling == "python" and contido.group("m") == "startswith")
+    return normalizado and (not textual or bool(_SEPARADOR.search(contido.group("a"))))
+
+
+_DIFERENTE = {
+    "java": r"!\s*@v@\.equals\(\s*(?P<b>[\w.]+)\s*\)|!\s*(?P<b2>[\w.]+)\.equals\(\s*@v@\s*\)",
+    "typescript": r"@v@\s*!==?\s*(?P<b>[\w.$]+)|(?P<b2>[\w.$]+)\s*!==?\s*@v@",
+    "python": r"@v@\s*!=\s*(?P<b>[\w.]+)|(?P<b2>[\w.]+)\s*!=\s*@v@",
+    "go": r"@v@\s*!=\s*(?P<b>[\w.]+)|(?P<b2>[\w.]+)\s*!=\s*@v@",
+    "rust": r"@v@\s*!=\s*(?P<b>[\w.&]+)|(?P<b2>[\w.&]+)\s*!=\s*@v@",
+}
+
+
+def _raiz_ou_contido(contexto: _Contexto, valor: str, condicao: str, ultima: int | None) -> bool:
+    """`v != B && <negated containment of v in B>`: the only extra value admitted is the root itself."""
+    ling = contexto.linguagem
+    sem = _sem_textos(condicao)
+    partes = [condicao[m.start():m.end()] for m in re.finditer(r"[^&]+(?:&(?!&)[^&]*)*", sem.replace(" and ", " && "))]
+    partes = [x.strip() for x in re.split(r"&&|\sand\s", condicao)]
+    if len(partes) != 2 or any(_ATRIBUI_EM.search(_sem_textos(x).replace("!==", "").replace("!=", "")) for x in partes):
+        return False
+    diferente = re.compile(_DIFERENTE[ling].replace("@v@", re.escape(valor)))
+    for igual, contencao in (partes, partes[::-1]):
+        m = diferente.fullmatch(igual)
+        if not m or not _contido(contexto, valor, contencao, ultima):
+            continue
+        base = m.group("b") or m.group("b2")
+        argumento = re.search(r"\((?P<a>.*)\)\s*$", contencao)
+        if base and argumento and _base_constante(contexto, base.lstrip("&")) and re.match(
+                re.escape(base) + r"(?![\w$.])", argumento.group("a").strip().lstrip("&")):
+            return True
+    return False
+
+
+def _base_constante(contexto: _Contexto, nome: str) -> bool:
+    """A string literal, or a name bound exactly once in the file, outside any function, and never rebound as an
+    attribute anywhere."""
+    if re.fullmatch(r"\"[^\"\n]*\"|'[^'\n]*'", nome):
+        return True
+    if not re.fullmatch(r"[A-Za-z_][\w]*", nome):
+        return False
+    codigo = contexto.codigo
+    ligacoes = [j for j in range(len(codigo)) if _reatribui(codigo[j], nome)]
+    if len(ligacoes) != 1 or contexto._chave("funcao", ligacoes[0])[0] == "funcao":
+        return False
+    if re.search(r"\bmut\b|\bvar\b|\blet\b", codigo[ligacoes[0]]) and contexto.linguagem in ("rust", "typescript"):
+        return False
+    if contexto.linguagem == "java" and not re.search(r"\bfinal\b", codigo[ligacoes[0]]):
+        return False
+    return contexto.indice is None or not contexto.indice.atributo_religado(nome)
+
+
+_RELATIVO = {
+    "python": (r"(?P<r>\w+)\.startswith\(\s*[\"']\.\.[\"']\s*\)",
+               r"^\s*@r@\s*=\s*os\.path\.relpath\(\s*@v@\s*,\s*(?P<b>[\w.]+)\s*\)\s*$"),
+    "typescript": (r"(?P<r>[\w$]+)\.startsWith\(\s*[\"']\.\.[\"']\s*\)",
+                   r"^\s*(?:const|let|var)?\s*@r@\s*=\s*(?P<q>path\.)?relative\(\s*(?P<b>[\w.$]+)\s*,\s*@v@\s*\)\s*;?\s*$"),
+    "go": (r"strings\.HasPrefix\(\s*(?P<r>\w+)\s*,\s*\"\.\.\"\s*\)",
+           r"^\s*@r@\s*,\s*(?P<e>\w+)\s*:?=\s*filepath\.Rel\(\s*(?P<b>[\w.]+)\s*,\s*@v@\s*\)\s*$"),
+}
+
+
+def _relativo(contexto: _Contexto, valor: str, partes: list[str], k: int, ultima: int | None) -> bool:
+    """`r = relative(B, v)` bound once after v's last (normalizing) assignment, and a guard exiting when r starts
+    with ".." (TS: also when r is absolute; Go: also when Rel failed). Credit goes to v."""
+    ling = contexto.linguagem
+    if ling not in _RELATIVO or not _normalizado(contexto, ultima):
+        return False
+    prefixo, ligacao = _RELATIVO[ling]
+    ini, _, proprio = _escopo(contexto, k)
+    if not proprio:
+        return False
+    for parte in partes:
+        m = re.fullmatch(prefixo, parte)
+        if not m:
+            continue
+        r = m.group("r")
+        ligacoes = [j for j in range(ini, k) if _reatribui(contexto.codigo[j], r)]
+        if len(ligacoes) != 1 or ligacoes[0] <= ultima or not _no_topo(contexto, ligacoes[0], k):
+            continue
+        b = re.match(ligacao.replace("@r@", re.escape(r)).replace("@v@", re.escape(valor)),
+                     contexto.logicas[ligacoes[0]][0])
+        if not b or not _base_constante(contexto, b.group("b")):
+            continue
+        outras = [x for x in partes if x is not parte]
+        if ling == "typescript":
+            if not b.group("q") and not _importado_de_path(contexto, "relative"):
+                continue
+            absoluto = re.compile(r"(?P<q>path\.)?isAbsolute\(\s*" + re.escape(r) + r"\s*\)")
+            if not any((a := absoluto.fullmatch(x)) and (a.group("q") or _importado_de_path(contexto, "isAbsolute"))
+                       for x in outras):
+                continue
+        if ling == "go" and not any(re.fullmatch(re.escape(b.group("e")) + r"\s*!=\s*nil", x) for x in outras):
+            continue
+        return True
+    return False
+
+
+def _importado_de_path(contexto: _Contexto, nome: str) -> bool:
+    """TS: `nome` is a named import from "path"/"node:path" and no local definition shadows it."""
+    n = re.escape(nome)
+    importado = any(re.match(r"\s*import\s*\{[^}]*(?<![\w$])" + n + r"(?![\w$])(?!\s+as\b)[^}]*\}\s*from\s*[\"'](?:node:)?path[\"']",
+                             linha) for linha in contexto.linhas)
+    sombra = any(re.search(r"\b(?:function|const|let|var|class)\s+" + n + r"\b", linha) for linha in contexto.codigo)
+    return importado and not sombra
 
 
 def _fixo(contexto: _Contexto, valor: str, i: int) -> bool:
@@ -2232,7 +2761,8 @@ def _fixo(contexto: _Contexto, valor: str, i: int) -> bool:
     v, linha = re.escape(valor), contexto.codigo[k]
     na_linha = (
         r"(?<![\w.$])" + v + r"\s*(?::\s*[^=\n]{1,40})?:?=\s*" + _LISTA
-        + r"(?:\[[^\]\n]{1,80}\]|\.get\(\s*[^,()\n]{1,80}\))\s*;?\s*$",
+        + r"(?:\[[^\]\n]{1,80}\]|\.get\(\s*[^,()\n]{1,80}\)|\.getOrDefault\(\s*[^,()\n]{1,80},\s*\"[^\"\n]{0,80}\"\s*\))"
+          r"\s*;?\s*$",
         r"^\s*for\s+(?:\w+\s*,\s*)?" + v + r"(?:\s*,\s*\w+)?\s+in\s+(?:sorted\(\s*)?" + _LISTA + r"\s*\)?\s*:",
         r"^\s*for\s*\(\s*(?:const|let|var)\s+" + v + r"\s+of\s+" + _LISTA + r"\s*\)",
         r"^\s*for\s+(?:_|\w+)\s*,\s*" + v + r"\s*:=\s*range\s+" + _LISTA + r"\s*\{",
@@ -2240,7 +2770,10 @@ def _fixo(contexto: _Contexto, valor: str, i: int) -> bool:
         r"^\s*for\s+&?" + v + r"\s+in\s+&?" + _LISTA + r"(?:\.iter\(\))?\s*\{",
         r"^\s*for\s*\(\s*(?:final\s+)?\w+\s+" + v + r"\s*:\s*" + _LISTA + r"\s*\)",
     )
-    if any(re.search(f.replace(_LISTA, listas), linha) for f in na_linha):
+    # K11: an inline literal collection iterated in place is an allowlist too
+    em_linha = (r"(?:" + listas + r"|\[\]string\s*\{\s*" + _LITERAIS + r"\}|&?\[\s*" + _LITERAIS + r"\]|\(\s*" + _LITERAIS
+                + r"\)|\{\s*" + _LITERAIS + r"\})")
+    if any(re.search(f.replace(_LISTA, em_linha), linha) for f in na_linha):
         return True
     texto = "\n".join(contexto.codigo[k:i])
     em_bloco = (
@@ -2274,14 +2807,302 @@ def _de_ajudante(contexto: _Contexto, valor: str, i: int) -> bool:
     if not m or m.group("t") != valor:
         return False
     resto = contexto.codigo[k][m.end():]
+    # `x = c ? h(a) : null` / `x = h(a) if c else None`: an assignment from h(a) once the sentinel is excluded
+    ternario = (re.match(r"\s*[^?:\n]{1,200}\?\s*(?P<f>[^?:\n]+?)\s*:\s*(?:null|undefined|nil)\s*;?\s*$", resto)
+                or re.match(r"\s*(?P<f>[^\n]+?)\s+if\s+[^\n]{1,200}?\s+else\s+None\s*$", resto))
+    if ternario:
+        if not _sentinela_excluida(contexto, valor, k, i):
+            return False
+        resto = " " * ternario.start("f") + ternario.group("f")
     chamada = _CHAMADA_RHS.match(resto)
     if not chamada:
         return False
     texto = resto[chamada.start("f"):]
     fim = _fim_chamada(texto)
-    return bool(_RESTO_CHAMADA.match(texto[fim:])) and contexto.indice.resumo(
-        contexto.lente, contexto.linguagem, chamada.group("f"), contexto.caminho, chamada.group("q"), k,
-        _aguardada(resto, chamada.start("q"), chamada.start("f") + fim)).retorna
+    if not _RESTO_CHAMADA.match(texto[fim:]):
+        return False
+    resumo = contexto.indice.resumo(contexto.lente, contexto.linguagem, chamada.group("f"), contexto.caminho,
+                                    chamada.group("q"), k, _aguardada(resto, chamada.start("q"), chamada.start("f") + fim))
+    if not resumo.retorna:
+        return False
+    if resumo.sentinela and not ternario:
+        ok = re.match(r"\s*(?:(?:let|const|var)\s+)?\(?\s*" + re.escape(valor) + r"\s*,\s*(?P<ok>\w+)", contexto.codigo[k])
+        if ok and ok.group("ok") != "_":
+            return _sentinela_excluida(contexto, ok.group("ok"), k, i)
+        return not ok and _sentinela_excluida(contexto, valor, k, i)
+    return True
+
+
+_CAMPO_SECRETO = re.compile(r"(?i)\bself\.\w*(?:pass(?:wd|word)?|senha|secret|segredo|key|token|credential|cred|private|auth)\w*\b")
+
+
+def _debug_redigido(contexto: _Contexto, i: int) -> bool:
+    """K13: line i only `{:?}`-formats one value whose type T is known (`let x = T::new/T::from_*(..)` / `T {..}`)
+    and T has exactly one hand-written `impl Debug for T` in the analysed files that never reads a secret-named
+    field (a literal stands in for it), with no `derive(.. Debug ..)` on T."""
+    linha = contexto.codigo[i]
+    m = re.search(r"!\(\s*\"[^\"\n]{0,200}\"\s*,\s*&?(?P<x>[a-z_]\w*)\s*\)\s*;?\s*$", linha)
+    if not m or contexto.indice is None or len(re.findall(r"\{[^{}\n]{0,20}\}", linha)) != 1:
+        return False
+    ini, _, proprio = _escopo(contexto, i)
+    k = _ultima_atribuicao(contexto, m.group("x"), ini, i) if proprio else None
+    tipo = re.match(r"\s*let\s+(?:mut\s+)?" + re.escape(m.group("x")) + r"\s*(?::\s*(?P<a>[A-Z]\w*)\s*)?=\s*(?P<t>[A-Z]\w*)"
+                    r"(?:::(?:new|from_\w+|default|load\w*)\(|\s*\{)", contexto.codigo[k]) if k is not None else None
+    if not tipo or (tipo.group("a") and tipo.group("a") != tipo.group("t")) or not _no_topo(contexto, k, i):
+        return False
+    t = re.escape(tipo.group("t"))
+    impls, derivado = [], False
+    for c in contexto.indice.arquivos:
+        if contexto.indice.arquivos[c][0] != "rust":
+            continue
+        codigo = contexto.indice.codigo(c)
+        for j, l in enumerate(codigo):
+            if re.match(r"\s*impl(?:<[^>\n]{0,80}>)?\s+(?:(?:std::)?fmt::)?Debug\s+for\s+" + t + r"\b", l):
+                impls.append((codigo, j))
+            if re.match(r"\s*(?:pub(?:\([^)\n]{0,40}\))?\s+)?(?:struct|enum)\s+" + t + r"\b", l):
+                atributos = []
+                for a in range(j - 1, max(-1, j - 12), -1):
+                    if not codigo[a].strip().startswith("#["):
+                        break
+                    atributos.append(codigo[a])
+                derivado = derivado or any(re.search(r"\bderive\([^)]*\bDebug\b", a) for a in atributos)
+    if derivado or len(impls) != 1:
+        return False
+    codigo, j = impls[0]
+    nivel, fim = 0, None
+    for f in range(j, min(len(codigo), j + 200)):
+        sem = _sem_textos(codigo[f])
+        nivel += sem.count("{") - sem.count("}")
+        if f > j and nivel <= 0 or (f == j and "{" in sem and nivel == 0):
+            fim = f
+            break
+    if fim is None:
+        return False
+    return not any(_CAMPO_SECRETO.search(_sem_textos(l)) for l in codigo[j:fim + 1])
+
+
+_NAO_SHELL = frozenset(("execFile", "execFileSync", "spawn", "spawnSync"))
+_SHELL_TS = frozenset(("exec", "execSync"))
+_PROGRAMA_SHELL = re.compile(r"(?:/bin/)?(?:sh|bash|zsh|dash|ksh|fish|cmd|cmd\.exe|powershell|pwsh)")
+
+
+def _argv_validado(contexto: _Contexto, i: int) -> bool:
+    """K10: line i imports child_process non-shell APIs (`execFile`/`spawn`, also through `promisify(..)` aliases) and
+    every call of them in the file runs a literal non-shell program with an argv literal whose dynamic elements are
+    checked, behind a literal prefix that does not start with `-`, or numeric. Shell APIs used at all: no credit."""
+    codigo = contexto.codigo
+    m = (re.match(r"\s*import\s*\{(?P<n>[^}\n]*)\}\s*from\s*[\"'](?:node:)?child_process[\"']\s*;?\s*$", codigo[i])
+         or re.match(r"\s*(?:const|let|var)\s*\{(?P<n>[^}\n]*)\}\s*=\s*require\(\s*[\"'](?:node:)?child_process[\"']\s*\)"
+                     r"\s*;?\s*$", codigo[i]))
+    if not m:
+        return False
+    nomes = {}
+    for parte in m.group("n").split(","):
+        p = re.fullmatch(r"\s*(?P<o>\w+)(?:\s*(?:as|:)\s*(?P<a>\w+))?\s*", parte)
+        if not p:
+            if parte.strip():
+                return False
+            continue
+        if p.group("o") not in _NAO_SHELL | _SHELL_TS:
+            return False
+        nomes[p.group("a") or p.group("o")] = p.group("o") in _NAO_SHELL
+    chamaveis, apelidos = {n for n, seguro in nomes.items() if seguro}, {}
+    for k, linha in enumerate(codigo):
+        a = re.match(r"\s*(?:const|let|var)\s+(?P<a>\w+)\s*=\s*(?:util\.)?promisify\(\s*(?P<f>\w+)\s*\)\s*;?\s*$", linha)
+        if a and a.group("f") in nomes:
+            if not nomes[a.group("f")]:
+                return False  # an alias of a shell API stays a hard sink
+            apelidos[a.group("a")] = k
+    chamaveis |= set(apelidos)
+    shell = [n for n, seguro in nomes.items() if not seguro]
+    ref = re.compile(r"(?<![\w$.])(" + "|".join(map(re.escape, sorted(chamaveis | set(shell)))) + r")(?![\w$])") \
+        if chamaveis or shell else None
+    chamadas = 0
+    for j, linha in enumerate(codigo):
+        if j == i or ref is None:
+            continue
+        cega = _cego(linha)
+        for r in ref.finditer(cega):
+            if apelidos.get(r.group(1)) == j and re.match(r"\s*(?:const|let|var)\s+" + r.group(1) + r"\b", linha):
+                continue
+            if r.group(1) not in chamaveis:
+                if re.search(r"\(\s*" + r.group(1) + r"\s*\)", cega[:r.end() + 2]) and apelidos:
+                    continue  # `promisify(exec)` was rejected above; `promisify(execFile)` is the alias itself
+                return False
+            if re.search(r"promisify\(\s*$", cega[:r.start()]):
+                continue
+            if not cega[r.end():].lstrip().startswith("(") or not _argv_ok(contexto, linha, r.end(), j):
+                return False
+            chamadas += 1
+    return chamadas > 0
+
+
+def _apelido_nao_shell(codigo: list[str], nome: str) -> bool:
+    """Every definition of alias `nome` in this file binds a non-shell child_process API."""
+    definicoes = [re.match(r"\s*(?:export\s+)?(?:const|let|var)\s+" + re.escape(nome) + r"\s*(?::[^=\n]{1,80})?=\s*(?:(?:util\.)?"
+                           r"promisify\(\s*)?(?:[\w$]+\.)?(?P<f>\w+)", l) for l in codigo]
+    definicoes = [d for d in definicoes if d]
+    return bool(definicoes) and all(d.group("f") in _NAO_SHELL for d in definicoes)
+
+
+def _chamada_argv_ok(contexto: _Contexto, i: int) -> bool:
+    """K10: line i is one call statement of a non-shell alias or imported non-shell API with a validated argv."""
+    linha = contexto.codigo[i]
+    m = re.match(r"\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*|return\s+)?(?:await\s+)?(?P<f>[A-Za-z_$][\w$]*)\s*\(", linha)
+    if not m:
+        return False
+    f = m.group("f")
+    importado = any(re.match(r"\s*import\s*\{[^}\n]*\b" + re.escape(f) + r"\b[^}\n]*\}\s*from\s*[\"'](?:node:)?child_process[\"']", l)
+                    for l in contexto.codigo) and f in _NAO_SHELL
+    if not (importado or _apelido_nao_shell(contexto.codigo, f)):
+        return False
+    cega = _cego(linha)
+    abre = m.end() - 1
+    if not re.fullmatch(r"\s*;?\s*", cega[abre + _fim_chamada(cega[abre:]):]):
+        return False
+    return _argv_ok(contexto, linha, m.start("f") + len(f), i)
+
+
+def _argv_ok(contexto: _Contexto, linha: str, inicio: int, j: int) -> bool:
+    cega = _cego(linha)
+    abre = inicio + cega[inicio:].find("(")
+    fim = abre + _fim_chamada(cega[abre:])
+    posicoes, k = [], abre + 1
+    for parte in _argumentos(cega[abre:fim]):
+        posicoes.append((k, k + len(parte)))
+        k += len(parte) + 1
+    args = [linha[a:b].strip() for a, b in posicoes]
+    programa = re.fullmatch(r"[\"'](?P<p>[\w./-]{1,80})[\"']", args[0]) if args else None
+    if not programa or _PROGRAMA_SHELL.fullmatch(programa.group("p").rsplit("/", 1)[-1]):
+        return False
+    if len(args) == 1:
+        return True
+    lista = re.fullmatch(r"\[(?P<x>.*)\]", args[1], re.S)
+    if not lista or (len(args) > 2 and re.search(r"\bshell\b", args[2])):
+        return False
+    return all(_elemento_argv(contexto, e.strip(), j) for e in _argumentos("(" + lista.group("x") + ")") if e.strip())
+
+
+def _elemento_argv(contexto: _Contexto, e: str, j: int) -> bool:
+    if re.fullmatch(r"\"[^\"\n]*\"|'[^'\n]*'|\x60[^\x60$\n]*\x60|\d+", e):
+        return True
+    if re.fullmatch(r"String\(\s*(?:Number|parseInt)\([^()\n]{1,80}\)\s*\)", e):
+        return True
+    soma = re.fullmatch(r"[\"'](?P<l>[^\"'\n]+)[\"']\s*\+\s*(?P<x>[A-Za-z_$][\w$]*)", e)
+    if soma:
+        return _prefixo_fixo(soma.group("l")) and (
+            _constante_ts(contexto, soma.group("x")) or _protegido(contexto, soma.group("x"), j))
+    modelo = re.fullmatch(r"\x60(?P<t>(?:[^\x60$\n]|\$\{\s*[A-Za-z_$][\w$]*\s*\}){1,300})\x60", e)
+    if modelo:
+        # the text before the first dynamic value (literals and constants) must exist and not start with `-`
+        inicio, dinamico = "", False
+        for parte in re.split(r"(\$\{\s*[A-Za-z_$][\w$]*\s*\})", modelo.group("t")):
+            nome = re.fullmatch(r"\$\{\s*([A-Za-z_$][\w$]*)\s*\}", parte)
+            if nome and _constante_ts(contexto, nome.group(1)) and not dinamico:
+                inicio += _valor_constante_ts(contexto, nome.group(1))
+            elif nome:
+                if not _protegido(contexto, nome.group(1), j):
+                    return False
+                dinamico = True
+            elif not dinamico:
+                inicio += parte
+        return not dinamico or _prefixo_fixo(inicio)
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", e):
+        return _protegido(contexto, e, j) and _sem_traco_inicial(contexto, e, j)
+    return False
+
+
+def _constante_ts(contexto: _Contexto, nome: str) -> bool:
+    """A module-level `const NAME = "literal"` bound once."""
+    n = re.escape(nome)
+    definicoes = [l for l in contexto.codigo if re.search(r"(?<![\w$.])" + n + r"\s*=(?!=)", _sem_textos(l))]
+    return len(definicoes) == 1 and re.match(r"const\s+" + n + r"\s*(?::\s*string\s*)?=\s*[\"'\x60][^\"'\x60$\n]*[\"'\x60]\s*;?\s*$",
+                                             definicoes[0]) is not None
+
+
+def _prefixo_fixo(prefixo: str) -> bool:
+    """A literal argv prefix that pins the element: not an option, or a whole `--opt=` whose value follows."""
+    return prefixo != "" and (not prefixo.startswith("-") or re.fullmatch(r"-{1,2}[A-Za-z0-9][\w-]{0,40}=", prefixo) is not None)
+
+
+def _valor_constante_ts(contexto: _Contexto, nome: str) -> str:
+    for l in contexto.codigo:
+        m = re.match(r"const\s+" + re.escape(nome) + r"\s*(?::\s*string\s*)?=\s*[\"'\x60](?P<v>[^\"'\x60$\n]*)[\"'\x60]", l)
+        if m:
+            return m.group("v")
+    return ""
+
+
+def _sem_traco_inicial(contexto: _Contexto, valor: str, j: int) -> bool:
+    """Every check of `valor` before line j in its function is a literal anchored regex whose first atom cannot match
+    `-` (so the checked value is never read as an option); membership checks (no regex) are fine."""
+    ini, _, _ = _escopo(contexto, j)
+    v = re.escape(valor)
+    for linha in contexto.codigo[ini:j]:
+        if not re.search(r"\.(?:test|match|exec)\(\s*" + v + r"\s*\)|\b" + v + r"\.match\(", linha):
+            continue
+        rx = re.search(r"/\^(?P<a>\[(?P<c>[^\]\n]{1,80})\]|\\[wd]|[A-Za-z0-9_])[^/\n]*/[gimsuy]*\.test\(\s*" + v + r"\s*\)", linha)
+        if not rx:
+            return False
+        classe = rx.group("c")
+        if classe is not None and (classe.startswith(("-", "^")) or classe.endswith("-") or "\\-" in classe):
+            return False
+    return True
+
+
+_FATIA_CURTA = (  # a prefix/suffix of at most 4 characters of the parameter @p@
+    r"@p@\[\s*(?:0\s*)?:\s*[1-4]\s*\]|@p@\[\s*-[1-4]\s*:\s*\]",
+    r"@p@\.(?:slice|substring|substr)\(\s*0\s*,\s*[1-4]\s*\)|@p@\.slice\(\s*-[1-4]\s*\)",
+    r"&?@p@\[\s*(?:0\s*)?\.\.\s*[1-4]\s*\]",
+)
+
+
+def _mascara(contexto: _Contexto, nome: str) -> bool:
+    """K12: a same-file helper whose every return is a literal, a <=4-character slice of its first parameter joined
+    with literals, or a conditional of those: its result never carries the secret."""
+    if contexto.indice is None or contexto.caminho not in contexto.indice.arquivos:
+        return False
+    definicoes = [(a, b) for n, a, b in contexto.indice.funcoes(contexto.caminho) if n == nome]
+    if len(definicoes) != 1:
+        return False
+    ini, fim = definicoes[0]
+    codigo = contexto.codigo
+    params = _parametros(contexto.linguagem, codigo, ini, nome)
+    retornos = _retornos(contexto.linguagem, codigo[ini:fim + 1])
+    if not params or not retornos or any(_reatribui(l, params[0]) for l in codigo[ini + 1:fim + 1]):
+        return False
+    fatia = re.compile("|".join(f.replace("@p@", re.escape(params[0])) for f in _FATIA_CURTA))
+
+    def termo(t: str) -> bool:
+        t = t.strip()
+        return bool(re.fullmatch(r"\"[^\"\n]*\"|'[^'\n]*'|\x60[^\x60$\n]*\x60", t) or fatia.fullmatch(t))
+
+    def valor(e: str) -> bool:
+        e = e.strip().rstrip(";").strip()
+        cond = (re.fullmatch(r"(?P<a>.+?)\s+if\s+[^\n]+?\s+else\s+(?P<b>.+)", e)
+                or re.fullmatch(r"[^?\n]+\?(?P<a>[^:\n]+):(?P<b>.+)", e))
+        if cond:
+            return valor(cond.group("a")) and valor(cond.group("b"))
+        return all(termo(t) for t in e.split("+"))
+    return all(valor(e) for _, e, _ in retornos)
+
+
+def _sem_mascaras(contexto: _Contexto, logica: str) -> str | None:
+    """The line with every call `h(x)` to a body-proved masking helper blanked, or None if there is none."""
+    trocou, saida = False, logica
+    for m in reversed(list(re.finditer(r"(?<![\w$.])(?P<f>[A-Za-z_]\w*)\(\s*&?[\w.]{1,80}\s*\)", logica))):
+        if _mascara(contexto, m.group("f")):
+            saida, trocou = saida[:m.start()] + " " * (m.end() - m.start()) + saida[m.end():], True
+    return saida if trocou else None
+
+
+def _sentinela_excluida(contexto: _Contexto, valor: str, k: int, i: int) -> bool:
+    """A top-level guard between lines k and i exits when `valor` is the null sentinel."""
+    v = re.escape(valor)
+    nulo = re.compile(r"^\s*if\s*\(?\s*(?:!\s*" + v + r"|" + v + r"\s*===?\s*(?:null|undefined|nil)|not\s+" + v
+                      + r"|" + v + r"\s+is\s+None)\s*\)?\s*(?:[:{]|return\b|throw\b|$)")
+    return any(nulo.match(contexto.codigo[j]) and _no_topo(contexto, j, i) and _saida(contexto, j)
+               for j in range(k + 1, i))
 
 
 def _retornos(linguagem: str, corpo: list[str]) -> list[tuple[int, str, str]] | None:
@@ -2327,30 +3148,112 @@ def _resumir(lente_: Lente, linguagem: str, params: list[str], corpo: list[str],
     positivos = [((g.replace(r"\s+(?:not\s+)?in", r"\s+in"),), None)
                  for g in _PERTENCE + (_FORMATO if lente_.id in _FORMATO_LENTES else ())]
     falsos = [r for r in retornos if r[1].strip().rstrip(";").strip() in ("False", "false")]
-    def positivo(expressao: str, nome: str) -> bool:
-        """The expression is the positive check itself: no negation/disjunction outside the recognized check."""
+    def positivo(expressao: str, nome: str, j: int) -> bool:
+        """The expression is the positive check itself, or a conjunction with it as one conjunct (K3): no
+        negation/disjunction outside the recognized check. Lens GUARD alternatives count on the name or on a value
+        derived from it by a single parse (K2), with constant receivers."""
         resto, achou = _NAO_VAZIO.sub(" ", expressao), False
         for (g,), _ in positivos:
             padrao = _compilar(_preencher(g, indice, caminho), nome)
             if padrao.search(resto):
                 resto, achou = padrao.sub(" ", resto), True
+        for x in [nome] + _derivados(contexto, nome, j):
+            for padrao in _guardas_json(contexto, x):
+                if padrao.search(resto) and _receptores_constantes(contexto, resto, x):
+                    resto, achou = padrao.sub(" ", resto), True
         return achou and not _NEGA_OU.search(_sem_textos(resto))
     pred = frozenset(
         posicao for posicao, nome in enumerate(params)
-        if len(falsos) < len(retornos) and all(r in falsos or positivo(r[1], nome) for r in retornos))
+        if len(falsos) < len(retornos) and all(r in falsos or positivo(r[1], nome, r[0]) for r in retornos))
 
     def simples(j: int, expressao: str) -> bool:
         for parte in _topo(expressao.strip().rstrip(";").replace(",", ";")):
-            m = _SIMPLES.fullmatch(parte)
-            if not m:
-                return False
-            nome = m.group("i")
-            if nome and nome not in ("None", "null", "nil", "true", "false", "True", "False") \
-                    and not _lista_permitida(contexto, nome, j):
+            if not _parte_retornada_ok(contexto, j, parte, positivos):
                 return False
         return True
     retorna = all(simples(j, expressao) for j, expressao, _ in retornos)
-    return _Resumo(frozenset(exc), frozenset(err), pred, retorna)
+    sentinela = any(all(_SENTINELA.fullmatch(parte.strip()) for parte in _topo(e.strip().rstrip(";").replace(",", ";")))
+                    or re.search(r"(?::\s*(?:null|undefined|nil)|\belse\s+None)\s*;?\s*$", e)
+                    for _, e, _ in retornos)
+    return _Resumo(frozenset(exc), frozenset(err), pred, retorna, retorna and sentinela)
+
+
+_SENTINELA = re.compile(r"None|null|nil|undefined|false|False|Optional\.empty\(\)|\(\s*\)")
+_EMBRULHO = re.compile(r"(?:Ok|Some|Optional\.of|Optional\.ofNullable)\(\s*(?P<x>[^()]*)\)")
+
+
+def _parte_retornada_ok(contexto: _Contexto, j: int, parte: str, positivos) -> bool:
+    """One returned value: a literal/sentinel, an error (`Err(..)`), or a checked value (possibly wrapped in
+    Ok/Some/Optional.of), or `cond ? v : null` / `v if cond else None` where cond is an accepted check of v."""
+    parte = parte.strip()
+    embrulho = _EMBRULHO.fullmatch(parte)
+    if embrulho:
+        parte = embrulho.group("x").strip()
+    if _SENTINELA.fullmatch(parte) or re.fullmatch(r"Err\(.*\)", parte):
+        return True
+    m = _SIMPLES.fullmatch(parte)
+    if m:
+        nome = m.group("i")
+        return not nome or nome in ("true", "True") or _lista_permitida(contexto, nome, j) \
+            or any(_guarda_json_da_lente(contexto, x, j) for x in [nome] + _derivados(contexto, nome, j)) \
+            or (contexto.lente.id == "injecao" and _sql_composta(contexto, nome, j))
+    # K11: a SQL fragment the helper composes from literals, placeholders and allowlisted names
+    juncao = (re.fullmatch(r"[rRuU]?(?P<q>[\"'])[^\"'\n]{0,80}(?P=q)\.join\(\s*(?P<n>[A-Za-z_]\w*)\s*\)", parte)
+              or re.fullmatch(r"strings\.Join\(\s*(?P<n>[A-Za-z_]\w*)\s*,\s*\"[^\"\n]{0,80}\"\s*\)", parte))
+    if juncao and contexto.lente.id == "injecao":
+        return _sql_composta(contexto, juncao.group("n"), j)
+    t = (re.fullmatch(r"(?P<c>[^?:\n]+?)\?\s*(?P<a>[A-Za-z_]\w*)\s*:\s*(?:null|undefined|nil)", parte)
+         or re.fullmatch(r"(?P<a>[A-Za-z_]\w*)\s+if\s+(?P<c>.+?)\s+else\s+None", parte))
+    if not t:
+        return False
+    condicao, nome = t.group("c").strip(), t.group("a")
+    if _NEGA_OU.search(_sem_textos(condicao)) or _ATRIBUI_EM.search(_sem_textos(condicao)):
+        return False
+    if not _receptores_constantes(contexto, condicao, nome):
+        return False
+    for x in [nome] + _derivados(contexto, nome, j):
+        for (g,), _ in positivos:
+            if _compilar(_preencher(g, contexto.indice, contexto.caminho), x).search(condicao):
+                return True
+        if any(p.search(condicao) for p in _guardas_json(contexto, x)):
+            return True
+    return False
+
+
+_PARSE = r"(?:(?:urllib\.parse\.)?url(?:parse|split)|new\s+URL|url\.Parse|Url::parse|URI\.create|new\s+URI)"
+
+
+def _derivados(contexto: _Contexto, nome: str, j: int) -> list[str]:
+    """Names bound exactly once before line j to a single parse of `nome`, with `nome` itself never rebound."""
+    codigo = contexto.codigo
+    if any(_reatribui(codigo[k], nome) for k in range(1, j)):
+        return []
+    achados = []
+    for k in range(1, j):
+        m = re.match(r"\s*(?:(?:let|const|var|final)\s+)?(?:[A-Z]\w*\s+)?(?P<d>[a-z_]\w*)\s*(?:,\s*\w+\s*)?:?=\s*"
+                     + _PARSE + r"\(\s*" + re.escape(nome) + r"\s*\)\s*(?:\?|\.unwrap\(\))?\s*;?\s*$", codigo[k])
+        if m and sum(1 for x in range(len(codigo)) if _reatribui(codigo[x], m.group("d"))) == 1:
+            achados.append(m.group("d"))
+    return achados
+
+
+def _guardas_json(contexto: _Contexto, valor: str) -> list[re.Pattern]:
+    """The lens's own JSON GUARD alternatives for this language, bound to `valor`."""
+    if contexto.lente is None:
+        return []
+    padroes = []
+    for n in dict(contexto.lente.neutralizadores).get(contexto.linguagem, ()):
+        for c in n.controles:
+            if MARCA_VARIAVEL not in c or contexto.lente.id == "segredos":
+                continue
+            padroes += [_compilar(_preencher(a, contexto.indice, contexto.caminho), valor)
+                        for a in _alternativas(c) if MARCA_VARIAVEL in a and "assert" not in a and _es_guarda(a)]
+    return padroes
+
+
+def _guarda_json_da_lente(contexto: _Contexto, valor: str, j: int) -> bool:
+    """`valor` is guarded before line j by a top-level `if` built from one of the lens's JSON GUARD alternatives."""
+    return any(_guarda_json(contexto, p, valor, j) for p in _guardas_json(contexto, valor))
 
 
 _CHAMADA_DESCONHECIDA = re.compile(
@@ -2417,7 +3320,7 @@ def _sql_composta(contexto: _Contexto, valor: str, i: int, profundidade: int = 1
         for x in listas:
             if x != valor and not (profundidade and _sql_composta(contexto, x, k, profundidade - 1, sink)):
                 return False
-        nomes = _nomes_de_dados(_JUNCAO_SQL.sub(" ", rhs))
+        nomes = _nomes_de_dados(_sem_numericos(contexto, _JUNCAO_SQL.sub(" ", rhs)))
         if nomes is None:
             return False
         for x in nomes:
@@ -2439,9 +3342,37 @@ _NOME_OU_CHAMADA = re.compile(
     r"(?P<c>\s*(?:<[^<>()\n]{0,60}>)?\s*!?\s*[(\[])?")
 
 
+_ARGS = r"\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\)"
+_NUMERICO = re.compile(
+    r"\bstrconv\.(?:Itoa|FormatInt|FormatUint)" + _ARGS + r"|\bstr\(\s*(?:int|len)" + _ARGS + r"\s*\)"
+    r"|(?<![\w.$])len" + _ARGS + r"|\b(?:Integer|Long)\.toString" + _ARGS + r"|\bString\(\s*(?:Number|parseInt)" + _ARGS
+    + r"\s*\)|\bString\.valueOf\(\s*(?:Integer\.parseInt|Long\.parseLong)" + _ARGS + r"\s*\)")
+
+
+def _sem_numericos(contexto: _Contexto, texto: str) -> str:
+    """K11: integer-to-string conversions (and same-file helpers whose every return is one) blanked: never SQL text."""
+    texto = _NUMERICO.sub(" 0 ", texto)
+    for m in reversed(list(re.finditer(r"(?<![\w$.])(?P<f>[A-Za-z_]\w*)" + _ARGS, texto))):
+        if _ajudante_numerico(contexto, m.group("f")):
+            texto = texto[:m.start()] + " 0 " + texto[m.end():]
+    return texto
+
+
+def _ajudante_numerico(contexto: _Contexto, nome: str) -> bool:
+    if contexto.indice is None or contexto.caminho not in contexto.indice.arquivos or nome in _CONSTRUTORES:
+        return False
+    definicoes = [(a, b) for n, a, b in contexto.indice.funcoes(contexto.caminho) if n == nome]
+    if len(definicoes) != 1:
+        return False
+    ini, fim = definicoes[0]
+    retornos = _retornos(contexto.linguagem, contexto.codigo[ini:fim + 1])
+    return bool(retornos) and all(_NUMERICO.fullmatch(e.strip().rstrip(";").strip()) for _, e, _ in retornos)
+
+
 def _nomes_de_dados(texto: str) -> list[str] | None:
     """Data names of an expression (uppercase included), or None when it calls anything but a string builder."""
     nomes = []
+    texto = re.sub(r"\[\]\s*(?:string|int|int64|any)\s*(?=\{)", " ", texto)  # Go slice literal type
     for m in _NOME_OU_CHAMADA.finditer(_com_interpolacoes(texto)):
         partes = re.split(r"\s*(?:\.|::)\s*", m.group("p"))
         chamada = m.group("c") and "[" not in m.group("c").replace("![", "(")
@@ -2461,8 +3392,14 @@ def _protegido(contexto: _Contexto, valor: str, i: int) -> bool:
         contexto._buscas[memo] = False
 
         def proprio(x: str, j: int) -> bool:
+            if contexto.lente.id == "caminho" and contexto.linguagem == "go" and _de_enraizada(contexto, x, j):
+                return True
+            # an immutable literal-only collection of the file is itself constant data
+            if re.fullmatch(contexto.indice.listas(contexto.caminho), x):
+                return True
             return (_lista_permitida(contexto, x, j) or _de_ajudante(contexto, x, j)
-                    or (contexto.lente.id == "injecao" and _sql_composta(contexto, x, j)))
+                    or (contexto.lente.id == "injecao" and _sql_composta(contexto, x, j))
+                    or _toda_definicao_verificada(contexto, x, j))
 
         resultado = proprio(valor, i)
         if not resultado:
@@ -2473,8 +3410,99 @@ def _protegido(contexto: _Contexto, valor: str, i: int) -> bool:
                 origens = _nomes_de_dados(contexto.linhas[k][m.end():])
                 origens = [x for x in origens or () if x != valor]
                 resultado = bool(origens) and all(proprio(o, k) for o in origens)
+        if not resultado:
+            resultado = _reverso(contexto, valor, i)
         contexto._buscas[memo] = resultado
     return contexto._buscas[memo]
+
+
+def _privada(contexto: _Contexto, nome: str, ini: int) -> bool:
+    """The function defined at line ini can only be reached through direct calls in its own file: a Java `private`
+    method in a file without reflection, or a non-exported top-level function of a TS/JS ES module without
+    CommonJS exports or eval. Never decorated/annotated. Go (package-visible), Python (`_name` is a convention,
+    importable and reachable by dynamic dispatch) and Rust (child modules, `include!`, `#[path]`, macros) get no
+    credit: unanalysed files may call them (no closed world)."""
+    ling, codigo = contexto.linguagem, contexto.codigo
+    cabeca = _sem_textos(codigo[ini])
+    anterior = next((codigo[j].strip() for j in range(ini - 1, -1, -1) if codigo[j].strip()), "")
+    if anterior.startswith(("@", "#[")) and not anterior.startswith("#[inline"):
+        return False
+    texto = "\n".join(codigo)
+    if ling == "java":
+        reflexao = re.compile(r"\b(?:getDeclaredMethods?|setAccessible|invoke|getMethods?|MethodHandles)\b")
+        indice = contexto.indice
+        if not re.search(r"\bprivate\b", cabeca) or reflexao.search(texto):
+            return False
+        if indice is None:
+            return True
+        if ("reflexao_java",) not in indice._resumos:  # reflection anywhere in the analysed Java files
+            indice.gastar(sum(len(linhas) for l, linhas in indice.arquivos.values() if l == "java") // 8)
+            indice._resumos[("reflexao_java",)] = any(
+                reflexao.search("\n".join(indice.codigo(c))) for c, (l, _) in indice.arquivos.items() if l == "java")
+        return not indice._resumos[("reflexao_java",)]
+    if ling == "typescript":
+        n = re.escape(nome)
+        return (bool(re.match(r"(?:async\s+)?function\s*\*?\s*" + n + r"\b", codigo[ini]))
+                and any(re.match(r"(?:import|export)\b", linha) for linha in codigo)
+                and not re.search(r"\bmodule\.exports\b|(?<![\w$.])exports\s*(?:\.|\[)|\beval\s*\(|\bnew\s+Function\b"
+                                  r"|\bFunction\s*\(", texto)
+                and not re.search(r"\bexport\s*(?:default\s+" + n + r"\b|\{[^}]*\b" + n + r"\b)", texto))
+    return False
+
+
+def _reverso(contexto: _Contexto, valor: str, i: int) -> bool:
+    """`valor` is a never-reassigned parameter of a private function referenced only by direct calls in its own
+    file, and every call site passes a literal or a value protected at that call site."""
+    ini, fim, proprio = _escopo(contexto, i)
+    if not proprio or contexto.indice is None or contexto.caminho not in contexto.indice.arquivos:
+        return False
+    if _ultima_atribuicao(contexto, valor, ini, i) is not None:
+        return False
+    nomes = [n for n, a, _ in contexto.indice.funcoes(contexto.caminho) if a == ini]
+    if len(nomes) != 1:
+        return False
+    nome = nomes[0]
+    if sum(1 for n, _, _ in contexto.indice.funcoes(contexto.caminho) if n == nome) != 1:
+        return False
+    params = _parametros(contexto.linguagem, contexto.codigo, ini, nome)
+    if valor not in params or not _privada(contexto, nome, ini):
+        return False
+    posicao = params.index(valor)
+    ref = re.compile(r"(?<![\w$])" + re.escape(nome) + r"(?![\w$])")
+    if contexto.indice.citado_fora(nome, contexto.caminho):
+        return False
+    chamadas = []
+    for j, linha in enumerate(contexto.codigo):
+        cega = _cego(linha)
+        for m in ref.finditer(cega):
+            if j == ini:
+                continue
+            antes = cega[:m.start()]
+            if not cega[m.end():].lstrip().startswith("(") or re.search(r"(?:::|\bfunction|\bdef|\bfn|\bfunc)\s*$", antes):
+                return False
+            if antes.rstrip().endswith(".") and not re.search(r"\b(?:this|self)\s*\.\s*$", antes):
+                return False
+            if ini <= j <= fim:
+                return False  # recursion
+            chamadas.append((j, m.start()))
+    if not chamadas:
+        return False
+    for j, inicio in chamadas:
+        cega = _cego(contexto.codigo[j])[inicio:]
+        abre = cega.find("(")
+        posicoes, k = [], abre + 1
+        for parte in _argumentos(cega[abre:abre + _fim_chamada(cega[abre:])]):
+            posicoes.append((k, k + len(parte)))
+            k += len(parte) + 1
+        if posicao >= len(posicoes):
+            return False
+        a, b = posicoes[posicao]
+        argumento = contexto.codigo[j][inicio + a:inicio + b].strip()
+        if re.fullmatch(r"\"[^\"\n]*\"|'[^'\n]*'|\d+", argumento):
+            continue
+        if not re.fullmatch(r"[A-Za-z_]\w*", argumento) or not _protegido(contexto, argumento, j):
+            return False
+    return True
 
 
 _CHAMADA_LOCAL = re.compile(r"(?<![\w$.])((?:self|this)\.)?([a-z_]\w*)\s*\(")
@@ -2502,40 +3530,114 @@ def _sem_ajudantes(contexto: _Contexto, texto: str, linha: int) -> tuple[str, bo
     return texto, removeu
 
 
+# Bounded nesting of parentheses (4 levels) without `;`: alternatives are disjoint, so no catastrophic backtracking.
+_ANINHADO = r"[^;()]*"
+for _ in range(3):
+    _ANINHADO = r"(?:[^;()]|\(" + _ANINHADO + r"\))*"
 _CONSTRUCAO = {
     ("caminho", "java"): re.compile(r"(?:new\s+File\(|Paths\.get\(|Path\.of\(|[\w.]+\.resolve\()[^;()]*\)"
                                     r"(?:\.toAbsolutePath\(\))?(?:\.normalize\(\))?\s*;\s*"),
     ("caminho", "typescript"): re.compile(r"(?:await\s+)?path\.(?:resolve|join|normalize)\([^;()]*\)\s*;?\s*"),
-    ("desserializacao", "java"): re.compile(r"new\s+ObjectInputStream\((?:[^;()]|\([^;()]*\))*\)\s*;\s*"),
+    ("desserializacao", "java"): re.compile(r"new\s+ObjectInputStream\(" + _ANINHADO + r"\)\s*;\s*"),
     ("caminho", "python"): re.compile(r"(?:(?:os\.path\.)?(?:realpath|abspath|normpath)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
                                       r"|\((?:[^()]|\([^()]*\))*\)\.resolve\(\))\s*"),
     ("caminho", "go"): re.compile(r"filepath\.(?:Join|Clean|Abs)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*"),
-    ("caminho", "rust"): re.compile(r"[\w.&]+\.join\([^()]*\)\.canonicalize\(\)\??\s*;\s*"),
+    ("caminho", "rust"): re.compile(
+        r"(?:(?:[\w.&]+|(?:Path|PathBuf)::(?:new|from)\(\s*&?[\w.]+\s*\))\.join\([^()]*\)\.canonicalize\(\)"
+        r"|fs::canonicalize\(\s*(?:[\w.&]+|(?:Path|PathBuf)::(?:new|from)\(\s*&?[\w.]+\s*\))\.join\([^()]*\)\s*\))"
+        r"\s*(?:\.ok\(\)|\.map_err\([^;]*\))?\s*\?\s*;\s*"),
 }
 
 
 def _verificado_em_seguida(contexto: _Contexto, i: int) -> bool:
-    """`T = <pure construction>` at top level whose very next statement is the lens guard on T: T is checked
-    before any use, so the construction itself is not reachable with unchecked data."""
-    construcao = _CONSTRUCAO.get((contexto.lente.id, contexto.linguagem))
+    """`T = <pure construction>` whose very next statement is the lens guard on T: T is checked before any use, so
+    the construction itself is not reachable with unchecked data."""
+    if _CONSTRUCAO.get((contexto.lente.id, contexto.linguagem)) is None:
+        return False
     codigo = contexto.codigo
-    fim = contexto.logicas[i][1]
     for _ in range(20):  # the sink may sit on a continuation line of the declaration
         if i == 0 or (contexto.logicas[i - 1][1] < i and not codigo[i - 1].rstrip().endswith("=")):
             break
         i -= 1
-    m = _ATRIBUICAO.match(codigo[i]) if construcao else None
+    return _construcao_verificada(contexto, i) is not None
+
+
+_ANINHADA_OIS = re.compile(r"\bnew\s+ObjectInputStream\(")
+_TRY_RECURSO = re.compile(r"\s*try\s*\(\s*(?:final\s+)?[\w.<>\[\]]{1,80}\s+(?P<t>\w+)\s*=\s*")
+
+
+def _construcao_verificada(contexto: _Contexto, i: int) -> str | None:
+    """K6: line i starts `T = <pure construction>` (or a single-resource try-with-resources header) and the very
+    next statement, in the same block at any depth (the first body statement for `try (..) {`), is the lens guard on
+    T. Returns T."""
+    construcao = _CONSTRUCAO.get((contexto.lente.id, contexto.linguagem))
+    codigo = contexto.codigo
+    if construcao is None:
+        return None
+    declaracao = "\n".join(contexto.linhas[i:min(len(codigo), max(contexto.logicas[i][1], i + 5)) + 1])
+    declaracao = declaracao[:declaracao.find(";") if ";" in declaracao else len(declaracao)]
+    if contexto.lente.id == "desserializacao" and (len(_ANINHADA_OIS.findall(declaracao)) > 1 or re.search(
+            r"\.(?:readObject|readUnshared)\(", declaracao)):
+        return None  # an unfiltered deserialization nested in the constructor argument
+    recurso = _TRY_RECURSO.match(codigo[i])
+    if recurso:
+        fim = next((x for x in range(i, min(i + 6, len(codigo))) if _sem_textos(codigo[x]).rstrip().endswith("{")), None)
+        if fim is None:
+            return None
+        texto = _sem_comentario_final("\n".join(codigo[i:fim + 1]))[recurso.end():].rstrip()
+        if not texto.endswith("{") or not construcao.fullmatch(re.sub(r"\)\s*\{$", "", texto).strip() + ";"):
+            return None
+        t = recurso.group("t")
+        j = next((x for x in range(fim + 1, min(fim + 40, len(codigo))) if codigo[x].strip()), None)
+        if j is None or _recuo(codigo[j]) <= _recuo(codigo[i]) or not _guarda_da_lente(contexto, t, j, i):
+            return None
+        return t
+    m = _ATRIBUICAO.match(codigo[i])
     if not m or re.match(r"\s*(?:try|for|using|if|while)\b", codigo[i]):
-        return False
-    fim = max(fim, contexto.logicas[i][1])
+        return None
+    fim = contexto.logicas[i][1]
+    for _ in range(20):  # a declaration left open (`T x =`) continues on the next logical line
+        if fim + 1 >= len(codigo) or not codigo[fim].rstrip().endswith("=") or codigo[fim].rstrip().endswith(
+                ("==", "!=", "<=", ">=")):
+            break
+        fim = contexto.logicas[fim + 1][1]
     texto = "\n".join(contexto.linhas[i:fim + 1])
     if not construcao.fullmatch(_sem_comentario_final(texto[m.end():]).strip()):
+        return None
+    t = m.group("t")
+    for _ in range(2):  # the guard, or `r = relative(B, t)` and then the guard on r
+        j = next((x for x in range(fim + 1, min(fim + 40, len(codigo))) if codigo[x].strip()), None)
+        if j is None or _recuo(codigo[j]) != _recuo(codigo[i]) or codigo[j].lstrip().startswith("}"):
+            return None
+        # consecutive statements at the same indentation of the same function: the same block, at any depth
+        if _escopo(contexto, j)[:2] != _escopo(contexto, i)[:2]:
+            return None
+        if _guarda_da_lente(contexto, t, j, i):
+            return t
+        ligacao = _RELATIVO.get(contexto.linguagem, (None, None))[1]
+        if ligacao is None or not re.match(ligacao.replace("@r@", r"[\w$]+").replace("@v@", re.escape(t)),
+                                           contexto.logicas[j][0]):
+            return None
+        fim = contexto.logicas[j][1]
+    return None
+
+
+def _toda_definicao_verificada(contexto: _Contexto, valor: str, i: int) -> bool:
+    """K6: every write of `valor` in its function is a construction immediately followed by the lens guard, and
+    `valor` is not used (nor a parameter) before its first definition: every value it can hold was checked."""
+    if _CONSTRUCAO.get((contexto.lente.id, contexto.linguagem)) is None:
         return False
-    j = next((x for x in range(fim + 1, min(fim + 40, len(codigo))) if codigo[x].strip()), None)
-    if j is None or _recuo(codigo[j]) != _recuo(codigo[i]) or codigo[j].lstrip().startswith("}"):
+    ini, fim, proprio = _escopo(contexto, i)
+    if not proprio:
         return False
-    return _escopo(contexto, j)[:2] == _escopo(contexto, i)[:2] and _no_topo(contexto, i, j) \
-        and _guarda_da_lente(contexto, m.group("t"), j, i)
+    codigo = contexto.codigo
+    definicoes = [k for k in range(ini + 1, fim + 1) if _reatribui(codigo[k], valor)]
+    if not definicoes or min(definicoes) >= i:
+        return False
+    ref = re.compile(r"(?<![\w.$])" + re.escape(valor) + r"(?![\w$])")
+    if any(ref.search(_sem_textos(codigo[k])) for k in range(ini, min(definicoes))):
+        return False
+    return all(_construcao_verificada(contexto, k) == valor for k in definicoes)
 
 
 def _sem_comentario_final(texto: str) -> str:
@@ -2548,7 +3650,28 @@ def _por_ajudante(sinks, contexto: _Contexto, i: int) -> bool:
         return False
     if _verificado_em_seguida(contexto, i):
         return True
-    logica = _declaracao(contexto, i)
+    if contexto.lente.id == "injecao" and contexto.linguagem == "typescript":
+        if _argv_validado(contexto, i):
+            return True
+        apelido = re.match(r"\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*|return\s+)?(?:await\s+)?(?P<f>[A-Za-z_$][\w$]*)\s*\(",
+                           contexto.codigo[i])
+        if apelido and _apelido_nao_shell(contexto.codigo, apelido.group("f")):
+            return _chamada_argv_ok(contexto, i)  # an exec alias call: only a validated argv clears it
+    if contexto.lente.id == "segredos" and contexto.linguagem == "rust" and _debug_redigido(contexto, i):
+        return True
+    if contexto.lente.id == "segredos":
+        sem_mascaras = _sem_mascaras(contexto, contexto.logicas[i][0])
+        if sem_mascaras is not None and not any(p.search(sem_mascaras) for p in sinks):
+            return True
+    logica = _reduzir_papeis(contexto, _declaracao(contexto, i))
+    numerico = contexto.lente.id == "injecao" and _sem_numericos(contexto, logica) != logica
+    if numerico:
+        logica = _sem_numericos(contexto, logica)
+    if contexto.lente.id == "caminho" and contexto.linguagem == "go":
+        enraizada = _enraizadas(contexto, logica)
+        destino = _ATRIBUICAO.match(enraizada)
+        if enraizada != logica and not _identificadores(enraizada[destino.end():] if destino else enraizada, None):
+            return True
     texto, removeu = _sem_ajudantes(contexto, logica, i)
     alvo, args = _candidatos(texto, None)
     if removeu and not args:
@@ -2560,11 +3683,131 @@ def _por_ajudante(sinks, contexto: _Contexto, i: int) -> bool:
             achados = [m for m in (p.search(texto) for p in sinks) if m]
             chamada = min(achados, key=lambda m: m.start()) if achados else None
         if chamada is not None:
-            conjuntos.append(_identificadores(_primeiro_argumento(texto[chamada.start():]), None, True))
+            primeiro = _primeiro_argumento(texto[chamada.start():])
+            if contexto.lente.id == "injecao" and _juncao_constante(contexto, _argumento_inteiro(texto[chamada.start():]), i):
+                return True
+            dados = _identificadores(primeiro, None, True)
+            if numerico and not dados and contexto.lente.id == "injecao" and primeiro.strip():
+                return True  # the query text is literals and integer conversions only
+            conjuntos.append(dados)
     for conjunto in conjuntos:
         if conjunto and all(_protegido(contexto, v, i) for v in conjunto):
             return True
     return bool(alvo and _protegido(contexto, alvo, i))
+
+
+_LITERAL_SIMPLES = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
+
+
+def _argumento_inteiro(texto: str) -> str:
+    """First argument of the first call, with separators inside string literals ignored."""
+    cego = _LITERAL_SIMPLES.sub(lambda m: m.group(0)[0] + "x" * (len(m.group(0)) - 2) + m.group(0)[0], texto)
+    inicio = cego.find("(") + 1
+    return texto[inicio:inicio + len(_primeiro_argumento(cego))] if inicio else ""
+
+
+_ENRAIZADA = re.compile(
+    r"\bfilepath\.Join\(\s*(?P<b>[A-Za-z_]\w*)\s*,\s*(?:filepath|path)\.Clean\(\s*(?:\"/\"|string\(\s*(?:filepath\.Separator|"
+    r"os\.PathSeparator)\s*\))\s*\+\s*[A-Za-z_][\w.]*\s*\)\s*\)")
+
+
+def _enraizadas(contexto: _Contexto, texto: str) -> str:
+    """Go: `filepath.Join(B, filepath.Clean("/" + x))` with a constant base B cannot leave B: replaced by a literal."""
+    return _ENRAIZADA.sub(lambda m: '"/"' if _base_constante(contexto, m.group("b")) else m.group(0), texto)
+
+
+def _de_enraizada(contexto: _Contexto, valor: str, i: int) -> bool:
+    """`valor` was last assigned (dominating line i) exactly a rooted clean join of a constant base."""
+    ini, _, proprio = _escopo(contexto, i)
+    k = _ultima_atribuicao(contexto, valor, ini, i) if proprio else None
+    if k is None or not _no_topo(contexto, k, i):
+        return False
+    logica = contexto.logicas[k][0]
+    m = _ATRIBUICAO.match(logica)
+    return bool(m) and m.group("t") == valor and re.fullmatch(r"\s*" + _ENRAIZADA.pattern + r"\s*;?\s*",
+                                                                logica[m.end():]) is not None \
+        and _enraizadas(contexto, logica[m.end():]).strip() == '"/"'
+
+
+# Argument roles of well-known APIs: only these positions carry the sink's data (path, URL, query text); bodies,
+# bind parameters and options do not. Any other call keeps every argument (fail closed).
+_PAPEIS = {
+    "java": ((r"\bFiles\.copy\(", "copia"),
+             (r"\bFiles\.(?:write|writeString|newOutputStream|newInputStream|newBufferedReader|newBufferedWriter|"
+              r"readAllBytes|readAllLines|readString|lines|delete|deleteIfExists|createFile|createDirectories|"
+              r"createDirectory)\(", (0,))),
+    "go": ((r"\b(?:http|\w*(?i:client))\.(?:Get|Head|Post|PostForm)\(", (0,)),
+           (r"\.(?:Query|QueryRow|Exec|Prepare)\(", (0,)),
+           (r"\.(?:Query|QueryRow|Exec|Prepare)Context\(", "contexto")),
+    "python": ((r"\b[\w.]+\.request\(", "url1"),
+               (r"\brequests\.(?:get|post|put|patch|delete|head|options)\(", "url"),
+               (r"\.(?:execute|executemany)\(", (0,))),
+    "typescript": ((r"(?<![\w$.])fetch\(", (0,)),
+                   (r"\bfs\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream)\(", (0,)),
+                   (r"\.(?:query|execute)\(", (0,))),
+    "rust": ((r"\.(?:execute|query|query_row|query_map)\(", (0,)),
+             (r"\bfs::(?:write|File::create)\(", (0,))),
+}
+_SEM_DADO = re.compile(r"\s*\.\s*(?:map_err|unwrap_or_else|or_else|catch|pipe)\(")
+
+
+def _cego(texto: str) -> str:
+    return _LITERAL_SIMPLES.sub(lambda m: m.group(0)[0] + "x" * (len(m.group(0)) - 2) + m.group(0)[0], texto)
+
+
+def _reduzir_papeis(contexto: _Contexto, texto: str) -> str:
+    """Keep only the dangerous-role arguments of the first well-known API call, and drop error-mapper closures and
+    calls chained on a result (`.map_err(|e| ..)`, `.catch(e => ..)`, `.pipe(res)`)."""
+    cego = _cego(texto)
+    for m in reversed(list(_SEM_DADO.finditer(cego))):
+        fim = m.end() - 1 + _fim_chamada(cego[m.end() - 1:])
+        texto, cego = texto[:m.start()] + texto[fim:], cego[:m.start()] + cego[fim:]
+    for padrao, papel in _PAPEIS.get(contexto.linguagem, ()):
+        m = re.search(padrao, cego)
+        if not m:
+            continue
+        abre = m.end() - 1
+        fim = abre + _fim_chamada(cego[abre:])
+        posicoes, k = [], abre + 1
+        for parte in _argumentos(cego[abre:fim]):
+            posicoes.append((k, k + len(parte)))
+            k += len(parte) + 1
+        args = [texto[a:b] for a, b in posicoes]
+        if papel == "copia":
+            primeiro = args[0].strip() if args else ""
+            conteudo = re.fullmatch(r"[A-Za-z_]\w*", primeiro) and any(
+                re.search(r"\b(?:\w*InputStream|byte\s*\[\s*\]|\w*Reader)\s+" + re.escape(primeiro) + r"\b", linha)
+                for linha in contexto.codigo)
+            manter = (1,) if conteudo else (0, 1)
+        elif papel == "contexto":
+            ctx = args[0].strip() if args else ""
+            manter = (1,) if re.fullmatch(r"ctx|\w+\.Context\(\)|context\.\w+\(\)", ctx) else (0, 1)
+        elif papel == "url1":
+            nomeados = [j for j, a in enumerate(args) if re.match(r"\s*url\s*=", a)]
+            posicional = len(args) > 1 and not re.match(r"\s*\w+\s*=(?!=)", _cego(args[1]))
+            manter = tuple(nomeados) or ((1,) if posicional else ())
+        elif papel == "url":
+            manter = tuple(j for j, a in enumerate(args) if (j == 0 and "=" not in _cego(a).split("(")[0])
+                           or re.match(r"\s*url\s*=", a))
+        else:
+            manter = papel
+        if not args or not manter or max(manter) >= len(args) or any(
+                a.lstrip().startswith("*") or a.rstrip().endswith("...") for j, a in enumerate(args) if j in manter):
+            return texto
+        return texto[:abre + 1] + ", ".join(args[j] for j in manter) + texto[fim - 1:]
+    return texto
+
+
+def _juncao_constante(contexto: _Contexto, argumento: str, i: int) -> bool:
+    """The query text is only literals joined with `.join(X)` where X is an immutable literal-only collection of
+    the file or a composed list proven at the sink (literals/allowlisted parts only)."""
+    listas = contexto.indice.listas(contexto.caminho)
+    juncoes = list(_JUNCAO_SQL.finditer(argumento))
+    if not juncoes or not all(re.fullmatch(listas, x) or _protegido(contexto, x, i)
+                              for x in (next(g for g in m.groups() if g) for m in juncoes)):
+        return False
+    resto = _JUNCAO_SQL.sub(" ", argumento)
+    return _nomes_de_dados(resto) == [] and not re.search(r"[\w$]\s*[(\[]", _sem_textos(resto))
 
 
 def _fim_python(linhas: list[str], inicio: int, recuo: int) -> int:

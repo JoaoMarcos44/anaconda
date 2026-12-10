@@ -1847,14 +1847,16 @@ def test_cetico_3e_mantem_lente(nome, lente, arquivos):
     assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
 
 
-# Fail closed: the stream is built in a try-with-resources header (not a top-level statement), so a filter
-# set afterwards is not proof enough; also a filter that allows everything, or set after reading, is no control.
-OIS_SEM_PROVA = [
+# Cycle 5 K6: a single-resource try-with-resources header whose first body statement sets a deny-by-default
+# filter is proof (the stream is filtered before any read). A filter that allows everything, or set after reading,
+# is no control.
+OIS_TRY_COM_FILTRO = (
     'public Object ler(byte[] bytes) throws Exception {\n'
     '    try (ObjectInputStream ois = new ObjectInputStream(\n'
     '            new ByteArrayInputStream(bytes))) {\n'
     '        ois.setObjectInputFilter(ObjectInputFilter.Config.createFilter("com.exemplo.dto.*;!*"));\n'
-    '        return ois.readObject();\n    }\n}\n',
+    '        return ois.readObject();\n    }\n}\n')
+OIS_SEM_PROVA = [
     'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream o = new ObjectInputStream(fluxo);\n'
     '    o.setObjectInputFilter(ObjectInputFilter.Config.createFilter("*"));\n    return o.readObject();\n}\n',
     'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream o = new ObjectInputStream(fluxo);\n'
@@ -1875,6 +1877,10 @@ STARTSWITH_IGNORADO = {
 @pytest.mark.parametrize("codigo", OIS_SEM_PROVA)
 def test_filtro_ois_sem_prova_mantem_lente(codigo):
     assert "desserializacao" in _ids("java", codigo)
+
+
+def test_filtro_ois_no_try_com_recursos_reconhecido():
+    assert "desserializacao" not in _ids("java", OIS_TRY_COM_FILTRO)
 
 
 @pytest.mark.parametrize("linguagem", sorted(STARTSWITH_IGNORADO))
@@ -2776,6 +2782,1596 @@ def test_cetico_3g_mantem_lente(nome, lente, arquivos):
 
 @pytest.mark.parametrize("nome,lente,arquivos", CETICO_3G_SEGUROS, ids=[c[0] for c in CETICO_3G_SEGUROS])
 def test_cetico_3g_forma_correta_neutralizada(nome, lente, arquivos):
+    assert lente not in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+
+
+# --- Ciclo 5 (lote 1): K1 papéis de argumento, K2 resumos com guardas da lente, K4 contenção de caminho,
+# K9 chamada privada/ternário, (a) guarda dentro do laço, (b) controles combinados no join, (c) recall de join ---
+
+def _casos_ciclo5() -> dict:
+    D = textwrap.dedent
+    C = {}
+
+    # each case: (lens, files, expected_kept)
+    def add(n, lente, arquivos, kept): C[n] = (lente, arquivos, kept)
+
+    # ---- K4a python commonpath
+    PY4 = lambda corpo: {"src/store.py": 'import os\n\nSTORE_DIR = "/srv/store"\nOTHER_DIR = "/srv/other"\n\n\ndef ler(name):\n' + textwrap.indent(D(corpo), "    ")}
+    add("K4a+", "caminho", PY4('''
+        p = os.path.realpath(os.path.join(STORE_DIR, name))
+        if os.path.commonpath([STORE_DIR, p]) != STORE_DIR:
+            raise PermissionError(name)
+        return open(p, "rb")
+    '''), False)
+    add("K4a+ordem", "caminho", PY4('''
+        p = os.path.abspath(os.path.join(STORE_DIR, name))
+        if os.path.commonpath([p, STORE_DIR]) != STORE_DIR:
+            raise PermissionError(name)
+        return open(p, "rb")
+    '''), False)
+    add("K4a-nao-normalizado", "caminho", PY4('''
+        p = os.path.join(STORE_DIR, name)
+        if os.path.commonpath([STORE_DIR, p]) != STORE_DIR:
+            raise PermissionError(name)
+        return open(p, "rb")
+    '''), True)
+    add("K4a-outra-base", "caminho", PY4('''
+        p = os.path.realpath(os.path.join(STORE_DIR, name))
+        if os.path.commonpath([STORE_DIR, p]) != OTHER_DIR:
+            raise PermissionError(name)
+        return open(p, "rb")
+    '''), True)
+    add("K4a-commonprefix", "caminho", PY4('''
+        p = os.path.realpath(os.path.join(STORE_DIR, name))
+        if os.path.commonprefix([STORE_DIR, p]) != STORE_DIR:
+            raise PermissionError(name)
+        return open(p, "rb")
+    '''), True)
+    add("K4b+py-relpath", "caminho", PY4('''
+        p = os.path.realpath(os.path.join(STORE_DIR, name))
+        r = os.path.relpath(p, STORE_DIR)
+        if r.startswith(".."):
+            raise PermissionError(name)
+        return open(p, "rb")
+    '''), False)
+    # ---- K4b TS relative
+    TS4 = lambda imp, corpo, extra="": {"src/files.ts": imp + '\nimport * as fs from "node:fs";\n\nconst ROOT_DIR = "/srv/root";\n' + extra + '\nexport function abrir(name: string) {\n' + textwrap.indent(D(corpo), "  ") + "}\n"}
+    IMP_REL = 'import { resolve, relative, isAbsolute } from "node:path";'
+    add("K4b+ts", "caminho", TS4(IMP_REL, '''
+        const full = resolve(ROOT_DIR, name);
+        const rel = relative(ROOT_DIR, full);
+        if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+        return fs.readFileSync(full);
+    '''), False)
+    add("K4b-ts-sem-isAbsolute", "caminho", TS4(IMP_REL, '''
+        const full = resolve(ROOT_DIR, name);
+        const rel = relative(ROOT_DIR, full);
+        if (rel.startsWith("..")) return null;
+        return fs.readFileSync(full);
+    '''), True)
+    add("K4b-ts-sem-saida", "caminho", TS4(IMP_REL, '''
+        const full = resolve(ROOT_DIR, name);
+        const rel = relative(ROOT_DIR, full);
+        if (rel.includes("..")) {
+          console.log(rel);
+        }
+        return fs.readFileSync(full);
+    '''), True)
+    add("K4b-ts-sombra-local", "caminho", TS4('import { resolve, isAbsolute } from "node:path";', '''
+        const full = resolve(ROOT_DIR, name);
+        const rel = relative(ROOT_DIR, full);
+        if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+        return fs.readFileSync(full);
+    ''', "\nfunction relative(a: string, b: string): string {\n  return b;\n}\n"), True)
+    GO = lambda corpo, extra="": {"src/files.go": 'package files\n\nimport (\n\t"errors"\n\t"os"\n\t"path/filepath"\n\t"strings"\n)\n\nconst rootDir = "/srv/root"\n\nvar errDenied = errors.New("denied")\n' + extra + '\nfunc abrir(name string) ([]byte, error) {\n' + textwrap.indent(D(corpo), "\t") + "}\n"}
+    add("K4b+go", "caminho", GO('''
+        full := filepath.Join(rootDir, name)
+        rel, err := filepath.Rel(rootDir, full)
+        if err != nil || strings.HasPrefix(rel, "..") {
+            return nil, errDenied
+        }
+        return os.ReadFile(full)
+    '''.replace("    ", "\t")), False)
+    add("K4b-go-erro-ignorado", "caminho", GO('''
+        full := filepath.Join(rootDir, name)
+        rel, _ := filepath.Rel(rootDir, full)
+        if strings.HasPrefix(rel, "..") {
+            return nil, errDenied
+        }
+        return os.ReadFile(full)
+    '''.replace("    ", "\t")), True)
+    # ---- K4c Rust
+    RS4 = lambda corpo: {"src/files.rs": 'use std::fs;\nuse std::io;\nuse std::path::Path;\n\nconst DATA_ROOT: &str = "/srv/data";\n\nfn ler(req: &str) -> io::Result<Vec<u8>> {\n    let root = fs::canonicalize(DATA_ROOT)?;\n' + textwrap.indent(D(corpo), "    ") + "}\n"}
+    add("K4c+", "caminho", RS4('''
+        let full = fs::canonicalize(Path::new(DATA_ROOT).join(req))?;
+        if !full.starts_with(&root) {
+            return Err(denied());
+        }
+        fs::read(full)
+    '''), False)
+    add("K4c+metodo", "caminho", RS4('''
+        let full = Path::new(DATA_ROOT).join(req).canonicalize()?;
+        if !full.starts_with(&root) {
+            return Err(denied());
+        }
+        fs::read(full)
+    '''), False)
+    add("K4c-unwrap_or_default", "caminho", RS4('''
+        let full = fs::canonicalize(Path::new(DATA_ROOT).join(req)).unwrap_or_default();
+        if !full.starts_with(&root) {
+            return Err(denied());
+        }
+        fs::read(full)
+    '''), True)
+    add("K4c-sem-canonicalize", "caminho", RS4('''
+        let full = Path::new(DATA_ROOT).join(req);
+        if !full.starts_with(&root) {
+            return Err(denied());
+        }
+        fs::read(full)
+    '''), True)
+    # ---- K4d TS root equality
+    IMP_P = 'import * as path from "node:path";'
+    add("K4d+", "caminho", TS4(IMP_P, '''
+        const full = path.resolve(ROOT_DIR, name);
+        if (full !== ROOT_DIR && !full.startsWith(ROOT_DIR + path.sep)) throw new Error("outside");
+        return fs.readFileSync(full);
+    '''), False)
+    add("K4d-outra-constante", "caminho", TS4(IMP_P, '''
+        const full = path.resolve(ROOT_DIR, name);
+        if (full !== OTHER_FILE && !full.startsWith(ROOT_DIR + path.sep)) throw new Error("outside");
+        return fs.readFileSync(full);
+    ''', 'const OTHER_FILE = "/etc/passwd";\n'), True)
+    add("K4d-conjuncao-arbitraria", "caminho", TS4(IMP_P, '''
+        const full = path.resolve(ROOT_DIR, name);
+        if (isAdmin && !full.startsWith(ROOT_DIR + path.sep)) throw new Error("outside");
+        return fs.readFileSync(full);
+    ''', 'let isAdmin = false;\n'), True)
+    # ---- K4e Java disjunct
+    JV = lambda corpo: {"src/Files2.java": 'import java.nio.file.*;\n\nclass Store {\n    private static final Path ROOT = Paths.get("/srv/root").toAbsolutePath().normalize();\n\n    byte[] ler(String name) throws Exception {\n' + textwrap.indent(D(corpo), "        ") + "    }\n}\n"}
+    add("K4e+", "caminho", JV('''
+        Path p = ROOT.resolve(name).normalize();
+        if (!p.startsWith(ROOT) || p.equals(ROOT)) throw new SecurityException("x");
+        return Files.readAllBytes(p);
+    '''), False)
+    add("K4e-atribuicao-disjunto", "caminho", JV('''
+        Path p = ROOT.resolve(name).normalize();
+        if (!p.startsWith(ROOT) || (p = other()) == null) throw new SecurityException("x");
+        return Files.readAllBytes(p);
+    '''), True)
+    add("K4e-conjuncao", "caminho", JV('''
+        Path p = ROOT.resolve(name).normalize();
+        if (!p.startsWith(ROOT) && strict) throw new SecurityException("x");
+        return Files.readAllBytes(p);
+    '''), True)
+    # ---- K4f Go rooted clean
+    add("K4f+", "caminho", GO('''
+        full := filepath.Join(rootDir, filepath.Clean("/"+name))
+        return os.ReadFile(full)
+    '''.replace("    ", "\t")), False)
+    add("K4f-sem-separador", "caminho", GO('''
+        full := filepath.Join(rootDir, filepath.Clean(name))
+        return os.ReadFile(full)
+    '''.replace("    ", "\t")), True)
+    add("K4f-argumento-depois", "caminho", GO('''
+        b := os.Getenv("B")
+        full := filepath.Join(rootDir, filepath.Clean("/"+name), b)
+        return os.ReadFile(full)
+    '''.replace("    ", "\t")), True)
+    # ---- K2 Go helper
+    GOU = lambda corpo, helper: {"src/proxy.go": 'package proxy\n\nimport (\n\t"net/http"\n\t"net/url"\n)\n\nconst apiHost = "api.example.test"\n\n' + D(helper).replace("    ", "\t") + '\nfunc handle(client *http.Client, in string) {\n' + textwrap.indent(D(corpo).replace("    ", "\t"), "\t") + "}\n"}
+    VET_GO = '''
+    func vetted(raw string) (*url.URL, bool) {
+        u, err := url.Parse(raw)
+        if err != nil || u.Scheme != "https" {
+            return nil, false
+        }
+        if u.Hostname() != apiHost {
+            return nil, false
+        }
+        return u, true
+    }
+    '''
+    add("K2+go", "ssrf_xxe_redirect", GOU('''
+        t, ok := vetted(in)
+        if !ok {
+            return
+        }
+        client.Get(t.String())
+    ''', VET_GO), False)
+    add("K2-go-ok-ignorado", "ssrf_xxe_redirect", GOU('''
+        t, _ := vetted(in)
+        client.Get(t.String())
+    ''', VET_GO), True)
+    add("K2-go-sem-saida", "ssrf_xxe_redirect", GOU('''
+        t, ok := vetted(in)
+        if !ok {
+            return
+        }
+        client.Get(t.String())
+    ''', '''
+    func vetted(raw string) (*url.URL, bool) {
+        u, _ := url.Parse(raw)
+        if u.Hostname() != apiHost {
+            log(raw)
+        }
+        return u, true
+    }
+    '''), True)
+    add("K2-go-outro-valor", "ssrf_xxe_redirect", GOU('''
+        t := vetted(in)
+        if t == nil {
+            return
+        }
+        client.Get(t.String())
+    ''', '''
+    func vetted(raw string) *url.URL {
+        u, _ := url.Parse(raw)
+        v := other(u)
+        if v.Hostname() != apiHost {
+            return nil
+        }
+        return u
+    }
+    '''), True)
+    TSU = lambda helper, extra="": {"src/proxy.ts": 'const PERMITTED: ReadonlySet<string> = new Set(["a.example.test"]);\nconst FALLBACK = "https://a.example.test/";\n\n' + D(helper) + '\nexport async function proxy(s: string) {\n  const t = vet(s);\n  if (!t) return;\n  return fetch(t);\n}\n'}
+    add("K2+ts", "ssrf_xxe_redirect", TSU('''
+        function vet(s: string): URL | null {
+          try {
+            const u = new URL(s);
+            return PERMITTED.has(u.hostname) ? u : null;
+          } catch {
+            return null;
+          }
+        }
+    '''), False)
+    add("K2-ts-catch-dados", "ssrf_xxe_redirect", TSU('''
+        function vet(s: string): URL | null {
+          try {
+            const u = new URL(s);
+            return PERMITTED.has(u.hostname) ? u : null;
+          } catch {
+            return new URL(FALLBACK + s);
+          }
+        }
+    '''), True)
+    add("K2-ts-senao-dados", "ssrf_xxe_redirect", TSU('''
+        function vet(s: string): URL | null {
+          const u = new URL(s);
+          return PERMITTED.has(u.hostname) ? u : new URL(s);
+        }
+    '''), True)
+    RSU = lambda helper: {"src/place.rs": 'use std::fs;\nuse std::io;\nuse std::path::PathBuf;\n\n' + D(helper) + '\nfn servir(root: &PathBuf, req: &str) -> io::Result<Vec<u8>> {\n    let p = place_of(root, req)?;\n    fs::read(p)\n}\n'}
+    add("K2+rs", "caminho", RSU('''
+        fn place_of(root: &PathBuf, req: &str) -> io::Result<PathBuf> {
+            let p = fs::canonicalize(root.join(req))?;
+            if !p.starts_with(root) {
+                return Err(denied());
+            }
+            Ok(p)
+        }
+    '''), False)
+    add("K2-rs-ok-outro", "caminho", RSU('''
+        fn place_of(root: &PathBuf, req: &str) -> io::Result<PathBuf> {
+            let p = fs::canonicalize(root.join(req))?;
+            if !p.starts_with(root) {
+                return Err(denied());
+            }
+            Ok(p.join(EXTRA))
+        }
+    '''), True)
+    # ---- K1
+    add("K1+java-copy", "caminho", {"src/Up.java": D('''
+        import java.io.InputStream;
+        import java.nio.file.*;
+
+        class Up {
+            private static final Path ROOT = Paths.get("/srv/up");
+
+            void salvar(InputStream inputStream, String name) throws Exception {
+                Path checkedPath = ROOT.resolve(name).normalize();
+                if (!checkedPath.startsWith(ROOT)) {
+                    throw new SecurityException(name);
+                }
+                Files.copy(inputStream, checkedPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+    ''')}, False)
+    add("K1-java-copy-dois-caminhos", "caminho", {"src/Up.java": D('''
+        import java.nio.file.*;
+
+        class Up {
+            private static final Path ROOT = Paths.get("/srv/up");
+
+            void copiar(Path srcPath, String name) throws Exception {
+                Path dstPath = ROOT.resolve(name).normalize();
+                if (!dstPath.startsWith(ROOT)) {
+                    throw new SecurityException(name);
+                }
+                Files.copy(srcPath, dstPath);
+            }
+        }
+    ''')}, True)
+    GOH = lambda corpo: {"src/h.go": 'package h\n\nimport (\n\t"bytes"\n\t"database/sql"\n\t"net/http"\n\t"net/url"\n\t"strings"\n)\n\nconst apiHost = "api.example.test"\n\n' + 'func h(client *http.Client, db *sql.DB, in string, body []byte, userSQL string, args []any) {\n' + textwrap.indent(D(corpo).replace("    ", "\t"), "\t") + "}\n"}
+    add("K1+go-post", "ssrf_xxe_redirect", GOH('''
+        vetted, err := url.Parse(in)
+        if err != nil || vetted.Hostname() != apiHost {
+            return
+        }
+        client.Post(vetted.String(), "application/json", bytes.NewReader(body))
+    '''), False)
+    add("K1+go-query-args", "injecao", GOH('''
+        fixedClauses := []string{"a = $1", "b = $2"}
+        db.Query("SELECT id FROM t WHERE " + strings.Join(fixedClauses, " AND "), args...)
+    '''), False)
+    add("K1-go-query-user", "injecao", GOH('''
+        db.Query(userSQL, args...)
+    '''), True)
+    add("K1-py-join-um-segmento", "caminho", {"src/j.py": D('''
+        import os
+        from werkzeug.utils import secure_filename
+
+        BASE = "/srv"
+
+
+        def ler(a, b):
+            return open(os.path.join(BASE, secure_filename(a), b)).read()
+    ''')}, True)
+    # ---- K9
+    JQ = lambda chamadas, mod="private": {"src/Rel.java": D('''
+        import java.sql.*;
+        import java.util.*;
+
+        class Rel {
+            private static final Map<String, String> SORTS = Map.of("nome", "nome", "id", "id");
+
+            %s List<String> query(Statement st, String col) throws SQLException {
+                st.executeQuery("SELECT * FROM t ORDER BY " + col);
+                return List.of();
+            }
+
+        %s
+        }
+    ''') % (mod, textwrap.indent(D(chamadas), "    "))}
+    SEGURO = '''
+        List<String> listar(Statement st, String k) throws SQLException {
+            String col = SORTS.getOrDefault(k, "id");
+            return query(st, col);
+        }
+    '''
+    add("K9+java-privado", "injecao", JQ(SEGURO), False)
+    add("K9-java-publico", "injecao", JQ(SEGURO, "public"), True)
+    add("K9-java-segundo-chamador", "injecao", JQ(SEGURO + '''
+        List<String> cru(Statement st, String k) throws SQLException {
+            return query(st, k);
+        }
+    '''), True)
+    add("K9-java-referencia", "injecao", JQ(SEGURO + '''
+        java.util.function.Function<String, Object> f = c -> null;
+        Object g = (Object) (java.util.function.BiFunction<Statement, String, List<String>>) this::query;
+    '''), True)
+    add("K9b+ts-ternario", "ssrf_xxe_redirect", {"src/t.ts": D('''
+        const PERMITTED: ReadonlySet<string> = new Set(["a.example.test"]);
+
+        function vetHost(h: string): string | null {
+          if (!PERMITTED.has(h)) {
+            return null;
+          }
+          return h;
+        }
+
+        export async function f(useIt: boolean, a: string) {
+          const x = useIt ? vetHost(a) : null;
+          if (!x) return;
+          return fetch(`https://${x}/estado`);
+        }
+    ''')}, False)
+    add("K9b-ts-ternario-sem-exclusao", "ssrf_xxe_redirect", {"src/t.ts": D('''
+        const PERMITTED: ReadonlySet<string> = new Set(["a.example.test"]);
+
+        function vetHost(h: string): string | null {
+          if (!PERMITTED.has(h)) {
+            return null;
+          }
+          return h;
+        }
+
+        export async function f(useIt: boolean, a: string) {
+          const x = useIt ? vetHost(a) : a;
+          if (!x) return;
+          return fetch(`https://${x}/estado`);
+        }
+    ''')}, True)
+    # ---- (a) guard inside loop
+    add("A+py-guarda-no-laco", "injecao", {"src/l.py": D('''
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def listar(cur, rows):
+            for r in rows:
+                col = r["c"]
+                if col not in ALLOWED:
+                    raise ValueError(col)
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+    ''')}, False)
+    add("A-py-escrita-entre", "injecao", {"src/l.py": D('''
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def listar(cur, rows):
+            for r in rows:
+                col = r["c"]
+                if col not in ALLOWED:
+                    raise ValueError(col)
+                col += r["x"]
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+    ''')}, True)
+    add("A-py-escrita-depois", "injecao", {"src/l.py": D('''
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def listar(cur, rows, col):
+            for r in rows:
+                if col not in ALLOWED:
+                    raise ValueError(col)
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+            col = rows[0]["c"]
+    ''')}, False)
+    add("A-py-guarda-antes-da-reatribuicao", "injecao", {"src/l.py": D('''
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def listar(cur, rows, col):
+            for r in rows:
+                if col not in ALLOWED:
+                    raise ValueError(col)
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+                col = r["c"]
+    ''')}, False)
+    add("A-py-guarda-condicional", "injecao", {"src/l.py": D('''
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def listar(cur, rows, strict):
+            for r in rows:
+                col = r["c"]
+                if strict:
+                    if col not in ALLOWED:
+                        raise ValueError(col)
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+    ''')}, True)
+    add("A+ts-guarda-no-laco", "injecao", {"src/l.ts": D('''
+        const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+        export function listar(db: Db, rows: Row[]) {
+          for (const r of rows) {
+            const name = String(r.c);
+            if (!ALLOWED.has(name)) {
+              throw new Error("x");
+            }
+            db.query("SELECT * FROM t ORDER BY " + name);
+          }
+        }
+    ''')}, False)
+    # ---- (b) combining path-join controls
+    add("B+py-transform-e-lista", "caminho", {"src/j.py": D('''
+        import os
+        from werkzeug.utils import secure_filename
+
+        BASE = "/srv"
+        PASTAS = frozenset({"a", "b"})
+
+
+        def ler(req):
+            name = secure_filename(req.args["n"])
+            folder = req.args["f"]
+            if folder not in PASTAS:
+                raise ValueError(folder)
+            return open(os.path.join(BASE, folder, name)).read()
+    ''')}, False)
+    add("B-py-lista-mutavel", "caminho", {"src/j.py": D('''
+        import os
+        from werkzeug.utils import secure_filename
+
+        BASE = "/srv"
+        PASTAS = {"a", "b"}
+
+
+        def ler(req):
+            name = secure_filename(req.args["n"])
+            folder = req.args["f"]
+            if folder not in PASTAS:
+                raise ValueError(folder)
+            return open(os.path.join(BASE, folder, name)).read()
+    ''')}, True)
+    add("B+ts-transform-e-lista", "caminho", {"src/j.ts": D('''
+        import * as fs from "fs";
+        import * as path from "path";
+
+        const PASTAS: ReadonlySet<string> = new Set(["a", "b"]);
+
+        export function ler(req: Req) {
+          const name = path.basename(String(req.query.n));
+          const dir = String(req.query.d);
+          if (!PASTAS.has(dir)) {
+            throw new Error("x");
+          }
+          return fs.readFileSync(path.join("/srv", dir, name));
+        }
+    ''')}, False)
+    add("B+go-transform-e-lista", "caminho", {"src/j.go": 'package j\n\nimport (\n\t"errors"\n\t"os"\n\t"path/filepath"\n)\n\n' + D('''
+        func ler(dir, nome string) ([]byte, error) {
+            if !filepath.IsLocal(dir) {
+                return nil, errors.New("dir")
+            }
+            nome = filepath.Base(nome)
+            return os.ReadFile(filepath.Join("/srv", dir, nome))
+        }
+    ''').replace("    ", "\t")}, False)
+    # ---- (c) recall: concatenation with join
+    add("C-py-join-concat", "injecao", {"src/q.py": D('''
+        def listar(cur, parts):
+            cur.execute("SELECT " + ", ".join(parts) + " FROM t")
+    ''')}, True)
+    add("C-py-join-concat-fim", "injecao", {"src/q.py": D('''
+        def listar(cur, parts):
+            cur.execute("SELECT " + ", ".join(parts))
+    ''')}, True)
+    add("C-ts-join-concat", "injecao", {"src/q.ts": D('''
+        export function listar(db: Db, parts: string[]) {
+          return db.query("SELECT " + parts.join(", ") + " FROM t");
+        }
+    ''')}, True)
+    add("C-java-join-concat", "injecao", {"src/Q.java": D('''
+        import java.sql.*;
+        import java.util.*;
+
+        class Q {
+            ResultSet listar(Statement st, List<String> parts) throws SQLException {
+                return st.executeQuery("SELECT " + String.join(", ", parts) + " FROM t");
+            }
+        }
+    ''')}, True)
+    add("C+py-join-lista-permitida", "injecao", {"src/q.py": D('''
+        COLS = ("a", "b")
+
+
+        def listar(cur):
+            cur.execute("SELECT " + ", ".join(COLS) + " FROM t")
+    ''')}, False)
+
+    add("K2-ts-ternario-negado", "ssrf_xxe_redirect", TSU("""
+        function vet(s: string): URL | null {
+          const u = new URL(s);
+          return !PERMITTED.has(u.hostname) ? u : null;
+        }
+    """), True)
+    PYU = lambda corpo: {"src/v.py": D("""
+        import requests
+        from urllib.parse import urlparse
+
+        PERMITTED = frozenset({"a.example.test"})
+
+
+        def vet(s):
+            u = urlparse(s)
+            return s if u.hostname in PERMITTED else None
+
+
+    """) + D(corpo)}
+    add("K2+py-ternario-sentinela", "ssrf_xxe_redirect", PYU("""
+        def proxy(s):
+            t = vet(s)
+            if t is None:
+                raise ValueError(s)
+            return requests.get(t)
+    """), False)
+    add("K2-py-sem-exclusao", "ssrf_xxe_redirect", PYU("""
+        def proxy(s):
+            t = vet(s)
+            return requests.get(t)
+    """), True)
+    add("A-ts-escrita-entre", "injecao", {"src/l.ts": D("""
+        const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
+
+        export function listar(db: Db, rows: Row[]) {
+          for (const r of rows) {
+            let name = String(r.c);
+            if (!ALLOWED.has(name)) {
+              throw new Error("x");
+            }
+            name += r.x;
+            db.query("SELECT * FROM t ORDER BY " + name);
+          }
+        }
+    """)}, True)
+    add("K1-go-query-slice-mutado", "injecao", GOH("""
+        fixedClauses := []string{"a = $1"}
+        fixedClauses = append(fixedClauses, userSQL)
+        db.Query("SELECT id FROM t WHERE " + strings.Join(fixedClauses, " AND "), args...)
+    """), True)
+    add("K9-py-privado-decorado", "injecao", {"src/r.py": D("""
+        ALLOWED = frozenset({"a", "b"})
+
+
+        @app.get("/x")
+        def _listar(cur, col):
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+
+
+        def rota(cur, k):
+            if k not in ALLOWED:
+                raise ValueError(k)
+            return _listar(cur, k)
+    """)}, True)
+    add("K9-py-privado-convencao", "injecao", {"src/r.py": D("""
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def _listar(cur, col):
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+
+
+        def rota(cur, k):
+            if k not in ALLOWED:
+                raise ValueError(k)
+            return _listar(cur, k)
+    """)}, True)
+    add("K9-py-privado-passado", "injecao", {"src/r.py": D("""
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def _listar(cur, col):
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+
+
+        def rota(cur, k):
+            if k not in ALLOWED:
+                raise ValueError(k)
+            return _listar(cur, k)
+
+
+        HANDLERS = {"x": _listar}
+    """)}, True)
+    return C
+
+
+def _casos_ciclo5b() -> dict:
+    D = textwrap.dedent
+    C = {}
+
+    def add(n, lente, arquivos, kept): C[n] = (lente, arquivos, kept)
+
+    # ---- K9 narrowed (skeptics L1/L2): credit only Java `private` without reflection/method refs and non-exported
+    # top-level functions of TS/JS ES modules; Go, Python and Rust never (callers outside the analysed files)
+    add("K9-go-nao-exportado", "injecao", {"src/r.go": D("""
+        package db
+
+        import "database/sql"
+
+        func runQuery(db *sql.DB, col string) {
+        \tdb.Query("SELECT * FROM t ORDER BY " + col)
+        }
+
+        func Entry(db *sql.DB) {
+        \trunQuery(db, "id")
+        }
+    """)}, True)
+    RS = lambda extra: {"src/r.rs": D("""
+        use rusqlite::Connection;
+        %s
+        fn run_query(conn: &Connection, col: &str) {
+            conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), []).unwrap();
+        }
+
+        pub fn entry(conn: &Connection) {
+            run_query(conn, "id");
+        }
+    """) % extra}
+    add("K9-rust-sem-modulos", "injecao", RS(""), True)
+    add("K9-rust-mod-filho", "injecao", RS("\nmod child;\n"), True)
+    PYQ = lambda extra: {"src/db.py": D("""
+        def _query(cur, col):
+            cur.execute("SELECT * FROM t ORDER BY " + col)
+
+
+        def listar(cur):
+            return _query(cur, "id")
+        %s
+    """) % extra}
+    add("K9-py-underscore", "injecao", PYQ(""), True)
+    add("K9-py-importado", "injecao", {**PYQ(""), "src/outro.py": "from .db import _query\n\n\ndef f(cur, c):\n    return _query(cur, c)\n"}, True)
+    add("K9-py-globals", "injecao", PYQ('\n\ndef despachar(cur, op, arg):\n    return globals()["_" + op](cur, arg)\n'), True)
+    add("K9-py-getattr", "injecao", {"src/db.py": D("""
+        class H:
+            def _handle_sort(self, cur, col):
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+
+            def run(self, cur):
+                return self._handle_sort(cur, "id")
+
+            def despachar(self, op, cur, arg):
+                return getattr(self, "_handle_" + op)(cur, arg)
+    """)}, True)
+    JK9 = lambda extra: {"src/Rel.java": D("""
+        import java.sql.*;
+
+        class Rel {
+            private void query(Statement st, String col) throws SQLException {
+                st.executeQuery("SELECT * FROM t ORDER BY " + col);
+            }
+
+            void listar(Statement st) throws SQLException {
+                query(st, "id");
+            }
+        %s
+        }
+    """) % textwrap.indent(D(extra), "    ")}
+    add("K9+java-privado-literal", "injecao", JK9(""), False)
+    add("K9-java-method-ref", "injecao", JK9("""
+        java.util.function.BiConsumer<Statement, String> f() { return this::query; }
+    """), True)
+    add("K9-java-reflexao-outro-arquivo", "injecao", {**JK9(""), "src/Util.java": D("""
+        class Util {
+            static void chamar(Object o, String n) throws Exception {
+                java.lang.reflect.Method m = o.getClass().getDeclaredMethod(n);
+                m.setAccessible(true);
+                m.invoke(o);
+            }
+        }
+    """)}, True)
+    add("K9-java-reflexao", "injecao", JK9("""
+        void r(Object o, String n) throws Exception { o.getClass().getDeclaredMethod(n).invoke(o); }
+    """), True)
+    TQ = lambda cabeca, extra="": {"src/q.ts": cabeca + D("""
+        function runQuery(db: any, col: string) {
+          return db.query("SELECT * FROM t ORDER BY " + col);
+        }
+
+        export function listar(db: any) {
+          return runQuery(db, "id");
+        }
+        """).replace("export function", "export function" if cabeca else "function") + extra}
+    add("K9+ts-modulo", "injecao", TQ('import { Pool } from "pg";\n\n'), False)
+    add("K9-ts-script", "injecao", TQ(""), True)
+    add("K9-ts-module-exports", "injecao", TQ('import { Pool } from "pg";\n\n', "\nmodule.exports = { runQuery };\n"), True)
+    add("K9-ts-exports-ponto", "injecao", TQ('import { Pool } from "pg";\n\n', "\nexports.runQuery = runQuery;\n"), True)
+    add("K9-ts-export-alias", "injecao", TQ('import { Pool } from "pg";\n\n', "\nexport { runQuery as runQuery };\n"), True)
+    add("K9-ts-em-objeto", "injecao", TQ('import { Pool } from "pg";\n\n', "\nconst HANDLERS = { sort: runQuery };\n"), True)
+    add("K9-ts-passado", "injecao", TQ('import { Pool } from "pg";\n\n', "\nregister(runQuery);\n"), True)
+    add("K9-ts-eval", "injecao", TQ('import { Pool } from "pg";\n\n', "\nexport function d(n: string) { return eval(n); }\n"), True)
+
+    # ---- recall: requests.request / session.request (K1 role: argument 1 or url=)
+    RQ = lambda corpo: {"src/c.py": "import requests\n\n\ndef chamar(session, method, target, url):\n    " + corpo + "\n"}
+    add("R-requests-request", "ssrf_xxe_redirect", RQ('return requests.request("GET", url)'), True)
+    add("R-session-request", "ssrf_xxe_redirect", RQ("return session.request(method, target)"), True)
+    add("R-self-session-request-kw", "ssrf_xxe_redirect", RQ("return self.http_session.request(method=method, url=target)"), True)
+    add("R-requests-request-literais", "ssrf_xxe_redirect", RQ('return requests.request("GET", "https://api.example.test/v1")'), False)
+
+    # ---- L2: the checked URL (or the value it was parsed from) rebound between guard and sink loses the credit
+    JU = lambda meio: {"src/F.java": D("""
+        import java.net.*;
+        import java.util.*;
+
+        class F {
+            private static final Set<String> HOSTS = Set.of("a.example.test");
+
+            void f(String base, String path) throws Exception {
+                URL u = new URL(base);
+                if (!HOSTS.contains(u.getHost())) throw new SecurityException();
+        %s
+                new URL(base).openConnection();
+            }
+        }
+    """) % textwrap.indent(D(meio), "        ")}
+    add("L2+java-sem-religar", "ssrf_xxe_redirect", JU(""), False)
+    add("L2-java-religado", "ssrf_xxe_redirect", JU("base = base + path;"), True)
+    JF2 = lambda mod, meio: {"src/F.java": D("""
+        import java.net.*;
+        import java.util.*;
+
+        class F {
+            private static final Set<String> HOSTS = Set.of("a.example.test");
+            private %sString base;
+
+            F(String b) { this.base = b; }
+
+            void trocar(String b) { this.base = b; }
+
+            void f() throws Exception {
+                URL u = new URL(this.base);
+                if (!HOSTS.contains(u.getHost())) throw new SecurityException();
+        %s
+                new URL(this.base).openConnection();
+            }
+        }
+    """) % (mod, textwrap.indent(D(meio), "        "))}
+    add("L2+java-campo-sem-chamada", "ssrf_xxe_redirect", JF2("", ""), False)
+    add("L2+java-campo-final-com-chamada", "ssrf_xxe_redirect", JF2("final ", "atualizar();"), False)
+    add("L2-java-campo-com-chamada", "ssrf_xxe_redirect", JF2("", "atualizar();"), True)
+    add("L2-java-concatenado", "ssrf_xxe_redirect", JU("base += path;"), True)
+    RU = lambda meio: {"src/f.rs": D("""
+        use url::Url;
+
+        const HOSTS: [&str; 1] = ["a.example.test"];
+
+        pub async fn f(base: String, path: String) -> Result<(), String> {
+            let u = Url::parse(&base).map_err(|e| e.to_string())?;
+            if !HOSTS.contains(&u.host_str().unwrap_or("")) {
+                return Err("denied".into());
+            }
+        %s
+            reqwest::get(&base).await.map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    """) % textwrap.indent(D(meio), "    ")}
+    add("L2+rust-sem-religar", "ssrf_xxe_redirect", RU(""), False)
+    add("L2-rust-sombra", "ssrf_xxe_redirect", RU('let base = format!("{}{}", base, path);'), True)
+    add("L2-rust-religado", "ssrf_xxe_redirect", RU("let mut base = base;\nbase = path;"), True)
+
+    PU = lambda meio: {"src/c.py": D("""
+        import requests
+        from urllib.parse import urlparse
+
+        HOSTS = frozenset({"a.example.test"})
+
+
+        def f(u, path):
+            p = urlparse(u)
+            if p.hostname not in HOSTS:
+                raise ValueError(u)
+        %s
+            return requests.get(u, timeout=5)
+    """) % textwrap.indent(D(meio), "    ")}
+    add("L2+py-sem-religar", "ssrf_xxe_redirect", PU(""), False)
+    add("L2-py-religado", "ssrf_xxe_redirect", PU("u = u + path"), True)
+    add("L2-py-concatenado", "ssrf_xxe_redirect", PU("u += path"), True)
+    TU = lambda meio: {"src/c.ts": D("""
+        const HOSTS = new Set(["a.example.test"]);
+
+        export async function f(base: string, path: string) {
+          const u = new URL(base);
+          if (!HOSTS.has(u.hostname)) throw new Error("denied");
+        %s
+          return fetch(base);
+        }
+    """) % textwrap.indent(D(meio), "  ")}
+    add("L2+ts-sem-religar", "ssrf_xxe_redirect", TU(""), False)
+    add("L2-ts-religado", "ssrf_xxe_redirect", TU("base = base + path;"), True)
+    TU5 = lambda meio, sink="fetch(u)": {"src/c.ts": D("""
+        const HOSTS = ["a.example.test"];
+
+        export async function f(raw: string, other: string) {
+          const u = new URL(raw);
+          if (!HOSTS.includes(u.hostname)) throw new Error("denied");
+        %s
+          return %s;
+        }
+    """) % (textwrap.indent(D(meio), "  "), sink)}
+    add("L1+ts-url-sem-mutacao", "ssrf_xxe_redirect", TU5(""), False)
+    add("L1-ts-url-hostname-escrito", "ssrf_xxe_redirect", TU5("u.hostname = other;"), True)
+    add("L1-ts-url-href-escrito", "ssrf_xxe_redirect", TU5("u.href = other;"), True)
+    add("L1-ts-url-object-assign", "ssrf_xxe_redirect", TU5("Object.assign(u, { host: other });"), True)
+    # mutating the parsed copy does not change the checked string itself
+    add("L1+ts-url-copia-mutada-sink-no-texto", "ssrf_xxe_redirect", TU5("u.host = other;", "fetch(raw)"), False)
+
+    # ---- K6 construction-then-check inside any block
+    JO = lambda corpo: {"src/D.java": D("""
+        import java.io.*;
+        import java.util.Base64;
+
+        class D {
+            Object ler(String raw) throws Exception {
+                Object obj = null;
+        %s
+                return obj;
+            }
+        }
+    """) % textwrap.indent(D(corpo), "        ")}
+    FILTRO = 'in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("x.y.Order;!*"));'
+    add("K6+java-try-recursos", "desserializacao", JO("""
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)))) {
+            %s
+            obj = in.readObject();
+        }
+    """ % FILTRO), False)
+    add("K6+java-dentro-if", "desserializacao", JO("""
+        if (raw != null) {
+            ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)));
+            %s
+            obj = in.readObject();
+        }
+    """ % FILTRO), False)
+    add("K6-java-try-nao-primeiro", "desserializacao", JO("""
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)))) {
+            System.out.println(in);
+            %s
+            obj = in.readObject();
+        }
+    """ % FILTRO), True)
+    add("K6-java-try-aninhado", "desserializacao", JO("""
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream((byte[]) new ObjectInputStream(System.in).readObject()))) {
+            %s
+            obj = in.readObject();
+        }
+    """ % FILTRO), True)
+    add("K6-java-try-curinga", "desserializacao", JO("""
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)))) {
+            in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("x.y.*;*"));
+            obj = in.readObject();
+        }
+    """), True)
+    add("K6-java-try-outro-fluxo", "desserializacao", JO("""
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)));
+             ObjectInputStream in2 = new ObjectInputStream(System.in)) {
+            %s
+            obj = in2.readObject();
+        }
+    """ % FILTRO), True)
+    RK6 = lambda meio: {"src/w.rs": D("""
+        use std::fs;
+        use std::path::PathBuf;
+
+        const DEFAULT_PAGE: &str = "index.html";
+
+        pub fn servir(base: &PathBuf, seg: &str) -> Result<Vec<u8>, String> {
+            let mut p = fs::canonicalize(base.join(seg)).map_err(|e| e.to_string())?;
+            if !p.starts_with(base) {
+                return Err("denied".into());
+            }
+            if p.is_dir() {
+        %s
+            }
+            fs::read(&p).map_err(|e| e.to_string())
+        }
+    """) % textwrap.indent(D(meio), "        ")}
+    add("K6+rust-toda-definicao-guardada", "caminho", RK6("""
+        p = fs::canonicalize(p.join(DEFAULT_PAGE)).map_err(|e| e.to_string())?;
+        if !p.starts_with(base) {
+            return Err("denied".into());
+        }
+    """), False)
+    add("K6-rust-definicao-sem-guarda", "caminho", RK6("p = p.join(DEFAULT_PAGE);"), True)
+
+    # ---- K7 constant folding of a static final createFilter over literal concatenation
+    JK7 = lambda decl: {"src/D.java": D("""
+        import java.io.*;
+
+        class D {
+            %s
+
+            Object ler(InputStream src) throws Exception {
+                ObjectInputStream in = new ObjectInputStream(src);
+                in.setObjectInputFilter(F);
+                return in.readObject();
+            }
+        }
+    """) % decl}
+    add("K7+static-final", "desserializacao", JK7('private static final ObjectInputFilter F = ObjectInputFilter.Config.createFilter("maxdepth=4;" + "x.y.Order;!*");'), False)
+    add("K7-nao-final", "desserializacao", JK7('private static ObjectInputFilter F = ObjectInputFilter.Config.createFilter("maxdepth=4;" + "x.y.Order;!*");'), True)
+    add("K7-curinga", "desserializacao", JK7('private static final ObjectInputFilter F = ObjectInputFilter.Config.createFilter("x.y.*;" + "*");'), True)
+    add("K7-sem-negar-tudo", "desserializacao", JK7('private static final ObjectInputFilter F = ObjectInputFilter.Config.createFilter("x.y.Order;" + "maxdepth=4");'), True)
+    add("K7-parte-nao-literal", "desserializacao", JK7('private static final ObjectInputFilter F = ObjectInputFilter.Config.createFilter(PREFIX + "!*");'), True)
+    add("K7-sem-declaracao", "desserializacao", JK7(''), True)
+    add("K7-parametro-sombreia", "desserializacao", {"src/D.java": JK7('private static final ObjectInputFilter F = ObjectInputFilter.Config.createFilter("x.y.Order;!*");')["src/D.java"].replace("Object ler(InputStream src)", "Object ler(InputStream src, ObjectInputFilter F)")}, True)
+
+    # ---- K8 MAC-verified decode (+ import lines covered by their call sites)
+    GK8 = lambda guarda, meio="": {"src/s.go": D("""
+        package s
+
+        import (
+        \t"bytes"
+        \t"crypto/hmac"
+        \t"crypto/sha256"
+        \t"encoding/gob"
+        \t"log"
+        )
+
+        type C struct{ key []byte }
+
+        type T struct{ N string }
+
+        func sign(key, msg []byte) []byte {
+        \tm := hmac.New(sha256.New, key)
+        \tm.Write(msg)
+        \treturn m.Sum(nil)
+        }
+
+        func (c *C) Load(sig, body, other []byte) (*T, bool) {
+        %s
+        %s
+        \tvar v T
+        \tgob.NewDecoder(bytes.NewReader(body)).Decode(&v)
+        \tlog.Println(len(other))
+        \treturn &v, true
+        }
+    """) % (guarda, meio)}
+    G_OK = "\tif !hmac.Equal(sig, sign(c.key, body)) {\n\t\treturn nil, false\n\t}"
+    add("K8+go-hmac", "desserializacao", GK8(G_OK), False)
+    add("K8-go-outro-buffer", "desserializacao", GK8(G_OK.replace("c.key, body", "c.key, other")), True)
+    add("K8-go-sem-saida", "desserializacao", GK8("\tif hmac.Equal(sig, sign(c.key, body)) {\n\t\tlog.Println(\"ok\")\n\t}"), True)
+    add("K8-go-chave-literal", "desserializacao", GK8(G_OK.replace("c.key", '[]byte("SENTINELA_FALSA_K")')), True)
+    add("K8-go-religado", "desserializacao", GK8(G_OK, "\tbody = other"), True)
+    add("K8-go-sem-guarda", "desserializacao", GK8(""), True)
+    PK8 = lambda guarda: {"src/s.py": D("""
+        import hashlib
+        import hmac
+        import pickle
+
+
+        def load(key, sig, body, other):
+        %s
+            return pickle.loads(body)
+    """) % textwrap.indent(D(guarda), "    ")}
+    add("K8+py-compare-digest", "desserializacao", PK8("""
+        if not hmac.compare_digest(sig, hmac.new(key, body, hashlib.sha256).digest()):
+            raise ValueError("sig")
+    """), False)
+    add("K8-py-outro-buffer", "desserializacao", PK8("""
+        if not hmac.compare_digest(sig, hmac.new(key, other, hashlib.sha256).digest()):
+            raise ValueError("sig")
+    """), True)
+    add("K8-py-chave-literal", "desserializacao", PK8("""
+        if not hmac.compare_digest(sig, hmac.new(b"SENTINELA_FALSA_K", body, hashlib.sha256).digest()):
+            raise ValueError("sig")
+    """), True)
+    add("K8-py-igualdade-simples", "desserializacao", PK8("""
+        if sig != hmac.new(key, body, hashlib.sha256).digest():
+            raise ValueError("sig")
+    """), True)
+    add("K8-py-mac-contra-mac", "desserializacao", PK8("""
+        if not hmac.compare_digest(hmac.new(key, body, hashlib.sha256).digest(), hmac.new(key, body, hashlib.sha256).digest()):
+            raise ValueError("sig")
+    """), True)
+    add("K8-py-mac-contra-nome-mac", "desserializacao", PK8("""
+        esperado = hmac.new(key, body, hashlib.sha256).digest()
+        if not hmac.compare_digest(esperado, hmac.new(key, body, hashlib.sha256).digest()):
+            raise ValueError("sig")
+    """), True)
+    add("K8-go-mac-contra-mac", "desserializacao", GK8("\tif !hmac.Equal(sign(c.key, body), sign(c.key, body)) {\n\t\treturn nil, false\n\t}"), True)
+    add("K8-go-import-sem-chamada", "desserializacao", {"src/i.go": 'package i\n\nimport (\n\t"encoding/gob"\n)\n\nvar _ = gob.Register\n'}, True)
+
+    # ---- K12 body-proved masking helpers (segredos)
+    PK12 = lambda corpo: {"src/m.py": D("""
+        import logging
+
+        logger = logging.getLogger(__name__)
+
+
+        def _hide(v):
+            %s
+
+
+        def entrar(token):
+            logger.info("token=%%s", _hide(token))
+    """) % corpo}
+    add("K12+py-fatia-curta", "segredos", PK12('return v[:2] + "***" if v else ""'), False)
+    add("K12+py-literal", "segredos", PK12('return "***"'), False)
+    add("K12-py-valor-inteiro", "segredos", PK12('return v + "***"'), True)
+    add("K12-py-fatia-ilimitada", "segredos", PK12('return v[:n] + "***"'), True)
+    add("K12-py-fatia-longa", "segredos", PK12('return v[:8] + "***"'), True)
+    add("K12-py-ramo-devolve-valor", "segredos", PK12('return v[:2] + "***" if v else v'), True)
+    add("K12-py-fatia-final-aberta", "segredos", PK12('return v[2:] + "***"'), True)
+    TK12 = lambda corpo: {"src/m.ts": D("""
+        function hide(v: string): string {
+          %s
+        }
+
+        export function entrar(token: string) {
+          console.log("token", hide(token));
+        }
+    """) % corpo}
+    add("K12+ts-slice", "segredos", TK12('return v ? v.slice(0, 4) + "***" : "";'), False)
+    add("K12-ts-slice-longo", "segredos", TK12('return v.slice(0, 12) + "***";'), True)
+    add("K12-ts-substring-aberto", "segredos", TK12('return v.substring(4) + "***";'), True)
+
+    # ---- K10 validated argv for non-shell exec (+ aliases)
+    TK10 = lambda api, corpo: {"src/g.ts": D("""
+        import { execFile, exec } from "node:child_process";
+        import { promisify } from "node:util";
+
+        const run = promisify(%s);
+        const DIR = "/srv/repos";
+
+        export async function historico(repo: string, d: string, userArg: string) {
+        %s
+        }
+    """) % (api, textwrap.indent(D(corpo), "  "))}
+    CHECA = 'if (!/^[a-z0-9-]{1,40}$/.test(repo)) return;\n'
+    add("K10+ts-alias-execfile", "injecao", TK10("execFile", CHECA + 'await run("git", ["log", `${DIR}/${repo}`]);'), False)
+    add("K10+ts-prefixo-literal", "injecao", TK10("execFile", 'if (!/^[0-9-]{1,10}$/.test(d)) return;\nawait run("git", ["log", "--since=" + d]);'), False)
+    add("K10-ts-alias-shell", "injecao", TK10("exec", CHECA + "await run(`git log ${repo}`);"), True)
+    add("K10-ts-sem-checagem", "injecao", TK10("execFile", 'await run("git", [userArg]);'), True)
+    add("K10-ts-programa-dinamico", "injecao", TK10("execFile", CHECA + 'await run(repo, ["log"]);'), True)
+    add("K10-ts-checagem-outro", "injecao", TK10("execFile", CHECA + 'await run("git", ["log", userArg]);'), True)
+    add("K10-ts-traco-inicial", "injecao", TK10("execFile", 'await run("git", ["log", "-" + userArg]);'), True)
+    K10D = lambda rx: {"src/g.ts": D("""
+        import { execFile } from "node:child_process";
+
+        export function historico(repo: string) {
+          if (!/%s/.test(repo)) return;
+          execFile("git", ["log", repo]);
+        }
+    """) % rx}
+    add("K10+ts-direto", "injecao", K10D("^[a-z0-9][a-z0-9-]{0,39}$"), False)
+    add("K10-ts-direto-traco-permitido", "injecao", K10D("^[a-z0-9-]{1,40}$"), True)
+    add("K10-ts-shell-importado-usado", "injecao", {"src/g.ts": D("""
+        import { execFile, exec } from "node:child_process";
+
+        export function historico(repo: string) {
+          if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(repo)) return;
+          execFile("git", ["log", repo]);
+          exec("git gc");
+        }
+    """)}, True)
+    add("K10-ts-programa-shell", "injecao", {"src/g.ts": D("""
+        import { execFile } from "node:child_process";
+
+        export function historico(repo: string) {
+          if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(repo)) return;
+          execFile("sh", ["-c", repo]);
+        }
+    """)}, True)
+
+    # ---- K11 composed SQL: inline literal ranges, numeric helpers, helper bodies
+    GK11 = lambda lista: {"src/q.go": D("""
+        package q
+
+        import (
+        \t"database/sql"
+        \t"net/url"
+        \t"strconv"
+        \t"strings"
+        )
+
+        func Listar(db *sql.DB, q url.Values, keysFromRequest []string) {
+        \twhere := []string{}
+        \targs := []any{}
+        \tfor _, k := range %s {
+        \t\tif v := q.Get(k); v != "" {
+        \t\t\targs = append(args, v)
+        \t\t\twhere = append(where, k+" = $"+strconv.Itoa(len(args)))
+        \t\t}
+        \t}
+        \tdb.Query("SELECT * FROM t WHERE "+strings.Join(where, " AND "), args...)
+        }
+    """) % lista}
+    add("K11+go-range-literal", "injecao", GK11('[]string{"state", "kind"}'), False)
+    add("K11-go-range-requisicao", "injecao", GK11("keysFromRequest"), True)
+    PK11 = lambda lista: {"src/q.py": D("""
+        def listar(cur, q, chaves):
+            where, args = [], []
+            for c in %s:
+                if q.get(c):
+                    args.append(q[c])
+                    where.append(c + " = %%s")
+            cur.execute("SELECT * FROM t WHERE " + " AND ".join(where), args)
+    """) % lista}
+    add("K11+py-for-tupla-literal", "injecao", PK11('("state", "kind")'), False)
+    add("K11-py-for-parametro", "injecao", PK11("chaves"), True)
+    add("K11-py-for-lista-mutavel-nomeada", "injecao", {"src/q.py": "COLS = [\"state\", \"kind\"]\n\n\n" + PK11("COLS")["src/q.py"]}, True)
+    PK11n = lambda corpo: {"src/q.py": D("""
+        def _num(n):
+            %s
+
+
+        def listar(cur, n, args):
+            cur.execute("SELECT * FROM t LIMIT " + _num(n), args)
+    """) % corpo}
+    add("K11+py-ajudante-numerico", "injecao", PK11n("return str(int(n))"), False)
+    add("K11-py-ajudante-texto", "injecao", PK11n("return str(n)"), True)
+
+    PK11h = lambda lista: {"src/q.py": D("""
+        def _where(filtros, chaves):
+            partes = []
+            for c in %s:
+                if c in filtros:
+                    partes.append(c + " = %%s")
+            return " AND ".join(partes)
+
+
+        def listar(cur, filtros, chaves, args):
+            cur.execute("SELECT * FROM t WHERE " + _where(filtros, chaves), args)
+    """) % lista}
+    add("K11+py-ajudante-composto", "injecao", PK11h('("state", "kind")'), False)
+    add("K11-py-ajudante-composto-parametro", "injecao", PK11h("chaves"), True)
+
+    # ---- K13 redacting custom formatters (segredos, Rust Debug)
+    RK13 = lambda derive, campo, uso='let config = Conf::from_env();\n    println!("{:?}", config);': {"src/c.rs": D("""
+        use std::fmt;
+
+        %sstruct Conf {
+            host: String,
+            api_key: String,
+        }
+
+        impl Conf {
+            fn from_env() -> Conf {
+                Conf { host: std::env::var("HOST").unwrap_or_default(), api_key: std::env::var("API_KEY").unwrap_or_default() }
+            }
+        }
+
+        impl fmt::Debug for Conf {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.debug_struct("Conf").field("host", &self.host).field("api_key", %s).finish()
+            }
+        }
+
+        pub fn run() {
+            %s
+        }
+    """) % (derive, campo, uso)}
+    add("K13+rust-debug-redigido", "segredos", RK13("", '&"<hidden>"'), False)
+    add("K13-rust-debug-le-segredo", "segredos", RK13("", "&self.api_key"), True)
+    add("K13-rust-derive", "segredos", RK13("#[derive(Clone)]\n#[derive(Debug)]\n", '&"<hidden>"'), True)
+    add("K13-rust-tipo-desconhecido", "segredos", RK13("", '&"<hidden>"', 'let config = load();\n    println!("{:?}", config);'), True)
+
+    # ---- K14 projection vs whole-record serialization (segredos)
+    TK14 = lambda saida: {"src/u.ts": D("""
+        import { ServerResponse } from "http";
+
+        export function perfil(res: ServerResponse, user: { id: string; name: string; passwordHash: string }) {
+          %s
+        }
+    """) % saida}
+    add("K14+ts-projecao", "segredos", TK14("res.end(JSON.stringify({ id: user.id, name: user.name }));"), False)
+    add("K14-ts-registro-inteiro", "segredos", TK14("res.end(JSON.stringify(user));"), True)
+    add("K14-ts-espalhamento", "segredos", TK14("res.end(JSON.stringify({ ...user, extra: 1 }));"), True)
+    add("K14-ts-json-espalhamento", "segredos", TK14("res.json({ ...user, extra: 1 });"), True)
+
+    TK14b = lambda saida: {"src/m.ts": D("""
+        interface Conta {
+          id: string;
+          apiKey: string;
+        }
+
+        export function mostrar(res: any, c: Conta) {
+          %s
+        }
+    """) % saida}
+    add("K14+ts-tipo-projecao", "segredos", TK14b("res.json({ id: c.id });"), False)
+    add("K14-ts-tipo-inteiro", "segredos", TK14b("res.json(c);"), True)
+    add("K14-ts-tipo-espalhado", "segredos", TK14b("res.json({ ...c, ok: true });"), True)
+
+    # ---- K15 benign call statements before the guard exit
+    GK15 = lambda corpo: {"src/h.go": D("""
+        package h
+
+        import (
+        \t"net/http"
+        \t"os"
+        \t"path/filepath"
+        \t"strings"
+        )
+
+        func Servir(w http.ResponseWriter, r *http.Request, name string, defaultName string) {
+        \tif strings.Contains(name, "/") || strings.Contains(name, "..") {
+        %s
+        \t}
+        \tos.ReadFile(filepath.Join("/srv/data", name))
+        }
+    """) % textwrap.indent(D(corpo), "\t\t")}
+    add("K15+go-notfound-return", "caminho", GK15("http.NotFound(w, r)\nreturn"), False)
+    add("K15-go-sem-saida", "caminho", GK15("http.NotFound(w, r)"), True)
+    add("K15-go-atribuicao", "caminho", GK15("name = defaultName\nreturn"), True)
+    add("K15-go-laco", "caminho", GK15("for i := 0; i < 1; i++ {\n\thttp.NotFound(w, r)\n}\nreturn"), True)
+    TK15 = lambda corpo: {"src/h.ts": D("""
+        import * as fs from "fs";
+        import * as path from "path";
+
+        export function servir(res: any, t: string) {
+          if (!/^[a-z0-9]{1,20}$/.test(t)) { %s }
+          return fs.readFileSync(path.join("/srv/data", t));
+        }
+    """) % corpo}
+    add("K15+ts-writehead-end-return", "caminho", TK15('res.writeHead(400).end("denied"); return;'), False)
+    add("K15-ts-sem-saida", "caminho", TK15('res.writeHead(400).end("denied");'), True)
+    add("K15-ts-break", "caminho", TK15('res.writeHead(400).end("denied"); break;'), True)
+
+    # ---- K16 same-file helpers in test-named files (never across files)
+    AJ16 = 'def clean(name):\n    if "/" in name or ".." in name:\n        raise ValueError(name)\n    return name\n'
+    USO16 = 'def ler(name):\n    n = clean(name)\n    return open(os.path.join("/srv/data", n), "rb")\n'
+    add("K16+py-mesmo-arquivo-teste", "caminho", {"src/test_h.py": "import os\n\n\n" + AJ16 + "\n\n" + USO16}, False)
+    add("K16-py-ajudante-so-no-teste", "caminho", {"src/h.py": "import os\nfrom test_h import clean\n\n\n" + USO16,
+                                                   "src/test_h.py": "import os\n\n\n" + AJ16}, True)
+
+    # ---- K17 borrow/view adapters in membership checks
+    RK17 = lambda arg: {"src/k.rs": D("""
+        use std::fs;
+
+        const KNOWN: [&str; 2] = ["a.txt", "b.txt"];
+
+        pub fn ler(name: String) -> Result<String, String> {
+            if !KNOWN.contains(%s) {
+                return Err("denied".into());
+            }
+            fs::read_to_string(format!("/srv/data/{}", name)).map_err(|e| e.to_string())
+        }
+    """) % arg}
+    add("K17+rust-as-str", "caminho", RK17("&name.as_str()"), False)
+    add("K17+rust-as-ref", "caminho", RK17("name.as_ref()"), False)
+    add("K17+rust-deref", "caminho", RK17("&*name"), False)
+    add("K17-rust-transformado", "caminho", RK17("&name.to_lowercase().as_str()"), True)
+    add("K17-rust-outro-valor", "caminho", RK17("&other.as_str()"), True)
+
+    # ---- L1: a sink inside the guard's own failure branch is not guarded (block end, K15 sink-free bodies)
+    add("L1-py-sink-no-ramo", "injecao", {"src/r.py": D("""
+        ALLOWED = frozenset({"a", "b"})
+
+
+        def listar(cur, col):
+            if col not in ALLOWED:
+                cur.execute("SELECT * FROM t ORDER BY " + col)
+                raise ValueError(col)
+            return cur.fetchall()
+    """)}, True)
+    add("L1-ts-sink-no-ramo", "injecao", {"src/r.ts": D("""
+        const ALLOWED = new Set(["a", "b"]);
+
+        export function listar(db: any, col: string) {
+          if (!ALLOWED.has(col)) {
+            db.query("SELECT * FROM t ORDER BY " + col);
+            throw new Error("bad");
+          }
+          return 1;
+        }
+    """)}, True)
+    add("L1-java-sink-no-ramo", "injecao", {"src/R.java": D("""
+        import java.sql.*;
+        import java.util.*;
+
+        class R {
+            private static final Set<String> ALLOWED = Set.of("a", "b");
+
+            void listar(Statement st, String col) throws SQLException {
+                if (!ALLOWED.contains(col)) {
+                    st.executeQuery("SELECT * FROM t ORDER BY " + col);
+                    throw new IllegalArgumentException(col);
+                }
+            }
+        }
+    """)}, True)
+    GL1 = lambda corpo: {"src/r.go": D("""
+        package r
+
+        import (
+        \t"database/sql"
+        \t"regexp"
+        )
+
+        var validCol = regexp.MustCompile(`^[a-z]{1,20}$`)
+
+        func Listar(db *sql.DB, col string) error {
+        \tif !validCol.MatchString(col) {
+        %s
+        \t\treturn nil
+        \t}
+        \tdb.Query("SELECT * FROM t ORDER BY " + col)
+        \treturn nil
+        }
+    """) % corpo}
+    add("L1-go-sink-no-ramo", "injecao", GL1('\t\tdb.Query("SELECT * FROM t ORDER BY " + col)'), True)
+    add("L1+go-guarda-depois", "injecao", GL1('\t\tlog.Println("rejected")'), False)
+    add("L1-ts-sink-no-ramo-mesma-linha", "injecao", {"src/r.ts": D("""
+        const ALLOWED = new Set(["a", "b"]);
+
+        export function listar(db: any, col: string) {
+          if (!ALLOWED.has(col)) { db.query("SELECT * FROM t ORDER BY " + col); return; }
+          return db.query("SELECT * FROM t ORDER BY " + col);
+        }
+    """)}, True)
+    add("L1+ts-guarda-depois", "injecao", {"src/r.ts": D("""
+        const ALLOWED = new Set(["a", "b"]);
+
+        export function listar(db: any, col: string) {
+          if (!ALLOWED.has(col)) {
+            console.log("rejected");
+            throw new Error("bad");
+          }
+          return db.query("SELECT * FROM t ORDER BY " + col);
+        }
+    """)}, False)
+
+    # ---- recall: .request( on HTTP-client receivers (name part, or bound in the file to a client constructor)
+    RQ2 = lambda corpo: {"src/c.py": "import requests\nimport httpx\nimport urllib3\n\n\n" + D(corpo)}
+    add("R-sessao-ligada", "ssrf_xxe_redirect", RQ2("""
+        def f(m, target):
+            s = requests.Session()
+            return s.request(m, target)
+    """), True)
+    add("R-httpx-client-with", "ssrf_xxe_redirect", RQ2("""
+        def f(target):
+            with httpx.Client() as c:
+                return c.request("GET", target)
+    """), True)
+    add("R-urllib3-http", "ssrf_xxe_redirect", RQ2("""
+        http = urllib3.PoolManager()
+
+
+        def f(target):
+            return http.request("GET", target)
+    """), True)
+    add("R-client-por-nome", "ssrf_xxe_redirect", RQ2("""
+        def f(api_client, target):
+            return api_client.request("GET", target)
+    """), True)
+    add("R-self-request-sem-ligacao", "ssrf_xxe_redirect", {"src/c.py": D("""
+        class Handler:
+            def f(self, m, target):
+                return self.request(m, target)
+    """)}, False)
+
+    TK14c = lambda dest: {"src/u.ts": D("""
+        export function perfil(res: any, row: any) {
+          %s
+          res.json({ ...user });
+        }
+    """) % dest}
+    # L1 (OWASP API3): removing one secret field still leaks the others the record may hold: no rest credit
+    add("K14-ts-resto-sem-senha", "segredos", TK14c("const { password, ...user } = row;"), True)
+    add("K14-ts-resto-sem-hash", "segredos", TK14c("const { id, passwordHash, salt, ...user } = row;"), True)
+    add("K14-ts-resto-com-reset-token", "segredos", {"src/u.ts": D("""
+        interface Row { id: string; password: string; resetToken: string; }
+
+        export function perfil(res: any, row: Row) {
+          const { password, ...user } = row;
+          res.json({ ...user });
+        }
+    """)}, True)
+    add("K14-ts-resto-sem-campo-secreto", "segredos", TK14c("const { id, ...user } = row;"), True)
+    add("K14-ts-espalhado-simples", "segredos", TK14c("const user = row;"), True)
+    add("K14-ts-resto-religado", "segredos", TK14c("const { password, ...user } = row;\n  Object.assign(user, row);"), True)
+
+    # ---- L2: Java failure-branch sink; OIS filters must be narrow
+    add("L2-java-sink-no-ramo-update", "injecao", {"src/R.java": D("""
+        import java.sql.*;
+        import java.util.*;
+
+        class R {
+            private static final Set<String> ALLOWED = Set.of("a", "b");
+
+            void gravar(Statement st, String col) throws SQLException {
+                if (!ALLOWED.contains(col)) {
+                    st.executeUpdate("INSERT INTO audit VALUES ('" + col + "')");
+                    throw new IllegalArgumentException(col);
+                }
+            }
+        }
+    """)}, True)
+    JF = lambda filtro: {"src/D.java": D("""
+        import java.io.*;
+
+        class D {
+            Object ler(InputStream src) throws Exception {
+                ObjectInputStream in = new ObjectInputStream(src);
+                in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("%s"));
+                return in.readObject();
+            }
+        }
+    """) % filtro}
+    add("L2-ois-com-duplo", "desserializacao", JF("com.**;!*"), True)
+    add("L2-ois-gadget", "desserializacao", JF("org.apache.commons.collections.**;!*"), True)
+    add("L2-ois-java-tudo", "desserializacao", JF("java.**;!*"), True)
+    add("L2-ois-dois-segmentos", "desserializacao", JF("com.example.*;!*"), True)
+    add("L2+ois-estreito", "desserializacao", JF("com.example.dto.*;java.util.*;!*"), False)
+    add("L2-ois-pojonode", "desserializacao", JF("com.fasterxml.jackson.databind.node.POJONode;!*"), True)
+    add("L2-ois-url-dns", "desserializacao", JF("java.net.URL;!*"), True)
+    add("L2+ois-duplo-estreito", "desserializacao", JF("com.example.dto.**;java.util.*;!*"), False)
+    add("L2+ois-classe-e-limite", "desserializacao", JF("maxdepth=5;com.example.Order;java.lang.String;!*"), False)
+
+    # ---- K3 conjunctive predicate helpers
+    RK3 = lambda corpo: {"src/f.rs": D("""
+        use std::fs;
+        use std::path::Path;
+
+        fn ok_name(s: &str) -> bool {
+            %s
+        }
+
+        pub fn ler(tag: &str) -> Result<String, String> {
+            if !ok_name(tag) {
+                return Err("bad".to_string());
+            }
+            fs::read_to_string(Path::new("/srv/tags").join(tag)).map_err(|e| e.to_string())
+        }
+    """) % corpo}
+    add("K3+rust-conjuncao", "caminho", RK3("!s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric())"), False)
+    add("K3-rust-disjuncao", "caminho", RK3("s.is_empty() || s.chars().all(|c| c.is_ascii_alphanumeric())"), True)
+    add("K3-rust-negacao", "caminho", RK3("!(s.contains(\"..\"))"), True)
+    add("K3-rust-negacao-conjunto", "caminho", RK3("!(s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric()))"), True)
+    add("K3-rust-sem-checagem", "caminho", RK3("!s.is_empty() && s.len() <= 40"), True)
+    PK3 = lambda corpo, lista='frozenset({"a.example.test", "b.example.test"})': {"src/h.py": D("""
+        import requests
+        from urllib.parse import urlparse
+
+        _PERMITTED = %s
+
+
+        def _host_ok(u):
+            p = urlparse(u)
+            return %s
+
+
+        def buscar(u):
+            if not _host_ok(u):
+                raise ValueError(u)
+            return requests.get(u, timeout=5)
+    """) % (lista, corpo)}
+    add("K3+py-conjuncao", "ssrf_xxe_redirect", PK3('(p.scheme == "https" and p.hostname in _PERMITTED)'), False)
+    add("K3-py-disjuncao", "ssrf_xxe_redirect", PK3('(p.scheme == "https" or p.hostname in _PERMITTED)'), True)
+    add("K3-py-lista-mutavel", "ssrf_xxe_redirect", PK3('(p.scheme == "https" and p.hostname in _PERMITTED)', '{"a.example.test"}'), True)
+    add("K3-py-ternario", "ssrf_xxe_redirect", PK3('p.hostname in _PERMITTED if p else True'), True)
+
+    # ---- K5 TS non-exported const literal allowlist (Python/Go closed world NOT implemented: decision)
+    TK5 = lambda decl, extra="": {"src/h.ts": D("""
+        import axios from "axios";
+
+        %s
+
+        export async function buscar(raw: string) {
+          const u = new URL(raw);
+          if (!PERMITTED.has(u.hostname)) throw new Error("denied");
+          %s
+          return axios.get(u.toString());
+        }
+    """) % (decl, extra)}
+    SET = 'const PERMITTED = new Set(["a.example.test", "b.example.test"]);'
+    add("K5+ts-set", "ssrf_xxe_redirect", TK5(SET), False)
+    add("K5+ts-array", "ssrf_xxe_redirect", {"src/h.ts": TK5('const PERMITTED = ["a.example.test", "b.example.test"];')["src/h.ts"].replace("PERMITTED.has(u.hostname)", "PERMITTED.includes(u.hostname)")}, False)
+    add("K5-ts-exportado", "ssrf_xxe_redirect", TK5("export " + SET), True)
+    add("K5-ts-export-lista", "ssrf_xxe_redirect", TK5(SET + "\nexport { PERMITTED };"), True)
+    add("K5-ts-mutado", "ssrf_xxe_redirect", TK5(SET, "PERMITTED.add(raw);"), True)
+    add("K5-ts-nao-literal", "ssrf_xxe_redirect", TK5("const PERMITTED = new Set(loadHosts());"), True)
+    add("K5-ts-passado", "ssrf_xxe_redirect", TK5(SET, "register(PERMITTED);"), True)
+    add("K5-ts-let", "ssrf_xxe_redirect", TK5(SET.replace("const", "let")), True)
+    add("K5-ts-script", "ssrf_xxe_redirect", {"src/h.ts": TK5(SET)["src/h.ts"].replace('import axios from "axios";', "").replace("export async function", "async function")}, True)
+    add("K5-py-set-mutavel", "ssrf_xxe_redirect", {"src/h.py": D("""
+        import requests
+        from urllib.parse import urlparse
+
+        _PERMITTED = {"a.example.test", "b.example.test"}
+
+
+        def buscar(u):
+            p = urlparse(u)
+            if p.hostname not in _PERMITTED:
+                raise ValueError(u)
+            return requests.get(u, timeout=5)
+    """)}, True)
+    add("K5-go-map-mutavel", "ssrf_xxe_redirect", {"src/h.go": D("""
+        package h
+
+        import (
+        \t"net/http"
+        \t"net/url"
+        )
+
+        var permitted = map[string]bool{"a.example.test": true}
+
+        func Buscar(raw string) error {
+        \tu, err := url.Parse(raw)
+        \tif err != nil || !permitted[u.Hostname()] {
+        \t\treturn err
+        \t}
+        \t_, err = http.Get(u.String())
+        \treturn err
+        }
+    """)}, True)
+    return C
+
+
+_CICLO5 = {**_casos_ciclo5(), **_casos_ciclo5b()}
+CETICO_5 = [(n, l, a) for n, (l, a, mantida) in _CICLO5.items() if mantida]
+CETICO_5_SEGUROS = [(n, l, a) for n, (l, a, mantida) in _CICLO5.items() if not mantida]
+
+
+@pytest.mark.parametrize("nome,lente,arquivos", CETICO_5, ids=[c[0] for c in CETICO_5])
+def test_ciclo5_mantem_lente(nome, lente, arquivos):
+    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+
+
+@pytest.mark.parametrize("nome,lente,arquivos", CETICO_5_SEGUROS, ids=[c[0] for c in CETICO_5_SEGUROS])
+def test_ciclo5_controle_reconhecido(nome, lente, arquivos):
     assert lente not in [l.id for l in lenses.selecionar(arquivos).lentes], nome
 
 

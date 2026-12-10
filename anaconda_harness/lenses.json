@@ -62,6 +62,7 @@
       "'(?=[^']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^']*'\\s*(?:\\+|%|\\.format\\()",
       "\\+\\s*'(?=[^']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
       "\\.execute(?:many)?\\(\\s*f[\"\\']",
+      "\\.(?:execute|executemany|executescript|raw)\\(\\s*[rRuU]?([\"'])[^\"'\\n]{0,400}\\1\\s*\\+",
       "\\.raw\\(\\s*f[\"\\']",
       "\\b[fF][rR]?([\"\\'])(?=[^\"\\']*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))[^\"\\']*\\{",
       "\\.(?:execute|executemany|executescript)\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])[a-z_]\\w*\\s*\\)",
@@ -274,7 +275,8 @@
       "\\.(?:Query|QueryRow|Exec|Prepare)(?:Context)?\\(\\s*(?:\\w+\\s*,\\s*)?[a-z]\\w*\\s*\\)",
       "\\bfmt\\.Sprintf\\(\\s*[\"`](?=[^\"`]*(?:(?i:\\bselect\\b[^\"\\'`]*?\\bfrom\\b|\\binsert\\s+into\\b|\\bdelete\\s+from\\b|\\bupdate\\s+\\w+\\s+set\\b|\\bwhere\\s+[\\w.]+\\s*(?:=|<|>|\\blike\\b|\\bin\\b))|\\bWHERE\\b|\\bORDER\\s+BY\\b|\\bGROUP\\s+BY\\b|\\bVALUES\\b))",
       "\\bexec\\.Command(?:Context)?\\(",
-      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']",
+      "\\.(?:Query|QueryRow|Exec)(?:Context)?\\(\\s*(?:ctx\\s*,\\s*)?(?!ctx\\b)[a-z]\\w*\\s*,"
      ],
      "neutralizadores": [
       {
@@ -848,6 +850,7 @@
      ],
      "sinks": [
       "\\b(?:requests|httpx)\\.(?:get|post|put|patch|delete|head|request)\\(\\s*(?![\\s\"\\'])",
+      "\\b(?:requests|httpx|\\w*[sS]ession)\\.request\\(",
       "\\burlopen\\(\\s*(?![\\s\"\\'])",
       "\\burllib\\.request\\.(?:Request|urlretrieve)\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\bHTTPS?Connection\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
@@ -1389,6 +1392,7 @@
       "\\bres\\.(?:status\\(\\s*\\d+\\s*\\)\\.)?(?:send|json|end|write)\\(\\s*(?:String\\()?(?:e|err|error|ex)\\s*\\)?\\s*\\)",
       "\\bres\\.(?:json|send)\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
       "(?:end|write|send)\\(\\s*JSON\\.stringify\\(\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\s*\\)",
+      "(?:\\bres\\.(?:status\\(\\s*\\d+\\s*\\)\\.)?(?:json|send)|(?:end|write|send)\\(\\s*JSON\\.stringify)\\(\\s*\\{\\s*\\.\\.\\.\\s*\\w*(?i:user|usuario|account|conta|customer|cliente|profile|perfil)s?\\b",
       "-----BEGIN [A-Z ]*PRIVATE KEY-----",
       "\\bAKIA[0-9A-Z]{16}\\b",
       "(?i)[\\\"']?\\b\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*[\\\"']?\\s*:\\s*&?[\\w.]*?(?:\\.|\\[\\s*[\\\"'])\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))",
@@ -1413,7 +1417,7 @@
      "compostos": [
       {
        "sink": "(?i)^\\s*(?:(?:public|private|protected|readonly)\\s+)*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\??\\s*:\\s*(?:string|number|Buffer)\\b",
-       "exige": "JSON\\.stringify\\(\\s*\\w+\\s*\\)|res\\.(?:json|send)\\(\\s*\\w+\\s*\\)"
+       "exige": "(?:JSON\\.stringify|res\\.(?:json|send))\\(\\s*(?:\\w+\\s*\\)|\\{\\s*\\.\\.\\.\\s*\\w+)"
       }
      ],
      "neutralizadores": [
