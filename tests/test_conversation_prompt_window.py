@@ -186,8 +186,12 @@ def test_guide_preserves_header_and_complete_command_rows_in_order():
     )
     assert conversation._GUIDE.startswith(header)
     rows = conversation._GUIDE[len(header):].splitlines()
-    expected = [f"{name} {arguments}".rstrip() for name, (arguments, _) in COMMANDS.items()]
-    assert len(rows) == len(expected) == 63  # +/lentes, /investigar, /classificar; +/implementar, /aplicar, /descartar, /patches
+    opaque = conversation._OPAQUE_ARGUMENT
+    expected = [f"{name} {arguments}".rstrip() for name, (arguments, _) in COMMANDS.items() if not opaque.search(arguments)]
+    expected.append("Com ID ou JSON local: " + " ".join(name for name, (arguments, _) in COMMANDS.items()
+                                                       if opaque.search(arguments)))
+    # 63 comandos: 38 com sintaxe completa e 25 só pelo nome (argumentos com ID ou JSON local).
+    assert len(rows) == len(expected) == 39
     assert rows == expected
 
 

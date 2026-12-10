@@ -246,6 +246,8 @@ Para usar o executável local, selecione `/provedor claude-code`. O guia descrev
 
 `/provedor claude-code` seleciona a CLI oficial. O operador confirma o lote antes do envio, e o Hermes valida a identidade do modelo e as citações. Relatórios já gravados pelo transporte HTTP anterior continuam disponíveis por ID. [Critérios de identidade](identidade.md)
 
+Cada chamada ao Claude Code roda isolada das instruções do próprio operador. O processo recebe `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_ATTACHMENTS` e `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` iguais a `1`, e as configurações levam `includeGitInstructions: false`. Assim, CLAUDE.md, regras, memória automática, lista de skills e instruções de Git não entram no pedido, e o resultado não depende da máquina. O recibo registra as variáveis em `isolation_env`. Medido numa máquina em 2026-12-10, com o prompt "oi" e claude-sonnet-4-6: a entrada caiu de 19 745 para 3 865 tokens (−80%) e o custo de US$ 0,119 para US$ 0,023. O restante é o prompt de sistema padrão do Claude Code.
+
 Os dois provedores usam o mesmo planejador, as mesmas regras de privacidade e a mesma conferência de citações. Use `anaconda --skills` ou `/skill` para consultar as instruções de cada foco. Em scripts, uma prévia pode vincular a autorização ao destino, ao commit e ao conteúdo exato do prompt.
 
 ```powershell

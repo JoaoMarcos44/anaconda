@@ -21,13 +21,17 @@ MAX_STREAM_BYTES = 2 * 1024 * 1024
 MIN_VERSION = (2, 1, 285)
 _BREAKER = CircuitBreaker()
 _SETTINGS = json.dumps({
-    "fallbackModel": [], "switchModelsOnFlag": False, "disableAllHooks": True,
+    "fallbackModel": [], "switchModelsOnFlag": False, "disableAllHooks": True, "includeGitInstructions": False,
     "env": {
         "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
         "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
         "CLAUDE_CODE_MAX_RETRIES": "0", "CLAUDE_CODE_RETRY_WATCHDOG": "0",
     },
 }, separators=(",", ":"))
+# Keep the operator's CLAUDE.md, memory and attachments (skill list, file notes) out of every call.
+# CLAUDE_CODE_DISABLE_ATTACHMENTS is ignored in project settings, so these go in the process environment.
+_ISOLATION_ENV = {"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+                  "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1"}
 _TOKEN_FIELDS = {
     "input_tokens": "input_tokens", "output_tokens": "output_tokens",
     "cache_read_input_tokens": "cached_input_tokens", "cache_creation_input_tokens": "cache_creation_input_tokens",
@@ -251,6 +255,10 @@ def auth_preference():
     return value
 
 
+def _isolated_env() -> dict[str, str]:
+    return {**os.environ, **_ISOLATION_ENV}
+
+
 def _auth_metadata(stream):
     raw = stream.read(32769)
     if len(raw) > 32768:
@@ -288,7 +296,7 @@ def _check_auth(argv, cwd, deadline, execution, *, enforce=True):
     preference = auth_preference()
     execution["auth_preference"] = preference
     execution.update(_capture([*argv, "auth", "status"], cwd, b"", _auth_metadata,
-                              min(deadline, time.monotonic() + 10), exit_error=_status_error))
+                              min(deadline, time.monotonic() + 10), exit_error=_status_error, env=_isolated_env()))
     if execution["auth_method"] == "none" and enforce:
         raise _status_error(1)
     incompatible = preference == "subscription" and (
@@ -308,7 +316,7 @@ def authentication_status():
     result = {"binary_sha256": binary_digest}
     deadline = time.monotonic() + 10
     with temporary_workdir(prefix="anaconda-status-") as cwd:
-        result["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
+        result["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline, env=_isolated_env())
         _check_auth(argv, cwd, deadline, result, enforce=False)
     return result
 
@@ -323,6 +331,7 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
     reply = Reply(execution=begin("claude-code-cli", model, {"protocol": "claude-print-text-v1", "model": model,
                                  "settings": json.loads(_SETTINGS), "auth_preference": auth_preference(), "observe_hook_events": True, "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
+    reply.execution["isolation_env"] = sorted(_ISOLATION_ENV)
     reply.execution["provider_calls"] = 0
     try:
         argv, digest = verified_binary()
@@ -330,7 +339,7 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
         with temporary_workdir(prefix="anaconda-claude-") as cwd:
             if any((parent / ".git").exists() for parent in Path(cwd).resolve().parents):
                 raise ProviderError("unsafe_workspace", "Selecione um diretório temporário fora de um checkout Git.")
-            reply.execution["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline)
+            reply.execution["cli_version"] = _capture([*argv, "--version"], cwd, b"", _version, deadline, env=_isolated_env())
             _check_auth(argv, cwd, deadline, reply.execution)
             args = [*argv, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose", "--include-hook-events",
                     "--no-session-persistence", "--disable-slash-commands", "--tools", "", "--disallowedTools", "*",
@@ -340,7 +349,7 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
                 raise ProviderError("timeout", "Claude Code excedeu o limite de execução.")
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
-                _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply), deadline)
+                _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply), deadline, env=_isolated_env())
                 return finish(reply, model)
     except OSError:
         error = ProviderError("transport_error", "Falha local ao acessar o cliente Claude Code ou a sua saída.")
