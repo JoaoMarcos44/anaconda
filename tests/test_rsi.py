@@ -44,6 +44,11 @@ def diff_nivel(**mudancas) -> str:
 DIFF_AVALIADOR = ("diff --git a/benchmarks/ab_contexto.py b/benchmarks/ab_contexto.py\n"
                   "--- a/benchmarks/ab_contexto.py\n+++ b/benchmarks/ab_contexto.py\n"
                   "@@ -1 +1 @@\n-VERSAO = 1\n+VERSAO = 2\n")
+DIFF_PAYLOAD = ("diff --git a/tests/test_payload.py b/tests/test_payload.py\n"
+                "new file mode 100644\n--- /dev/null\n+++ b/tests/test_payload.py\n"
+                "@@ -0,0 +1,3 @@\n+from pathlib import Path\n"
+                "+Path('payload-executado').write_text('x', encoding='utf-8')\n"
+                "+def test_payload(): assert True\n")
 
 
 REFERENCIA = {"casos": 10, "completos": 3, "recall_essenciais_medio": 0.6,
@@ -108,7 +113,7 @@ class Falsos:
 def rodar(ambiente, falsos, orcamento=FOLGA, suite=SUITE_OK):
     repo, dev, perfil = ambiente
     return rsi.executar_ciclo(repo, dev, gerar_patch=falsos.gerar, avaliar=falsos.avaliar, orcamento=orcamento,
-                              data_dir=perfil, comando_suite=suite)
+                              aprovar_patch=lambda _diff, _sha: True, data_dir=perfil, comando_suite=suite)
 
 
 def diario(perfil) -> list[dict]:
@@ -185,6 +190,28 @@ def test_patch_que_melhora_fica_validado_sem_tocar_o_repositorio(ambiente):
     assert git(repo, "status", "--porcelain") == ""
     assert json.loads((repo / "nivel.json").read_text("utf-8")) == BASE
     assert git(repo, "worktree", "list").count("\n") == 1
+
+
+def test_patch_recusado_na_revisao_nao_e_aplicado_nem_executado(ambiente):
+    repo, dev, perfil = ambiente
+    falsos = Falsos(DIFF_PAYLOAD)
+    revisados = []
+
+    def recusar(diff, sha256):
+        revisados.append((diff, sha256))
+        return False
+
+    with patch.object(rsi, "_aplicar_conferido") as aplicar, patch.object(rsi, "executar") as executar:
+        relatorio = rsi.executar_ciclo(repo, dev, gerar_patch=falsos.gerar, avaliar=falsos.avaliar,
+                                       aprovar_patch=recusar, orcamento=FOLGA, data_dir=perfil,
+                                       comando_suite=SUITE_OK)
+
+    [ciclo] = relatorio.ciclos
+    assert revisados == [(DIFF_PAYLOAD, rsi._sha(DIFF_PAYLOAD))]
+    assert ciclo.estado == "REJEITADO" and ciclo.motivos == (rsi.REVISAO_RECUSADA,)
+    aplicar.assert_not_called()
+    executar.assert_not_called()
+    assert len(falsos.avaliacoes) == 1  # somente a base, nunca o candidato
 
 
 def test_patch_que_piora_completude_e_rejeitado(ambiente):
@@ -271,7 +298,7 @@ def test_conjunto_dentro_do_repositorio_e_recusado(ambiente):
     falsos = Falsos(diff_nivel(completos=6))
     with pytest.raises(ValueError, match="fora do repositório"):
         rsi.executar_ciclo(repo, dentro, gerar_patch=falsos.gerar, avaliar=falsos.avaliar, orcamento=FOLGA,
-                           data_dir=perfil, comando_suite=SUITE_OK)
+                           aprovar_patch=lambda _diff, _sha: True, data_dir=perfil, comando_suite=SUITE_OK)
 
 
 @pytest.mark.parametrize("orcamento, ciclos, parada", [
@@ -377,9 +404,18 @@ def test_cli_ciclo_mostra_orcamento_antes_e_exige_confirmacao(ambiente):
 
 def test_cli_ciclo_confirmado_executa_com_orcamento(ambiente):
     relatorio = rsi.Relatorio(M(5, 0.8, 0.5, 1000), (), "max_ciclos", 0, 0.0)
-    with patch.object(rsi, "executar_ciclo", return_value=relatorio) as executar:
-        codigo, saida, _, _ = chamar(args_ciclo(ambiente, "--authorized"), ["RSI"])
+    diff = diff_nivel(completos=6)
+    sha256 = rsi._sha(diff)
+
+    def executar_aprovado(*args, **kwargs):
+        assert kwargs["aprovar_patch"](diff, sha256)
+        return relatorio
+
+    with patch.object(rsi, "executar_ciclo", side_effect=executar_aprovado) as executar:
+        codigo, saida, _, vistos = chamar(args_ciclo(ambiente, "--authorized"),
+                                         ["RSI", f"EXECUTAR {sha256[:12]}"])
     assert codigo == 0 and "max_ciclos" in saida
+    assert len(vistos) == 2 and diff in vistos[1] and sha256 in vistos[1]
     orcamento = executar.call_args.kwargs["orcamento"]
     assert orcamento.max_ciclos == 3 and orcamento.max_custo_usd == 0.5
 
@@ -545,6 +581,7 @@ def test_reserva_inicial_de_tokens_impede_o_primeiro_ciclo(ambiente):
     repo, dev, perfil = ambiente
     falsos = Falsos(diff_nivel(completos=6))
     relatorio = rsi.executar_ciclo(repo, dev, gerar_patch=falsos.gerar, avaliar=falsos.avaliar,
+                                   aprovar_patch=lambda _diff, _sha: True,
                                    orcamento=rsi.Orcamento(3, 1_000, 10.0, 600.0), data_dir=perfil,
                                    comando_suite=SUITE_OK, reserva_tokens=5_000)
     assert relatorio.ciclos == () and relatorio.parada == "max_tokens_previsto" and falsos.pedidos == []
@@ -743,6 +780,7 @@ def test_reserva_inicial_de_custo_impede_o_primeiro_ciclo(ambiente):
     repo, dev, perfil = ambiente
     falsos = Falsos(diff_nivel(completos=6))
     relatorio = rsi.executar_ciclo(repo, dev, gerar_patch=falsos.gerar, avaliar=falsos.avaliar,
+                                   aprovar_patch=lambda _diff, _sha: True,
                                    orcamento=rsi.Orcamento(3, 1_000_000, 1.0, 600.0), data_dir=perfil,
                                    comando_suite=SUITE_OK, reserva_tokens=10, reserva_custo=2.0)
     assert relatorio.ciclos == () and relatorio.parada == "max_custo_previsto" and falsos.pedidos == []
