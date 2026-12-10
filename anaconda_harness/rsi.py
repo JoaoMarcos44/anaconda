@@ -22,6 +22,7 @@ from .locking import audit_lock
 from .patch_prompt import extrair_resposta
 from .patching import motivos_aplicado, validar_patch
 from .policy import policy_for
+from .processes import temporary_workdir
 from .provider_usage import ESTIMATED_COST, TOTAL, token_counts
 from .sandbox_git import _git, aplicar_patch, com_worktree, executar
 from .snapshot import repository_root
@@ -46,6 +47,9 @@ LIMITACOES = (
     "introspecção/oráculo é só heurística (validar_patch); o RSI recomputa os agregados a partir dos casos e "
     "confere faixas, mas um candidato que forje casos E agregados coerentes ainda passa por essa conferência; "
     "revisão humana é obrigatória antes de /aplicar",
+    "o portão da suíte é heurístico e contornável (por exemplo, por monkeypatch de _pytest num conftest ou "
+    "teste do candidato); o avaliador roda num worktree novo com o diff reaplicado, mas a revisão humana "
+    "continua obrigatória antes de /aplicar",
 )
 CODIGO_FORA_DO_WORKTREE = 97
 # Motivos de rejeição voltam ao pedido do ciclo seguinte: texto FIXO, nunca números/saída do candidato.
@@ -243,11 +247,17 @@ def _hash_entrada(entrada: dict) -> str:
     return _sha(json.dumps(corpo, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
 
+def _linhas_diario(caminho: Path) -> list[str]:
+    """Só '\\n' separa entradas (splitlines também quebraria em U+2028/U+2029/U+0085); descarta o vazio final."""
+    linhas = caminho.read_text("utf-8").split("\n")
+    return linhas[:-1] if linhas and linhas[-1] == "" else linhas
+
+
 def _cadeia(caminho: Path) -> tuple[int, str]:
     if not caminho.exists():
         return 0, GENESE
     anterior, total = GENESE, 0
-    for seq, linha in enumerate(caminho.read_text("utf-8").splitlines()):
+    for seq, linha in enumerate(_linhas_diario(caminho)):
         try:
             entrada = json.loads(linha)
             valido = (entrada["seq"] == seq and entrada["anterior"] == anterior
@@ -273,7 +283,7 @@ def registrar(data_dir: Path, tipo: str, dados: dict) -> str:
                "anterior": anterior}
     entrada["hash"] = _hash_entrada(entrada)
     with caminho.open("a", encoding="utf-8") as fluxo:
-        fluxo.write(json.dumps(entrada, ensure_ascii=False) + "\n")
+        fluxo.write(json.dumps(entrada, ensure_ascii=True) + "\n")
     return entrada["hash"]
 
 
@@ -311,15 +321,21 @@ def _conferir_avaliador(caminho: Path, sha: str) -> None:
 
 def avaliar_com_ab(avaliador: Path, worktree: Path, dev_set: Path) -> dict:
     """Avaliador de produção: roda a cópia congelada contra o código do worktree, com ambiente mínimo e prazo."""
-    saida = worktree.parent / "ab-saida.json"
-    feito = executar([sys.executable, "-P", "-c", _CODIGO_AVALIADOR, str(avaliador), str(dev_set), str(saida)],
-                     worktree, PRAZO_AVALIADOR_S)
-    if feito.codigo == CODIGO_FORA_DO_WORKTREE and not feito.estourou_prazo:
-        raise ForaDoWorktree("avaliador importaria anaconda_harness de fora do worktree")
-    if feito.codigo != 0 or feito.estourou_prazo:
-        # Sem feito.saida: o candidato roda no processo que leu o gabarito.
-        raise ValueError(f"O avaliador falhou (código {feito.codigo}, prazo estourado: {feito.estourou_prazo})")
-    return json.loads(saida.read_text("utf-8"))
+    # Saída num diretório novo e exclusivo, fora de worktree.parent: a suíte não consegue plantá-la antes.
+    with temporary_workdir(prefix="anaconda-rsi-ab-") as pasta:
+        saida = Path(pasta) / "ab-saida.json"
+        if saida.exists():
+            raise ValueError("Saída do avaliador já existia antes da execução.")
+        feito = executar([sys.executable, "-P", "-c", _CODIGO_AVALIADOR, str(avaliador), str(dev_set),
+                          str(saida)], worktree, PRAZO_AVALIADOR_S)
+        if feito.codigo == CODIGO_FORA_DO_WORKTREE and not feito.estourou_prazo:
+            raise ForaDoWorktree("avaliador importaria anaconda_harness de fora do worktree")
+        if feito.codigo != 0 or feito.estourou_prazo:
+            # Sem feito.saida: o candidato roda no processo que leu o gabarito.
+            raise ValueError(f"O avaliador falhou (código {feito.codigo}, prazo estourado: {feito.estourou_prazo})")
+        if not saida.is_file():
+            raise ValueError("O avaliador não gravou a saída.")
+        return json.loads(saida.read_text("utf-8"))
 
 
 # --- Pedido derivado só de agregados -----------------------------------------
@@ -397,19 +413,27 @@ def _referencias(dados: dict) -> dict:
     return {b: a for b, a in dados["agregados"]["geral"].items() if b != BRACO}
 
 
+def _aplicar_conferido(worktree: Path, diff: str) -> list[str]:
+    aplicado = aplicar_patch(worktree, diff)
+    if aplicado.codigo != 0 or aplicado.estourou_prazo:
+        return ["git apply --check falhou no worktree descartável"]
+    return list(motivos_aplicado(worktree, diff))
+
+
 def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[str], Metricas | None]:
     validacao = validar_patch(diff, inventario, politica)
     if not validacao.aceito:
         return list(validacao.motivos), None
     with com_worktree(ctx.raiz, ctx.commit) as worktree:
-        aplicado = aplicar_patch(worktree, diff)
-        if aplicado.codigo != 0 or aplicado.estourou_prazo:
-            return ["git apply --check falhou no worktree descartável"], None
-        if motivos := motivos_aplicado(worktree, diff):
+        if motivos := _aplicar_conferido(worktree, diff):
             return motivos, None
         suite = executar(list(ctx.comando_suite), worktree, PRAZO_SUITE_S)
         if suite.codigo != 0 or suite.estourou_prazo:
             return [SUITE_REPROVADA], None
+    # A suíte pode ter gravado no worktree dela; o avaliador mede um worktree novo com o diff reaplicado.
+    with com_worktree(ctx.raiz, ctx.commit) as worktree:
+        if motivos := _aplicar_conferido(worktree, diff):
+            return motivos, None
         try:
             dados, metricas = _medir(ctx, worktree)
             if any(dados["agregados"]["geral"].get(b) != a for b, a in ctx.referencias.items()):
@@ -514,19 +538,20 @@ def _custo_valido(valor) -> bool:
 
 
 def gerador_por_implementacao(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
-                              blue: bool = False, usd_por_mtok: float = USD_POR_MILHAO_TOKENS):
+                              blue: bool = False, usd_por_mtok: float = USD_POR_MILHAO_TOKENS,
+                              max_saida: int = MAX_SAIDA_TOKENS):
     def gerar(pedido: str) -> Proposta:
         preparo = implementation.preparar(repo, scope, data_dir, pedido)
         reply = implementation.enviar(preparo.prompt, provider, model, blue)
         total = token_counts(reply.usage, provider)[TOTAL]
-        tokens = total if total is not None else preparo.tokens_estimados
+        # Sem usage: entrada estimada + saída máxima configurada (a estimativa só da entrada subcontava).
+        tokens = total if total is not None else preparo.tokens_estimados + max_saida
         recibo = (reply.execution or {}).get(ESTIMATED_COST)
         if _custo_valido(recibo):
             custo, fonte = float(recibo), "recibo"
         else:
-            custo, fonte = tokens * usd_por_mtok / 1_000_000, "estimativa_tarifa"
-        if total is None:
-            fonte = "estimativa_bytes_4"
+            custo = tokens * usd_por_mtok / 1_000_000
+            fonte = "estimativa_tarifa" if total is not None else "estimativa_bytes_4"
         try:
             diff = extrair_resposta(reply.text).patch
         except ValueError:
@@ -543,7 +568,7 @@ def _status(args) -> int:
         print(f"Diário RSI: ADULTERADO — {exc}")
         return 1
     print(f"Diário RSI íntegro: {total} entradas ({caminho}).")
-    for linha in caminho.read_text("utf-8").splitlines()[-10:] if total else ():
+    for linha in _linhas_diario(caminho)[-10:] if total else ():
         entrada = json.loads(linha)
         dados = entrada["dados"]
         detalhe = dados.get("estado") or dados.get("parada") or dados.get("erro") or ""
@@ -578,7 +603,7 @@ def _ciclo(args) -> int:
         return 1
     gerar = gerador_por_implementacao(args.repo, args.scope, args.ledger_dir, provider=args.provider,
                                       model=args.model or implementation_default(args.provider),
-                                      blue=args.blue, usd_por_mtok=args.usd_por_mtok)
+                                      blue=args.blue, usd_por_mtok=args.usd_por_mtok, max_saida=args.max_saida)
     relatorio = executar_ciclo(args.repo, args.dev_set, gerar_patch=gerar, avaliar=avaliar_com_ab,
                                orcamento=orcamento, data_dir=args.ledger_dir, reserva_tokens=reserva,
                                reserva_custo=reserva_custo)

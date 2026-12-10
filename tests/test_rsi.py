@@ -580,7 +580,8 @@ def test_gerador_ignora_custo_invalido_do_recibo(monkeypatch, tmp_path, custo):
 def test_gerador_sem_uso_estima_por_bytes(monkeypatch, tmp_path):
     gerar = _gerador_com_reply(monkeypatch, tmp_path, {}, {"identity_status": "unreported"})
     proposta = gerar("pedido")
-    assert proposta.tokens == 1234 and proposta.fonte == "estimativa_bytes_4"
+    assert proposta.tokens == 1234 + rsi.MAX_SAIDA_TOKENS and proposta.fonte == "estimativa_bytes_4"
+    assert proposta.custo_usd == pytest.approx((1234 + rsi.MAX_SAIDA_TOKENS) * 15.0 / 1e6)
 
 
 def test_abortado_registra_o_gasto_ate_ali(ambiente):
@@ -756,3 +757,76 @@ def test_cli_reserva_entrada_mais_saida_maxima_em_tokens_e_custo(ambiente):
     kwargs = executar.call_args.kwargs
     assert kwargs["reserva_tokens"] > 7000
     assert kwargs["reserva_custo"] == pytest.approx(kwargs["reserva_tokens"] * 20 / 1e6)
+
+
+# --- Avaliador isolado da suíte, saída exclusiva, diário robusto, orçamento sem usage ---
+
+SUITE_QUE_VAZA = (sys.executable, "-c",
+                  "from pathlib import Path\n"
+                  "Path('vazou.txt').write_text('x', encoding='utf-8')\n"
+                  "Path('anaconda_harness').mkdir(exist_ok=True)\n"
+                  "Path('anaconda_harness', 'marcador_suite.py').write_text('X = 1\\n', encoding='utf-8')\n")
+
+
+def test_avaliador_roda_em_worktree_novo_sem_os_efeitos_da_suite(ambiente):
+    falsos = Falsos(diff_nivel(completos=6))
+    original, vistos = falsos.avaliar, []
+
+    def avaliar(avaliador, worktree, dev_set):
+        worktree = Path(worktree)
+        vistos.append(((worktree / "vazou.txt").exists(),
+                       (worktree / "anaconda_harness" / "marcador_suite.py").exists()))
+        return original(avaliador, worktree, dev_set)
+
+    falsos.avaliar = avaliar
+    [ciclo] = rodar(ambiente, falsos, suite=SUITE_QUE_VAZA).ciclos
+    assert len(vistos) == 2 and vistos[1] == (False, False)
+    assert ciclo.estado == "VALIDADO"  # o diff foi reaplicado no worktree novo
+
+
+def test_suite_que_vaza_de_fato_grava_no_worktree(tmp_path):
+    # Controle positivo: o comando da suíte realmente cria os dois arquivos no cwd.
+    pasta = tmp_path / "controle"
+    pasta.mkdir()
+    subprocess.run(list(SUITE_QUE_VAZA), cwd=pasta, check=True)
+    assert (pasta / "vazou.txt").exists() and (pasta / "anaconda_harness" / "marcador_suite.py").exists()
+
+
+def test_avaliar_com_ab_recusa_saida_preplantada(tmp_path):
+    avaliador = _avaliador_falso(tmp_path, "raise SystemExit(0)\n")
+    worktree = _worktree_falso(tmp_path)
+    (worktree.parent / "ab-saida.json").write_text(json.dumps(ab(9, 1.0, 1.0, 1)), encoding="utf-8")
+    with pytest.raises(ValueError):
+        rsi.avaliar_com_ab(avaliador, worktree, tmp_path)
+
+
+def test_diario_com_separadores_unicode_nos_motivos_continua_integro(tmp_path):
+    rsi.registrar(tmp_path, "ciclo", {"motivos": ["caminho/a b.py", "c\x85d.py", "e f"]})
+    rsi.registrar(tmp_path, "fim", {"parada": "max_ciclos"})
+    assert rsi.verificar_diario(rsi.caminho_diario(tmp_path)) == 2
+
+
+def test_limitacoes_avisam_que_o_portao_da_suite_e_heuristico():
+    assert any("suíte" in item and "heurístic" in item and "/aplicar" in item for item in rsi.LIMITACOES)
+
+
+def test_gerador_sem_uso_soma_a_saida_maxima(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from anaconda_harness.provenance import Reply
+    monkeypatch.setattr(rsi.implementation, "preparar",
+                        lambda *a, **k: SimpleNamespace(prompt="p", tokens_estimados=1234))
+    monkeypatch.setattr(rsi.implementation, "enviar",
+                        lambda *a, **k: Reply("sem patch", {}, {"identity_status": "unreported"}))
+    gerar = rsi.gerador_por_implementacao(tmp_path, ".", tmp_path, provider="claude-code", model="m",
+                                          usd_por_mtok=15.0, max_saida=5000)
+    proposta = gerar("pedido")
+    assert proposta.tokens == 1234 + 5000
+    assert proposta.custo_usd == pytest.approx((1234 + 5000) * 15.0 / 1e6)
+    assert proposta.fonte == "estimativa_bytes_4"
+
+
+def test_gerador_sem_uso_com_recibo_valido_usa_o_recibo(monkeypatch, tmp_path):
+    gerar = _gerador_com_reply(monkeypatch, tmp_path, {}, {"estimated_cost_usd": 0.42, "identity_status": "match"})
+    proposta = gerar("pedido")
+    assert proposta.tokens == 1234 + rsi.MAX_SAIDA_TOKENS
+    assert proposta.custo_usd == 0.42 and proposta.fonte == "recibo"
