@@ -259,6 +259,9 @@ class Session:
         for path, lines in excerpts:
             where = f" em {_path_label(path)}" if len(excerpts) > 1 else ""
             print(f"Linhas da fatia{where}: " + ", ".join(map(str, lines)))
+        for path, lines in context.restorable:
+            print(f"Imports omitidos por estarem nas dependências, enviados se uma dependência sair, "
+                  f"em {_path_label(path)}: " + ", ".join(map(str, lines)))
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
             print(f"O orçamento pode limitar o envio a {subset}.")

@@ -13,8 +13,8 @@ import re
 
 # Fixed short legend; the escape sentence is added only when a block holds an escape, so a superset of lines
 # never costs less. Label lines (`sem definição: ...`) explain themselves.
-LEGEND_HEAD = "Fontes: `@@ caminho (papel)` abre arquivo; `n|texto` é a linha n; `…` marca linhas omitidas."
-_LEGEND_ESCAPE = " `\\U{hex}` é o caractere U+hex."
+LEGEND_HEAD = "Fontes: `@@ caminho (papel)` abre arquivo; `n|` = linha n; `…` = linhas omitidas."
+_LEGEND_ESCAPE = " `\\U{hex}` = caractere U+hex."
 GAP = "…"
 UNRESOLVED = "sem definição: "
 EXTERNAL = "nomes externos: "

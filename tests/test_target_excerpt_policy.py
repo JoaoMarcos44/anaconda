@@ -47,7 +47,7 @@ def _lean_full(context, path, source):
         _full(context, path, source)
         return
     assert context.lines == tuple(rows) and context.lines_by_path == ((path, tuple(rows)),)
-    assert "(arquivo citado sem linhas vazias" in context.text
+    assert " (arquivo)\n" in context.text
 
 
 def _rows(context):

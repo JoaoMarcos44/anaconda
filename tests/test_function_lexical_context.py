@@ -740,7 +740,7 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
     block = envelope.blocks(context.text, context.paths)["src/contas.py"]
     if whole_file:
         # C4: o arquivo inteiro vai numerado, sem linhas em branco.
-        assert context.lines == tuple(block.rows) and "(arquivo citado sem linhas vazias" in context.text
+        assert context.lines == tuple(block.rows) and " (arquivo)\n" in context.text
         assert [n for n, text in enumerate(source.splitlines(), 1) if text.strip()] == list(context.lines)
     else:
         assert block.meta == ("nomes externos: cadastro; coluna; planilha; taxa",)

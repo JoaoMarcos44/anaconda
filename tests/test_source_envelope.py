@@ -64,7 +64,7 @@ def test_hostile_content_cannot_forge_header_row_or_file():
 
 def test_hostile_path_and_names_stay_on_their_header_line():
     text = conversation._dependency_block(cross_file.Dependency("x\ny.py", ((3, "z"),), (("N ", "tipo"),)))
-    assert text.split("\n") == ["@@ x\\U{A}y.py (dependência: N\\U{2028}, tipo)", "3|z"]
+    assert text.split("\n") == ["@@ x\\U{A}y.py (dependência)", "3|z"]
     assert envelope.blocks(text, ("x\ny.py",))["x\ny.py"].rows == {3: "z"}
 
 
@@ -96,11 +96,11 @@ def test_dependencies_keep_confirmed_lines_and_list_unresolved_names():
     omitted = [cross_file.Omission("Decimal", "tipo", cross_file.EXTERNAL)]
     joined = conversation._with_dependencies(context, "m/a.py", _dependencies(), omitted, None)
     _structure_ok(joined.text)
-    assert joined.text.count(envelope.LEGEND_HEAD) == 1 and "`…` marca" in joined.text
+    assert joined.text.count(envelope.LEGEND_HEAD) == 1 and "`…` = linhas omitidas" in joined.text
     parsed = envelope.blocks(joined.text, joined.paths)
     assert {path: tuple(item.rows) for path, item in parsed.items()} == dict(joined.lines_by_path)
-    assert parsed["m/a.py"].meta == ("sem definição: Decimal (tipo, pacote externo ou fora da v1)",)
-    assert "@@ m/modelo.py (dependência: Pedido, tipo)\n10|class Pedido:\n11|    valor = 0\n…\n30|    taxa = 1" in joined.text
+    assert parsed["m/a.py"].meta == ("sem definição: Decimal (tipo, externo)",)
+    assert "@@ m/modelo.py (dependência)\n10|class Pedido:\n11|    valor = 0\n…\n30|    taxa = 1" in joined.text
     assert '"omitted"' not in joined.text and "restante do arquivo" not in joined.text
 
 

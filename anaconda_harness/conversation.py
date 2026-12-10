@@ -66,11 +66,21 @@ def _json(value) -> str:
     return _JSON_ENCODER.encode(value)
 
 
+# Short, fixed reasons for `sem definição` labels; an unknown reason is sent as it is.
+_SHORT_REASONS = {
+    cross_file.OUTSIDE: "fora do escopo", cross_file.NOT_IMPORTED: "sem import", cross_file.AMBIGUOUS: "ambíguo",
+    cross_file.EXTERNAL: "externo", cross_file.UNSUPPORTED: "sem resolvedor", cross_file.NOT_FOUND: "não provado",
+    cross_file.UNREADABLE: "fora da captura", cross_file.PRIVATE: "privacidade",
+    cross_file.LIMIT: "limite de arquivos", cross_file.BUDGET: "orçamento",
+}
+
+
 def _meta(payload):
     """Label lines of a block: names and candidate spans that travel with its rows."""
     meta = []
     if payload.get("unresolved_dependencies"):
-        meta.append(envelope.label(envelope.UNRESOLVED, (f"{item['name']} ({item['kind']}, {item['reason']})"
+        meta.append(envelope.label(envelope.UNRESOLVED, (f"{item['name']} ({item['kind']}, "
+                                                         f"{_SHORT_REASONS.get(item['reason'], item['reason'])})"
                                                          for item in payload["unresolved_dependencies"])))
     for key, prefix in (("external_names", envelope.EXTERNAL), ("unresolved_names", envelope.SLICE_UNRESOLVED),
                         ("approximations", envelope.APPROXIMATIONS)):
@@ -150,6 +160,9 @@ class SourceContext:
     fallback_factory: Callable[[], SourceContext | None] | None = field(default=None, repr=False, compare=False)
     reference_paths: tuple[str, ...] = ()
     lines_by_path: tuple[tuple[str, tuple[int, ...] | None], ...] | None = None
+    # Import lines left out because a sent dependency block defines all their names. A fallback link that drops
+    # that block sends them again; the confirmation lists them, so the fallback stays within what was confirmed.
+    restorable: tuple[tuple[str, tuple[int, ...]], ...] = ()
 
     def __post_init__(self):
         # The envelope legend heads the text once, so size, budget and selection_id all count it.
@@ -909,13 +922,47 @@ def _dependency_payload(context, path, omitted):
     return "\n".join([context.text, *missing])
 
 
-def _with_dependencies(context, path, selected, omitted, base):
-    """The cited block keeps its rows; each dependency file follows in its own numbered block."""
+_ALIASED_IMPORT = re.compile(r"\bas\b")
+
+
+def _covered_imports(path, source, rows, dependencies):
+    """Sent import lines whose names are all defined in the sent dependency blocks.
+
+    External, side-effect, wildcard and aliased imports always stay, and so does any statement with one name
+    that no block defines. Go imports name packages, never a dependency block, so Go is left alone.
+    """
+    suffix = PurePosixPath(path).suffix.casefold()
+    layout = cross_file._layout(suffix, source) if dependencies and source and suffix != ".go" else None
+    if layout is None:
+        return set()
+    defined = {name for item in dependencies for name, _ in item.names}
+    lines = physical_lines(source)
+    covered = set()
+    for numbers, names in layout.imports:
+        if not names or not names <= defined:
+            continue
+        if any(n > len(lines) or _ALIASED_IMPORT.search(lines[n - 1]) for n in numbers):
+            continue
+        covered.update(n for n in numbers if n in rows)
+    return covered
+
+
+def _with_dependencies(context, path, selected, omitted, base, source=None):
+    """The cited block keeps its rows except imports the dependency blocks cover; each dependency follows."""
     blocks = [_dependency_block(item) for item in selected]
+    text = _dependency_payload(context, path, omitted)
+    target_lines, lines, restorable = context.lines_by_path[0], context.lines, ()
+    target = envelope.blocks(text, context.paths).get(path)
+    covered = _covered_imports(path, source, target.rows, selected) if target is not None else set()
+    if covered:
+        rows = {n: value for n, value in target.rows.items() if n not in covered}
+        text = envelope.replace(text, target, target.render(rows=rows))
+        lines = tuple(rows)
+        target_lines, restorable = (path, lines), ((path, tuple(sorted(covered))),)
     return SourceContext(
-        context.revision, (path, *(item.path for item in selected)),
-        "\n".join([_dependency_payload(context, path, omitted), *blocks]), context.lines, base,
-        lines_by_path=(context.lines_by_path[0], *((item.path, tuple(n for n, _ in item.rows)) for item in selected)))
+        context.revision, (path, *(item.path for item in selected)), "\n".join([text, *blocks]), lines, base,
+        lines_by_path=(target_lines, *((item.path, tuple(n for n, _ in item.rows)) for item in selected)),
+        restorable=restorable)
 
 
 def _with_local_rows(context, path, rows, limit):
@@ -936,7 +983,7 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
     whole = len(_source_json({path: source}, _FULL_HEADER).encode("utf-8"))
     limit = min(budget, max(int(whole * _DEPENDENCY_SLACK), whole + _DEPENDENCY_FLOOR))
     smallest = cross_file.Dependency("", ((1, ""),), ())
-    if _with_dependencies(context, path, [smallest], [], None).size_bytes > limit:
+    if _with_dependencies(context, path, [smallest], [], None, source).size_bytes > limit:
         return context
     try:
         with cross_file.question_cache():
@@ -959,11 +1006,11 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
     selected = []
     for item in dependencies:
         trial = [*selected, item]
-        if _with_dependencies(context, path, trial, left_out(trial), None).size_bytes <= limit:
+        if _with_dependencies(context, path, trial, left_out(trial), None, source).size_bytes <= limit:
             selected = trial
     chained = context
     for count in range(1, len(selected) + 1):
-        chained = _with_dependencies(context, path, selected[:count], left_out(selected[:count]), chained)
+        chained = _with_dependencies(context, path, selected[:count], left_out(selected[:count]), chained, source)
     return chained
 
 
@@ -1067,7 +1114,7 @@ def _without_frames(target, available):
     return tuple(sorted(resolved)), functions
 
 
-_WHOLE_ROLE = "arquivo citado sem linhas vazias, só de pontuação ou imports sem uso"
+_WHOLE_ROLE = "arquivo"
 # Repository text is untrusted: inference and whole-file analysis give up (old route) after this many seconds.
 _INFERENCE_SECONDS = 4.0
 
@@ -1180,8 +1227,8 @@ def _whole_file_dependencies(index, revision, files, question=""):
 
 
 def _dependency_block(item):
-    return _numbered_source("dependência: " + "; ".join(f"{name}, {kind}" for name, kind in item.names),
-                            {"path": item.path, "lines": list(item.rows)})
+    # The names sit on the definition lines themselves; the header only says what the block is.
+    return _numbered_source("dependência", {"path": item.path, "lines": list(item.rows)})
 
 
 def _whole_files_context(index, revision, files, raw_text, budget, question=""):
@@ -1197,14 +1244,17 @@ def _whole_files_context(index, revision, files, raw_text, budget, question=""):
     dependencies = _whole_file_dependencies(index, revision, files, question)
     if not trimmed and not dependencies:
         return raw
-    cited = [_numbered_source(_WHOLE_ROLE, {"path": path, "lines": list(rows[path].items())}) for path in files]
-    cited_lines = tuple((path, tuple(rows[path])) for path in files)
-
     def render(selected, base):
+        # With one cited file every dependency comes from its own imports, so covered imports can go.
+        covered = {path: _covered_imports(path, files[path], rows[path], selected) if len(files) == 1 else set()
+                   for path in files}
+        kept = {path: {n: text for n, text in rows[path].items() if n not in covered[path]} for path in files}
+        cited = [_numbered_source(_WHOLE_ROLE, {"path": path, "lines": list(kept[path].items())}) for path in files]
         return SourceContext(revision, (*files, *(item.path for item in selected)),
                              "\n".join([*cited, *map(_dependency_block, selected)]), (), base,
-                             lines_by_path=(*cited_lines, *((item.path, tuple(n for n, _ in item.rows))
-                                                            for item in selected)))
+                             lines_by_path=(*((path, tuple(kept[path])) for path in files),
+                                            *((item.path, tuple(n for n, _ in item.rows)) for item in selected)),
+                             restorable=tuple((path, tuple(sorted(covered[path]))) for path in files if covered[path]))
 
     lean = render([], None)
     if lean.size_bytes > budget or (not dependencies and lean.size_bytes >= raw.size_bytes):
@@ -1288,7 +1338,7 @@ def _with_data(context, data_files, budget, *, required):
         return context
     text = "\n".join(texts) if context.text else "\n".join(texts[1:])
     return SourceContext(context.revision, tuple(path for path, _ in lines), text, context.lines,
-                         context if context.text else None, lines_by_path=tuple(lines))
+                         context if context.text else None, lines_by_path=tuple(lines), restorable=context.restorable)
 
 
 # Whole files travel as JSON (`\"`); numbered rows keep the source quote (`"`).
@@ -1317,7 +1367,37 @@ def _with_referenced_data(context, revision, budget):
             continue
         if found and found[0] not in context.paths and not privacy_flags(dict([found])):
             files[found[0]] = found[1]
-    return _with_data(context, files, budget, required=False) if files else context
+    context = _with_data(context, files, budget, required=False) if files else context
+    try:
+        return _with_go_version(context, revision, budget)
+    except (OSError, ValueError):
+        return context  # The version line is a bonus, like referenced data.
+
+
+# /config only: the `go X.Y[.Z]` line of the go.mod nearest a Go target; no other go.mod line ever travels.
+_GO_VERSION_LINE = re.compile(r"go \d+\.\d+(?:\.\d+)?\s*")
+
+
+def _with_go_version(context, revision, budget):
+    target = context.paths[0] if context.paths else ""
+    if not target.casefold().endswith(".go"):
+        return context
+    for directory in PurePosixPath(target).parents:
+        name = "go.mod" if str(directory) == "." else f"{directory}/go.mod"
+        # Reuses the cited-data admission of go.mod for its strict `go X.Y` line only; no other line is sent.
+        data = _data_file(revision, [name], cited=True)
+        if data is None:
+            continue
+        rows = [(n, text) for n, text in enumerate(physical_lines(data[1]), 1) if _GO_VERSION_LINE.fullmatch(text)]
+        if not rows or data[0] in context.paths:
+            return context
+        text = "\n".join([context.text, _numbered_source("dado", {"path": data[0], "lines": rows[:1]})])
+        if _sized(text) > budget:
+            return context
+        return SourceContext(context.revision, (*context.paths, data[0]), text, context.lines, context,
+                             lines_by_path=(*context.lines_by_path, (data[0], (rows[0][0],))),
+                             restorable=context.restorable)
+    return context
 
 
 _INFERENCE_SUFFIXES = (".py", ".java", ".ts", ".tsx", ".go", ".rs")
@@ -1385,8 +1465,8 @@ def _frame_target(index, question, deadline):
     return target, [(d, _frame_rows(sources[d.path], d, line), sources[d.path]) for d, line, _ in callers[:2]]
 
 
-def _named_target(index, question, deadline):
-    """The first function or method the question names without a file, unique in the scope, and the others."""
+def _named_in_scope(index, question, deadline):
+    """(definitions the question names, unique in the scope, in mention order; files read), or None."""
     if not question_focus.mentions_code(question, _SOURCE_SUFFIXES):
         return None
     paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES)]
@@ -1402,9 +1482,15 @@ def _named_target(index, question, deadline):
         found.extend(question_focus.definitions(path, source))
     _check_deadline(deadline)
     named = question_focus.named_definitions(question, found, _SOURCE_SUFFIXES)
-    if not named:
+    return (named, files) if named else None
+
+
+def _named_target(index, question, deadline):
+    """The first function or method the question names without a file, unique in the scope, and the others."""
+    located = _named_in_scope(index, question, deadline)
+    if located is None:
         return None
-    target, *others = named
+    (target, *others), files = located
     return target, [(other, _companion_rows(files[other.path], other, target), files[other.path]) for other in others]
 
 
@@ -1424,6 +1510,27 @@ def _inferred_target(index, question, target):
         return None if filenames else _named_target(index, question, deadline)
     except Exception:  # noqa: BLE001 - see docstring: the previous route answers instead
         return None
+
+
+def _with_named_callers(index, question, target, context, budget):
+    """Explicit route: callers of the target the question names send their call sites (never other symbols).
+
+    A refinement over untrusted text: an ambiguous name, any failure or the time budget leaves the context as is.
+    """
+    _, functions = target
+    if len(functions) != 1 or not question or not context.paths or context.reference_paths:
+        return context
+    leaf = functions[0].replace("::", ".").rsplit(".", 1)[-1]
+    try:
+        located = _named_in_scope(index, question, time.monotonic() + _INFERENCE_SECONDS)
+        if located is None:
+            return context
+        named, files = located
+        callers = [(definition, rows, files[definition.path]) for definition in named if definition.leaf != leaf
+                   for rows in (question_focus.call_rows(files[definition.path], definition, leaf),) if rows]
+        return _with_companions(context, callers, budget) if callers else context
+    except Exception:  # noqa: BLE001 - see docstring: the explicit context answers on its own
+        return context
 
 
 def _merged_block(text, paths, path, rows):
@@ -1460,7 +1567,8 @@ def _with_companions(context, companions, budget):
         return context
     paths = tuple(merged)
     lines = merged[paths[0]] if paths[0] == context.paths[0] and context.lines else context.lines
-    candidate = SourceContext(context.revision, paths, text, lines, context, lines_by_path=tuple(merged.items()))
+    candidate = SourceContext(context.revision, paths, text, lines, context, lines_by_path=tuple(merged.items()),
+                              restorable=context.restorable)
     return candidate if candidate.size_bytes <= budget else context
 
 
@@ -1611,6 +1719,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if any(target):
         context = _targeted_context(index, revision, budget, target, exact_java=exact_java, scoped_java=scoped_java,
                                     question=question)
+        context = _with_named_callers(index, question, target, context, budget)
         return _with_referenced_data(context, revision, budget)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
@@ -1637,9 +1746,10 @@ def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
 
 def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
     """A fallback may only send files and lines the confirmed selection already covered (None = whole file)."""
-    lines = dict(confirmed.lines_by_path)
+    lines, restorable = dict(confirmed.lines_by_path), dict(confirmed.restorable)
     return all(
-        path in lines and (lines[path] is None or (rows is not None and set(rows) <= set(lines[path])))
+        path in lines and (lines[path] is None or (
+            rows is not None and set(rows) <= set(lines[path]) | set(restorable.get(path, ()))))
         for path, rows in base.lines_by_path
     )
 

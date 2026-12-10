@@ -225,7 +225,7 @@ def test_java_full_file_fallback_scope(tmp_path, monkeypatch, question, has_jdk,
         assert context.lines == (2,)
     elif context.lines:
         # C4: recuo integral mantém comentários; só a `}` sozinha não vai.
-        assert context.lines == (1, 2, *range(4, 4 + padding)) and "(arquivo citado sem linhas vazias" in context.text
+        assert context.lines == (1, 2, *range(4, 4 + padding)) and " (arquivo)\n" in context.text
     else:
         assert json.loads(context.text.splitlines()[-1])[path] == source
 
@@ -632,7 +632,7 @@ class Alvo {
     scope = conversation.GitScope(repo, "src", profile)
     first = "Confira calcular() em Alvo.java."
     follow = "Na mesma análise, explique o valor retornado quando a operação termina normalmente."
-    settings = conversation.ChatSettings(budget=2458)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha, +66 do guia de patches; envelope compacto
+    settings = conversation.ChatSettings(budget=2171)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha, +66 do guia de patches; envelope compacto
     chat = conversation.Conversation()
     confirms = []
     session = terminal.Session(data_dir=profile)

@@ -47,7 +47,7 @@ def send(monkeypatch, scope, budget):
     return selected
 
 
-def test_wire_preserves_original_import_at_the_245_byte_boundary(tmp_path, monkeypatch):
+def test_wire_preserves_original_import_at_the_233_byte_boundary(tmp_path, monkeypatch):
     source = ('from types import MappingProxyType\n'
               'from decimal import Decimal\n'
               'ESCAPES = MappingProxyType({"x": "X"})\n'
@@ -57,8 +57,8 @@ def test_wire_preserves_original_import_at_the_245_byte_boundary(tmp_path, monke
               '    return ESCAPES[key], Decimal(3)\n')
     selections = {"body": (6, 7), "module": (2, 6, 7), "mapping": (1, 2, 3, 6, 7)}
     scope, choices = contexts(tmp_path, source, selections, ["Decimal", "ESCAPES"])
-    assert choices["module"].size_bytes == 245
-    assert choices["mapping"].size_bytes == 323
+    assert choices["module"].size_bytes == 233
+    assert choices["mapping"].size_bytes == 311
 
     selected = send(monkeypatch, scope, wire_size(choices["module"]))
     assert selected.lines == selections["module"]

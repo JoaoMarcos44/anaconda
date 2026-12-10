@@ -77,8 +77,8 @@ def test_target_brings_dependency_blocks_types_and_constants_first(tmp_path, dou
     context = _context(_revision(tmp_path))
     assert context.paths == (CITED, "loja/modelo.py", "loja/taxas.py", "loja/regras.py")
     assert "FORA_DO_RECORTE" not in context.text
-    assert "@@ loja/modelo.py (dependência: Pedido, tipo)" in context.text
-    assert "@@ loja/regras.py (dependência: aplicar, chamada)" in context.text
+    assert "@@ loja/modelo.py (dependência)" in context.text
+    assert "@@ loja/regras.py (dependência)" in context.text
     cited = envelope.blocks(context.text, context.paths)[CITED]
     assert not any(line.startswith(envelope.UNRESOLVED) for line in cited.meta)
     assert dict(context.lines_by_path)["loja/modelo.py"] == (41, 42)
@@ -102,7 +102,7 @@ def test_prompt_window_discards_dependencies_first(tmp_path, doubles):
     budget = Prompt(system, target_only, conversation._messages([], "q")).size()
     prompt = Prompt(system, context, conversation._messages([], "q"))
     assert prompt.fit_history([], budget) <= budget
-    assert prompt.sources is target_only and "(dependência: " not in prompt.text
+    assert prompt.sources is target_only and "(dependência)" not in prompt.text
 
 
 def test_dependencies_never_exceed_the_floor_over_the_whole_cited_file(tmp_path, doubles):
@@ -112,7 +112,7 @@ def test_dependencies_never_exceed_the_floor_over_the_whole_cited_file(tmp_path,
     assert context.size_bytes <= max(whole * 1.25, whole + conversation._DEPENDENCY_FLOOR)
     assert "loja/modelo.py" not in context.paths
     cited = envelope.blocks(context.text, context.paths)[CITED]
-    assert f"Pedido (tipo, {cross_file.BUDGET})" in cited.meta[0] and cited.meta[0].startswith(envelope.UNRESOLVED)
+    assert "Pedido (tipo, orçamento)" in cited.meta[0] and cited.meta[0].startswith(envelope.UNRESOLVED)
 
 
 def test_small_cited_file_still_fits_a_proven_dependency_of_a_few_kilobytes(tmp_path, doubles):
@@ -145,7 +145,7 @@ def test_at_most_three_dependency_files(tmp_path, doubles):
 
 def test_file_scope_sends_nothing_from_other_files(tmp_path, doubles):
     context = _context(_revision(tmp_path, scope=CITED))
-    assert context.paths == (CITED,) and "(dependência: " not in context.text
+    assert context.paths == (CITED,) and "(dependência)" not in context.text
 
 
 def test_private_dependency_is_omitted(tmp_path, doubles):
@@ -153,7 +153,7 @@ def test_private_dependency_is_omitted(tmp_path, doubles):
     context = _context(_revision(tmp_path, files))
     assert "loja/regras.py" not in context.paths and "fixture-sensitive" not in context.text
     cited = envelope.blocks(context.text, context.paths)[CITED]
-    assert f"aplicar (chamada, {cross_file.PRIVATE})" in cited.meta[0] and cited.meta[0].startswith(envelope.UNRESOLVED)
+    assert "aplicar (chamada, privacidade)" in cited.meta[0] and cited.meta[0].startswith(envelope.UNRESOLVED)
 
 
 def test_without_unresolved_list_the_context_is_unchanged(tmp_path, doubles):
@@ -164,8 +164,9 @@ def test_without_unresolved_list_the_context_is_unchanged(tmp_path, doubles):
     without = _context(revision)
     doubles["unresolved"] = ()
     empty = _context(revision)
-    assert without.paths == (CITED,) and empty.text.startswith(without.text)
-    assert "constante importada sem uso no alvo" in empty.text
+    assert without.paths == (CITED,) and dict(empty.restorable) == {CITED: (3,)}  # R6: import covered by its block
+    assert set(dict(empty.lines_by_path)[CITED]) | {3} == set(without.lines)
+    assert "@@ loja/taxas.py (dependência)\n1|TAXA = 3" in empty.text
 
 
 def test_whole_cited_file_also_gains_dependencies(tmp_path, doubles):

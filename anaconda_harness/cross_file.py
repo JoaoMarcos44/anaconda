@@ -277,6 +277,11 @@ def resolve(path, unresolved, entries, scope):
             else:
                 options.extend(result)
                 stages.extend([_stage(suffix, item.origin)] * len(result))
+        # The same (file, symbol) reached through several imports is one option; its best stage counts.
+        best = {}
+        for option, stage in zip(options, stages):
+            best[option] = min(stage, best.get(option, stage))
+        options, stages = list(best), list(best.values())
         if options and AMBIGUOUS not in reasons:
             found.append(Candidate(name, kind, tuple(options), tuple(stages)))
         else:
