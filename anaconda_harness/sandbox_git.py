@@ -172,13 +172,20 @@ def com_worktree(repo: Path, commit: str) -> Iterator[Path]:
             try:
                 criado = _git(repo, ["worktree", "add", "--detach", str(destino), commit])
                 if criado.codigo != 0:
-                    raise ValueError("O Git não criou o worktree descartável.")
+                    motivo = f"excedeu {PRAZO_GIT_S:g} s" if criado.estourou_prazo else criado.saida.strip()[-300:]
+                    raise ValueError(f"O Git não criou o worktree descartável: {motivo}")
                 yield destino
             finally:
                 _remover_worktree(repo, destino)
     finally:
         # Depois de apagar a pasta, o prune também limpa .git/worktrees de uma remoção que falhou.
-        _git(repo, ["worktree", "prune"])
+        em_curso = sys.exc_info()[1]
+        try:
+            _git(repo, ["worktree", "prune"])
+        except OSError as exc:
+            if em_curso is None:
+                raise
+            em_curso.add_note(f"git worktree prune falhou: {exc}")
 
 
 def aplicar_patch(worktree: Path, diff: str) -> Desfecho:

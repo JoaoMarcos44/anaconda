@@ -116,6 +116,11 @@ def _job_for(pid, limites=None):
             limits.JobMemoryLimit = limites.memoria_bytes
             limits.BasicLimitInformation.ActiveProcessLimit = limites.max_processos
         kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        if limites is not None:
+            # JobObjectBasicUIRestrictions: HANDLES | READCLIPBOARD | WRITECLIPBOARD | SYSTEMPARAMETERS
+            # | DISPLAYSETTINGS | GLOBALATOMS | DESKTOP | EXITWINDOWS. The login path keeps its UI.
+            restrictions = wintypes.DWORD(0xFF)
+            kernel.SetInformationJobObject(job, 4, ctypes.byref(restrictions), ctypes.sizeof(restrictions))
         process = kernel.OpenProcess(0x0100 | 0x0001, False, pid)  # SET_QUOTA | TERMINATE
         try:
             kernel.AssignProcessToJobObject(job, process)

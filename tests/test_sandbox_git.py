@@ -81,16 +81,53 @@ def test_commit_com_cara_de_opcao_e_recusado(repositorio):
     assert _worktrees(repo) == [repo.resolve()]
 
 
+def _morre_ate(pid, prazo_s):
+    """True se o processo `pid` não existe mais (ou sai) dentro de `prazo_s`."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            assert ctypes.get_last_error() == 87, ctypes.get_last_error()  # Parâmetro inválido: já saiu.
+            return True
+        try:
+            return kernel.WaitForSingleObject(handle, round(prazo_s * 1000)) == 0
+        finally:
+            kernel.CloseHandle(handle)
+    limite = time.monotonic() + prazo_s
+    while time.monotonic() < limite:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def test_prazo_estoura_e_mata_a_arvore(tmp_path):
-    marca = tmp_path / "neto.txt"
-    neto = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marca)!r}).write_text('vivo')"
-    filho = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {neto!r}]); time.sleep(60)"
+    marca = tmp_path / "neto.pid"
+    provisorio = tmp_path / "neto.pid.tmp"
+    neto = "import time; time.sleep(30)"
+    filho = (
+        "import os, subprocess, sys, time; "
+        # Sem herdar o pipe de saída: a verificação abaixo é a única que pega um neto vivo.
+        f"p = subprocess.Popen([sys.executable, '-c', {neto!r}], stdout=subprocess.DEVNULL, "
+        "stderr=subprocess.DEVNULL); "
+        f"open({str(provisorio)!r}, 'w').write(str(p.pid)); "
+        f"os.replace({str(provisorio)!r}, {str(marca)!r}); time.sleep(60)"
+    )
     inicio = time.monotonic()
-    desfecho = executar([sys.executable, "-c", filho], tmp_path, 1)
+    desfecho = executar([PYTHON_BASE, "-c", filho], tmp_path, 1.5)
     assert desfecho.estourou_prazo and desfecho.codigo != 0
     assert time.monotonic() - inicio < 15
-    time.sleep(4)
-    assert not marca.exists()
+    assert marca.exists(), "o filho não chegou a gravar o PID do neto antes do prazo"
+    assert _morre_ate(int(marca.read_text()), 5), "o neto sobreviveu ao estouro do prazo"
 
 
 def test_saida_truncada_no_teto(tmp_path):
@@ -225,3 +262,92 @@ def test_worktree_orfao_de_processo_morto_e_varrido(repositorio, tmp_path, monke
         pass
     assert _worktrees(repo) == [repo.resolve()]
     assert not orfao.parent.exists()
+
+
+def test_worktree_de_processo_vivo_nao_e_varrido(repositorio, tmp_path, monkeypatch):
+    repo, commit = repositorio
+    temporario = tmp_path / "tempdir"
+    temporario.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporario))
+    vivo = temporario / f"anaconda-worktree-{os.getpid()}-x" / "wt"
+    subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(vivo), commit],
+                   env=_environment(), check=True, capture_output=True)
+    try:
+        with com_worktree(repo, commit):
+            pass
+        assert vivo.resolve() in _worktrees(repo)
+        assert vivo.exists()
+    finally:
+        subprocess.run([_git_executable(), "-C", str(repo), "worktree", "remove", "--force", str(vivo)],
+                       env=_environment(), capture_output=True)
+
+
+def test_worktree_add_que_falha_traz_o_texto_do_git(repositorio):
+    repo, _ = repositorio
+    with pytest.raises(ValueError, match="deadbeef"):
+        with com_worktree(repo, "deadbeef" * 5):
+            pass
+    assert _worktrees(repo) == [repo.resolve()]
+
+
+def test_worktree_add_que_estoura_o_prazo_diz_o_prazo(repositorio, monkeypatch):
+    repo, commit = repositorio
+    real = sandbox_git._git
+
+    def falso(repo, args, entrada=None):
+        if args[:2] == ["worktree", "add"]:
+            return Desfecho(-1, "", 60, True)
+        return real(repo, args, entrada)
+
+    monkeypatch.setattr(sandbox_git, "_git", falso)
+    with pytest.raises(ValueError, match="excedeu 60 s"):
+        with com_worktree(repo, commit):
+            pass
+
+
+def test_prune_que_levanta_nao_esconde_a_excecao_do_bloco(repositorio, monkeypatch):
+    repo, commit = repositorio
+    real = sandbox_git._git
+
+    def falso(repo, args, entrada=None):
+        if args[:2] == ["worktree", "prune"]:
+            raise OSError("git sumiu no prune")
+        return real(repo, args, entrada)
+
+    monkeypatch.setattr(sandbox_git, "_git", falso)
+    with pytest.raises(RuntimeError, match="corpo") as erro:
+        with com_worktree(repo, commit):
+            raise RuntimeError("corpo")
+    assert any("git sumiu no prune" in nota for nota in getattr(erro.value, "__notes__", []))
+    with pytest.raises(OSError, match="git sumiu no prune"):
+        with com_worktree(repo, commit):
+            pass
+
+
+# Lê um formato que não existe: sem restrição o Windows responde ERROR_NOT_FOUND (1168) ou
+# CLIPBOARD_NOT_OPEN; com JOB_OBJECT_UILIMIT_READCLIPBOARD, ERROR_ACCESS_DENIED (5). Nenhum dado
+# real do usuário é lido. Sai 0 só quando a leitura foi negada.
+_LE_AREA_DE_TRANSFERENCIA = (
+    "import ctypes, sys; u = ctypes.WinDLL('user32', use_last_error=True); "
+    "u.GetClipboardData.restype = ctypes.c_void_p; "
+    "aberto = u.OpenClipboard(None); ctypes.set_last_error(0); "
+    "dado = u.GetClipboardData(0x7ABC); erro = ctypes.get_last_error(); "
+    "aberto and u.CloseClipboard(); "
+    "sys.exit(0 if dado is None and erro == 5 else 1)"
+)
+
+
+@so_windows
+def test_comando_nao_le_a_area_de_transferencia(tmp_path):
+    desfecho = executar([PYTHON_BASE, "-c", _LE_AREA_DE_TRANSFERENCIA], tmp_path, 30)
+    assert desfecho.codigo == 0 and not desfecho.estourou_prazo, desfecho.saida
+
+
+@so_windows
+def test_processo_sem_limites_continua_sem_restricao_de_ui(tmp_path):
+    # Controle negativo: o caminho interativo/login (sem `limites`) não ganha restrição de UI.
+    from anaconda_harness.processes import owned_process
+    with owned_process([PYTHON_BASE, "-c", _LE_AREA_DE_TRANSFERENCIA], cwd=str(tmp_path),
+                       stdin=subprocess.PIPE) as processo:
+        processo.stdin.close()
+        assert processo.wait(timeout=30) == 1
