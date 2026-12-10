@@ -5,9 +5,14 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   wheel:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       artifact: ${{ steps.manifesto.outputs.artifact }}
       sha256: ${{ steps.manifesto.outputs.sha256 }}
@@ -78,6 +83,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-15]
         python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -131,7 +137,7 @@ jobs:
               raise SystemExit("O JAR verificado do wheel não encontrou o método de prova com o JDK disponível.")
       - name: Testar o pacote instalado
         working-directory: ${{ runner.temp }}
-        run: python -m pytest -q --import-mode=importlib "${{ github.workspace }}/tests"
+        run: python -m pytest -q --import-mode=importlib --durations=25 --durations-min=1.0 -p no:cacheprovider "${{ github.workspace }}/tests"
       - name: Conferir a instalação fora do checkout
         working-directory: ${{ runner.temp }}
         run: |
@@ -178,6 +184,7 @@ jobs:
     name: Guardar wheel aprovado
     needs: [wheel, testes]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@v8
         with:
