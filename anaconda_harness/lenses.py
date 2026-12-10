@@ -30,6 +30,33 @@ SUFIXOS_CONFIG = frozenset((".env", ".properties", ".yaml", ".yml", ".toml", ".i
 ESCOPOS = ("funcao", "arquivo", "linha", "vizinhanca")
 VIZINHANCA = 3
 MAX_NEUTRALIZAR = 64
+VINCULOS = ("todos", "nenhum")
+_ATRIBUICAO = re.compile(
+    r"^\s*(?:(?:try|for|using)\s*\(\s*|(?:if|while)\s+let\s+)?(?:(?:let|const|var|final|val|auto)\s+)?(?:mut\s+)?(?:[A-Za-z_][\w.]{0,60}(?:<[^<>=\n]{0,60}>)?(?:\[\])*\s+)?"
+    r"(?P<t>[a-z_]\w*)\s*(?:,\s*\w+\s*)?(?::\s*[^=\n]{1,60}?)?(?::=|=)(?![=>])")
+_TEXTOS = re.compile(
+    r"(?P<f>\b[fF][rRbB]?(?P<q>[\"'])(?P<fc>(?:(?!(?P=q))[^\\\n]|\\.){0,4000})(?P=q))"
+    r"|\x60(?P<tc>[^\x60]{0,4000})\x60|\"(?:[^\"\\\n]|\\.){0,4000}\"|'(?:[^'\\\n]|\\.){0,4000}'")
+_SHELL_DINAMICO = re.compile(
+    r"[\"'](?:/(?:usr/)?bin/)?(?:sh|bash|zsh|dash|ksh|cmd|cmd\.exe|powershell|powershell\.exe|pwsh)[\"']"
+    r"[^\n]{0,200}?[\"'](?:-c|/c|/C|-Command|-command)[\"']\s*\)?\s*(?:,|\.args?\(\s*(?:&?\[|vec!\[)?)\s*"
+    r"(?![\"'][^\"'\\\n]{0,400}[\"']\s*[,)\]}])")
+_INTERPOLACAO = re.compile(r"\$?\{([^{}]{0,200})\}")
+_SEM_VALOR = re.compile(
+    r"\bas\s+\w+|\.(?:toString|String|as_str|as_path|as_ref|to_string|to_str|to_owned|clone|unwrap|href|display)"
+    r"(?:\(\s*\))?|\?")
+_BASE_JUNCAO = re.compile(r"(\b(?:join|Join|resolve|Paths\.get|Path\.of)|\bnew\s+File)\(\s*[A-Za-z_][\w.]*\s*,")
+_OPCOES = re.compile(r"\{[^{}\n]{0,300}\}|\b[a-z_]\w*\s*=(?!=)\s*[\w.]+")
+_RECEPTOR = re.compile(r"(?<![\w.$])(?<!::)([a-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_]")
+_MODULOS = frozenset(
+    "os path fs fsp shlex pipes subprocess cp child_process requests httpx http https url urllib json re sys io std "
+    "strings fmt exec filepath pathlib shutil tarfile zipfile logger logging log console "
+    "db conn cur cursor files paths shell_escape shellescape process string".split())
+_IDENT = re.compile(r"(?<![\w.$])(?<!::)([a-z_][A-Za-z0-9_]*)\b(?!\s*(?:\(|\.|::|!|=(?!=)|:(?!:)))")
+_PALAVRAS = frozenset(
+    "return await new with as if else elif not and or in is true false none null nil self this let mut const var "
+    "fn func def async yield try catch throw throws raise for while of typeof instanceof void del pass lambda "
+    "go defer move ref match where unsafe static final public private protected err ok".split())
 MARCA_VARIAVEL = "@v@"
 PAPEIS = ("source", "sink", "guard", "impact", "preconditions")
 _CHAVES = {"id", "titulo", "resumo", "prioridade", "cwes", "checklist", "controles", "hipoteses_humanas", "sinais"}
@@ -69,12 +96,19 @@ class Item:
 @dataclass(frozen=True)
 class Neutralizador:
     """A sink hit matching `sink` is neutralized when every `controles` template matches in `escopo`,
-    `veta` does not, and (with `apaga`) no sink pattern survives once the controlled text is removed."""
+    `veta` does not, and (with `apaga`) no sink pattern survives once the controlled text is removed.
+
+    With `vincular`, `@v@` is bound to the sink's data: the assigned variable of the sink line, or every
+    identifier argument left after `limpa` must pass ("todos"; one level of aliasing inside the function is
+    followed), or no identifier may remain in the sink's first argument once `limpa` is removed ("nenhum").
+    """
     sink: re.Pattern
     controles: tuple[str, ...] = ()
     veta: str | None = None
     escopo: str = "funcao"
     apaga: re.Pattern | None = None
+    vincular: str | None = None
+    limpa: re.Pattern | None = None
 
 
 @dataclass(frozen=True)
@@ -145,19 +179,24 @@ def _modelo(texto, campo: str, variavel: bool) -> str:
 
 def _neutralizadores(valor, campo: str) -> tuple[Neutralizador, ...]:
     _exigir(isinstance(valor, list) and all(
-        isinstance(n, dict) and "sink" in n and set(n) <= {"sink", "controle", "veta", "escopo", "apaga"}
-        for n in valor), f"{campo} deve ser lista de {{sink, controle?, veta?, escopo?, apaga?}}")
+        isinstance(n, dict) and "sink" in n
+        and set(n) <= {"sink", "controle", "veta", "escopo", "apaga", "vincular", "limpa"}
+        for n in valor), f"{campo} deve ser lista de {{sink, controle?, veta?, escopo?, apaga?, vincular?, limpa?}}")
     saida = []
     for n in valor:
         sink = _padroes([n["sink"]], campo, False)[0]
-        variavel = "v" in sink.groupindex
+        vincular = n.get("vincular")
+        _exigir(vincular is None or vincular in VINCULOS, f"{campo}.vincular deve ser um de {VINCULOS}")
+        _exigir(not (vincular and "v" in sink.groupindex), f"{campo}: vincular e (?P<v>...) são exclusivos")
+        variavel = "v" in sink.groupindex or vincular == "todos"
         controles = n.get("controle", [])
         _exigir(isinstance(controles, list), f"{campo}.controle deve ser lista")
         _exigir(n.get("escopo", "funcao") in ESCOPOS, f"{campo}.escopo deve ser um de {ESCOPOS}")
         saida.append(Neutralizador(
             sink, tuple(_modelo(c, campo, variavel) for c in controles),
             _modelo(n["veta"], campo, variavel) if "veta" in n else None, n.get("escopo", "funcao"),
-            _padroes([n["apaga"]], campo, False)[0] if "apaga" in n else None))
+            _padroes([n["apaga"]], campo, False)[0] if "apaga" in n else None, vincular,
+            _padroes([n["limpa"]], campo, False)[0] if "limpa" in n else None))
     return tuple(saida)
 
 
@@ -335,6 +374,29 @@ class _Contexto:
             self._textos[chave] = texto
         return self._textos[chave]
 
+    def apelidos(self, valor: str, i: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """One level of aliasing inside the sink's function: names assigned from `valor`, and the names
+        `valor` was last assigned from before line `i`."""
+        chave = self._chave("funcao", i)
+        memo = ("apelidos", valor, chave, i)
+        if memo not in self._buscas:
+            inicio = chave[1] if chave[0] == "funcao" else 0
+            fim = chave[2] if chave[0] == "funcao" else len(self.linhas) - 1
+            uso = re.compile(r"(?<![\w.$])" + re.escape(valor) + r"\b")
+            derivados, origens = [], ()
+            for k in range(inicio, fim + 1):
+                m = _ATRIBUICAO.match(self.linhas[k])
+                if not m:
+                    continue
+                resto = self.linhas[k][m.end():]
+                if m.group("t") != valor and uso.search(resto):
+                    derivados.append(m.group("t"))
+                elif m.group("t") == valor and k < i:
+                    origens = tuple(x for x in (_identificadores(resto, None) or _identificadores(resto, None, True))
+                                    if x != valor)
+            self._buscas[memo] = (tuple(dict.fromkeys(derivados)), origens)
+        return self._buscas[memo]
+
     def busca(self, modelo: str, valor: str, nome: str, i: int) -> bool:
         chave = self._chave(nome, i)
         memo = (modelo, valor, chave)
@@ -348,11 +410,86 @@ def _compilar(modelo: str, valor: str) -> re.Pattern:
     return re.compile(modelo.replace(MARCA_VARIAVEL, re.escape(valor)))
 
 
+def _primeiro_argumento(texto: str) -> str:
+    """Text of the first argument of the first call in `texto` (up to a top-level comma or the closing paren)."""
+    inicio = texto.find("(")
+    if inicio < 0:
+        return ""
+    nivel = 0
+    for k in range(inicio + 1, len(texto)):
+        c = texto[k]
+        if c in "([{":
+            nivel += 1
+        elif c in ")]}":
+            if nivel == 0:
+                return texto[inicio + 1:k]
+            nivel -= 1
+        elif c == "," and nivel == 0:
+            return texto[inicio + 1:k]
+    return texto[inicio + 1:]
+
+
+def _identificadores(resto: str, limpa: re.Pattern | None, receptores: bool = False) -> list[str]:
+    if limpa is not None:
+        resto = limpa.sub(" ", resto)
+    resto = _TEXTOS.sub(lambda m: " " + " ".join(_INTERPOLACAO.findall(m.group("fc") or m.group("tc") or "")) + " ",
+                        resto)
+    resto = _BASE_JUNCAO.sub(r"\1(", _SEM_VALOR.sub("", resto))
+    resto = _OPCOES.sub(" ", resto)
+    achados = _IDENT.findall(resto) + ([r for r in _RECEPTOR.findall(resto) if r not in _MODULOS] if receptores else [])
+    return list(dict.fromkeys(x for x in achados if x not in _PALAVRAS))
+
+
+def _candidatos(logica: str, limpa: re.Pattern | None) -> tuple[str | None, list[str]]:
+    """Variables carrying the sink's data: the assigned name (if any) and the identifier arguments."""
+    atribuicao = _ATRIBUICAO.match(logica)
+    resto = logica[atribuicao.end():] if atribuicao else logica
+    return (atribuicao.group("t") if atribuicao else None), (
+        _identificadores(resto, limpa) or _identificadores(resto, limpa, True))
+
+
+def _declaracao(contexto: _Contexto, i: int) -> str:
+    """The sink's logical line, prefixed by a declaration left open on the previous line (`T x =` / `x :=`)."""
+    logica = contexto.logicas[i][0]
+    anterior = contexto.linhas[i - 1].rstrip() if i > 0 else ""
+    if anterior.endswith("=") and not anterior.endswith(("==", "!=", "<=", ">=")) and _ATRIBUICAO.match(anterior):
+        return anterior + " " + logica.lstrip()
+    return logica
+
+
+def _vinculado(n: Neutralizador, contexto: _Contexto, i: int, inicio: int) -> bool:
+    logica = contexto.logicas[i][0]
+    if n.vincular == "nenhum":
+        argumento = _primeiro_argumento(logica[inicio:])
+        return (n.limpa is not None and n.limpa.search(argumento) is not None and argumento.strip() != ""
+                and not _identificadores(argumento, n.limpa, True))
+    alvo, args = _candidatos(_declaracao(contexto, i), n.limpa)
+
+    def direto(valor: str) -> bool:
+        return (all(contexto.busca(c, valor, n.escopo, i) for c in n.controles)
+                and not (n.veta is not None and contexto.busca(n.veta, valor, n.escopo, i)))
+
+    def passa(valor: str) -> bool:
+        if direto(valor):
+            return True
+        derivados, origens = contexto.apelidos(valor, i)
+        return any(direto(y) for y in derivados) or bool(origens and all(direto(o) for o in origens))
+
+    return bool(alvo and passa(alvo)) or bool(args and all(passa(v) for v in args))
+
+
 def _neutralizado(neutros, sinks, contexto: _Contexto, i: int) -> bool:
     linha, logica = contexto.linhas[i], contexto.logicas[i][0]
+    if _SHELL_DINAMICO.search(logica):
+        return False
     for n in neutros:
         m = n.sink.search(linha) or n.sink.search(logica)
         if not m:
+            continue
+        if n.vincular is not None:
+            inicio = m.start() if m.string is logica else max(0, logica.find(m.group(0)))
+            if _vinculado(n, contexto, i, inicio):
+                return True
             continue
         valor = (m.groupdict().get("v") or "") if "v" in n.sink.groupindex else ""
         if "v" in n.sink.groupindex and not valor:

@@ -434,6 +434,363 @@ def test_segredo_em_arquivo_de_configuracao():
     assert lenses.selecionar({".env": "API_TOKEN=SENTINELA_FALSA_TOKEN\n"}).lentes[0].id == "segredos"
 
 
+# --- Ciclo 2: o controle precisa valer para a variável que chega ao sink ---
+
+TROCA_DE_VARIAVEL = {
+    ("caminho", "python"): [
+        'def ler(nome, outro):\n    caminho = os.path.realpath(os.path.join(BASE, nome))\n'
+        '    if not caminho.startswith(BASE + os.sep):\n        raise PermissionError(nome)\n'
+        '    with open(os.path.join(BASE, outro), "rb") as f:\n        return f.read()\n',
+    ],
+    ("caminho", "java"): [
+        'public byte[] ler(String nome, String outro) throws IOException {\n'
+        '    Path alvo = BASE.resolve(nome).normalize();\n'
+        '    if (!alvo.startsWith(BASE)) {\n        throw new SecurityException(nome);\n    }\n'
+        '    return Files.readAllBytes(BASE.resolve(outro));\n}\n',
+    ],
+    ("caminho", "typescript"): [
+        'export function ler(nome: string, outro: string) {\n  const alvo = path.resolve(RAIZ, nome);\n'
+        '  if (!alvo.startsWith(RAIZ + path.sep)) throw new Error("fora");\n'
+        '  return fs.readFileSync(path.join(RAIZ, outro));\n}\n',
+    ],
+    ("caminho", "rust"): [
+        'fn ler(base: &Path, nome: &str, outro: &str) -> io::Result<Vec<u8>> {\n'
+        '    let alvo = base.join(nome).canonicalize()?;\n'
+        '    if !alvo.starts_with(base) {\n        return Err(io::Error::other("fora"));\n    }\n'
+        '    fs::read(base.join(outro))\n}\n',
+    ],
+    ("caminho", "go"): [
+        'func ler(base, nome, outro string) ([]byte, error) {\n'
+        '\talvo := filepath.Join(base, filepath.Clean("/"+nome))\n'
+        '\tif !strings.HasPrefix(alvo, base) {\n\t\treturn nil, errors.New("fora")\n\t}\n'
+        '\treturn os.ReadFile(filepath.Join(base, outro))\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "python"): [
+        'def buscar(url, outro):\n    partes = urlparse(url)\n'
+        '    if partes.hostname not in PERMITIDOS:\n        raise ValueError(url)\n'
+        '    return requests.get(outro, timeout=5)\n',
+        'def ler(texto, outro):\n    seguro = etree.XMLParser(resolve_entities=False)\n'
+        '    inseguro = etree.XMLParser()\n    return etree.fromstring(texto, parser=inseguro)\n',
+    ],
+    ("ssrf_xxe_redirect", "java"): [
+        'public String buscar(String endereco, String outro) throws Exception {\n'
+        '    URI uri = URI.create(endereco);\n'
+        '    if (!HOSTS_PERMITIDOS.contains(uri.getHost())) {\n        throw new IllegalArgumentException(endereco);\n'
+        '    }\n    return rest.getForObject(URI.create(outro), String.class);\n}\n',
+        'public Document ler(InputStream fluxo) throws Exception {\n'
+        '    DocumentBuilderFactory seguro = DocumentBuilderFactory.newInstance();\n'
+        '    seguro.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);\n'
+        '    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\n'
+        '    return f.newDocumentBuilder().parse(fluxo);\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "typescript"): [
+        'export async function buscar(endereco: string, outro: string) {\n  const url = new URL(endereco);\n'
+        '  if (!PERMITIDOS.has(url.hostname)) throw new Error("host");\n  return fetch(outro);\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "rust"): [
+        'async fn buscar(cliente: &Client, url: &str, outro_url: &str) -> Result<String> {\n'
+        '    let alvo = Url::parse(url)?;\n'
+        '    if alvo.host_str() != Some("api.example.test") {\n        return Err(anyhow!("host"));\n    }\n'
+        '    Ok(cliente.get(outro_url).send().await?.text().await?)\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "go"): [
+        'func buscar(bruto, outro string) (*http.Response, error) {\n\tu, err := url.Parse(bruto)\n'
+        '\tif err != nil || !permitidos[u.Hostname()] {\n\t\treturn nil, errors.New("host")\n\t}\n'
+        '\treturn http.Get(outro)\n}\n',
+    ],
+    ("desserializacao", "python"): [
+        'def carregar(dados, assinatura, outro):\n'
+        '    esperado = hmac.new(CHAVE, dados, hashlib.sha256).digest()\n'
+        '    if not hmac.compare_digest(esperado, assinatura):\n        raise ValueError("assinatura")\n'
+        '    return pickle.loads(outro)\n',
+    ],
+    ("desserializacao", "java"): [
+        'public Object ler(InputStream fluxo, InputStream outro) throws Exception {\n'
+        '    ObjectInputStream entrada = new ObjectInputStream(fluxo);\n'
+        '    entrada.setObjectInputFilter(ObjectInputFilter.Config.createFilter("com.exemplo.dto.*;!*"));\n'
+        '    ObjectInputStream crua = new ObjectInputStream(outro);\n'
+        '    return crua.readObject();\n}\n',
+    ],
+}
+
+IDIOMAS_SEGUROS = {
+    ("caminho", "python"): [
+        'def ler(nome):\n    if ".." in nome or "/" in nome or os.path.isabs(nome):\n        raise ValueError(nome)\n'
+        '    with open(os.path.join(BASE, nome), "rb") as f:\n        return f.read()\n',
+        'NOME = re.compile(r"[A-Za-z0-9_-]{1,64}")\n\ndef ler(nome):\n'
+        '    if not NOME.fullmatch(nome):\n        raise ValueError(nome)\n'
+        '    with open(os.path.join(BASE, nome + ".json")) as f:\n        return f.read()\n',
+        'def salvar(conteudo):\n    nome = f"{uuid.uuid4()}.png"\n'
+        '    with open(os.path.join(PASTA, nome), "wb") as f:\n        f.write(conteudo)\n',
+        'ARQUIVOS = {1: "/srv/relatorios/a.pdf", 2: "/srv/relatorios/b.pdf"}\n\ndef baixar(arquivo_id):\n'
+        '    caminho = ARQUIVOS[arquivo_id]\n    with open(caminho, "rb") as f:\n        return f.read()\n',
+    ],
+    ("caminho", "java"): [
+        'public byte[] ler(String nome) throws IOException {\n'
+        '    if (nome.contains("..") || nome.contains("/") || nome.contains("\\\\")) {\n'
+        '        throw new IllegalArgumentException(nome);\n    }\n'
+        '    return Files.readAllBytes(BASE.resolve(nome));\n}\n',
+        'public byte[] ler(String nome) throws IOException {\n'
+        '    if (!nome.matches("[A-Za-z0-9_-]{1,64}")) {\n        throw new IllegalArgumentException(nome);\n    }\n'
+        '    return Files.readAllBytes(Paths.get(BASE, nome + ".json"));\n}\n',
+    ],
+    ("caminho", "typescript"): [
+        'export function ler(nome: string) {\n  if (!/^[A-Za-z0-9_-]{1,64}$/.test(nome)) throw new Error("nome");\n'
+        '  return fs.readFileSync(path.join(RAIZ, `${nome}.json`));\n}\n',
+        'export function ler(nome: string) {\n'
+        '  if (nome.includes("..") || nome.includes("/") || path.isAbsolute(nome)) throw new Error("nome");\n'
+        '  return fs.readFileSync(path.join(RAIZ, nome));\n}\n',
+    ],
+    ("caminho", "rust"): [
+        'fn ler(base: &Path, nome: &str) -> io::Result<Vec<u8>> {\n'
+        '    if nome.contains("..") || nome.contains(\'/\') || nome.contains(\'\\\\\') {\n'
+        '        return Err(io::Error::other("nome"));\n    }\n    fs::read(base.join(nome))\n}\n',
+        'fn ler(base: &Path, nome: &str) -> io::Result<Vec<u8>> {\n'
+        '    if !nome.chars().all(|c| c.is_ascii_alphanumeric() || c == \'-\') {\n'
+        '        return Err(io::Error::other("nome"));\n    }\n    fs::read(base.join(nome))\n}\n',
+    ],
+    ("caminho", "go"): [
+        'func ler(base, nome string) ([]byte, error) {\n'
+        '\tif strings.Contains(nome, "..") || strings.ContainsAny(nome, "/\\\\") {\n'
+        '\t\treturn nil, errors.New("nome")\n\t}\n\treturn os.ReadFile(filepath.Join(base, nome))\n}\n',
+        'var nomeValido = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)\n\nfunc ler(base, nome string) ([]byte, error) {\n'
+        '\tif !nomeValido.MatchString(nome) {\n\t\treturn nil, errors.New("nome")\n\t}\n'
+        '\treturn os.ReadFile(filepath.Join(base, nome))\n}\n',
+    ],
+    ("injecao", "python"): [
+        'def miniatura(origem):\n'
+        '    subprocess.run(f"convert {shlex.quote(origem)} -resize 64x64 saida.png", shell=True, check=True)\n',
+        'def buscar(sessao, nome):\n'
+        '    return sessao.execute(text("SELECT id FROM itens WHERE nome = :nome"), {"nome": nome}).all()\n',
+        'def miniatura(origem):\n    subprocess.run(["convert", "--", origem, "saida.png"], check=True)\n',
+    ],
+    ("injecao", "java"): [
+        'public List<Item> buscar(JdbcTemplate jdbc, String nome) {\n'
+        '    return jdbc.query("SELECT id FROM itens WHERE nome = ?", MAPEADOR, nome);\n}\n',
+        'public Pedido porId(EntityManager em, long id) {\n'
+        '    return em.createQuery("SELECT p FROM Pedido p WHERE p.id = :id", Pedido.class)\n'
+        '        .setParameter("id", id).getSingleResult();\n}\n',
+    ],
+    ("injecao", "typescript"): [
+        'export async function porNome(nome: string) {\n'
+        '  return knex.raw("SELECT id FROM itens WHERE nome = ?", [nome]);\n}\n',
+        'export async function porNome(pool: Pool, nome: string) {\n'
+        '  const sql = "SELECT id FROM itens WHERE nome = $1";\n  return pool.query(sql, [nome]);\n}\n',
+    ],
+    ("injecao", "rust"): [
+        'async fn buscar(pool: &PgPool, nome: &str) -> sqlx::Result<Vec<Item>> {\n'
+        '    sqlx::query_as::<_, Item>("SELECT id FROM itens WHERE nome = $1").bind(nome).fetch_all(pool).await\n}\n',
+        'async fn buscar(pool: &PgPool, nome: &str) -> sqlx::Result<Vec<Item>> {\n'
+        '    sqlx::query_as!(Item, "SELECT id FROM itens WHERE nome = $1", nome).fetch_all(pool).await\n}\n',
+    ],
+    ("injecao", "go"): [
+        'func buscar(db *sql.DB, nome string) (*sql.Rows, error) {\n'
+        '\treturn db.Query("SELECT id FROM itens WHERE nome = $1", nome)\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "python"): [
+        'SERVICOS = {"estoque": "https://estoque.example.test", "fiscal": "https://fiscal.example.test"}\n\n'
+        'def estado(nome):\n    base = SERVICOS[nome]\n    return requests.get(f"{base}/estado", timeout=5)\n',
+        'API_BASE = "https://api.example.test"\n\ndef perfil(uid):\n'
+        '    return requests.get(f"{API_BASE}/usuarios/{quote(uid, safe=\'\')}", timeout=5)\n',
+    ],
+    ("ssrf_xxe_redirect", "java"): [
+        'public String perfil(String id) {\n'
+        '    return rest.getForObject(BASE_URL + "/usuarios/" + URLEncoder.encode(id, StandardCharsets.UTF_8), String.class);\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "typescript"): [
+        'export async function buscar(caminho: string) {\n  const url = new URL(caminho, API_BASE);\n'
+        '  if (url.origin !== new URL(API_BASE).origin) throw new Error("origem");\n  return fetch(url);\n}\n',
+        'export async function perfil(id: string) {\n'
+        '  return fetch(`${API_BASE}/usuarios/${encodeURIComponent(id)}`);\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "rust"): [
+        'fn ler(texto: &str) -> Result<Vec<String>> {\n    let doc = roxmltree::Document::parse(texto)?;\n'
+        '    Ok(doc.descendants().filter_map(|n| n.text()).map(String::from).collect())\n}\n',
+        'fn ler(texto: &str) -> Result<Pedido> {\n    Ok(quick_xml::de::from_str::<Pedido>(texto)?)\n}\n',
+    ],
+    ("ssrf_xxe_redirect", "go"): [
+        'func ler(r io.Reader) (*Pedido, error) {\n\tvar p Pedido\n'
+        '\tif err := xml.NewDecoder(r).Decode(&p); err != nil {\n\t\treturn nil, err\n\t}\n\treturn &p, nil\n}\n',
+        'func perfil(id string) (*http.Response, error) {\n'
+        '\treturn http.Get(apiBase + "/usuarios/" + url.PathEscape(id))\n}\n\nconst apiBase = "https://api.example.test"\n',
+    ],
+}
+
+AMBIGUOS_C2 = {
+    ("injecao", "python"): [
+        'def miniatura(origem, destino):\n'
+        '    subprocess.run(f"convert {shlex.quote(origem)} {destino}", shell=True)\n',
+    ],
+    ("ssrf_xxe_redirect", "python"): [
+        'def perfil(host, uid):\n    return requests.get(f"https://{host}/usuarios/{quote(uid)}", timeout=5)\n',
+    ],
+    ("ssrf_xxe_redirect", "typescript"): [
+        'export async function buscar(caminho: string, base: string) {\n  const url = new URL(caminho, base);\n'
+        '  return fetch(url);\n}\n',
+    ],
+    ("caminho", "python"): [
+        'def ler(nome, outro):\n    if ".." in outro:\n        raise ValueError(outro)\n'
+        '    with open(os.path.join(BASE, nome)) as f:\n        return f.read()\n',
+    ],
+}
+
+RECALL_C2 = {
+    ("desserializacao", "rust"): [
+        'fn ler(bytes: &[u8]) -> Result<Torrent> {\n    Ok(serde_bencode::from_bytes::<Torrent>(bytes)?)\n}\n',
+        'fn ler(bytes: &[u8]) -> Result<Valor> {\n    Ok(rmpv::decode::read_value(&mut &bytes[..])?)\n}\n',
+        'fn ler(bytes: &[u8]) -> Result<Estado> {\n    Ok(bitcode::deserialize::<Estado>(bytes)?)\n}\n',
+    ],
+    ("desserializacao", "typescript"): [
+        'export function aplicar(alvo: object, corpo: any) {\n  return $.extend(true, alvo, corpo);\n}\n',
+        'export function definir(alvo: object, caminho: string, valor: unknown) {\n'
+        '  dotProp.set(alvo, caminho, valor);\n}\n',
+        'export function ler(bytes: Buffer) {\n  return BSON.deserialize(bytes, { evalFunctions: true });\n}\n',
+    ],
+    ("segredos", "python"): [
+        'app = Flask(__name__)\n\nif __name__ == "__main__":\n    app.run(host="0.0.0.0", debug=True)\n',
+        '@app.get("/diagnostico")\ndef diagnostico():\n    return jsonify(dict(os.environ))\n',
+    ],
+    ("segredos", "typescript"): [
+        'export function diagnostico(req: Request, res: Response) {\n  res.json(process.env);\n}\n',
+        'export const supabase = criarCliente(process.env.NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY!);\n',
+    ],
+    ("segredos", "rust"): [
+        'async fn handler() -> impl IntoResponse {\n    match operar().await {\n        Ok(v) => (StatusCode::OK, v),\n'
+        '        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),\n    }\n}\n',
+        'fn iniciar(config: &Config) {\n    info!("configuracao carregada: {:?}", config);\n}\n',
+    ],
+}
+
+
+SHELL_COM_COMANDO_DINAMICO = {
+    ("injecao", "go"): [
+        'func rodar(ctx context.Context, a, b string) error {\n\ta = shellescape.Quote(a)\n'
+        '\treturn exec.CommandContext(ctx, "sh", "-c", "tool -- "+a+" "+b).Run()\n}\n',
+        'func rodar(a string) error {\n'
+        '\treturn exec.Command("bash", "-c", fmt.Sprintf("tool -- %s", shellescape.Quote(a))).Run()\n}\n',
+    ],
+    ("injecao", "python"): [
+        'def rodar(a, b):\n'
+        '    subprocess.run(["bash", "-c", f"tool -- {shlex.quote(a)} {shlex.quote(b)}"], check=True)\n',
+        'def rodar(a):\n    subprocess.run(["sh", "-c", "tool -- " + shlex.quote(a)], check=True)\n',
+    ],
+    ("injecao", "java"): [
+        'public void rodar(String a) throws IOException {\n'
+        '    new ProcessBuilder("sh", "-c", "tool -- " + a).start();\n}\n',
+        'public void rodar(String a) throws IOException {\n'
+        '    Runtime.getRuntime().exec(new String[]{"cmd.exe", "/c", "tool -- " + a});\n}\n',
+    ],
+    ("injecao", "typescript"): [
+        'import { spawn } from "node:child_process";\n\nexport function rodar(a: string) {\n'
+        '  spawn("sh", ["-c", `tool -- ${quote([a])}`]);\n}\n',
+    ],
+    ("injecao", "rust"): [
+        'fn rodar(a: &str) -> std::io::Result<()> {\n'
+        '    Command::new("sh").arg("-c").arg(format!("tool -- {}", a)).status()?;\n    Ok(())\n}\n',
+        'fn rodar(a: &str) -> std::io::Result<()> {\n'
+        '    Command::new("pwsh").args(["-Command", &format!("tool -- {a}")]).status()?;\n    Ok(())\n}\n',
+    ],
+}
+
+CONTEXTO_NAO_DESLOCA_PROGRAMA = [
+    'func rodar(ctx context.Context, origem string) error {\n'
+    '\treturn exec.CommandContext(ctx, "convert", origem, "saida.png").Run()\n}\n',
+]
+
+DECLARACAO_EM_VARIAS_LINHAS = {
+    ("desserializacao", "java"): [
+        'public Object ler(byte[] bytes) throws Exception {\n'
+        '    try (ObjectInputStream ois = new ObjectInputStream(\n'
+        '            new ByteArrayInputStream(bytes))) {\n'
+        '        ois.setObjectInputFilter(FILTRO);\n        return ois.readObject();\n    }\n}\n',
+        'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream ois =\n'
+        '        new ObjectInputStream(fluxo);\n    ois.setObjectInputFilter(FILTRO);\n'
+        '    return ois.readObject();\n}\n',
+    ],
+    ("caminho", "typescript"): [
+        'export function ler(nome: string) {\n  const alvo = path.resolve(\n    RAIZ,\n    nome,\n  );\n'
+        '  if (!alvo.startsWith(RAIZ + path.sep)) throw new Error("fora");\n  return fs.readFileSync(alvo);\n}\n',
+    ],
+}
+
+DEBUG_REDIGIDO = [
+    'use std::fmt;\n\nstruct Config {\n    endpoint: String,\n}\n\n'
+    'impl fmt::Debug for Config {\n    fn fmt(&self, f: &mut fmt::Formatter<\'_>) -> fmt::Result {\n'
+    '        f.debug_struct("Config").field("endpoint", &"<redigido>").finish()\n    }\n}\n\n'
+    'fn iniciar(cfg: &Config) {\n    eprintln!("config carregada: {:?}", cfg);\n}\n',
+]
+
+DEBUG_DERIVADO = [
+    '#[derive(Debug)]\nstruct Config {\n    endpoint: String,\n}\n\n'
+    'fn iniciar(cfg: &Config) {\n    eprintln!("config carregada: {:?}", cfg);\n}\n',
+]
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(SHELL_COM_COMANDO_DINAMICO))
+def test_shell_com_comando_dinamico_nunca_e_neutralizado(familia, linguagem, indice, codigo):
+    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+
+
+@pytest.mark.parametrize("codigo", CONTEXTO_NAO_DESLOCA_PROGRAMA)
+def test_argumento_de_contexto_nao_desloca_o_programa(codigo):
+    assert "injecao" in _ids("go", codigo)
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(DECLARACAO_EM_VARIAS_LINHAS))
+def test_declaracao_em_varias_linhas_vincula_a_variavel(familia, linguagem, indice, codigo):
+    assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
+
+
+@pytest.mark.parametrize("codigo", DEBUG_REDIGIDO)
+def test_debug_manual_redigido_nao_expoe_segredo(codigo):
+    assert "segredos" not in _ids("rust", codigo)
+
+
+@pytest.mark.parametrize("codigo", DEBUG_DERIVADO)
+def test_debug_derivado_continua_sink(codigo):
+    assert "segredos" in _ids("rust", codigo)
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(TROCA_DE_VARIAVEL))
+def test_controle_em_outra_variavel_nao_suprime(familia, linguagem, indice, codigo):
+    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(IDIOMAS_SEGUROS))
+def test_idioma_seguro_suprime_a_lente(familia, linguagem, indice, codigo):
+    assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(AMBIGUOS_C2))
+def test_idioma_parcial_mantem_a_lente(familia, linguagem, indice, codigo):
+    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+
+
+@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(RECALL_C2))
+def test_recall_c2_seleciona_a_familia(familia, linguagem, indice, codigo):
+    assert _ids(linguagem, codigo) == [familia], (familia, linguagem, indice)
+
+
+def test_par_de_evidencias_sempre_vinculado_ao_sink():
+    for lente in _dados()["lentes"]:
+        for linguagem, grupo in lente["sinais"].items():
+            for n in grupo.get("neutralizadores", []):
+                solto = n["sink"] == "." and "vincular" not in n
+                assert not (solto and len(n.get("controle", [])) > 1), (lente["id"], linguagem, n)
+
+
+@pytest.mark.parametrize("estragar", [
+    lambda g: g.update(neutralizadores=[{"sink": "x", "vincular": "talvez"}]),
+    lambda g: g.update(neutralizadores=[{"sink": "(?P<v>x)", "vincular": "todos", "controle": ["@v@"]}]),
+    lambda g: g.update(neutralizadores=[{"sink": "x", "vincular": "todos", "limpa": "(sem"}]),
+])
+def test_vinculo_validado(estragar):
+    dados = copy.deepcopy(_dados())
+    estragar(dados["lentes"][0]["sinais"]["python"])
+    with pytest.raises(ValueError):
+        lenses.validar(dados)
+
+
 # --- Esquema dos neutralizadores ---
 
 def _dados():
@@ -484,6 +841,11 @@ ADVERSARIAIS = [
     "[" * 30_000 + "\"__proto__\"" + "]" * 30_000,
     "{" * 50_000 + "}" * 50_000,
     "Bearer " * 14_000,
+    "requests.get(" + "a, " * 30_000 + ")",
+    "open(f\"" + "{shlex.quote(x)}" * 6_000 + "\")",
+    "alvo = os.path.realpath(" + "alvo." * 20_000 + ")",
+    "subprocess.run(f\"" + "\\\"" * 30_000 + "\")",
+    "fs.readFileSync(path.join(RAIZ, `" + "${a}" * 20_000 + "`))",
 ]
 
 
