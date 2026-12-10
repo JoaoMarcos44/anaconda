@@ -32,8 +32,9 @@ PATH = "src/contas/Total.java"
 
 
 def _asks_for_java(prompt):
-    """Whole JSON files name Java; a numbered Java block relies on the legend's target-language rule."""
-    return "Use Java" in prompt or (envelope.LEGEND_HEAD in prompt and f"@@ {PATH} (" in prompt)
+    """The target's `.java` path names the language (R7/R5: no extra header sentence) in JSON or numbered form."""
+    json_keys = (f'"{PATH}":', f'\\"{PATH}\\":')  # plain or inside a JSON-encoded message
+    return any(key in prompt for key in json_keys) or (envelope.LEGEND_HEAD in prompt and f"@@ {PATH} (" in prompt)
 
 
 SIGNATURE_PATH = "src/Conta.java"
@@ -220,8 +221,9 @@ def test_java_full_file_fallback_scope(tmp_path, monkeypatch, question, has_jdk,
     target = conversation._question_target(question)
     context = conversation._build_context(revision, 32_000, target)
     assert context.base_context is None
-    if ".calcular" in question or question == "Confira calcular()." or (has_jdk and not padding):
-        # The proven excerpt is now smaller than the whole JSON file even without padding.
+    if ".calcular" in question or question == "Confira calcular().":
+        # R7/R5: without the language sentence the 3-line whole file is no larger than the excerpt, so an
+        # unpadded file goes whole (lean, numbered) below.
         assert context.lines == (2,)
     elif context.lines:
         # C4: recuo integral mantém comentários; só a `}` sozinha não vai.

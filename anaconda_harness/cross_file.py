@@ -384,8 +384,13 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
         if _defines_constant(suffix, item.name, rows) and (option in selected or len(selected) < MAX_FILES):
             add(option, rows, (item.name, IMPORTED_CONSTANT))
             constants += 1
-    dependencies = tuple(Dependency(option, tuple(sorted(lean_rows(option, files[option], selected[option]).items())),
-                                    tuple(dict.fromkeys(names[option]))) for option in selected)
+    dependencies = []
+    for option in selected:
+        labels = tuple(dict.fromkeys(names[option]))
+        rows = dependency_rows(option, files[option], lean_rows(option, files[option], selected[option]),
+                               {name.split(".")[-1] for name, _ in labels})
+        dependencies.append(Dependency(option, tuple(sorted(rows.items())), labels))
+    dependencies = tuple(dependencies)
     return dependencies, omitted
 
 
@@ -851,6 +856,50 @@ def lean_rows(path, source, rows, *, keep_comments=False):
     code -= dropped
     kept = code | (comments if keep_comments else _kept_comments(rows, comments, code))
     return {n: rows[n] for n in sorted(kept)} if kept else rows
+
+
+_PACKAGE = re.compile(r"^\s*package\s+[\w.]+\s*;?\s*$")
+_RENAMED = re.compile(r"\bas\b")
+
+
+def dependency_rows(path, source, rows, requested):
+    """A dependency block keeps its definitions, not its own imports or `package` line (the second hop).
+
+    Kept: an import of a requested name (a re-export is its definition), renamed imports, imports without names
+    (side effects, wildcards), `__future__` imports; a block that would be left empty keeps every row.
+    """
+    rows = dict(rows)
+    suffix = PurePosixPath(path).suffix.casefold()
+    layout = _layout(suffix, source) if rows else None
+    if layout is None:
+        return rows
+    lines = _normalized(source).split("\n")
+    dropped = set()
+    for numbers, names in layout.imports:
+        text = " ".join(lines[n - 1] for n in numbers if n <= len(lines))
+        if not names or names & requested or "__future__" in text or suffix == ".go" and _GO_RENAMED.match(text):
+            continue
+        if suffix != ".go" and _RENAMED.search(text):
+            continue
+        dropped.update(numbers)
+    for numbers, _ in layout.imports if suffix == ".go" else ():
+        header = numbers[0]
+        if header not in dropped or _squeezed(lines[header - 1]) not in ("import (", "import("):
+            continue
+        closing = next((n for n in range(header + 1, len(lines) + 1) if lines[n - 1].strip() == ")"), None)
+        inner = set(range(header + 1, closing or header + 1))
+        if closing is None or any(n in rows and n not in dropped for n in inner):
+            dropped.discard(header)  # A kept entry keeps its `import (` ... `)` frame.
+        else:
+            dropped.add(closing)
+    if suffix in (".java", ".go"):
+        dropped.update(n for n in rows if n not in layout.protected and _PACKAGE.match(rows[n]))
+    kept = {n: text for n, text in rows.items() if n not in dropped}
+    return kept if kept else rows
+
+
+# The keyword itself is never the alias: `import "os"` must not read as `import` renaming "os".
+_GO_RENAMED = re.compile(r'^\s*(?:import\s+)?(?!import\b)[\w.]+\s+"')
 
 
 # Classe 4: constants the cited file imports, even when the target itself does not use them.

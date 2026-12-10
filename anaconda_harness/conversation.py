@@ -632,10 +632,7 @@ def _question_target(question, *, java_scope="", go_scope=""):
 
 
 def _source_json(files, header):
-    if files and all(path.casefold().endswith(".java") for path in files):
-        header += " Use Java nas propostas de código."
-    elif any(PurePosixPath(path).suffix.casefold() in SOURCE_EXTENSIONS - {".py"} for path in files):
-        header += " Use a linguagem do arquivo alvo ao propor código."
+    # The paths' extensions name the language; the guide already asks for code in the target's language.
     return header + "\n" + _json(files)
 
 
@@ -736,6 +733,24 @@ def _target_context_variants(revision, path, source, expansions, budget):
     return None
 
 
+def _defined_in(source, rows):
+    """Names whose definition line (def, class or module assignment) is among the sent Python rows."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return set()
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.lineno in rows:
+            names.add(node.name)
+    for node in tree.body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign) else [])
+        if targets and node.lineno in rows:
+            names.update(target.id for target in targets if isinstance(target, ast.Name))
+    return names
+
+
 def _python_target_context(revision, path, source, name, budget):
     *variants, external = _conversation_source_variants(source, name, budget)
     if not variants[0]:
@@ -743,7 +758,9 @@ def _python_target_context(revision, path, source, name, budget):
     rows, with_module, with_helper, with_mapping = (cross_file.lean_rows(path, source, lines) for lines in variants)
 
     def render(lines):
-        return _numbered_source(_TARGET_ROLE, {"path": path, "lines": list(lines.items()), "external_names": external})
+        sent = _defined_in(source, lines)
+        return _numbered_source(_TARGET_ROLE, {"path": path, "lines": list(lines.items()),
+                                               "external_names": [name for name in external if name not in sent]})
 
     base = SourceContext(revision, (path,), render(rows), tuple(rows))
     if rows == with_helper and rows == with_mapping:
@@ -926,10 +943,11 @@ _ALIASED_IMPORT = re.compile(r"\bas\b")
 
 
 def _covered_imports(path, source, rows, dependencies):
-    """Sent import lines whose names are all defined in the sent dependency blocks.
+    """Sent import lines whose names are defined in the sent dependency blocks or not used by the sent rows.
 
-    External, side-effect, wildcard and aliased imports always stay, and so does any statement with one name
-    that no block defines. Go imports name packages, never a dependency block, so Go is left alone.
+    A statement goes when at least one name has a block and every name without one appears on no other sent
+    line. External, side-effect, wildcard and aliased imports always stay. Go imports name packages, never a
+    dependency block, so Go is left alone.
     """
     suffix = PurePosixPath(path).suffix.casefold()
     layout = cross_file._layout(suffix, source) if dependencies and source and suffix != ".go" else None
@@ -937,9 +955,11 @@ def _covered_imports(path, source, rows, dependencies):
         return set()
     defined = {name for item in dependencies for name, _ in item.names}
     lines = physical_lines(source)
+    import_lines = {n for numbers, _ in layout.imports for n in numbers}
+    used = set(re.findall(r"[\w$]+", "\n".join(text for n, text in rows.items() if n not in import_lines)))
     covered = set()
     for numbers, names in layout.imports:
-        if not names or not names <= defined:
+        if not names or not names & defined or (names - defined) & used:
             continue
         if any(n > len(lines) or _ALIASED_IMPORT.search(lines[n - 1]) for n in numbers):
             continue
@@ -947,10 +967,28 @@ def _covered_imports(path, source, rows, dependencies):
     return covered
 
 
+def _without_sent_names(text, path, selected):
+    """`nomes externos` of the target block lists only names no selected dependency block defines."""
+    target = envelope.blocks(text, (path,)).get(path)
+    defined = {name for item in selected for name, _ in item.names}
+    if target is None or not defined:
+        return text
+    meta = []
+    for line in target.meta:
+        if line.startswith(envelope.EXTERNAL):
+            names = [envelope.unescape(item) for item in line[len(envelope.EXTERNAL):].split("; ")]
+            kept = [name for name in names if name not in defined]
+            if kept:
+                meta.append(envelope.label(envelope.EXTERNAL, kept))
+        else:
+            meta.append(line)
+    return envelope.replace(text, target, target.render(meta=tuple(meta))) if tuple(meta) != target.meta else text
+
+
 def _with_dependencies(context, path, selected, omitted, base, source=None):
     """The cited block keeps its rows except imports the dependency blocks cover; each dependency follows."""
     blocks = [_dependency_block(item) for item in selected]
-    text = _dependency_payload(context, path, omitted)
+    text = _without_sent_names(_dependency_payload(context, path, omitted), path, selected)
     target_lines, lines, restorable = context.lines_by_path[0], context.lines, ()
     target = envelope.blocks(text, context.paths).get(path)
     covered = _covered_imports(path, source, target.rows, selected) if target is not None else set()

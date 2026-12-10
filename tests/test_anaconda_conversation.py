@@ -384,7 +384,7 @@ def test_symbol_uses_exact_generic_file_scope(tmp_path, codex, suffix, source):
     preview, = confirm.call_args.args
     assert preview.paths == (path,) and preview.lines == ()
     assert result["selected"] == [path] and result["commit"] == preview.revision.commit == head
-    assert "Use a linguagem do arquivo alvo ao propor código." in preview.text.splitlines()[0]
+    assert preview.text.splitlines()[0].startswith("Fontes Git") and "Use " not in preview.text.splitlines()[0]  # R7
     assert json.loads(preview.text.splitlines()[-1]) == {path: source}
     prompt = codex.call_args.args[0]
     assert preview.text in prompt and "alteracao local" not in prompt and "vizinho" not in prompt

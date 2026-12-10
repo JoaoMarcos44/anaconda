@@ -743,7 +743,7 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
         assert context.lines == tuple(block.rows) and " (arquivo)\n" in context.text
         assert [n for n, text in enumerate(source.splitlines(), 1) if text.strip()] == list(context.lines)
     else:
-        assert block.meta == ("nomes externos: cadastro; coluna; planilha; taxa",)
+        assert block.meta == ("nomes externos: planilha",)  # R7: definitions sent in rows 1, 3, 4
         body = {6: "def calcular(valores):",
                 7: "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"}
         assert block.rows == {1: "cadastro = None", 3: "coluna = 'total'", 4: "taxa = 2", **body}
