@@ -19,7 +19,7 @@ Ainda não existe subcomando para selar o conjunto. Use a função `selar_conjun
 C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from anaconda_harness.rsi import selar_conjunto; print(selar_conjunto(Path(r'PASTA')))"
 ```
 
-O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. Selar de novo reescreve o manifesto e muda o `manifesto_sha256` que o diário registra no início de cada execução. Execuções feitas antes e depois de uma nova selagem não são comparáveis. Sele uma vez e não altere a pasta depois disso.
+O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. Selar de novo reescreve o manifesto e muda o `manifesto_sha256` que o diário registra na entrada `base` de cada execução. Se a pasta for selada de novo durante uma execução, a conferência seguinte do manifesto levanta `IntegridadeViolada`, o ciclo é interrompido e o diário grava uma entrada `abortado`. Execuções feitas antes e depois de uma nova selagem não são comparáveis. Sele uma vez e não altere a pasta depois disso.
 
 ## Rodar o ciclo
 
@@ -36,6 +36,7 @@ anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness 
 | `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
 | `--prazo S` | `7200` | Prazo total em segundos. |
 | `--usd-por-mtok USD` | estimativa conservadora de `rsi.py` | Preço por milhão de tokens usado na estimativa de custo. |
+| `--max-saida N` | `32000` (`MAX_SAIDA_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
 | `--provider` | `claude-code` | Provedor do patch: `claude-code` ou `codex`. |
 | `--model ID` | modelo padrão do provedor | Modelo solicitado. |
 | `--blue` | desligado | Solicitar o programa Daybreak Blue. |
@@ -98,9 +99,24 @@ Não há isolamento de rede nem de sistema de arquivos. Os testes e o avaliador 
 
 O código do candidato roda no mesmo processo do avaliador. Um candidato pode, em princípio, interferir na própria medição. O hash do avaliador congelado e o selo do conjunto detectam alterações em disco, mas não em memória.
 
-O orçamento de tokens, custo, ciclos e prazo é conferido entre ciclos. Uma única resposta do provedor pode ultrapassá-lo. Consulte `rsi.py` para o comportamento atual.
+O orçamento é conferido antes de cada ciclo, com reserva. Um novo ciclo só começa se o gasto acumulado mais a reserva couber nos tetos de tokens e de custo. A reserva inicial é a entrada estimada mais `--max-saida`. Depois de cada ciclo, ela passa a ser o máximo entre o valor anterior e o maior ciclo visto, e nunca diminui. A saída máxima não é imposta ao provedor, então uma única resposta ainda pode ultrapassar o teto.
+
+O campo `parada` da entrada `fim` traz um destes motivos, conferidos nesta ordem:
+
+| Motivo | Quando |
+| --- | --- |
+| `prazo` | O tempo decorrido atingiu `--prazo`. |
+| `max_ciclos` | O número de ciclos atingiu `--max-ciclos`. |
+| `max_tokens` | Os tokens somados atingiram `--max-tokens`. |
+| `max_custo_usd` | O custo somado atingiu `--max-custo`. |
+| `max_tokens_previsto` | Os tokens somados mais a reserva de tokens passariam de `--max-tokens`. |
+| `max_custo_previsto` | O custo somado mais a reserva de custo passaria de `--max-custo`. |
 
 A revisão humana é obrigatória. A guarda aceita um candidato com base nas métricas do conjunto de desenvolvimento, e isso não garante que o patch esteja correto, seguro ou alinhado ao projeto.
+
+## Módulos congelados na prática
+
+O avaliador mede, além do braço `anaconda`, três braços de referência: `arquivo_alvo`, `todos_arquivos` e `grep_janela`. Depois de medir um candidato, o ciclo compara os agregados desses braços com os da base por igualdade exata. Qualquer diferença rejeita o candidato com `REGUA_ALTERADA`. Os três braços contam e recortam linhas com `slicing.physical_lines`, então um patch que mude essa função muda a régua e é rejeitado. Na prática, ela está congelada, mesmo fora da lista de protegidos. O avaliador também importa `experiment_data.fixture_repository` para montar o repositório do braço `anaconda`. Ela não entra nos braços de referência. Se um patch a quebrar, o braço `anaconda` falha ou o avaliador nem carrega, e o candidato não supera a base.
 
 ## Arquivos protegidos
 
