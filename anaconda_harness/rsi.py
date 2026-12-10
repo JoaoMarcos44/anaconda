@@ -37,9 +37,11 @@ PRAZO_AVALIADOR_S = 1800.0
 USD_POR_MILHAO_TOKENS = 15.0  # estimativa conservadora; ajuste com --usd-por-mtok
 MAX_SAIDA_TOKENS = 32_000  # saída máxima prevista por ciclo na reserva; ajuste com --max-saida
 CONFIRMACAO = "RSI"
+APROVACAO_PATCH = "EXECUTAR"
 LIMITACOES = (
-    "sem isolamento de rede: testes e avaliador executam código do candidato localmente, só com ambiente "
-    "mínimo (sandbox_git.ambiente_minimo), cwd no worktree descartável e prazo",
+    "sem isolamento de rede: depois da revisão e aprovação explícita de cada diff, testes e avaliador executam "
+    "código do candidato localmente, só com ambiente mínimo (sandbox_git.ambiente_minimo), cwd no worktree "
+    "descartável e prazo",
     "orçamento de tokens/custo é conferido entre ciclos com reserva (entrada estimada + saída máxima "
     "configurada no 1º ciclo, depois o maior ciclo visto); a saída máxima não é imposta ao provedor, então "
     "uma única resposta ainda pode ultrapassá-lo",
@@ -58,6 +60,7 @@ AVALIADOR_FALHOU = "avaliador falhou no candidato"
 METRICAS_INCOERENTES = "métricas do candidato incoerentes com os casos (agregados ou faixas)"
 FORA_DO_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
 SUITE_REPROVADA = "suíte reprovada no worktree descartável"
+REVISAO_RECUSADA = "execução do patch recusada na revisão humana do diff"
 # -P tira o cwd de sys.path[0]; o worktree entra depois da stdlib e antes de site-packages, e o
 # anaconda_harness importado tem de ser o do worktree.
 _CODIGO_AVALIADOR = (
@@ -420,10 +423,15 @@ def _aplicar_conferido(worktree: Path, diff: str) -> list[str]:
     return list(motivos_aplicado(worktree, diff))
 
 
-def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[str], Metricas | None]:
+def _candidato(ctx: _Contexto, diff: str, inventario, politica,
+               aprovar_patch: Callable[[str, str], bool]) -> tuple[list[str], Metricas | None]:
     validacao = validar_patch(diff, inventario, politica)
     if not validacao.aceito:
         return list(validacao.motivos), None
+    # A validação acima é pura. Nenhum byte controlado pelo provedor chega a um worktree ou processo
+    # antes de o operador revisar o diff concreto e confirmar o hash correspondente.
+    if not aprovar_patch(diff, validacao.sha256):
+        return [REVISAO_RECUSADA], None
     with com_worktree(ctx.raiz, ctx.commit) as worktree:
         if motivos := _aplicar_conferido(worktree, diff):
             return motivos, None
@@ -449,10 +457,10 @@ def _candidato(ctx: _Contexto, diff: str, inventario, politica) -> tuple[list[st
             return [AVALIADOR_FALHOU], None
 
 
-def _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica, diario_hash):
+def _um_ciclo(ctx, base, pedido, gerar_patch, aprovar_patch, data_dir, inventario, politica, diario_hash):
     with patch_attempt(data_dir, commit_base=ctx.commit, pedido_sha256=_sha(pedido)) as patch_id:
         proposta = gerar_patch(pedido)
-        motivos, candidato = _candidato(ctx, proposta.diff, inventario, politica)
+        motivos, candidato = _candidato(ctx, proposta.diff, inventario, politica, aprovar_patch)
         if candidato is not None:
             aceito, motivo = Guarda().decidir(base, candidato)
             motivos = [] if aceito else [motivo]
@@ -482,7 +490,8 @@ def _preparar(repo: Path, dev_set: Path, data_dir: Path, avaliar, comando_suite)
 
 
 def executar_ciclo(repo: Path, dev_set: Path, *, gerar_patch: Callable[[str], Proposta], avaliar: Callable,
-                   orcamento: Orcamento, data_dir: Path, comando_suite: Sequence[str] | None = None,
+                   aprovar_patch: Callable[[str, str], bool], orcamento: Orcamento, data_dir: Path,
+                   comando_suite: Sequence[str] | None = None,
                    relogio: Callable[[], float] = time.monotonic, reserva_tokens: int = 0,
                    reserva_custo: float = 0.0) -> Relatorio:
     """Ciclos a partir do HEAD até bater o orçamento; aceito fica VALIDADO, nunca aplicado, commitado nem enviado."""
@@ -505,8 +514,8 @@ def executar_ciclo(repo: Path, dev_set: Path, *, gerar_patch: Callable[[str], Pr
             while (parada := _parada(orcamento, len(ciclos), tokens, custo, inicio, relogio,
                                      reserva, reserva_custo)) is None:
                 pedido = pedido_de_metricas(dados_base, anteriores)
-                proposta, resultado = _um_ciclo(ctx, base, pedido, gerar_patch, data_dir, inventario, politica,
-                                                diario_hash)
+                proposta, resultado = _um_ciclo(ctx, base, pedido, gerar_patch, aprovar_patch, data_dir,
+                                                inventario, politica, diario_hash)
                 ciclos.append(resultado)
                 tokens, custo = tokens + proposta.tokens, custo + proposta.custo_usd
                 reserva, reserva_custo = max(reserva, proposta.tokens), max(reserva_custo, proposta.custo_usd)
@@ -576,6 +585,25 @@ def _status(args) -> int:
     return 0
 
 
+def _diff_para_terminal(diff: str) -> str:
+    """Escapa controles e marcas invisíveis para o diff não controlar ou falsificar o terminal de revisão."""
+    return "".join(c if c in "\n\t" or c.isprintable() else c.encode("unicode_escape").decode("ascii")
+                   for c in diff)
+
+
+def _aprovar_patch_cli(diff: str, sha256: str) -> bool:
+    print("\nDiff proposto pelo modelo; revise antes de permitir qualquer aplicação ou execução:")
+    print(f"SHA-256: {sha256}")
+    visivel = _diff_para_terminal(diff)
+    print(visivel, end="" if visivel.endswith("\n") else "\n")
+    esperado = f"{APROVACAO_PATCH} {sha256[:12]}"
+    try:
+        resposta = input(f"Digite {esperado} para executar este patch no worktree descartável: ")
+    except EOFError:
+        resposta = ""
+    return resposta.strip() == esperado
+
+
 def _ciclo(args) -> int:
     if not args.authorized or args.repo is None or args.dev_set is None or not args.scope:
         print("anaconda rsi ciclo exige --repo, --dev-set, --scope e --authorized. Nada foi enviado.", file=sys.stderr)
@@ -605,8 +633,8 @@ def _ciclo(args) -> int:
                                       model=args.model or implementation_default(args.provider),
                                       blue=args.blue, usd_por_mtok=args.usd_por_mtok, max_saida=args.max_saida)
     relatorio = executar_ciclo(args.repo, args.dev_set, gerar_patch=gerar, avaliar=avaliar_com_ab,
-                               orcamento=orcamento, data_dir=args.ledger_dir, reserva_tokens=reserva,
-                               reserva_custo=reserva_custo)
+                               aprovar_patch=_aprovar_patch_cli, orcamento=orcamento,
+                               data_dir=args.ledger_dir, reserva_tokens=reserva, reserva_custo=reserva_custo)
     print(f"Parada: {relatorio.parada}; base {asdict(relatorio.base)}; tokens {relatorio.tokens}; "
           f"custo US$ {relatorio.custo_usd:.2f}.")
     for c in relatorio.ciclos:
