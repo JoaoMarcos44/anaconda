@@ -121,9 +121,16 @@ _RA, _RC = "@RA@", "@RC@"  # compiled regex names: anchored literal / literal fo
 _E1, _E2, _E12 = r"\\", r"\\\\", r"\\{1,2}"
 
 
-def _seguro(e: str) -> str:
+def _seguro(e: str, separadores: bool = True, dois_pontos: bool = False) -> str:
     classe = r"\[-?(?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|[A-Za-z0-9_]|" + e + r"[wd]){1,30}-?\]"
-    return r"(?:(?:" + classe + r"|[A-Za-z0-9_]|" + e + r"[wd])(?:[+*?]|\{\d{1,3}(?:,\d{0,3})?\})?){1,40}"
+    simples = r"(?:(?:" + classe + r"|[A-Za-z0-9_]|" + e + r"[wd])(?:[+*?]|\{\d{1,3}(?:,\d{0,3})?\})?){1,40}"
+    if not separadores:
+        return simples
+    # M10b-4: never-empty atoms joined by single literal separators (`-`, `\.`, and `:` for injection): no two
+    # separators touch and the value never starts with one
+    atomo = r"(?:(?:" + classe + r"|[A-Za-z0-9_]|" + e + r"[wd])(?:\+|\{[1-9]\d{0,2}(?:,\d{0,3})?\})?)"
+    sep = r"(?:-|" + e + r"\." + (r"|:" if dois_pontos else "") + r")"
+    return r"(?:" + simples + r"|" + atomo + r"{1,20}(?:" + sep + atomo + r"{1,20}){1,10})"
 
 
 def _ancorado(e: str) -> str:
@@ -131,24 +138,35 @@ def _ancorado(e: str) -> str:
 
 
 _SEGURO = _seguro(_E1)
-_FORMATO = (
-    r"\bre\.fullmatch\(\s*r([\"'])\^?" + _seguro(_E1) + r"(?:\$|\\Z)?\1\s*,\s*@v@\s*[,)]",
-    r"\bre\.fullmatch\(\s*([\"'])\^?" + _seguro(_E12) + r"(?:\$|\\{1,2}Z)?\1\s*,\s*@v@\s*[,)]",
-    r"\bre\.match\(\s*r([\"'])\^?" + _seguro(_E1) + r"\\Z\1\s*,\s*@v@\s*[,)]",
-    r"\bre\.match\(\s*([\"'])\^?" + _seguro(_E12) + r"\\{1,2}Z\1\s*,\s*@v@\s*[,)]",
-    r"\b" + _RC + r"\.fullmatch\(\s*@v@\s*\)",
-    r"\b@v@\.matches\(\s*\"\^?" + _seguro(_E2) + r"\$?\"\s*\)",
-    r"\b" + _RC + r"\.matcher\(\s*@v@\s*\)\.matches\(\)",
-    r"/\^" + _seguro(_E1) + r"\$/i?\.test\(\s*@v@\s*\)",
-    r"\b" + _RA + r"\.(?:test|is_match|MatchString)\(\s*&?@v@\s*\)",
-    r"\bregexp\.MatchString\(\s*\"\^" + _seguro(_E2) + r"\$\"\s*,\s*@v@\s*\)",
-    r"\bregexp\.MatchString\(\s*\x60\^" + _seguro(_E1) + r"\$\x60\s*,\s*@v@\s*\)",
-    r"\b@v@\.(?:chars|bytes)\(\)\.all\((?:(?:char|u8)::is_(?:ascii_)?(?:alphanumeric|digit)|\|(?P<c>\w)\|\s*"
-    r"(?:(?P=c)\.is_(?:ascii_)?(?:alphanumeric|digit)\(\)|\*?(?P=c)\s*==\s*b?'[_-]')(?:\s*\|\|\s*(?:(?P=c)\.is_(?:ascii_)?"
-    r"(?:alphanumeric|digit)\(\)|\*?(?P=c)\s*==\s*b?'[_-]')){0,4})\s*\)",
-    r"\b@v@\.(?:isalnum|isdigit|isidentifier|isdecimal)\(\)",
-)
+
+
+def _formatos(dp: bool) -> tuple[str, ...]:
+    return (
+        r"\bre\.fullmatch\(\s*r([\"'])\^?" + _seguro(_E1, True, dp) + r"(?:\$|\\Z)?\1\s*,\s*@v@\s*[,)]",
+        r"\bre\.fullmatch\(\s*([\"'])\^?" + _seguro(_E12, True, dp) + r"(?:\$|\\{1,2}Z)?\1\s*,\s*@v@\s*[,)]",
+        r"\bre\.match\(\s*r([\"'])\^?" + _seguro(_E1, True, dp) + r"\\Z\1\s*,\s*@v@\s*[,)]",
+        r"\bre\.match\(\s*([\"'])\^?" + _seguro(_E12, True, dp) + r"\\{1,2}Z\1\s*,\s*@v@\s*[,)]",
+        r"\b" + _RC + r"\.fullmatch\(\s*@v@\s*\)",
+        r"\b@v@\.matches\(\s*\"\^?" + _seguro(_E2, True, dp) + r"\$?\"\s*\)",
+        r"\b" + _RC + r"\.matcher\(\s*@v@\s*\)\.matches\(\)",
+        r"/\^" + _seguro(_E1, True, dp) + r"\$/i?\.test\(\s*@v@\s*\)",
+        r"\b" + _RA + r"\.(?:test|is_match|MatchString)\(\s*&?@v@\s*\)",
+        r"\bregexp\.MatchString\(\s*\"\^" + _seguro(_E2, True, dp) + r"\$\"\s*,\s*@v@\s*\)",
+        r"\bregexp\.MatchString\(\s*\x60\^" + _seguro(_E1, True, dp) + r"\$\x60\s*,\s*@v@\s*\)",
+        r"\b@v@\.(?:chars|bytes)\(\)\.all\((?:(?:char|u8)::is_(?:ascii_)?(?:alphanumeric|digit)|\|(?P<c>\w)\|\s*"
+        r"(?:(?P=c)\.is_(?:ascii_)?(?:alphanumeric|digit)\(\)|\*?(?P=c)\s*==\s*b?'[_-]')(?:\s*\|\|\s*(?:(?P=c)\.is_(?:ascii_)?"
+        r"(?:alphanumeric|digit)\(\)|\*?(?P=c)\s*==\s*b?'[_-]')){0,4})\s*\)",
+        r"\b@v@\.(?:isalnum|isdigit|isidentifier|isdecimal)\(\)",
+    )
+
+
+_FORMATO = _formatos(False)
+_FORMATO_INJ = _formatos(True)  # M10b-4: `:` separates only for injection
 _FORMATO_LENTES = frozenset(("caminho", "injecao"))
+
+
+def _formatos_da(lente_id: str) -> tuple[str, ...]:
+    return _FORMATO_INJ if lente_id == "injecao" else _FORMATO if lente_id in _FORMATO_LENTES else ()
 _SAIDA = re.compile(r"\b(?:return|raise|throw|continue|break)\b|panic!|bail!|unreachable!|\babort\(|os\.Exit\(|"
                     r"log\.Fatal|sys\.exit\(")
 _LANCA = re.compile(r"\braise\b|\bthrow\b|\bErr\(|errors\.New\(|fmt\.Errorf\(|bail!|panic!|\babort\(")
@@ -602,6 +620,11 @@ def _achados(lente_: Lente, linguagem: str, caminho: str, linhas: list[str], log
     duros: set[int] = set()
     if lente_.id == "injecao" and linguagem in _APELIDOS:
         achados, duros = _chamadas_de_apelidos(linguagem, caminho, linhas, logicas, achados, indice)
+    if lente_.id == "injecao" and linguagem == "python":
+        extras = _stdin_de_interpretador(linhas)
+        duros = duros | extras
+        ja = {s.linha for s in achados if s.papel == "sink"}
+        achados = _ordenados(achados + [Sinal(caminho, n, "sink") for n in sorted(extras - ja)])
     neutros = dict(lente_.neutralizadores).get(linguagem, ())
     if not any(s.papel == "sink" for s in achados):
         return achados
@@ -670,6 +693,38 @@ def _chamadas_de_apelidos(linguagem: str, caminho: str, linhas: list[str], logic
         if i + 1 not in sinks:
             novos.append(Sinal(caminho, i + 1, "sink" if dados else "guard"))
     return _ordenados(achados + novos), duros
+
+
+_INTERPRETADOR = r"[\"'](?:/(?:usr/)?bin/)?(?:sh|bash|zsh|dash|python3?|node|ruby|perl)[\"']\s*(?:,\s*[\"']-s?[\"']\s*)?\]"
+_POPEN_INTERPRETADOR = re.compile(r"^(?P<r>\s*)(?P<v>[A-Za-z_]\w*)\s*=\s*(?:subprocess\.)?Popen\(\s*\[\s*" + _INTERPRETADOR)
+_NAO_LITERAL = r"(?![rbuRBU]{0,2}[\"'][^\"'\n]{0,400}[\"']\s*[,)]|\)|None\b)"
+
+
+def _stdin_de_interpretador(linhas: list[str]) -> set[int]:
+    """L1: `p = Popen(["bash"], stdin=PIPE)` (a literal shell/interpreter reading its program from stdin) and later,
+    in the same function, `p.communicate(<non-literal>)` or `p.stdin.write(<non-literal>)`: 1-based sink lines."""
+    sinks = set()
+    for i, linha in enumerate(linhas):
+        m = _POPEN_INTERPRETADOR.match(linha)
+        if not m:
+            continue
+        recuo = len(m.group("r").expandtabs())
+        definicao = next((len(re.match(r"\s*", linhas[k]).group(0).expandtabs()) for k in range(i - 1, -1, -1)
+                          if re.match(r"\s*(?:async\s+)?def\b", linhas[k])
+                          and len(re.match(r"\s*", linhas[k]).group(0).expandtabs()) < recuo), -1)
+        v = re.escape(m.group("v"))
+        uso = re.compile(r"(?<![\w.])" + v + r"\s*\.\s*(?:communicate\(\s*(?:input\s*=\s*)?|stdin\s*\.\s*write\(\s*)"
+                         + _NAO_LITERAL)
+        for k in range(i + 1, len(linhas)):
+            atual = linhas[k]
+            if atual.strip() and not atual.lstrip().startswith("#") and len(atual) - len(atual.lstrip()) <= definicao \
+                    and definicao >= 0:
+                break
+            if re.match(r"\s*" + v + r"\s*=(?!=)", atual):
+                break
+            if uso.search(atual):
+                sinks.add(k + 1)
+    return sinks
 
 
 _EXEC_DINAMICO = re.compile(r"\bgetattr\(\s*(?:subprocess|os|commands|pty)\s*,|\b(?:child_process|childProcess|cp)\s*\[|"
@@ -1025,10 +1080,29 @@ def _linha_guarda(contexto: _Contexto, padrao: re.Pattern, valor: str, k: int) -
     if corpo is None:
         return False
     condicao, condicao_sem = contexto.linhas[k][:len(sem) - len(corpo)], sem[:len(sem) - len(corpo)]
-    if _CONJUNCAO.search(condicao_sem) or not re.search(r"\bnot\b|!", condicao_sem):
+    if not _saida(contexto, k):
         return False
-    return bool(padrao.search(condicao)) and _receptores_constantes(contexto, condicao, valor) \
-        and bool(_saida(contexto, k))
+    if not _CONJUNCAO.search(condicao_sem) and re.search(r"\bnot\b|!", condicao_sem):
+        return bool(padrao.search(condicao)) and _receptores_constantes(contexto, condicao, valor)
+    # M1d: extra top-level disjuncts never weaken an exit guard (none of them may assign anything)
+    partes = _partes_disjuntas(contexto, k)
+    return any(not _CONJUNCAO.search(_sem_textos(x)) and re.search(r"\bnot\b|!", _sem_textos(x))
+               and padrao.search(x) and _receptores_constantes(contexto, x, valor) for x in partes)
+
+
+def _partes_disjuntas(contexto: _Contexto, k: int) -> list[str]:
+    """Top-level disjuncts of the condition of the `if` at line k when there are at least two and none assigns
+    anything; else []."""
+    inteira = _condicao(contexto, k)
+    if inteira is None:
+        return []
+    inteira = inteira.strip()
+    if inteira.startswith("(") and inteira.endswith(")") and len(_disjuntos(inteira, contexto.linguagem)) == 1:
+        inteira = inteira[1:-1].strip()
+    partes = _disjuntos(inteira, contexto.linguagem)
+    if len(partes) < 2 or any(_ATRIBUI_EM.search(_sem_textos(x)) for x in partes):
+        return []
+    return partes
 
 
 def _receptores_constantes(contexto: _Contexto, texto: str, valor: str) -> bool:
@@ -1164,6 +1238,10 @@ def _import_coberto(linguagem: str, linhas: list[str], i: int, linhas_sink: set[
     nomes = [n for n in _nomes_importados(linguagem, m) if n and n != "_"]
     uso = re.compile(r"(?<![\w$.])(?:" + "|".join(map(re.escape, nomes)) + r")\b") if nomes else None
     usos = [k for k, l in enumerate(linhas) if k != i and uso is not None and not padrao.match(l) and uso.search(l)]
+    if linguagem == "go":  # M7c: calls of encode-only members are not decoder uses
+        return bool(usos) and all(k in linhas_sink or all(
+            re.match(r"\s*\.\s*(?:NewEncoder|Marshal|MarshalIndent)\(", linhas[k][u.end():]) for u in uso.finditer(linhas[k]))
+            for k in usos)
     return bool(usos) and all(k in linhas_sink for k in usos)
 
 
@@ -1193,6 +1271,7 @@ class _Resumo(NamedTuple):
     pred: frozenset
     retorna: bool
     sentinela: bool = False  # some return is only a null/false sentinel: callers must exclude it before the sink
+    primeiro: bool = False  # M4a: every return is a same-length tuple whose first element is checked (no sentinel)
 
 
 _RESUMO_VAZIO = _Resumo(frozenset(), frozenset(), frozenset(), False)
@@ -1376,8 +1455,9 @@ class _Indice:
             constantes, ancoradas, corpos = self._constantes(), set(), set()
             for linha in (self.codigo(caminho) if caminho in self.arquivos else ()):
                 m = _DEF_REGEX.match(linha)
-                if not m or m.group("n") not in constantes:
-                    continue
+                if not m or m.group("n") not in constantes or (
+                        self.arquivos[caminho][0] == "typescript" and re.match(r"\s*(?:export\s+)?(?:let|var)\b", linha)):
+                    continue  # M10b-4: a rebindable `let`/`var` binding is never a constant pattern
                 if m.group("l") is not None and m.group("fl") not in ("", "i"):
                     continue
                 padrao = m.group("p") if m.group("p") is not None else m.group("l")
@@ -1690,7 +1770,7 @@ _IRMAO_C = re.compile(r"^\s*(?:\}\s*)?(?:else\b|catch\b|finally\b|case\b|default
 _ATRIBUICAO_OP = re.compile(r"(?:<<|>>|\*\*|//|\?\?|\|\||&&|[-+*/%&|^:])=(?![=>])|(?<![=!<>])=(?![=>~])")
 _NEGA_OU = re.compile(r"\bnot\b|!(?!=)|\bor\b|\|\||\bif\b|\?(?![.?])")
 _NAO_VAZIO = re.compile(r"!\s*[\w.]+\.is_empty\(\)\s*&&")
-_RETORNO_EM = re.compile(r"(?:^|[;{:])[ \t]*return\b(?P<e>[^;\n}]*)", re.M)
+_RETORNO_EM = re.compile(r"(?:^|[;{:)]|\belse)[ \t]*return\b(?P<e>[^;\n}]*)", re.M)
 _SIMPLES = re.compile(r"\s*(?:\"[^\"\n]*\"|'[^'\n]*'|-?\d+(?:\.\d+)?|(?P<i>[A-Za-z_]\w*))\s*")
 _CARACTER_RUST = re.compile(r"'(?:\\.|[^\\'\n])'")
 
@@ -2030,23 +2110,35 @@ def _fim_dos_lacos(contexto: _Contexto, ini: int, i: int) -> int:
 
 
 def _lacos(contexto: _Contexto, ini: int, i: int) -> list[tuple[int, int]]:
-    """(header, last line) of every loop enclosing line i, innermost first."""
-    codigo, achados = contexto.codigo, []
-    for h in range(i - 1, ini - 1, -1):
-        if not _LACO.match(codigo[h]):
-            continue
-        if contexto.linguagem == "python":
-            recuo, fim = _recuo(codigo[h]), h
-            for k in range(h + 1, len(codigo)):
-                if codigo[k].strip():
-                    if _recuo(codigo[k]) <= recuo:
-                        break
-                    fim = k
-        else:
-            fim = _fim_chaves(codigo, h)
-        if fim >= i:
-            achados.append((h, fim))
-    return achados
+    """(header, last line) of every loop enclosing line i with its header at or after ini, innermost first."""
+    return [(h, fim) for h, fim in reversed(_todos_os_lacos(contexto)) if ini <= h < i and fim >= i]
+
+
+def _todos_os_lacos(contexto: _Contexto) -> list[tuple[int, int]]:
+    """(header, last line) of every loop of the file, by header line; computed once per file and charged to the
+    work budget like the other whole-file single-regex scans (1/8 unit per line)."""
+    chave = ("todos_os_lacos",)
+    if chave not in contexto._buscas:
+        codigo, lacos = contexto.codigo, []
+        if contexto.indice is not None:  # one regex per line, then one bounded walk per loop (charged below)
+            contexto.indice.gastar(len(codigo) // 8 + 1)
+        for h, linha in enumerate(codigo):
+            if not _LACO.match(linha):
+                continue
+            if contexto.linguagem == "python":
+                recuo, fim = _recuo(linha), h
+                for k in range(h + 1, len(codigo)):
+                    if codigo[k].strip():
+                        if _recuo(codigo[k]) <= recuo:
+                            break
+                        fim = k
+            else:
+                fim = _fim_chaves(codigo, h)
+            if contexto.indice is not None:
+                contexto.indice.gastar((fim - h) // 8 + 1)
+            lacos.append((h, fim))
+        contexto._buscas[chave] = lacos
+    return contexto._buscas[chave]
 
 
 def _laco_reatribui(contexto: _Contexto, valor: str, ini: int, i: int) -> int | None:
@@ -2099,12 +2191,36 @@ _CONTROLE_EM = re.compile(r"\b(?:if|else|for|while|switch|match|loop|break|conti
 
 def _chamada_benigna(parte: str) -> bool:
     """A call statement (possibly chained) that assigns nothing and holds no control flow or closure."""
-    sem = _sem_textos(parte)
-    if not _CHAMADA_INICIO.match(sem) or _ATRIBUI_EM.search(sem) or _CONTROLE_EM.search(sem):
+    sem = _sem_literais_de_objeto(_sem_textos(parte))
+    if sem is None or not _CHAMADA_INICIO.match(sem) or _ATRIBUI_EM.search(sem) or _CONTROLE_EM.search(sem):
         return False
     if _SAIDA.search(sem):
         return False
     return sem.rstrip().endswith(")")
+
+
+def _sem_literais_de_objeto(sem: str) -> str | None:
+    """M10b-5a: object literals nested in call arguments (`end(JSON.stringify({ error: "x" }))`) become `0` when
+    they hold no control flow, closure or assignment (None when one does or the braces do not balance)."""
+    saida, parenteses, k = [], 0, 0
+    while k < len(sem):
+        c = sem[k]
+        if c == "{" and parenteses > 0:
+            fim = _fim_agrupamento(sem[k:])
+            if fim > len(sem) - k:
+                return None
+            interno = sem[k + 1:k + fim - 1]
+            if _CONTROLE_EM.sub("", interno.replace("{", " ").replace("}", " ")) != interno.replace("{", " ").replace("}", " ") \
+                    or _ATRIBUI_EM.search(interno):
+                return None
+            saida.append("0")
+            k += fim
+            continue
+        parenteses += c == "("
+        parenteses -= c == ")" and parenteses > 0
+        saida.append(c)
+        k += 1
+    return "".join(saida)
 
 
 def _corpo_na_linha(sem: str, python: bool) -> str | None:
@@ -2187,7 +2303,7 @@ def _guarda_em_linha(contexto: _Contexto, valor: str, k: int) -> str:
     negados = [r"(?<![\w.$])@v@\s+not\s+in\s+(?<![\w.$])" + _LISTA + r"\b",
                r"(?<![\w.$])@v@\s+not\s+in\s*[\[{(]\s*" + _LITERAIS + r"[\]})]"] + [
         r"(?:\bnot\s+|!\s*)(?:" + g + ")"
-        for g in _PERTENCE[2:] + (_FORMATO if contexto.lente.id in _FORMATO_LENTES else ())]
+        for g in _PERTENCE[2:] + (_formatos_da(contexto.lente.id))]
     if not _controlado([((g,), None) for g in negados], linha[:fim], valor, contexto.indice, contexto.caminho):
         return ""
     return _saida(contexto, k)
@@ -2418,26 +2534,29 @@ def _mac_verificado(contexto: _Contexto, valor: str, k: int) -> bool:
     condicao = _condicao(contexto, k)
     if condicao is None or not _saida(contexto, k):
         return False
-    negada = re.fullmatch(r"\s*(?:!\s*|not\s+)(?P<x>.*?)\s*", condicao)
-    m = _COMPARA_MAC.match(negada.group("x")) if negada else None
-    if not m:
-        return False
-    x = negada.group("x")
-    fim = m.end() - 1 + _fim_chamada(x[m.end() - 1:])
-    if x[fim:].strip():
-        return False
-    args = [a.strip() for a in _argumentos(x[m.end() - 1:fim])]
-    if len(args) != 2:
-        return False
-    # the expected tag must come from outside: a MAC compared with another MAC of the data is always equal
-    return any(_mac_de(contexto, a, valor) and not _parece_mac(contexto, b, k) for a, b in (args, args[::-1]))
+    partes = _partes_disjuntas(contexto, k) or [condicao]  # M1d/M7a: extra disjuncts only exit more often
+    for parte in partes:
+        negada = re.fullmatch(r"\s*(?:!\s*|not\s+)(?P<x>.*?)\s*", parte, re.S)
+        m = _COMPARA_MAC.match(negada.group("x")) if negada else None
+        if not m:
+            continue
+        x = negada.group("x")
+        fim = m.end() - 1 + _fim_chamada(x[m.end() - 1:])
+        if x[fim:].strip():
+            continue
+        args = [a.strip() for a in _argumentos(x[m.end() - 1:fim])]
+        # the expected tag must come from outside: a MAC compared with another MAC of the data is always equal
+        if len(args) == 2 and any(_mac_de(contexto, a, valor, k) and not _parece_mac(contexto, b, k)
+                                  for a, b in (args, args[::-1])):
+            return True
+    return False
 
 
 def _parece_mac(contexto: _Contexto, expressao: str, k: int) -> bool:
     """`expressao` is a MAC computation (inline or a same-file MAC helper over any argument), or a name bound to one
     in the function before line k."""
     nomes = re.findall(r"(?<![\w$.])[A-Za-z_]\w*", expressao)
-    if any(_mac_de(contexto, expressao, n) for n in nomes) or re.search(r"\b(?:hmac\.(?:new|digest|New)|createHmac|"
+    if any(_mac_de(contexto, expressao, n, k) for n in nomes) or re.search(r"\b(?:hmac\.(?:new|digest|New)|createHmac|"
                                                                         r"doFinal|new_from_slice)\b", expressao):
         return True
     if re.fullmatch(r"[A-Za-z_]\w*", expressao):
@@ -2449,19 +2568,30 @@ def _parece_mac(contexto: _Contexto, expressao: str, k: int) -> bool:
     return False
 
 
-def _mac_de(contexto: _Contexto, expressao: str, valor: str) -> bool:
+def _mac_de(contexto: _Contexto, expressao: str, valor: str, k: int | None = None) -> bool:
     v = re.escape(valor)
     if any(re.fullmatch(f.replace("@v@", v), expressao) for f in _MAC_EM_LINHA):
         return True
-    chamada = re.fullmatch(r"(?P<f>[A-Za-z_]\w*)(?P<a>\(.*\))", expressao)
+    chamada = re.fullmatch(r"(?:(?P<q>[a-z_]\w*)\.)?(?P<f>[A-Za-z_]\w*)(?P<a>\(.*\))", expressao)
     modelos = _MAC_AJUDANTE.get(contexto.linguagem)
     if not chamada or not modelos or contexto.indice is None or contexto.caminho not in contexto.indice.arquivos:
         return False
+    codigo = contexto.codigo
     definicoes = [(a, b) for n, a, b in contexto.indice.funcoes(contexto.caminho) if n == chamada.group("f")]
+    chaves_extra = []
+    if chamada.group("q"):
+        # M7b: a Go method on the caller's own receiver (same name and type); its key may be a receiver field
+        receptor = _receptor_go(contexto, k) if contexto.linguagem == "go" and k is not None else None
+        if receptor is None or receptor[0] != chamada.group("q"):
+            return False
+        definicoes = [(a, b) for a, b in definicoes if (_receptor_da_linha(codigo[a]) or ("", ""))[1] == receptor[1]]
+        if len(definicoes) == 1:
+            chaves_extra = [re.escape(_receptor_da_linha(codigo[definicoes[0][0]])[0]) + r"\s*\.\s*[A-Za-z_]\w*"]
+    elif contexto.linguagem == "go":
+        definicoes = [(a, b) for a, b in definicoes if _receptor_da_linha(codigo[a]) is None]
     if len(definicoes) != 1:
         return False
     ini, fim = definicoes[0]
-    codigo = contexto.codigo
     params = _parametros(contexto.linguagem, codigo, ini, chamada.group("f"))
     args = [a.strip() for a in _argumentos(chamada.group("a"))]
     if len(args) != len(params) or valor not in args:
@@ -2470,12 +2600,23 @@ def _mac_de(contexto: _Contexto, expressao: str, valor: str) -> bool:
     corpo = "\n".join(_sem_textos(l) for l in codigo[ini + 1:fim + 1])
     if any(_reatribui(l, p) for l in codigo[ini + 1:fim + 1] for p in params):
         return False
-    for chave, arg in zip(params, args):
-        if chave == m or re.search(r"[\"'\x60]", arg):
+    for chave, arg in [(re.escape(c), a) for c, a in zip(params, args)] + [(c, "") for c in chaves_extra]:
+        if chave == re.escape(m) or re.search(r"[\"'\x60]", arg):
             continue
-        if all(re.search(f.replace("@k@", re.escape(chave)).replace("@m@", re.escape(m)), corpo) for f in modelos):
+        if all(re.search(f.replace("@k@", chave).replace("@m@", re.escape(m)), corpo) for f in modelos):
             return True
     return False
+
+
+def _receptor_da_linha(linha: str) -> tuple[str, str] | None:
+    """Go method header `func (r *T) name(`: (receiver name, type)."""
+    m = re.match(r"\s*func\s*\(\s*(?P<r>\w+)\s+\*?(?P<t>\w+)\s*\)", linha)
+    return (m.group("r"), m.group("t")) if m else None
+
+
+def _receptor_go(contexto: _Contexto, k: int) -> tuple[str, str] | None:
+    ini, _, proprio = _escopo(contexto, k)
+    return _receptor_da_linha(contexto.codigo[ini]) if proprio else None
 
 
 _GADGETS = ("org.apache.commons.collections", "org.apache.commons.beanutils", "com.sun.", "sun.",
@@ -2683,12 +2824,13 @@ def _base_constante(contexto: _Contexto, nome: str) -> bool:
         return True
     if not re.fullmatch(r"[A-Za-z_][\w]*", nome):
         return False
+    contexto = _do_arquivo(contexto)  # M1a: a helper summary sees the whole file for this fact
     codigo = contexto.codigo
     ligacoes = [j for j in range(len(codigo)) if _reatribui(codigo[j], nome)]
     if len(ligacoes) != 1 or contexto._chave("funcao", ligacoes[0])[0] == "funcao":
         return False
-    if re.search(r"\bmut\b|\bvar\b|\blet\b", codigo[ligacoes[0]]) and contexto.linguagem in ("rust", "typescript"):
-        return False
+    if re.search(r"\bmut\b|\bvar\b|\blet\b", _sem_textos(codigo[ligacoes[0]])) and contexto.linguagem in ("rust", "typescript"):
+        return False  # M1c: keywords read with string literals blanked ("/var/data" is not `var`)
     if contexto.linguagem == "java" and not re.search(r"\bfinal\b", codigo[ligacoes[0]]):
         return False
     return contexto.indice is None or not contexto.indice.atributo_religado(nome)
@@ -2740,8 +2882,22 @@ def _relativo(contexto: _Contexto, valor: str, partes: list[str], k: int, ultima
     return False
 
 
+def _do_arquivo(contexto: _Contexto) -> _Contexto:
+    """M1a: the whole-file view of a helper-body context (summaries see only the body), for file-level facts."""
+    ind, c = contexto.indice, contexto.caminho
+    if ind is None or c not in ind.arquivos or ind.codigo(c) is contexto.codigo:
+        return contexto
+    chave = ("arquivo_ctx", c, contexto.lente.id if contexto.lente is not None else None)
+    if chave not in ind._resumos:
+        linhas = ind.arquivos[c][1]
+        ind._resumos[chave] = _Contexto(contexto.linguagem, linhas, [_logica(linhas, i) for i in range(len(linhas))],
+                                        "\n".join(linhas), contexto.lente, ind, ind.codigo(c), c)
+    return ind._resumos[chave]
+
+
 def _importado_de_path(contexto: _Contexto, nome: str) -> bool:
     """TS: `nome` is a named import from "path"/"node:path" and no local definition shadows it."""
+    contexto = _do_arquivo(contexto)
     n = re.escape(nome)
     importado = any(re.match(r"\s*import\s*\{[^}]*(?<![\w$])" + n + r"(?![\w$])(?!\s+as\b)[^}]*\}\s*from\s*[\"'](?:node:)?path[\"']",
                              linha) for linha in contexto.linhas)
@@ -2757,11 +2913,12 @@ def _fixo(contexto: _Contexto, valor: str, i: int) -> bool:
     k = _ultima_atribuicao(contexto, valor, ini, i)
     if k is None or not _no_topo(contexto, k, i):
         return False
-    listas = contexto.indice.listas(contexto.caminho) if contexto.indice is not None else "(?!)"
+    listas = _listas_visiveis(contexto, i)
     v, linha = re.escape(valor), contexto.codigo[k]
     na_linha = (
         r"(?<![\w.$])" + v + r"\s*(?::\s*[^=\n]{1,40})?:?=\s*" + _LISTA
-        + r"(?:\[[^\]\n]{1,80}\]|\.get\(\s*[^,()\n]{1,80}\)|\.getOrDefault\(\s*[^,()\n]{1,80},\s*\"[^\"\n]{0,80}\"\s*\))"
+        + r"(?:\[[^\]\n]{1,80}\]|\.get\(\s*(?:[^,()\n]|\([^()\n]{0,80}\)){1,120}\)"
+          r"|\.getOrDefault\(\s*(?:[^,()\n]|\([^()\n]{0,80}\)){1,120},\s*\"[^\"\n]{0,80}\"\s*\))"
           r"\s*;?\s*$",
         r"^\s*for\s+(?:\w+\s*,\s*)?" + v + r"(?:\s*,\s*\w+)?\s+in\s+(?:sorted\(\s*)?" + _LISTA + r"\s*\)?\s*:",
         r"^\s*for\s*\(\s*(?:const|let|var)\s+" + v + r"\s+of\s+" + _LISTA + r"\s*\)",
@@ -2824,7 +2981,9 @@ def _de_ajudante(contexto: _Contexto, valor: str, i: int) -> bool:
     resumo = contexto.indice.resumo(contexto.lente, contexto.linguagem, chamada.group("f"), contexto.caminho,
                                     chamada.group("q"), k, _aguardada(resto, chamada.start("q"), chamada.start("f") + fim))
     if not resumo.retorna:
-        return False
+        # M4a: `a, b = h(..)` where every return of h is a tuple whose first element is checked: credit `a` only
+        tupla = re.match(r"\s*(?:(?:let|const|var)\s+)?[\(\[]?\s*" + re.escape(valor) + r"\s*,", contexto.codigo[k])
+        return bool(resumo.primeiro and tupla and not ternario)
     if resumo.sentinela and not ternario:
         ok = re.match(r"\s*(?:(?:let|const|var)\s+)?\(?\s*" + re.escape(valor) + r"\s*,\s*(?P<ok>\w+)", contexto.codigo[k])
         if ok and ok.group("ok") != "_":
@@ -2945,10 +3104,16 @@ def _apelido_nao_shell(codigo: list[str], nome: str) -> bool:
     return bool(definicoes) and all(d.group("f") in _NAO_SHELL for d in definicoes)
 
 
+_CHAMADA_EXEC = re.compile(
+    r"\s*(?:(?:const|let|var)\s+(?:[\w$]+|\{[\w$\s,:]{1,200}\}|\[[\w$\s,]{1,200}\])\s*(?::[^=\n]{1,60})?=\s*"
+    r"|return\s+)?(?:await\s+)?(?P<f>[A-Za-z_$][\w$]*)\s*\(")
+
+
 def _chamada_argv_ok(contexto: _Contexto, i: int) -> bool:
     """K10: line i is one call statement of a non-shell alias or imported non-shell API with a validated argv."""
     linha = contexto.codigo[i]
-    m = re.match(r"\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*|return\s+)?(?:await\s+)?(?P<f>[A-Za-z_$][\w$]*)\s*\(", linha)
+    # M10b-5b: the left side (a name or a `{..}` / `[..]` destructuring pattern) has no bearing on argv safety
+    m = _CHAMADA_EXEC.match(linha)
     if not m:
         return False
     f = m.group("f")
@@ -2977,33 +3142,273 @@ def _argv_ok(contexto: _Contexto, linha: str, inicio: int, j: int) -> bool:
         return False
     if len(args) == 1:
         return True
-    lista = re.fullmatch(r"\[(?P<x>.*)\]", args[1], re.S)
+    argv = args[1]
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", argv):
+        argv = _argv_constante(contexto, argv, j) or ""  # M10: a const array bound once, used only here
+    lista = re.fullmatch(r"\[(?P<x>.*)\]", argv, re.S)
     if not lista or (len(args) > 2 and re.search(r"\bshell\b", args[2])):
         return False
-    return all(_elemento_argv(contexto, e.strip(), j) for e in _argumentos("(" + lista.group("x") + ")") if e.strip())
+    elementos = [e.strip() for e in _argumentos("(" + lista.group("x") + ")") if e.strip()]
+    return all(_elemento_argv(contexto, e, j, elementos[k - 1] if k else "") for k, e in enumerate(elementos))
 
 
-def _elemento_argv(contexto: _Contexto, e: str, j: int) -> bool:
+def _argv_constante(contexto: _Contexto, nome: str, j: int) -> str | None:
+    """M10: the array literal of `const nome = [..]`, bound once in the function of line j before it, when every
+    other occurrence of `nome` is the argv argument at line j (never mutated, aliased or passed elsewhere)."""
+    ini, fim, proprio = _escopo(contexto, j)
+    if not proprio:
+        return None
+    ref = re.compile(r"(?<![\w$.])" + re.escape(nome) + r"(?![\w$])")
+    usos = [k for k in range(ini, fim + 1) if ref.search(_sem_textos(contexto.codigo[k]))]
+    definicao = [k for k in usos if re.match(r"\s*const\s+" + re.escape(nome) + r"\s*(?::[^=\n]{1,40})?=\s*\[", contexto.codigo[k])]
+    if len(definicao) != 1 or sorted(usos) != sorted(definicao + [j]) or definicao[0] >= j:
+        return None
+    if len(ref.findall(_sem_textos(contexto.codigo[j]))) != 1 or not _no_topo(contexto, definicao[0], j):
+        return None
+    texto = _instrucao(contexto.linhas, definicao[0])
+    m = re.match(r"\s*const\s+" + re.escape(nome) + r"\s*(?::[^=\n]{1,40})?=\s*", texto)
+    resto = texto[m.end():].rstrip().rstrip(";").rstrip()
+    if not resto.startswith("[") or _fim_agrupamento(_cego(resto)) != len(resto):
+        return None
+    return resto
+
+
+def _fim_agrupamento(texto: str) -> int:
+    """Index just after the bracket group that opens at texto[0] (`[`, `{` or `(`), counting all three kinds."""
+    nivel = 0
+    for k, c in enumerate(texto):
+        if c in "([{":
+            nivel += 1
+        elif c in ")]}":
+            nivel -= 1
+            if nivel == 0:
+                return k + 1
+    return len(texto) + 1
+
+
+def _numerico_ts(contexto: _Contexto, e: str, j: int, nivel: int = 0) -> bool:
+    """M10b-2: an expression that always yields a number whatever its arguments: a numeric literal, `Number(..)`,
+    `parseInt(..)`, `parseFloat(..)`, `X || n` / `X ?? n` of such forms, `Math.min/max/abs(..)` of such forms, a
+    module const bound to a numeric literal, or a const / options field (M10b-1) resolved to such a form."""
+    e = _sem_parenteses(e)
+    if nivel > 6 or not e:
+        return False
+    if re.fullmatch(r"\d{1,15}(?:\.\d{1,15})?", e):
+        return True
+    partes = _disjuntos_ts(e)
+    if len(partes) > 1:
+        return all(_numerico_ts(contexto, x, j, nivel + 1) for x in partes)
+    cego = _cego(e)
+    if re.match(r"(?:Number|parseInt|parseFloat)\s*\(", e) and _fim_chamada(cego) == len(e):
+        return True
+    m = re.match(r"Math\.(?:min|max|abs)\s*\(", e)
+    if m and _fim_chamada(cego) == len(e):
+        args = _argumentos(e[m.end() - 1:])
+        return bool(args) and all(_numerico_ts(contexto, x, j, nivel + 1) for x in args)
+    return any(_numerico_ts(contexto, x, k, nivel + 1) for x, k in _resolvido(contexto, e, j)) and all(
+        _numerico_ts(contexto, x, k, nivel + 1) for x, k in _resolvido(contexto, e, j))
+
+
+def _nao_negativo(contexto: _Contexto, e: str, j: int, nivel: int = 0) -> bool:
+    """A numeric form proven never negative: a non-negative literal, `Math.abs(..)`, `Math.max(K, ..)` with K a
+    non-negative literal or module const, or a name guarded by an exiting `x < 0` / `x <= 0` / `x < 1` /
+    `!(x >= 0)` check (NaN and Infinity print without a leading `-`)."""
+    e = _sem_parenteses(e)
+    if nivel > 6 or not e:
+        return False
+    if re.fullmatch(r"\d{1,15}(?:\.\d{1,15})?", e):
+        return True
+    cego = _cego(e)
+    if re.match(r"Math\.abs\s*\(", e) and _fim_chamada(cego) == len(e):
+        return True
+    m = re.match(r"Math\.max\s*\(", e)
+    if m and _fim_chamada(cego) == len(e):
+        return any(_nao_negativo(contexto, x, j, nivel + 1) and not re.search(r"[(|?]", x)
+                   for x in _argumentos(e[m.end() - 1:]))
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", e) and _guarda_nao_negativo(contexto, e, j):
+        return True
+    resolvidos = _resolvido(contexto, e, j)
+    return bool(resolvidos) and all(_nao_negativo(contexto, x, k, nivel + 1) for x, k in resolvidos)
+
+
+def _sem_parenteses(e: str) -> str:
+    e = e.strip()
+    while e.startswith("(") and _fim_agrupamento(_cego(e)) == len(e):
+        e = e[1:-1].strip()
+    return e
+
+
+def _disjuntos_ts(e: str) -> list[str]:
+    """Top-level `||` / `??` operands of a TS expression."""
+    cego, partes, nivel, ini, k = _cego(e), [], 0, 0, 0
+    while k < len(cego):
+        c = cego[k]
+        if c in "([{":
+            nivel += 1
+        elif c in ")]}":
+            nivel -= 1
+        elif nivel == 0 and cego.startswith(("||", "??"), k):
+            partes.append(e[ini:k])
+            ini, k = k + 2, k + 2
+            continue
+        k += 1
+    return partes + [e[ini:]]
+
+
+def _resolvido(contexto: _Contexto, e: str, j: int) -> list[tuple[str, int]]:
+    """The expressions `e` stands for, each with the line whose scope resolves its own names: a module const bound
+    once to a numeric literal (not shadowed), a function const bound once before j, or a field of an options
+    object (M10b-1); [] when it cannot be resolved."""
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", e):
+        if _constante_literal(contexto, e) and not _sombreado_ate(contexto, e, j):
+            linha = next((x for x in _do_arquivo(contexto).linhas if re.match(r"\s*(?:export\s+)?const\s+" + re.escape(e) + r"\b", x)), "")
+            valor = re.search(r"=\s*(?P<v>-?\d{1,15}(?:\.\d{1,15})?)\s*;?\s*$", linha)
+            return [(valor.group("v"), j)] if valor else []
+        definicao = _const_local(contexto, e, j)
+        return [(definicao[0], definicao[1])] if definicao else []
+    campo = re.fullmatch(r"(?P<o>[A-Za-z_$][\w$]*)\.(?P<f>[A-Za-z_$][\w$]*)", e)
+    if not campo:
+        return []
+    campos = _objeto_constante(contexto, campo.group("o"), j)
+    if not campos:
+        return []
+    valores = [c.get(campo.group("f")) for c in campos]
+    return [v for v in valores if v is not None] if all(v is not None for v in valores) else []
+
+
+def _const_local(contexto: _Contexto, nome: str, j: int) -> tuple[str, int] | None:
+    """(initializer, line) of `const nome = ..;` bound once in j's function before j."""
+    ini, fim, proprio = _escopo(contexto, j)
+    if not proprio:
+        return None
+    ligacoes = [k for k in range(ini, fim + 1) if _reatribui(contexto.codigo[k], nome)]
+    if len(ligacoes) != 1 or ligacoes[0] > j:
+        return None
+    k = ligacoes[0]
+    texto = _instrucao(contexto.linhas, k)
+    m = re.match(r"\s*const\s+" + re.escape(nome) + r"\s*(?::[^=\n]{1,40})?=\s*(?P<v>[^;]*?)\s*;?\s*$", texto)
+    if not m:
+        m = re.search(r"(?:^|[;{]\s*)const\s+" + re.escape(nome) + r"\s*(?::[^=\n]{1,40})?=\s*(?P<v>[^;]{1,400});", texto)
+    return (m.group("v"), k) if m else None
+
+
+def _guarda_nao_negativo(contexto: _Contexto, nome: str, j: int) -> bool:
+    """A dominating exiting guard on a const `nome` whose condition (or one disjunct, no assignment) is `nome < 0`,
+    `nome <= 0`, `nome < 1` or `!(nome >= 0)`."""
+    if _const_local(contexto, nome, j) is None:
+        return False
+    n = re.escape(nome)
+    teste = re.compile(r"\s*(?:" + n + r"\s*(?:<\s*0|<=\s*0|<\s*1)|!\s*\(\s*" + n + r"\s*>=\s*0\s*\))\s*")
+    ini, _, _ = _escopo(contexto, j)
+    for k in range(j - 1, ini, -1):
+        if not re.match(r"\s*if\b", contexto.codigo[k]) or not _no_topo(contexto, k, j) or not _saida(contexto, k):
+            continue
+        partes = _partes_disjuntas(contexto, k)
+        condicao = _condicao(contexto, k)
+        if any(teste.fullmatch(x) for x in partes or [_sem_parenteses(condicao or "")]):
+            return True
+    return False
+
+
+def _objeto_constante(contexto: _Contexto, nome: str, j: int) -> list[dict[str, tuple[str, int]]] | None:
+    """Fields of options object `nome` (one dict per possible object): `const nome = {..}` or, M10b-1,
+    `const nome = [await] h(..)` with h a same-file non-exported ES-module function whose every return is an
+    object literal without spread. `nome` is bound once in j's function before j, no field is ever written and
+    every other use reads a field (never passed on or spread)."""
+    ini, fim, proprio = _escopo(contexto, j)
+    if not proprio:
+        return None
+    n = re.escape(nome)
+    ligacoes = [k for k in range(ini, fim + 1) if _reatribui(contexto.codigo[k], nome)]
+    if len(ligacoes) != 1 or ligacoes[0] >= j:
+        return None
+    k = ligacoes[0]
+    escrita = re.compile(r"(?<![\w$.])" + n + r"\s*(?:\.\s*[\w$]+|\[[^\]\n]*\])\s*(?:[-+*/%|&^]|\?\?|\|\||&&)?=(?![=>])|"
+                         r"\bObject\.assign\(\s*" + n + r"\b")
+    uso = re.compile(r"(?<![\w$.])" + n + r"(?![\w$])")
+    for x in range(ini, fim + 1):
+        texto = _sem_textos(contexto.codigo[x])
+        if escrita.search(texto):
+            return None
+        if x != k and any(not re.match(r"\s*\.\s*[\w$]+(?!\s*\()", texto[u.end():]) for u in uso.finditer(texto)):
+            return None
+    instrucao = _instrucao(contexto.linhas, k)
+    literal = re.match(r"\s*const\s+" + n + r"\s*(?::[^=\n]{1,60})?=\s*(?=\{)", instrucao)
+    if literal:
+        campos = _campos_objeto(instrucao[literal.end():])
+        return [{c: (v, k) for c, v in campos.items()}] if campos is not None else None
+    chamada = re.match(r"\s*const\s+" + n + r"\s*(?::[^=\n]{1,60})?=\s*(?:await\s+)?(?P<f>[A-Za-z_$][\w$]*)\s*\(", instrucao)
+    if not chamada or contexto.linguagem != "typescript" or contexto.indice is None:
+        return None
+    defs = [(a, b) for f, a, b in contexto.indice.funcoes(contexto.caminho) if f == chamada.group("f")]
+    if len(defs) != 1 or not _privada(contexto, chamada.group("f"), defs[0][0]):
+        return None
+    a, b = defs[0]
+    objetos = []
+    for x in range(a, b + 1):
+        for r in re.finditer(r"\breturn\b", _cego(contexto.linhas[x])):
+            resto = contexto.linhas[x][r.end():].lstrip()
+            campos = _campos_objeto(resto) if resto.startswith("{") else None
+            if campos is None:
+                return None
+            # shorthand `{ f }`: h's own const f; anything else stays the expression itself
+            objetos.append({c: (_const_local(contexto, v, x) or (v, x)) if v == c else (v, x) for c, v in campos.items()})
+    return objetos or None
+
+
+def _campos_objeto(texto: str) -> dict[str, str] | None:
+    """`{ a, b: e }` at the start of texto -> {"a": "a", "b": "e"}; None with a spread, computed key or method."""
+    fim = _fim_agrupamento(_cego(texto))
+    if fim > len(texto):
+        return None
+    corpo, campos = texto[1:fim - 1], {}
+    for parte in _argumentos("(" + corpo + ")"):
+        parte = parte.strip()
+        if not parte:
+            continue
+        m = re.fullmatch(r"(?P<k>[A-Za-z_$][\w$]*)\s*(?::\s*(?P<v>.+))?", parte, re.S)
+        if not m or "..." in parte:
+            return None
+        campos[m.group("k")] = (m.group("v") or m.group("k")).strip()
+    return campos
+
+
+def _campo_protegido(contexto: _Contexto, e: str, j: int) -> bool:
+    """`obj.f` of an options object (literal or private helper) never written nor passed, checked exactly as
+    `obj.f` by a dominating guard (resolution alone gives no credit)."""
+    campo = re.fullmatch(r"(?P<o>[A-Za-z_$][\w$]*)\.[A-Za-z_$][\w$]*", e)
+    return bool(campo) and _objeto_constante(contexto, campo.group("o"), j) is not None and _guardado(contexto, e, j)
+
+
+def _elemento_argv(contexto: _Contexto, e: str, j: int, anterior: str = "") -> bool:
     if re.fullmatch(r"\"[^\"\n]*\"|'[^'\n]*'|\x60[^\x60$\n]*\x60|\d+", e):
         return True
-    if re.fullmatch(r"String\(\s*(?:Number|parseInt)\([^()\n]{1,80}\)\s*\)", e):
-        return True
+    numero = re.fullmatch(r"String\((?P<e>.*)\)", e, re.S)
+    if numero and _fim_chamada(_cego(e)) == len(e) and _numerico_ts(contexto, numero.group("e"), j):
+        # a number may print as `-7` / `-Infinity`: credited only when proven non-negative or when it is the value
+        # of the preceding literal option (ADVERSARIAL-ONLY residue: that option may really be a flag)
+        return _nao_negativo(contexto, numero.group("e"), j) or re.fullmatch(r"[\"']-[^\"'\n]*[\"']", anterior) is not None
     soma = re.fullmatch(r"[\"'](?P<l>[^\"'\n]+)[\"']\s*\+\s*(?P<x>[A-Za-z_$][\w$]*)", e)
     if soma:
         return _prefixo_fixo(soma.group("l")) and (
             _constante_ts(contexto, soma.group("x")) or _protegido(contexto, soma.group("x"), j))
-    modelo = re.fullmatch(r"\x60(?P<t>(?:[^\x60$\n]|\$\{\s*[A-Za-z_$][\w$]*\s*\}){1,300})\x60", e)
+    nome_ts = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?"
+    modelo = re.fullmatch(r"\x60(?P<t>(?:[^\x60$\n]|\$\{[^{}\x60\n]{1,200}\}){1,300})\x60", e)
     if modelo:
         # the text before the first dynamic value (literals and constants) must exist and not start with `-`
         inicio, dinamico = "", False
-        for parte in re.split(r"(\$\{\s*[A-Za-z_$][\w$]*\s*\})", modelo.group("t")):
-            nome = re.fullmatch(r"\$\{\s*([A-Za-z_$][\w$]*)\s*\}", parte)
-            if nome and _constante_ts(contexto, nome.group(1)) and not dinamico:
-                inicio += _valor_constante_ts(contexto, nome.group(1))
-            elif nome:
-                if not _protegido(contexto, nome.group(1), j):
+        for parte in re.split(r"(\$\{[^{}\x60\n]{1,200}\})", modelo.group("t")):
+            interno = re.fullmatch(r"\$\{(.*)\}", parte, re.S)
+            x = interno.group(1).strip() if interno else None
+            if x is not None and re.fullmatch(nome_ts, x) and _constante_ts(contexto, x) and not dinamico:
+                inicio += _valor_constante_ts(contexto, x)
+            elif x is not None:
+                if re.fullmatch(nome_ts, x) and (_campo_protegido(contexto, x, j) if "." in x else _protegido(contexto, x, j)):
+                    dinamico = True
+                elif _numerico_ts(contexto, x, j):  # M10b-2: a number after a fixed prefix never starts the element
+                    dinamico = True
+                else:
                     return False
-                dinamico = True
             elif not dinamico:
                 inicio += parte
         return not dinamico or _prefixo_fixo(inicio)
@@ -3041,7 +3446,16 @@ def _sem_traco_inicial(contexto: _Contexto, valor: str, j: int) -> bool:
     for linha in contexto.codigo[ini:j]:
         if not re.search(r"\.(?:test|match|exec)\(\s*" + v + r"\s*\)|\b" + v + r"\.match\(", linha):
             continue
-        rx = re.search(r"/\^(?P<a>\[(?P<c>[^\]\n]{1,80})\]|\\[wd]|[A-Za-z0-9_])[^/\n]*/[gimsuy]*\.test\(\s*" + v + r"\s*\)", linha)
+        inicio = r"\^(?P<a>\[(?P<c>[^\]\n]{1,80})\]|\\[wd]|[A-Za-z0-9_])"
+        rx = re.search(r"/" + inicio + r"[^/\n]*/[gimsuy]*\.test\(\s*" + v + r"\s*\)", linha)
+        nomeada = re.search(r"(?<![\w.$])(?P<n>[A-Za-z_$][\w$]*)\.test\(\s*" + v + r"\s*\)", linha) if not rx else None
+        if nomeada and contexto.indice is not None and re.fullmatch(contexto.indice.regexes(contexto.caminho)[0],
+                                                                    nomeada.group("n")):
+            # M10b-4: a named anchored regex bound once: its own first atom decides
+            definicao = next((m for m in map(_DEF_REGEX.match, _do_arquivo(contexto).codigo)
+                              if m and m.group("n") == nomeada.group("n")), None)
+            padrao = (definicao.group("l") or definicao.group("p") or "") if definicao else ""
+            rx = re.match(inicio, padrao)
         if not rx:
             return False
         classe = rx.group("c")
@@ -3146,7 +3560,7 @@ def _resumir(lente_: Lente, linguagem: str, params: list[str], corpo: list[str],
     if not retornos:
         return _Resumo(frozenset(exc), frozenset(err), frozenset(), False)
     positivos = [((g.replace(r"\s+(?:not\s+)?in", r"\s+in"),), None)
-                 for g in _PERTENCE + (_FORMATO if lente_.id in _FORMATO_LENTES else ())]
+                 for g in _PERTENCE + (_formatos_da(lente_.id))]
     falsos = [r for r in retornos if r[1].strip().rstrip(";").strip() in ("False", "false")]
     def positivo(expressao: str, nome: str, j: int) -> bool:
         """The expression is the positive check itself, or a conjunction with it as one conjunct (K3): no
@@ -3175,7 +3589,11 @@ def _resumir(lente_: Lente, linguagem: str, params: list[str], corpo: list[str],
     sentinela = any(all(_SENTINELA.fullmatch(parte.strip()) for parte in _topo(e.strip().rstrip(";").replace(",", ";")))
                     or re.search(r"(?::\s*(?:null|undefined|nil)|\belse\s+None)\s*;?\s*$", e)
                     for _, e, _ in retornos)
-    return _Resumo(frozenset(exc), frozenset(err), pred, retorna, retorna and sentinela)
+    tuplas = [(j, _topo(e.strip().rstrip(";").replace(",", ";"))) for j, e, _ in retornos]
+    primeiro = (not retorna and all(len(x) >= 2 and len(x) == len(tuplas[0][1]) for _, x in tuplas)
+                and all(not _SENTINELA.fullmatch(x[0].strip()) and _parte_retornada_ok(contexto, j, x[0], positivos)
+                        for j, x in tuplas))
+    return _Resumo(frozenset(exc), frozenset(err), pred, retorna, retorna and sentinela, primeiro)
 
 
 _SENTINELA = re.compile(r"None|null|nil|undefined|false|False|Optional\.empty\(\)|\(\s*\)")
@@ -3195,6 +3613,7 @@ def _parte_retornada_ok(contexto: _Contexto, j: int, parte: str, positivos) -> b
     if m:
         nome = m.group("i")
         return not nome or nome in ("true", "True") or _lista_permitida(contexto, nome, j) \
+            or _toda_definicao_verificada(contexto, nome, j) \
             or any(_guarda_json_da_lente(contexto, x, j) for x in [nome] + _derivados(contexto, nome, j)) \
             or (contexto.lente.id == "injecao" and _sql_composta(contexto, nome, j))
     # K11: a SQL fragment the helper composes from literals, placeholders and allowlisted names
@@ -3320,7 +3739,7 @@ def _sql_composta(contexto: _Contexto, valor: str, i: int, profundidade: int = 1
         for x in listas:
             if x != valor and not (profundidade and _sql_composta(contexto, x, k, profundidade - 1, sink)):
                 return False
-        nomes = _nomes_de_dados(_sem_numericos(contexto, _JUNCAO_SQL.sub(" ", rhs)))
+        nomes = _nomes_de_dados(_sem_escolhas_literais(_sem_numericos(contexto, _JUNCAO_SQL.sub(" ", rhs))))
         if nomes is None:
             return False
         for x in nomes:
@@ -3336,7 +3755,16 @@ _CONSTRUTORES = frozenset(
     "format join Join Sprintf sprintf concat push_str append WriteString to_string toString str new String "
     "StringBuilder StringBuffer StringJoiner Builder strings fmt vec Vec with_capacity ArrayList LinkedList List "
     "Arrays asList of".split())
-_NEUTRAS = frozenset("new mut let const var final true false True False None null nil".split())
+_NEUTRAS = frozenset("new mut let const var final true false True False None null nil if else".split())  # M4b
+_LIT_TEXTO = r"(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}')"
+_ESCOLHA_LITERAL = re.compile(
+    r"\(?\s*(?<![\w.$])[A-Za-z_]\w*\s*\?\s*" + _LIT_TEXTO + r"\s*:\s*" + _LIT_TEXTO + r"\s*\)?"
+    r"|" + _LIT_TEXTO + r"\s+if\s+(?:not\s+)?[A-Za-z_]\w*\s+else\s+" + _LIT_TEXTO)
+
+
+def _sem_escolhas_literais(texto: str) -> str:
+    """M4b: a bare name only selecting between two string literals (`c ? " DESC" : " ASC"`) carries no data."""
+    return _ESCOLHA_LITERAL.sub(' "" ', texto)
 _NOME_OU_CHAMADA = re.compile(
     r"(?<![\w$])(?P<p>[A-Za-z_$][\w$]*(?:\s*(?:\.|::)\s*[A-Za-z_$][\w$]*){0,10})"
     r"(?P<c>\s*(?:<[^<>()\n]{0,60}>)?\s*!?\s*[(\[])?")
@@ -3350,23 +3778,50 @@ _NUMERICO = re.compile(
 
 
 def _sem_numericos(contexto: _Contexto, texto: str) -> str:
-    """K11: integer-to-string conversions (and same-file helpers whose every return is one) blanked: never SQL text."""
-    texto = _NUMERICO.sub(" 0 ", texto)
-    for m in reversed(list(re.finditer(r"(?<![\w$.])(?P<f>[A-Za-z_]\w*)" + _ARGS, texto))):
-        if _ajudante_numerico(contexto, m.group("f")):
-            texto = texto[:m.start()] + " 0 " + texto[m.end():]
-    return texto
+    """K11: integer-to-string conversions (and same-file helpers whose every return is one) blanked: never SQL text.
+    M9a: calls nested inside other calls are scanned too."""
+    for m in reversed(list(re.finditer(r"(?<![\w$.])(?P<f>[A-Za-z_]\w*)(?=" + _ARGS + r")", texto))):
+        tipo = _ajudante_numerico(contexto, m.group("f"))
+        if not tipo:
+            continue
+        fim = m.end() + _fim_chamada(texto[m.end():])
+        args = _argumentos(texto[m.end():fim])
+        # M9b: a rune helper is numeric only when its argument is `len(..)` (an arbitrary int may be a quote)
+        if tipo == "len" and not (len(args) == 1 and re.fullmatch(r"\s*len" + _ARGS + r"\s*", args[0])):
+            continue
+        texto = texto[:m.start()] + " 0 " + texto[fim:]
+    return _NUMERICO.sub(" 0 ", texto)
 
 
-def _ajudante_numerico(contexto: _Contexto, nome: str) -> bool:
+def _ajudante_numerico(contexto: _Contexto, nome: str) -> str:
+    """'sempre' for a same-file helper whose every return converts an int to its decimal text; 'len' for a Go
+    `func h(n int) string { return string(rune('0' + n)) }` (one digit only for small non-negative n); else ''."""
     if contexto.indice is None or contexto.caminho not in contexto.indice.arquivos or nome in _CONSTRUTORES:
-        return False
+        return ""
     definicoes = [(a, b) for n, a, b in contexto.indice.funcoes(contexto.caminho) if n == nome]
     if len(definicoes) != 1:
-        return False
+        return ""
     ini, fim = definicoes[0]
     retornos = _retornos(contexto.linguagem, contexto.codigo[ini:fim + 1])
-    return bool(retornos) and all(_NUMERICO.fullmatch(e.strip().rstrip(";").strip()) for _, e, _ in retornos)
+    if not retornos:
+        return ""
+    expressoes = [e.strip().rstrip(";").strip() for _, e, _ in retornos]
+    if all(_NUMERICO.fullmatch(e) for e in expressoes):
+        return "sempre"
+    inteiro = re.match(r"\s*func\s+" + re.escape(nome) + r"\(\s*(?P<p>\w+)\s+u?int\d*\s*\)\s*string\b",
+                       contexto.linhas[ini]) if contexto.linguagem == "go" else None
+    if inteiro and any(_reatribui(l, inteiro.group("p")) for l in contexto.codigo[ini + 1:fim + 1]):
+        return ""
+    runa = re.compile(r"string\(\s*rune\(\s*'\d'\s*\+\s*" + re.escape(inteiro.group("p")) + r"\s*\)\s*\)") if inteiro else None
+    if runa is not None and all(runa.fullmatch(_retorno_original(contexto, ini, j, e)) for (j, _, _), e in zip(retornos, expressoes)):
+        return "len"
+    return ""
+
+
+def _retorno_original(contexto: _Contexto, ini: int, j: int, cego: str) -> str:
+    """The returned expression at body line j with its literals restored (`codigo` blanks rune literals)."""
+    m = re.search(r"\breturn\b(?P<e>[^;\n}]*)", contexto.linhas[ini + j])
+    return m.group("e").strip().rstrip(";").strip() if m else cego
 
 
 def _nomes_de_dados(texto: str) -> list[str] | None:
@@ -3395,8 +3850,11 @@ def _protegido(contexto: _Contexto, valor: str, i: int) -> bool:
             if contexto.lente.id == "caminho" and contexto.linguagem == "go" and _de_enraizada(contexto, x, j):
                 return True
             # an immutable literal-only collection of the file is itself constant data
-            if re.fullmatch(contexto.indice.listas(contexto.caminho), x):
+            if re.fullmatch(_listas_visiveis(contexto, j), x):
                 return True
+            if contexto.lente.id != "segredos" and _constante_literal(contexto, x) \
+                    and not _sombreado_ate(contexto, x, j):
+                return True  # M2a (for the secrets lens a literal constant is the finding itself)
             return (_lista_permitida(contexto, x, j) or _de_ajudante(contexto, x, j)
                     or (contexto.lente.id == "injecao" and _sql_composta(contexto, x, j))
                     or _toda_definicao_verificada(contexto, x, j))
@@ -3407,13 +3865,303 @@ def _protegido(contexto: _Contexto, valor: str, i: int) -> bool:
             k = _ultima_atribuicao(contexto, valor, ini, i) if escopo_proprio else None
             m = _ATRIBUICAO.match(contexto.codigo[k]) if k is not None else None
             if m and m.group("t") == valor and _no_topo(contexto, k, i):
-                origens = _nomes_de_dados(contexto.linhas[k][m.end():])
+                # M5: the whole logical statement (continuation lines included); a name only selecting between two
+                # literals carries no data; an origin may also be reverse-credited (K9)
+                direita = _sem_escolhas_literais(_instrucao(contexto.linhas, k)[m.end():])
+                origens = _nomes_de_dados(direita)
                 origens = [x for x in origens or () if x != valor]
-                resultado = bool(origens) and all(proprio(o, k) for o in origens)
+                resultado = bool(origens) and all(proprio(o, k) or _reverso(contexto, o, k) for o in origens)
         if not resultado:
             resultado = _reverso(contexto, valor, i)
         contexto._buscas[memo] = resultado
     return contexto._buscas[memo]
+
+
+_CONST_LITERAL = {
+    "rust": r"^\s*(?:pub(?:\([^)\n]*\))?\s+)?(?:const|static)\s+(?!mut\b)@n@\s*:\s*[&'\w\s]{1,30}=\s*@lit@\s*;\s*$",
+    "go": r"^\s*(?:const\s+)?@n@(?:\s+\w+)?\s*=\s*@lit@\s*$",
+    "java": r"^\s*(?:(?:private|public|protected|static|final)\s+){2,4}(?:String|int|long)\s+@n@\s*=\s*@lit@\s*;\s*$",
+    "typescript": r"^\s*(?:export\s+)?const\s+@n@\s*(?::\s*\w+\s*)?=\s*@lit@\s*;?\s*$",
+}
+_LIT = r"(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|\x60[^\x60$\\\n]*\x60|-?\d+)"
+
+
+def _constante_literal(contexto: _Contexto, nome: str) -> bool:
+    """M2a: a name bound exactly once in its file, at top level, to one string/number literal, by a binding the
+    language makes immutable (Rust const / static without mut, Go const, Java static final String/int/long, TS
+    const). Python has no such binding."""
+    forma = _CONST_LITERAL.get(contexto.linguagem)
+    if forma is None or not re.fullmatch(r"[A-Za-z_]\w*", nome):
+        return False
+    arquivo = _do_arquivo(contexto)
+    chave = ("constante_literal", nome)
+    if chave not in arquivo._buscas:
+        arquivo._buscas[chave] = _constante_literal_em(arquivo, nome, forma)
+    return arquivo._buscas[chave]
+
+
+def _constante_literal_em(arquivo: _Contexto, nome: str, forma: str) -> bool:
+    if arquivo.indice is not None:  # one prefiltered regex per line: 1/8 unit per line, like the other whole-file scans
+        arquivo.indice.gastar(len(arquivo.codigo) // 8 + 1)
+    contexto, codigo = arquivo, arquivo.codigo
+    palavra = re.compile(r"(?<![\w$.])" + re.escape(nome) + r"(?![\w$])")
+    ligacoes = [j for j in range(len(codigo)) if palavra.search(codigo[j]) and _reatribui(codigo[j], nome)]
+    if len(ligacoes) != 1 or arquivo._chave("funcao", ligacoes[0])[0] == "funcao":
+        return False
+    j = ligacoes[0]
+    if contexto.linguagem == "java" and not (re.search(r"\bstatic\b", codigo[j]) and re.search(r"\bfinal\b", codigo[j])):
+        return False
+    if contexto.linguagem == "go" and not (re.match(r"\s*const\b", codigo[j]) or _em_bloco_const(codigo, j)):
+        return False
+    return bool(re.match(forma.replace("@n@", re.escape(nome)).replace("@lit@", _LIT), arquivo.linhas[j]))
+
+
+def _sombreado_ate(contexto: _Contexto, nome: str, j: int) -> bool:
+    """M2a/M5 (L1, L2): `nome` occurs in a binding position anywhere in its file other than its own single
+    top-level definition (conservative whole-file scan; `j` is unused): in any parameter list (types, defaults,
+    destructuring and rest included), or as a local, loop target, catch / pattern binding, lambda or closure
+    parameter, Go `var (` member or result, or a second declaration. A precise scope would keep leaking."""
+    arquivo = _do_arquivo(contexto)
+    chave = ("sombreado_arquivo", nome)
+    if chave not in arquivo._buscas:
+        if nome in _identificadores_de_parametros(arquivo):
+            arquivo._buscas[chave] = True
+        else:
+            if arquivo.indice is not None:  # prefiltered by one word regex per line: 1/8 unit per line
+                arquivo.indice.gastar(len(arquivo.codigo) // 8 + 1)
+            palavra = re.compile(r"(?<![\w$.])" + re.escape(nome) + r"(?![\w$])")
+            ligacoes = [k for k, linha in enumerate(arquivo.codigo)
+                        if palavra.search(_sem_textos(linha)) and _linha_liga(arquivo, linha, nome, palavra)]
+            arquivo._buscas[chave] = len(ligacoes) > 1
+    return arquivo._buscas[chave]
+
+
+_TIPOS_GO = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\]){0,300}\])?"  # optional type-parameter list (generics)
+_CABECALHO_GO = re.compile(r"\bfunc\s*$|\bfunc\s+\w+\s*" + _TIPOS_GO + r"\s*$|\bfunc\s*\([^()\n]*\)\s*\w+\s*"
+                           + _TIPOS_GO + r"\s*$")
+_NAO_CABECALHO = frozenset("if while for switch return elif and or not in with sizeof typeof await yield else case "
+                           "assert print throw new do match when catch synchronized".split())
+
+
+def _identificadores_de_parametros(arquivo: _Contexto) -> frozenset[str]:
+    """Every identifier inside any parameter list of the file (headers joined until their parentheses balance;
+    a list still open after 80 lines contributes everything it spans)."""
+    chave = ("identificadores_de_parametros",)
+    if chave in arquivo._buscas:
+        return arquivo._buscas[chave]
+    ling = arquivo.linguagem
+    texto = "\n".join(_sem_textos(l) for l in arquivo.codigo)
+    nomes, fechamentos_func = set(), set()
+    if arquivo.indice is not None:  # deterministic budget: the scans below are linear in the file
+        arquivo.indice.gastar(len(arquivo.codigo) // 8 + len(texto) // 64 + 1)
+    fechamento, pilha = {}, []
+    for k, ch in enumerate(texto):
+        if ch == "(":
+            pilha.append(k)
+        elif ch == ")" and pilha:
+            fechamento[pilha.pop()] = k
+    fim_linha = [m.start() for m in re.finditer("\n", texto)] + [len(texto)]
+    abertas = []  # merged spans of lists still open after 80 lines
+    seguinte = re.compile(r"\s*(?:->\s*[^{\n]{1,150}?)?(?::\s*[^{;=\n]{0,200}?)?(?:\bthrows\b[^{;\n]{1,200}?)?"
+                          r"\s*(?:\{|=>|->)")
+    for m in re.finditer(r"\(", texto):
+        p = m.start()
+        antes = texto[max(0, p - 120):p]
+        palavra = re.search(r"([A-Za-z_$][\w$]*)\s*$", antes)
+        if ling == "python":
+            cabecalho = re.search(r"\b(?:def|class)\s+\w+\s*$|\blambda\s*$", antes) is not None
+        elif ling == "go":
+            cabecalho = _CABECALHO_GO.search(antes) is not None \
+                or (re.search(r"\)\s*$", antes) is not None and (p - len(antes) + re.search(r"\)\s*$", antes).start()) in fechamentos_func)
+        elif ling == "rust":
+            cabecalho = re.search(r"\bfn\s+\w+\s*(?:<[^<>\n]{0,200}>)?\s*$", antes) is not None
+        else:
+            cabecalho = None
+        k = fechamento.get(p)
+        linha_p = bisect_left(fim_linha, p)
+        if k is not None and bisect_left(fim_linha, k) - linha_p >= 80:
+            k = None
+        if k is None:  # still open after 80 lines (or never closed): the span up to there counts whole
+            k = fim_linha[min(linha_p + 80, len(fim_linha) - 1)]
+            nivel = 1
+        else:
+            nivel = 0
+        aberta = nivel != 0
+        if cabecalho is None:  # TS / Java: a list followed by a body, an arrow or a return/throws clause
+            cabecalho = (palavra is None or palavra.group(1) not in _NAO_CABECALHO) and (
+                aberta or seguinte.match(texto, k + 1) is not None)
+        if aberta:
+            if abertas and p <= abertas[-1][1]:
+                abertas[-1] = (abertas[-1][0], max(abertas[-1][1], k))
+            else:
+                abertas.append((p + 1, k))
+        elif cabecalho:
+            nomes.update(re.findall(r"[A-Za-z_$][\w$]*", texto[p + 1:k]))
+            if ling == "go" and not aberta:
+                fechamentos_func.add(k)
+    for ini, fim in abertas:
+        nomes.update(re.findall(r"[A-Za-z_$][\w$]*", texto[ini:fim]))
+    arquivo._buscas[chave] = frozenset(nomes)
+    return arquivo._buscas[chave]
+
+
+def _linha_liga(arquivo: _Contexto, linha: str, nome: str, palavra: re.Pattern) -> bool:
+    """Line binds `nome` (any form but parameter lists, which `_identificadores_de_parametros` covers)."""
+    texto, n, ling = _sem_textos(linha), re.escape(nome), arquivo.linguagem
+    laco = re.match(r"\s*(?:\}\s*)?(?:for|foreach)\b\s*\(?(?P<t>.*?)(?:\s(?:in|of)\s|:=|(?<![:<>=!]):(?!:)|$)", texto)
+    if laco:
+        if palavra.search(laco.group("t")):
+            return True
+    elif _reatribui(linha, nome):
+        return True
+    declaracao = (r"(?<![\w.$])(?!(?:in|of|is|not|and|or|return|else|case|yield|await|new|throw|typeof|instanceof|"
+                  r"import|from|as|if|while|elif|assert|del|print|go|defer|chan)\s)[A-Za-z_][\w.]*"
+                  r"(?:<[^<>\n]{0,80}>)?(?:\[\])*\s+" + n + r"\s*[,);=:]|\b(?:var|let|const|val)\s+(?:mut\s+)?" + n + r"\b")
+    formas = [declaracao,
+              r"\bcatch\s*\([^()\n]{0,200}?(?<![\w$.])" + n + r"(?![\w$])",
+              r"\binstanceof\s+[\w.<>\[\]]+\s+" + n + r"\b",
+              r"\bcase\s+[\w.<>\[\]]+\s+" + n + r"\b",
+              r"(?<![\w$.])" + n + r"\s*(?:=>|->)",
+              r"\([^()\n]{0,200}\)\s*(?::[^=;{\n]{0,60})?(?:=>|->)"]
+    if ling == "rust":
+        formas.append(r"\|[^|\n]{0,200}\|")
+    if ling == "python":
+        formas += [r"\blambda\b[^:\n]{0,200}?(?<![\w.])" + n + r"\b", r"\bfor\s+(?:(?!\bin\b)[^\n]){0,80}?(?<![\w.])" + n + r"\b"]
+    if ling == "go":
+        formas.append(r"^\s*" + n + r"(?:\s*,\s*\w+)*\s+[\w.*\[\]]+\s*$")
+    for forma in formas:
+        for m in re.finditer(forma, texto):
+            if palavra.search(m.group(0)) or forma is declaracao:
+                return True
+    return False
+
+
+def _listas_visiveis(contexto: _Contexto, i: int) -> str:
+    """`indice.listas` without the collections whose name is rebound between the top level and line i (L2)."""
+    listas = contexto.indice.listas(contexto.caminho) if contexto.indice is not None else "(?!)"
+    prefixo = r"(?:(?:self|this|cls)\.)?(?:"
+    if listas == "(?!)" or not listas.startswith(prefixo):
+        return listas
+    nomes = [n for n in listas[len(prefixo):-1].split("|") if not _sombreado_ate(contexto, n, i)]
+    return prefixo + "|".join(nomes) + ")" if nomes else "(?!)"
+
+
+def _em_bloco_const(codigo: list[str], j: int) -> bool:
+    """Go: line j sits inside a `const ( … )` block."""
+    for x in range(j - 1, -1, -1):
+        linha = codigo[x].strip()
+        if re.fullmatch(r"const\s*\(", linha):
+            return True
+        if linha == ")" or re.match(r"(?:var|func|type|import)\b", linha):
+            return False
+    return False
+
+
+_SERIALIZA_TS = re.compile(r"(?:JSON\.stringify|\bres\.(?:status\(\s*\d+\s*\)\.)?(?:json|send))\(\s*")
+_CHAVE_SECRETA = re.compile(r"(?i)pass(?:wd|word)?|pwd|senha|secret|segredo|api_?key|apikey|credential|credencial|token|"
+                            r"private_?key|hash|salt|cvv|cvc|ssn|cpf|card_?number|cartao")
+
+
+def _so_projecoes(contexto: _Contexto, i: int) -> bool:
+    """M8a (K14b): line i is a secret-named field of a TS interface/type (the compound sink), and every whole-value
+    serialization in the file (`JSON.stringify(x)`, `res.json(x)`, `res.send(x)`, `{...x}` inside them) serializes
+    a name bound once in its function from a projection helper. Inline literals without spread are left to the
+    ordinary sinks."""
+    if not re.match(r"\s*(?:readonly\s+)?[\w$]+\??\s*:", contexto.codigo[i]) or not _em_tipo_ts(contexto.codigo, i):
+        return False
+    achou = False
+    for j, linha in enumerate(contexto.codigo):
+        for m in _SERIALIZA_TS.finditer(linha):
+            achou = True
+            resto = linha[m.end():]
+            if resto.startswith("{"):
+                corpo = resto[:_fim_agrupamento(_cego(resto))]
+                nomes = re.findall(r"\.\.\.\s*([A-Za-z_$][\w$]*)", corpo)
+                if "..." in corpo and len(nomes) != corpo.count("..."):
+                    return False
+            else:
+                n = re.match(r"([A-Za-z_$][\w$]*)\s*[),]", resto)
+                if not n:
+                    return False
+                nomes = [n.group(1)]
+            if not all(_de_projecao(contexto, nome, j) for nome in nomes):
+                return False
+    return achou
+
+
+def _em_tipo_ts(codigo: list[str], i: int) -> bool:
+    """Line i is a member of a TS `interface X {` / `type X = {` declaration."""
+    nivel = 0
+    for k in range(i - 1, max(-1, i - 200), -1):
+        sem = _sem_textos(codigo[k])
+        nivel += sem.count("}") - sem.count("{")
+        if nivel < 0:
+            return re.match(r"\s*(?:export\s+)?(?:declare\s+)?(?:interface\s+[\w$]+[^{]*|type\s+[\w$]+\s*(?:<[^>]*>)?\s*=\s*)\{",
+                            codigo[k]) is not None
+    return False
+
+
+def _de_projecao(contexto: _Contexto, nome: str, j: int) -> bool:
+    """`nome` is bound exactly once in its function, before line j, by `const nome = [await] f(..)` where f is a
+    same-file non-exported function of an ES module whose every return is an object literal with no spread and no
+    secret-named key or value."""
+    ini, fim, proprio = _escopo(contexto, j)
+    if not proprio or contexto.indice is None:
+        return False
+    codigo = contexto.codigo
+    ligacoes = [k for k in range(ini, fim + 1) if _reatribui(codigo[k], nome)]
+    if len(ligacoes) != 1 or ligacoes[0] >= j:
+        return False
+    m = re.match(r"\s*const\s+" + re.escape(nome) + r"\s*(?::[^=\n]{1,60})?=\s*(?:await\s+)?(?P<f>[A-Za-z_$][\w$]*)\(",
+                 codigo[ligacoes[0]])
+    if not m:
+        return False
+    f = m.group("f")
+    defs = [(a, b) for n, a, b in contexto.indice.funcoes(contexto.caminho) if n == f]
+    if len(defs) != 1 or not _privada(contexto, f, defs[0][0]):
+        return False
+    a, b = defs[0]
+    texto = "\n".join(contexto.linhas[a:b + 1])
+    cego = _cego(texto)
+    abre = cego.find("(", cego.find(f))
+    if abre < 0:
+        return False
+    corpo = texto[abre + _fim_chamada(cego[abre:]):]
+    retornos = list(re.finditer(r"\breturn\b", _cego(corpo)))
+    objetos = list(re.finditer(r"\breturn\s*\{(?P<o>[^{}]*)\}\s*;?", corpo))
+    if not retornos or len(objetos) != len(retornos):
+        return False
+    for o in objetos:
+        conteudo = o.group("o")
+        if "..." in conteudo or _CHAVE_SECRETA.search(conteudo):
+            return False
+        chaves = [x.split(":")[0].strip() for x in conteudo.split(",") if x.strip()]
+        if any(not re.fullmatch(r"[\w$]+", c) for c in chaves):
+            return False
+    return True
+
+
+def _consulta_constante(contexto: _Contexto, expressao: str, j: int) -> bool:
+    """M5: `M.get(k)` / `M.getOrDefault(k, "lit")` / `M[k]` on an immutable literal map is constant data whatever k
+    is (a nested call included)."""
+    if contexto.indice is None:
+        return False
+    listas = _listas_visiveis(contexto, j)
+    m = re.fullmatch(r"(?P<m>" + listas + r")\s*(?:\.(?P<f>get|getOrDefault)\(|\[)", expressao[:expressao.find("(") + 1]
+                     if "(" in expressao else "") if listas != "(?!)" else None
+    if not m:
+        return False
+    abre = m.end() - 1
+    fim = abre + _fim_chamada(_cego(expressao)[abre:])
+    if expressao[fim:].strip():
+        return False
+    args = _argumentos(_cego(expressao)[abre:fim])
+    if m.group("f") == "get":
+        return len(args) == 1
+    if len(args) != 2:
+        return False
+    padrao = expressao[abre + 1 + len(args[0]) + 1:fim - 1].strip()
+    return re.fullmatch(r"\"[^\"\n]*\"|'[^'\n]*'|\d+", padrao) is not None
 
 
 def _privada(contexto: _Contexto, nome: str, ini: int) -> bool:
@@ -3499,6 +4247,8 @@ def _reverso(contexto: _Contexto, valor: str, i: int) -> bool:
         a, b = posicoes[posicao]
         argumento = contexto.codigo[j][inicio + a:inicio + b].strip()
         if re.fullmatch(r"\"[^\"\n]*\"|'[^'\n]*'|\d+", argumento):
+            continue
+        if _consulta_constante(contexto, argumento, j):
             continue
         if not re.fullmatch(r"[A-Za-z_]\w*", argumento) or not _protegido(contexto, argumento, j):
             return False
@@ -3653,11 +4403,12 @@ def _por_ajudante(sinks, contexto: _Contexto, i: int) -> bool:
     if contexto.lente.id == "injecao" and contexto.linguagem == "typescript":
         if _argv_validado(contexto, i):
             return True
-        apelido = re.match(r"\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*|return\s+)?(?:await\s+)?(?P<f>[A-Za-z_$][\w$]*)\s*\(",
-                           contexto.codigo[i])
+        apelido = _CHAMADA_EXEC.match(contexto.codigo[i])
         if apelido and _apelido_nao_shell(contexto.codigo, apelido.group("f")):
             return _chamada_argv_ok(contexto, i)  # an exec alias call: only a validated argv clears it
     if contexto.lente.id == "segredos" and contexto.linguagem == "rust" and _debug_redigido(contexto, i):
+        return True
+    if contexto.lente.id == "segredos" and contexto.linguagem == "typescript" and _so_projecoes(contexto, i):
         return True
     if contexto.lente.id == "segredos":
         sem_mascaras = _sem_mascaras(contexto, contexto.logicas[i][0])
@@ -3749,6 +4500,8 @@ _PAPEIS = {
              (r"\bfs::(?:write|File::create)\(", (0,))),
 }
 _SEM_DADO = re.compile(r"\s*\.\s*(?:map_err|unwrap_or_else|or_else|catch|pipe)\(")
+# M2b: process-builder I/O redirections carry handles, never command text (injection lens only)
+_SEM_DADO_INJ = re.compile(r"\s*\.\s*(?:map_err|unwrap_or_else|or_else|catch|pipe|stdout|stderr|stdin)\(")
 
 
 def _cego(texto: str) -> str:
@@ -3759,7 +4512,8 @@ def _reduzir_papeis(contexto: _Contexto, texto: str) -> str:
     """Keep only the dangerous-role arguments of the first well-known API call, and drop error-mapper closures and
     calls chained on a result (`.map_err(|e| ..)`, `.catch(e => ..)`, `.pipe(res)`)."""
     cego = _cego(texto)
-    for m in reversed(list(_SEM_DADO.finditer(cego))):
+    sem_dado = _SEM_DADO_INJ if contexto.lente is not None and contexto.lente.id == "injecao" else _SEM_DADO
+    for m in reversed(list(sem_dado.finditer(cego))):
         fim = m.end() - 1 + _fim_chamada(cego[m.end() - 1:])
         texto, cego = texto[:m.start()] + texto[fim:], cego[:m.start()] + cego[fim:]
     for padrao, papel in _PAPEIS.get(contexto.linguagem, ()):
@@ -3801,7 +4555,7 @@ def _reduzir_papeis(contexto: _Contexto, texto: str) -> str:
 def _juncao_constante(contexto: _Contexto, argumento: str, i: int) -> bool:
     """The query text is only literals joined with `.join(X)` where X is an immutable literal-only collection of
     the file or a composed list proven at the sink (literals/allowlisted parts only)."""
-    listas = contexto.indice.listas(contexto.caminho)
+    listas = _listas_visiveis(contexto, i)
     juncoes = list(_JUNCAO_SQL.finditer(argumento))
     if not juncoes or not all(re.fullmatch(listas, x) or _protegido(contexto, x, i)
                               for x in (next(g for g in m.groups() if g) for m in juncoes)):

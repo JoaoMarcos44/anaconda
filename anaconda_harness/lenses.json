@@ -73,7 +73,8 @@
       "(?<![\\w.])(?:compile|__import__)\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\bimportlib\\.import_module\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
       "\\brender_template_string\\(\\s*(?![\\s\"\\')]|[A-Z_][A-Z0-9_]*\\s*[,)])",
-      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']"
+      "[\"\\'](?:/bin/)?(?:sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)[\"\\']\\s*,\\s*\\[?\\s*[\"\\'](?:-c|/c|/C|-Command)[\"\\']",
+      "\\b(?:subprocess\\.)?(?:run|call|check_call|check_output|Popen)\\(\\s*\\[\\s*[\\\"'](?:/(?:usr/)?bin/)?(?:sh|bash|zsh|dash|python3?|node|ruby|perl)[\\\"']\\s*(?:,\\s*[\\\"']-s?[\\\"']\\s*)?\\][^\\n]{0,400}?(?:\\binput\\s*=\\s*|\\.communicate\\(\\s*(?:input\\s*=\\s*)?)(?![rbuRBU]{0,2}[\\\"'][^\\\"'\\n]{0,400}[\\\"']\\s*[,)]|\\)|None\\b)"
      ],
      "neutralizadores": [
       {
