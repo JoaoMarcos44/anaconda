@@ -309,3 +309,32 @@ def test_parser_lookup_failure_reports_nothing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(typescript_context, "_parser_path", broken)
     assert dependency_batch([("p/c.go", GO_TYPES, "Config")], repo=tmp_path) == [({}, ())]
+
+
+GO_GENERIC = """package fila
+
+type Fila[T any] struct {
+\titens []T
+\tnome  string
+}
+
+func NovaFila[T any]() *Fila[T] {
+\treturn &Fila[T]{
+\t\titens: nil,
+\t\tnome:  "x",
+\t}
+}
+
+func (f *Fila[T]) Len() int {
+\treturn len(f.itens)
+}
+"""
+
+
+def test_go_generic_constructor_is_a_partial_writer_of_the_generic_type(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    _, expanded = go_excerpt_variants(GO_GENERIC, "Fila.Len", tmp_path)
+    text = _text(expanded)
+    for line in ("func NovaFila[T any]() *Fila[T] {", "return &Fila[T]{", "itens: nil,", "return len(f.itens)"):
+        assert line in text, line
+    assert not _absent(text, 'nome:  "x",')

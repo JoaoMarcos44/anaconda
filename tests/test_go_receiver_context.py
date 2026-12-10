@@ -208,3 +208,14 @@ def test_go_existing_method_without_isolated_closure_falls_back_to_the_whole_fil
     assert context.lines == () and json.loads(context.text.splitlines()[-1]) == {PATH: source}
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 300, conversation._question_target(f"Explique Reader.Read() em `{PATH}`."))
+
+
+@pytest.mark.parametrize("signature,expected", [
+    ("func Pick[K comparable](a, b K) K {", (3, 4, 5)),
+    ("func Pick(a, b K) K {", (2, 3, 4, 5)),
+])
+def test_go_type_parameter_does_not_bring_a_homonymous_local_type(tmp_path, signature, expected):
+    pytest.importorskip("tree_sitter_go")
+    source = f"package sample\ntype K int\n{signature}\n    return a\n}}\n"
+    _, expanded = go_excerpt_variants(source, "Pick", tmp_path)
+    assert tuple(expanded) == expected

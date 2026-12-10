@@ -228,13 +228,17 @@ def _go_binding_offsets(nodes):
 
 
 def _go_references(node):
+    nodes = list(_named_nodes(node))
+    type_parameters = {name for part in nodes if part.type == "type_parameter_declaration"
+                       for name in _go_bound_names(part)}
     signature, body_nodes, spans = _go_split_function(node)
     if signature is None:
-        return {part.text for part in _named_nodes(node) if part.type in {"identifier", "type_identifier"}}
+        return {part.text for part in nodes if part.type in {"identifier", "type_identifier"}} - type_parameters
     bindings = set(_go_binding_offsets(body_nodes))
     names = [(part.text, part.start_byte) for part in body_nodes
              if part.type in {"identifier", "type_identifier"} and part.start_byte not in bindings]
-    return _go_unshadowed(names, spans) | {part.text for part in signature if part.type == "type_identifier"}
+    return _go_unshadowed(names, spans) | (
+        {part.text for part in signature if part.type == "type_identifier"} - type_parameters)
 
 
 def _go_packages(node):
@@ -380,7 +384,7 @@ def _go_constructor_units(node, owner, fields):
         if _go_assigned_fields(part) & fields:
             units.append(_statement_of(part, body))
         elif part.type == "composite_literal" and (kind := part.child_by_field_name("type")) is not None \
-                and kind.text == owner:
+                and _go_type_name(kind) == owner:
             elements = part.child_by_field_name("body").named_children
             if any(element.type != "keyed_element" for element in elements):
                 units.append(_statement_of(part, body))
@@ -418,9 +422,7 @@ def _go_returns(result, owner):
     kinds = [result] if result.type != "parameter_list" else [
         parameter.child_by_field_name("type") for parameter in result.named_children]
     for kind in kinds:
-        if kind is not None and kind.type == "pointer_type" and len(kind.named_children) == 1:
-            kind, = kind.named_children
-        if kind is not None and kind.type == "type_identifier" and kind.text == owner:
+        if _go_type_name(kind) == owner:
             return True
     return False
 
@@ -431,7 +433,7 @@ def _go_constructors(root, owner):
         if node.type == "function_declaration" and result is not None and body is not None and _go_returns(
             result, owner
         ) and any(part.type == "composite_literal" and (kind := part.child_by_field_name("type")) is not None
-                  and kind.text == owner for part in _named_nodes(body)):
+                  and _go_type_name(kind) == owner for part in _named_nodes(body)):
             yield node
 
 
@@ -639,7 +641,7 @@ def _selected_go_lines(source, symbol):
 
 
 _RUST_ITEMS = {"function_item", "struct_item", "enum_item", "union_item", "type_item", "trait_item",
-               "const_item", "static_item"}
+               "const_item", "static_item", "macro_definition"}
 _RUST_MEMBERS = {"function_item", "const_item", "type_item"}
 _RUST_ORDER_TRAITS = {b"Ord", b"PartialOrd", b"PartialEq", b"Eq", b"Hash"}
 _RUST_ORDER_USES = {
@@ -1208,6 +1210,15 @@ def _ts_partial_methods(members, target, picked, used, fields, starts):
     return partial
 
 
+def _ts_decorators(member):
+    """Decorators written right before a class member, which tree-sitter keeps as its siblings."""
+    decorators, sibling = [], member.prev_named_sibling
+    while sibling is not None and sibling.type == "decorator":
+        decorators.append(sibling)
+        sibling = sibling.prev_named_sibling
+    return decorators
+
+
 def _ts_class_target(root, symbol, starts):
     owner, _, name = symbol.partition(b".")
     classes = [(statement, node) for statement in root.named_children
@@ -1223,16 +1234,23 @@ def _ts_class_target(root, symbol, starts):
     if len(targets) != 1:
         return None
     target, = targets
+    own = [target, *(member for member in members if member.type == "method_signature"
+                      and member.child_by_field_name("name").text == name)]
+    own += [decorator for member in own for decorator in _ts_decorators(member)]
     used = set(_ts_member_names(target, owner))
     methods = {member.child_by_field_name("name").text for member in members if member.type in _TS_METHODS}
     picked = [member for member in members if member != target
               and member.child_by_field_name("name").text in used]
     partial = _ts_partial_methods(members, target, picked, used, used - methods, starts)
     header = [part for part in node.named_children if part != body]
-    seeds = [(target, True), *((part, True) for part in header),
+    if statement.type == "export_statement":
+        header += [part for part in statement.named_children if part.type == "decorator"]
+    seeds = [*((part, True) for part in own), *((part, True) for part in header),
+             *((decorator, True) for member in picked for decorator in _ts_decorators(member)),
              *((member, member.type not in _TS_METHODS) for member in picked),
              *(seed for method, lines in partial for seed in _partial_seeds(method, lines, starts))]
-    lines = {*range(_line(statement, starts), _line(body, starts) + 1), *_lines_for_node(target, starts)}
+    lines = {*range(_line(statement, starts), _line(body, starts) + 1),
+             *(line for part in own for line in _lines_for_node(part, starts))}
     return lines, seeds, owner, {line for _, span in partial for line in span}
 
 

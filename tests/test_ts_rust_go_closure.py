@@ -386,3 +386,22 @@ def test_rust_untyped_receiver_brings_every_local_homonym_or_falls_back(tmp_path
     text = _text(rust_excerpt(_rust_homonyms(3), "usar", tmp_path))
     assert all(f"impl T{n} {{" in text for n in range(3)) and text.count("fn total") == 3
     assert rust_excerpt(_rust_homonyms(4), "usar", tmp_path) == {}
+
+
+RUST_MACROS = """macro_rules! guarda {
+    ($v:expr) => { assert!($v > 0) };
+}
+macro_rules! sobra {
+    () => {};
+}
+pub fn validar(v: i32) -> i32 {
+    guarda!(v);
+    v
+}
+""" + PADDING
+
+
+def test_rust_function_brings_the_local_macro_it_calls_and_nothing_else(tmp_path):
+    pytest.importorskip("tree_sitter_rust")
+    rows = rust_excerpt(RUST_MACROS, "validar", tmp_path)
+    assert _lines(rows) == (1, 2, 3, 7, 8, 9, 10)

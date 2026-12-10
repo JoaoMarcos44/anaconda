@@ -286,3 +286,57 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
         conversation.Conversation().ask("Explique render().", settings,
             conversation.GitScope(repo, "src", profile), confirm=confirm)
     assert len(previews) == len(sent) == 1
+
+
+TS_DECORATED = b"""const ARGS = ["$event"];
+const OUTRO = 1;
+export class A {
+  @HostListener("click", ARGS)
+  onClick(e: Event) {
+    return e;
+  }
+  plain() { return 2; }
+}
+"""
+
+
+def test_method_decorator_and_its_arguments_enter_the_selection():
+    pytest.importorskip("tree_sitter_typescript")
+    _, widest = typescript_context._selected_lines(TS_DECORATED, b"A.onClick", False)
+    assert {1, 4} <= set(widest) and not {2, 8} & set(widest)
+
+
+@pytest.mark.parametrize("source", [
+    b'const TPL = "<p></p>";\nconst OUTRO = 1;\n@Component({template: TPL})\nexport class A {\n  onClick() { return 1; }\n}\n',
+    b'const TPL = "<p></p>";\nconst OUTRO = 1;\n@Component({template: TPL}) export class A {\n  onClick() { return 1; }\n}\n',
+])
+def test_class_decorator_arguments_enter_the_selection(source):
+    pytest.importorskip("tree_sitter_typescript")
+    _, widest = typescript_context._selected_lines(source, b"A.onClick", False)
+    assert 1 in widest and 3 in widest and 2 not in widest
+
+
+TS_OVERLOADS = b"""export class A {
+  other() { return 0; }
+  foo(a: string): string;
+  foo(a: number): number;
+  foo(a: any): any { return a; }
+}
+"""
+
+
+def test_method_overloads_enter_the_selection():
+    pytest.importorskip("tree_sitter_typescript")
+    core, widest = typescript_context._selected_lines(TS_OVERLOADS, b"A.foo", False)
+    assert {3, 4, 5} <= set(core) and 2 not in widest
+
+
+def test_class_with_only_overloads_is_not_reduced():
+    pytest.importorskip("tree_sitter_typescript")
+    source = b"export declare class A {\n  foo(a: string): string;\n  foo(a: number): number;\n}\n"
+    assert typescript_context._selected_lines(source, b"A.foo", False) == ([], [])
+
+
+def test_undecorated_method_selection_is_unchanged():
+    pytest.importorskip("tree_sitter_typescript")
+    assert typescript_context._selected_lines(TS_DECORATED, b"A.plain", False) == ([3, 8], [3, 8])
