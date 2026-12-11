@@ -551,8 +551,8 @@ def test_budget_help_uses_bytes_name_and_unit_for_both_spellings(capsys):
         cli.main(["--help"])
     assert stopped.value.code == 0
     output = capsys.readouterr().out
-    usage = output.split("\n\n", 1)[0]
-    assert "--budget-bytes BYTES" in " ".join(usage.split())
+    # The short usage no longer lists options; the option row documents both spellings and the unit.
+    assert "\nRevisão e provedor:\n" in output
     detail = next(line for line in output.splitlines() if line.lstrip().startswith("--budget-bytes"))
     assert all(value in detail for value in ("--budget-bytes", "--budget-tokens", "BYTES"))
     help_text = " ".join(output.split())

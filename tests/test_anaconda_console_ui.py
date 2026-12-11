@@ -124,11 +124,13 @@ class ConsoleDisplayTests(unittest.TestCase):
             pipe.send_text("/ajuda\r")
             console.read("repo", ".", "modelo", provider="codex", sources=False, blue=True)
             console._session.default_buffer.reset(document=Document(""))
-            status = console._toolbar()[0][1]
+            status = "".join(text for _, text in console._toolbar())
             self.assertIn("Fontes Git off", status)
-            self.assertIn("Daybreak Blue", status)
+            self.assertIn("Destino codex · Daybreak Blue", status)
+            self.assertIn("Tab completar · /ajuda", status)
+            self.assertLessEqual(get_cwidth(status), 90)
             console._session.default_buffer.reset(document=Document("/ler "))
-            self.assertIn("/ler CAMINHO", console._toolbar()[0][1])
+            self.assertIn("/ler CAMINHO", "".join(text for _, text in console._toolbar()))
 
     def test_welcome_displays_context_and_escapes_terminal_controls(self):
         with console_input() as (console, _, output):
@@ -152,14 +154,20 @@ class ConsoleDisplayTests(unittest.TestCase):
                 self.assertLessEqual(get_cwidth(line), columns - 2)
         self.assertNotEqual(narrow, wide)
 
-    def test_context_uses_one_line_when_it_fits(self):
+    def test_context_is_one_unlabelled_line_with_the_repo_basename(self):
         with console_input(columns=100) as (console, _, _):
-            console._context = ("repo", "src", "modelo")
+            console._context = ("C:/projetos/repo", "src", "modelo")
             message = "".join(text for _, text in console._message())
-        self.assertEqual(message.count("\n"), 1)
-        self.assertIn("Repositório: repo", message)
-        self.assertIn("Escopo: src", message)
-        self.assertIn("Modelo: modelo", message)
+        self.assertEqual(message, "repo · src · modelo\n› ")
+
+    def test_context_is_cut_from_the_left_and_escapes_controls(self):
+        with console_input(columns=24) as (console, _, _):
+            console._context = ("C:/x/repo\x1b[2J", "pasta/muito/longa/do/escopo", "modelo-final")
+            first = "".join(text for _, text in console._message()).splitlines()[0]
+        self.assertTrue(first.startswith("…"))
+        self.assertTrue(first.endswith("modelo-final"))
+        self.assertLessEqual(get_cwidth(first), 20)
+        self.assertNotIn("\x1b", first)
 
     def test_no_color_uses_one_bit_output(self):
         with patch.dict(os.environ, {"NO_COLOR": "1"}), console_input() as (console, pipe, output):
@@ -174,7 +182,7 @@ class ConsoleDisplayTests(unittest.TestCase):
             pipe.send_text("/sair\r")
             self.assertEqual(console.read("repo", ".", "modelo"), "/sair")
         text = "".join(output.text)
-        for fragment in ("┌", "┐", "└", "┘", "Repositório", "Escopo", "Modelo", "›"):
+        for fragment in ("┌", "┐", "└", "┘", "modelo", "›"):  # the context line is cut from the left
             self.assertIn(fragment, text)
 
     def test_write_keeps_lines_but_escapes_terminal_controls(self):
@@ -184,6 +192,45 @@ class ConsoleDisplayTests(unittest.TestCase):
         self.assertIn("primeira\nsegunda", text)
         self.assertIn(r"\u001b", text)
         self.assertNotIn("\x1b", text)
+
+
+    def test_toolbar_fits_narrow_terminal_and_escapes_typed_text(self):
+        with console_input(columns=30) as (console, _, _):
+            console._destination = "codex"
+            for typed in ("", "/ler ", "/aj", "/zz\x1b[2J", "pergunta livre"):
+                console._session.default_buffer.reset(document=Document(typed))
+                status = "".join(text for _, text in console._toolbar())
+                self.assertLessEqual(get_cwidth(status), 30)
+                self.assertNotIn("\x1b", status)
+
+    def test_narrow_toolbar_keeps_tab_and_help_and_drops_status_first(self):
+        with console_input(columns=40) as (console, _, _):
+            console._destination = "codex"
+            console._session.default_buffer.reset(document=Document(""))
+            status = "".join(text for _, text in console._toolbar())
+        self.assertIn("Tab completar · /ajuda", status)
+        self.assertNotIn("…", status)
+        self.assertLessEqual(get_cwidth(status), 40)
+
+    def test_welcome_fields_share_the_command_indent(self):
+        with console_input(columns=80) as (console, _, output):
+            console.welcome("repo", "src", "modelo")
+        lines = "".join(output.text).replace("\r\n", "\n").splitlines()
+        self.assertIn("  Repositório  repo", lines)
+        self.assertTrue(any(line.startswith("  /") for line in lines))
+
+    def test_welcome_shows_version_and_fits_narrow_width(self):
+        with patch.object(console_ui, "package_version", return_value="9.8.7"), \
+             console_input(columns=40) as (console, _, output):
+            console.welcome("C:/um/repositorio/com/caminho/bem/comprido/demais", "src", "modelo-x",
+                            provider="claude-code")
+        text = "".join(output.text).replace("\r\n", "\n")
+        self.assertIn("9.8.7", text)
+        self.assertIn("revisão defensiva de código", text)
+        self.assertIn("/login claude-code", text)
+        self.assertIn("claude-code", text)
+        for line in text.splitlines():
+            self.assertLessEqual(get_cwidth(line), 40)
 
 
 class ConsoleKeyboardTests(unittest.TestCase):

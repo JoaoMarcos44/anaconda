@@ -3,15 +3,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext, redirect_stderr
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import io
 from pathlib import Path
 import re
 import sys
+import textwrap
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, cli, codex
+from . import claude_code, cli, codex, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
@@ -30,6 +31,7 @@ from .reporting import classes_section
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import _scope, repository_root
+from .theme import Commands, Field, Item, Line, Meter, Note, Spans, Title, emit
 from .workflow import next_states, prior_git_blobs, status, transition
 
 
@@ -75,47 +77,125 @@ def _run(args: list[str], *, ast_cache=None) -> dict | None:
     return values[0]
 
 
-def _show_plan(result: dict) -> None:
-    print("\nPlano offline")
-    for key, label in (("repository", "Repositório"), ("commit", "Commit"),
-                       ("scope", "Escopo"), ("model", "Modelo")):
-        value = _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key])
-        print(f"{label}: {value}")
-    print(f"Provedor: {_safe(result['provider'])}")
-    if result.get("serving_model_metadata") == "unavailable":
-        print("Auditoria formal indisponível neste transporte Codex. A conversa e a análise local estão disponíveis.")
-    if result.get("skill"):
-        print(f"Foco: {_safe(result['skill'])}")
-    _show_program(result["access_program_requested"] == "daybreak_blue")
-    selected = result["selected"]
-    print(f"Arquivos elegíveis: {result['eligible_count']} · Lidos no lote: {result['read_count']}")
-    print(f"Arquivos selecionados: {len(selected)}")
-    for path in selected:
-        print(f"  - {_path_label(path)}")
-    planning = result["planning"]
-    print(f"Reserva do prompt: {planning['prompt_reserve_bytes']} de {planning['budget_tokens']} bytes UTF-8")
-    if result.get("selection_status") == "partial":
-        print("Seleção parcial. Consulte as omissões antes de avaliar a hipótese.")
-    if context := result.get("context_selection"):
-        for omission in context["omissions"]:
-            print(f"  - {_path_label(omission.get('path') or omission.get('source'))} · {_safe(omission['reason'])}")
+def _rich() -> bool:
+    return theme.mode().rich
+
+
+def _yes(flag) -> str:
+    return "sim" if flag else "não"
+
+
+def _heading(text: str) -> Line | Title:
+    """A list heading: ``Texto:`` in plain, a subtitle in rich."""
+    return Title(text, level=2) if _rich() else Line(text + ":")
+
+
+def _none() -> Line:
+    """The rich empty state of a list."""
+    return Line("  nenhum", "muted")
+
+
+def code_fragments(lines, indent: int = 0) -> list:
+    """Rich only: ``(text, style)`` lines of code, diff or test output, broken by cell below ``indent``.
+
+    Each continuation keeps the line style and starts with a muted marker in the sign column.
+    """
+    m = theme.mode()
+    inner = replace(m, width=max(theme.MIN_WIDTH, m.width - indent))
+    out, at_start = [], True
+    for style, text in theme.render([Line(text, style, hard=True) for text, style in lines], inner):
+        if at_start and indent and text != "\n":
+            out.append(("", " " * indent))
+        out.append((style, text))
+        at_start = text.endswith("\n")
+    return out
+
+
+def _numbered_fragments(rows) -> list:
+    """Rich only: source lines with a muted number gutter; continuations get the ``┆`` marker."""
+    m = theme.mode()
+    bar, cont = ("│" if m.unicode else "|"), theme.glyph("cont", m)
+    out = []
+    for number, content in rows:
+        for index, part in enumerate(theme.wrap(_safe(content), max(1, m.width - 8), hard=True)):
+            gutter = f"{number:>5} {bar}" if index == 0 else f"{'':>5} {cont}"
+            out += [("class:muted", gutter + " "), ("", part)] if part else [("class:muted", gutter)]
+            out.append(("", "\n"))
+    return out
+
+
+def _limits(result: dict) -> list:
+    blocks = []
     if result.get("exhausted_budgets"):
-        print("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]))
+        blocks.append(Note("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]), "warn"))
     if result.get("capacity_blockers"):
-        print("Limite de registros do caso: " + ", ".join(_safe(item) for item in result["capacity_blockers"]))
-    skipped = result["skipped"]
+        blocks.append(Note("Limite de registros do caso: " + ", ".join(_safe(item) for item in result["capacity_blockers"]),
+                           "warn"))
+    return blocks
+
+
+def _omissions(skipped: dict) -> Field:
     if skipped:
-        print("Omissões: " + ", ".join(f"{_safe(reason)}: {count}" for reason, count in skipped.items()))
+        return Field("Omissões", ", ".join(f"{_safe(reason)}: {_safe(count)}" for reason, count in skipped.items()),
+                     tone="warn")
+    return Field("Omissões", "nenhuma registrada", tone="muted")
+
+
+def _show_plan(result: dict) -> None:
+    header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]))
+              for key, label in (("repository", "Repositório"), ("commit", "Commit"),
+                                 ("scope", "Escopo"), ("model", "Modelo"))]
+    header.append(Field("Provedor", _safe(result["provider"])))
+    formal = []
+    if result.get("serving_model_metadata") == "unavailable":
+        formal.append(Note("Auditoria formal indisponível neste transporte Codex. "
+                           "A conversa e a análise local estão disponíveis.", "warn"))
+    focus = [Field("Foco", _safe(result["skill"]))] if result.get("skill") else []
+    program = _program(result["access_program_requested"] == "daybreak_blue")
+    eligible = Field("Arquivos elegíveis", f"{result['eligible_count']} · Lidos no lote: {result['read_count']}")
+    rich = _rich()
+    if rich:
+        eligible = [Field("Arquivos elegíveis", result["eligible_count"]), Field("Lidos no lote", result["read_count"])]
+    selected = result["selected"]
+    files = [Item(_path_label(path)) for path in selected]
+    planning = result["planning"]
+    reserve, budget = planning["prompt_reserve_bytes"], planning["budget_tokens"]
+    reserve_field = Field("Reserva do prompt", f"{reserve} de {budget} bytes UTF-8")
+    meter = [Meter(reserve, budget)] if isinstance(reserve, int) and isinstance(budget, int) else []
+    partial = []
+    if result.get("selection_status") == "partial":
+        partial.append(Note("Seleção parcial. Consulte as omissões antes de avaliar a hipótese.", "warn"))
+    context = result.get("context_selection")
+    context_omissions = context["omissions"] if context else ()
+    omitted = [Item(f"{_path_label(omission.get('path') or omission.get('source'))} · {_safe(omission['reason'])}")
+               for omission in context_omissions]
+    omissions = _omissions(result["skipped"])
+    if rich:  # one aligned block of fields, then the file lists, then every warning on its own line
+        bullet = theme.glyph("bullet", theme.mode())
+        omitted = [Title("Omitidos do contexto", note=str(len(context_omissions)), level=2)] if context_omissions else []
+        omitted += [Spans((("", "  "), ("muted", bullet + " "),
+                           ("", _path_label(omission.get("path") or omission.get("source"))),
+                           ("muted", f" · {_safe(omission['reason'])}")), hang=4) for omission in context_omissions]
+        blocks = [Title("Plano offline"), *header, *focus, program, *eligible, omissions, reserve_field, *meter,
+                  Title("Arquivos selecionados", note=str(len(selected)), level=2), *files, *omitted,
+                  *formal, *partial, *_limits(result)]
     else:
-        print("Omissões: nenhuma registrada")
+        blocks = [Title("Plano offline"), *header, *formal, *focus, program, eligible,
+                  Field("Arquivos selecionados", len(selected)), *files, reserve_field, *partial, *omitted,
+                  *_limits(result), omissions]
+    emit(*blocks)
+
+
+def _program(blue: bool) -> Field:
+    return Field("Programa solicitado", "Daybreak Blue" if blue else "padrão")
 
 
 def _show_program(blue: bool) -> None:
-    print(f"Programa solicitado: {'Daybreak Blue' if blue else 'padrão'}")
+    emit(_program(blue))
 
 
 def _show_report(result: dict, data_dir: Path) -> None:
-    print(f"\nID da auditoria: {_safe(result['audit_id'])}")
+    emit(Title(f"ID da auditoria: {_safe(result['audit_id'])}"))
     print(audit_markdown(data_dir, result))
     labels = classes_por_achado(data_dir, [f["finding_id"] for f in result.get("findings", [])])
     if labels:
@@ -123,99 +203,200 @@ def _show_report(result: dict, data_dir: Path) -> None:
 
 
 def _show_index(result: dict) -> None:
-    print("\nÍndice local")
-    print(f"Commit: {_safe(result['commit'])}")
-    print(f"Escopo: {_path_label(result['scope'])}")
-    print(f"Arquivos elegíveis: {_safe(result['eligible_count'])}")
-    for item in result["files"][:60]:
-        print(f"  - {_path_label(item['path'])} ({_safe(item['bytes'])} bytes, oid {_safe(item['oid'])})")
+    blocks = [Title("Índice local"), Field("Commit", _safe(result["commit"])),
+              Field("Escopo", _path_label(result["scope"])),
+              Field("Arquivos elegíveis", _safe(result["eligible_count"]))]
+    blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes, oid {_safe(item['oid'])})")
+               for item in result["files"][:60]]
     if len(result["files"]) > 60:
-        print("Exibindo os primeiros 60. Use Tab em ler para consultar os demais caminhos.")
-    skipped = result["skipped"]
-    if skipped:
-        print("Omissões: " + ", ".join(f"{_safe(reason)}: {_safe(count)}" for reason, count in skipped.items()))
-    else:
-        print("Omissões: nenhuma registrada")
+        blocks.append(Note("Exibindo os primeiros 60. Use Tab em ler para consultar os demais caminhos.", "info"))
+    blocks.append(_omissions(result["skipped"]))
+    emit(*blocks)
 
 
 def _show_privacy(result: dict) -> None:
-    print("\nPrivacidade local")
-    print(f"Commit: {_safe(result['commit'])}")
-    print(f"Escopo: {_path_label(result['scope'])}")
-    print("Arquivos selecionados:")
-    for path in result["selected"]:
-        print(f"  - {_path_label(path)}")
-    print("Sinais encontrados:")
+    rich = _rich()
+    blocks = [Title("Privacidade local"), Field("Commit", _safe(result["commit"])),
+              Field("Escopo", _path_label(result["scope"])), _heading("Arquivos selecionados")]
+    blocks += [Item(_path_label(path)) for path in result["selected"]]
+    if rich and not result["selected"]:
+        blocks.append(_none())
+    blocks.append(_heading("Sinais encontrados"))
     for flag in result["flags"]:
         location = _safe(flag["path"])
         if flag["line"] is not None:
             location += ":" + _safe(flag["line"])
-        print(f"  - {location} - {_safe(flag['rule'])}")
-    print(f"Permitido enviar: {'sim' if result['allowed_to_send'] else 'não'} (política, privacidade e limites)")
+        blocks.append(Item(f"{location} - {_safe(flag['rule'])}"))
+    if rich and not result["flags"]:
+        blocks.append(_none())
+    allowed = result["allowed_to_send"]
+    blocks.append(Note(f"Permitido enviar: {_yes(allowed)} (política, privacidade e limites)",
+                       "ok" if allowed else "error"))
     if result.get("selection_status") == "partial":
-        print("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.")
-    if result.get("exhausted_budgets"):
-        print("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]))
-    if result.get("capacity_blockers"):
-        print("Limite de registros do caso: " + ", ".join(_safe(item) for item in result["capacity_blockers"]))
+        blocks.append(Note("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.", "warn"))
+    blocks += _limits(result)
     if result.get("serving_model_metadata") == "unavailable":
-        print("O transporte Codex não informa o modelo efetivo exigido por uma auditoria formal.")
+        blocks.append(Note("O transporte Codex não informa o modelo efetivo exigido por uma auditoria formal.", "warn"))
+    emit(*blocks)
 
 
 def _show_policy(result: dict) -> None:
-    print("\nPolítica local")
-    print(f"Repositório: {_path_label(result['repository'])}")
     policy = result["policy"]
-    print(f"Configurada: {'sim' if policy['configured'] else 'não'}")
-    print(f"Envio permitido pela política: {'sim' if policy['allow_send'] else 'não'}")
+    blocks = [Title("Política local"), Field("Repositório", _path_label(result["repository"])),
+              Field("Configurada", _yes(policy["configured"]), tone="ok" if policy["configured"] else "muted"),
+              Field("Envio permitido pela política", _yes(policy["allow_send"]),
+                    tone="ok" if policy["allow_send"] else "error")]
     for key, label in (("allow", "Permitir"), ("deny", "Negar")):
-        print(f"{label}:")
-        for pattern in policy[key]:
-            print(f"  - {_path_label(pattern)}")
+        blocks.append(_heading(label))
+        blocks += [Item(_path_label(pattern)) for pattern in policy[key]]
+        if not policy[key] and _rich():
+            blocks.append(_none())
+    emit(*blocks)
+
+
+_HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe ou /ajuda investigação para comandos de casos. "
+                "Caminhos são relativos à raiz Git.")
+
+
+def _usage(name: str) -> tuple[str, str]:
+    param, description = COMMANDS[name]
+    return f"{name} {param}".rstrip(), description
 
 
 def _help(topic: str | None = None) -> None:
     group = HELP_GROUPS.get(topic.casefold()) if topic else None
-    if group:
-        for name in COMMAND_GROUPS[group]:
-            _help(name)
-        return
-    if topic:
+    names = COMMAND_GROUPS[group] if group else None
+    if topic and not group:
         name = command_name(topic)
         if name not in COMMANDS:
             raise unknown_command(name)
-        param, description = COMMANDS[name]
-        print(f"{name} {param}".rstrip() + f" — {description}")
+        names = [name]
+    if names is not None:
+        rows = [_usage(name) for name in names]
+        if _rich():
+            emit(Commands(tuple(rows), fixed=True))
+        else:
+            for usage, description in rows:
+                print(f"{usage} — {description}")
         return
-    print("\nComandos da sessão")
+    rich = _rich()
+    blocks = [Title("Comandos da sessão")]
     for group, commands in COMMAND_GROUPS.items():
-        print(f"\n{group}")
-        for command in commands:
-            param, description = COMMANDS[command]
-            usage = f"{command} {param}".rstrip()
-            print(f"  {usage:<29} {description}")
-    print("\nUse /ajuda COMANDO para consultar a sintaxe ou /ajuda investigação para comandos de casos. Caminhos são relativos à raiz Git.")
+        blocks += [Title(group, level=2)] if rich else [Line(""), Line(group)]
+        # rich: one fixed column for every group; a longer usage prints alone with its description below
+        blocks.append(Commands(tuple(_usage(command) for command in commands), stack=True, fixed=True))
+    blocks += [Line(""), Line(_HELP_FOOTER, "muted")]
+    emit(*blocks)
+
+
+def _field(label: str, item, indent: str, rich: bool) -> Field:
+    if item is None:
+        return Field(label, "indisponível", indent, tone="muted")
+    if isinstance(item, (list, dict)):
+        return Field(label, "—", indent, tone="muted")
+    if rich and isinstance(item, bool):
+        return Field(label, _yes(item), indent, tone="ok" if item else "muted")
+    return Field(label, _safe(item), indent)
+
+
+def _field_blocks(value, indent: str, rich: bool) -> list:
+    if isinstance(value, dict):
+        blocks = []
+        for key, item in value.items():
+            label = _safe(key).replace("_", " ")
+            if isinstance(item, (list, dict)) and item:
+                blocks.append(Title(label, level=2) if rich and not indent else Line(f"{indent}{label}", "title"))
+                blocks += _field_blocks(item, indent + "  ", rich)
+            else:
+                blocks.append(_field(label, item, indent, rich))
+        return blocks
+    if isinstance(value, list):
+        return [block for item in value for block in _field_blocks(item, indent, rich)]
+    return [Item(_safe(value), indent) if rich else Line(f"{indent}• {_safe(value)}")]
 
 
 def _fields(value, indent="") -> None:
     """Render small structured inspection results as indented terminal text."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            label = _safe(key).replace("_", " ")
-            if isinstance(item, (list, dict)) and item:
-                print(f"{indent}{label}")
-                _fields(item, indent + "  ")
-            else:
-                if item is None:
-                    item = "indisponível"
-                elif isinstance(item, (list, dict)):
-                    item = "—"
-                print(f"{indent}{label}: {_safe(item)}")
-    elif isinstance(value, list):
-        for item in value:
-            _fields(item, indent)
-    else:
-        print(f"{indent}• {_safe(value)}")
+    emit(*_field_blocks(value, indent, _rich()))
+
+
+def _numbered(line, content) -> Spans:
+    """A source line with its number in a muted gutter."""
+    return Spans((("muted", f"{line:>5} │ "), ("", _safe(content))), hang=8)
+
+
+def _analysis_blocks(result: dict) -> list:
+    """Rich /analisar: the summary as fields, the budget meter, then the observations."""
+    usage, planning = result["resource_usage"], result["planning"]
+    spent, budget = planning["spent_bytes"], planning["budget_bytes"]
+    blocks = [Title("Análise local"), Field("Observações", len(result["findings"])),
+              Field("Arquivos Python", len(result["coverage"]["scanned"])), Field("ID", _safe(result["audit_id"])),
+              Field("Orçamento usado", f"{spent} de {budget} bytes")]
+    if isinstance(spent, int) and isinstance(budget, int):
+        blocks.append(Meter(spent, budget))
+    blocks += [Field("ASTs preparadas", usage["ast_parses"]), Field("ASTs reutilizadas", usage["ast_cache_hits"])]
+    metrics = result["cyclomatic_complexity"]
+    if metrics["functions"]:
+        peak = metrics["functions"][0]
+        blocks.append(Field("Complexidade", f"{metrics['total']} funções · máxima {peak['complexity']} em "
+                                            f"{_path_label(peak['path'])}:{peak['line']} ({_safe(peak['name'])})"))
+    blocks.append(Field("Raiz Merkle", _safe(result["evidence_seal"]["root"])))
+    if result.get("selection_status") == "partial":
+        blocks.append(Note("Seleção parcial. Consulte as omissões na cobertura do relatório.", "warn"))
+    if result.get("omitted_findings"):
+        blocks.append(Note(f"Observações omitidas pelo limite do relatório: {result['omitted_findings']}.", "warn"))
+    if result["findings"]:
+        blocks.append(Title("Observações", note=str(len(result["findings"])), level=2))
+        blocks += [Spans((("", "  "), ("warn", f"{_safe(finding['rule_id'])}  "),
+                          ("accent", f"{_path_label(finding['path'])}:{finding['line']}  "),
+                          ("", _safe(finding["observation"]))), hang=4) for finding in result["findings"]]
+    blocks += [Line(""), Line("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com "
+                              "/escopo e faça a pergunta com /perguntar.", "muted")]
+    return blocks
+
+
+def _search_fragments(found: dict) -> list:
+    """Rich /buscar: ``caminho:linha`` in accent, the code below (dedented, broken by cell), then relations."""
+    m = theme.mode()
+    coverage, arrow = found["coverage"], theme.glyph("prompt", m)
+    fragments = theme.render([Title("Busca", note=_safe(found["commit"][:12]))], m)
+    shown = 0
+    for hit in found["results"]:
+        snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
+        fragments += theme.render([Line(""), Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),))], m)
+        fragments += code_fragments([(line, "") for line in snippet.split("\n")], indent=4)
+        relations = [Spans((("muted", "    chamada "),
+                            ("", f"{_path_label(relation['source_path'])}:{relation['source_line']}"),
+                            ("muted", f" {arrow} "),
+                            ("", f"{_path_label(relation['target_path'])}:{relation['target_line']}")), hang=6)
+                     for relation in hit["relations"][:2]]
+        shown += len(relations)
+        fragments += theme.render(relations, m)
+    if not found["results"]:
+        fragments += theme.render([_none()], m)
+    fragments += theme.render([Line(""),
+                               Field("Arquivos pesquisados", f"{coverage['searchable_files']} de {coverage['eligible_files']}"),
+                               Field("Resultados", f"{coverage['returned_results']} de {coverage['candidate_results']}"),
+                               Field("Relações confirmadas", coverage["relations"]),
+                               Field("Exibidas", shown), Field("Omitidas", coverage["relations"] - shown),
+                               Field("Chamadas sem resolução", coverage["unresolved_calls"])], m)
+    return fragments
+
+
+def _show_architecture(graph: dict) -> None:
+    """Rich /arquitetura: one title, a subtitle per section and the empty states in muted."""
+    arrow = "→" if theme.mode().unicode else "->"
+    blocks = [Title("Arquitetura", note=f"{_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}"),
+              Title("Diretórios", level=2)]
+    blocks += [Item(f"{_path_label(item['path'])}  ({item['direct_files']} arquivos diretos)")
+               for item in graph["directories"]] or [_none()]
+    blocks.append(Title("Dependências Python", level=2))
+    blocks += [Item(f"{_safe(edge['source'])} {arrow} {_safe(edge['target'])}") for edge in graph["edges"]] or [_none()]
+    blocks.append(Title("Componentes em ordem de dependência", level=2))
+    emit(*blocks)
+    _fields(graph["topology"]["dependency_order"], "  ")
+    emit(Title("Dependências circulares", level=2), *([] if graph["topology"]["cycles"] else [_none()]))
+    _fields(graph["topology"]["cycles"], "  ")
 
 
 @dataclass
@@ -245,11 +426,18 @@ class Session:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
 
     def confirm_sources(self, context: SourceContext | None) -> bool:
-        print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
+        if _rich():
+            emit(Field("Destino da conversa", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)))
+        else:
+            print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
         if context is None:
             return input("Autoriza enviar esta pergunta e o histórico da conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
                 "enviar", "sim"}
         revision = context.revision
+        if _rich():
+            self._show_sources(context)
+            return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
+                "enviar", "sim"}
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
         for path in context.paths:
@@ -268,15 +456,38 @@ class Session:
         return input("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
             "enviar", "sim"}
 
+    def _show_sources(self, context: SourceContext) -> None:
+        """Rich confirmation of the Git sources a conversation will use (same facts as the plain text)."""
+        revision = context.revision
+        blocks = [_program(self.blue), Field("Repositório", _path_label(revision.root)),
+                  Field("Commit", _safe(revision.commit)), Field("Escopo", _path_label(revision.scope)),
+                  Title("Fontes", note=str(len(context.paths)), level=2)]
+        blocks += [Item(_path_label(path) + (" (referência)" if path in context.reference_paths else ""))
+                   for path in context.paths]
+        excerpts = [(path, lines) for path, lines in context.lines_by_path if lines is not None]
+        for path, lines in excerpts:
+            where = f" em {_path_label(path)}" if len(excerpts) > 1 else ""
+            blocks.append(Field(f"Linhas da fatia{where}", ", ".join(map(str, lines)), indent="  "))
+        for path, lines in context.restorable:
+            blocks.append(Note(f"Imports omitidos por estarem nas dependências, enviados se uma dependência sair, "
+                               f"em {_path_label(path)}: " + ", ".join(map(str, lines)), "info"))
+        if context.may_reduce:
+            subset = "parte destas linhas" if excerpts else "parte do arquivo"
+            blocks.append(Note(f"O orçamento pode limitar o envio a {subset}.", "warn"))
+        emit(*blocks)
+
     def ask(self, question: str, *, authorized: bool = False):
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config) if self.use_sources else None
         confirm = (lambda _: True) if authorized else self.confirm_sources
         result = self.chat.ask(question, self.chat_settings(), source, confirm=confirm, data_dir=self.data_dir)
         if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
-            print("Identidade do modelo inconclusiva nesta resposta de conversa.")
+            emit(Note("Identidade do modelo inconclusiva nesta resposta de conversa.", "warn"))
         print_answer(result["answer"])
 
     def show_cache(self):
+        if _rich():
+            emit(*self._cache_blocks())
+            return
         context_bytes = self.chat.context.size_bytes if self.chat.context else 0
         history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
         print(f"Limite local do prompt: {self.budget} bytes UTF-8")
@@ -313,6 +524,44 @@ class Session:
         elif provider == "codex" and "input_tokens" in usage:
             print("A entrada do Codex já inclui as leituras do cache.")
 
+    def _cache_blocks(self) -> list:
+        """Rich /cache: the same numbers as the plain report, as fields under two headings."""
+        def value(item, unit=""):
+            return Field(*item, tone="muted") if item[1] == "não informado" else Field(item[0], f"{item[1]}{unit}")
+
+        utf8 = " bytes UTF-8"
+        blocks = [Title("Cache da sessão"), Field("Limite do prompt", f"{self.budget}{utf8}"),
+                  Field("Contexto Git", f"{self.chat.context.size_bytes if self.chat.context else 0}{utf8}")]
+        base_context = getattr(self.chat.context, "base_context", None)
+        if base_context is not None:
+            blocks.append(Field("Recorte-base Git", f"{base_context.size_bytes}{utf8} (fora do contexto máximo)"))
+        history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
+        blocks += [Field("Histórico", f"{history_bytes}{utf8}"), Field("Contextos preparados", self.chat.builds),
+                   Field("Reutilizações", self.chat.hits),
+                   Field("Cache de AST", f"{len(self.ast_cache.entries)}/{self.ast_cache.capacity} entradas"),
+                   Title("Última resposta", level=2)]
+        size, elapsed = self.chat.last_prompt_bytes, self.chat.last_elapsed_ms
+        blocks += [value(("Prompt", "não informado" if size is None else size), utf8),
+                   value(("Duração local", "não informado" if elapsed is None else elapsed), " ms")]
+        usage = {key: value_ for key, value_ in (self.chat.last_usage or {}).items()
+                 if type(value_) is int and value_ >= 0}
+        provider = self.chat.last_provider or self.provider
+        claude = provider == "claude-code"
+        blocks.append(Title("Tokens da última resposta", level=2))
+        for keys, label in ((("input_tokens",), "Entrada sem cache" if claude else "Entrada"),
+                            (("output_tokens",), "Saída"), (("cached_input_tokens",), "Lidos do cache"),
+                            (("cache_creation_input_tokens", "cache_write_input_tokens"), "Gravados no cache")):
+            blocks.append(value((label, next((usage[key] for key in keys if key in usage), "não informado"))))
+        if claude:
+            source = self.chat.last_usage_source
+            total = token_counts(usage, provider)[TOTAL_INPUT] if source == "result" else None
+            blocks.append(value(("Entrada total", "não informado" if total is None else total)))
+            if source == "assistant_message":
+                blocks.append(Note("Uso parcial informado pela mensagem do assistente.", "info"))
+        elif provider == "codex" and "input_tokens" in usage:
+            blocks.append(Note("A entrada do Codex já inclui as leituras do cache.", "info"))
+        return blocks
+
     def run_cli(self, args: list[str]) -> dict | None:
         return _run([*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"])
 
@@ -343,20 +592,27 @@ class Session:
             start = requested_line if requested_line is not None else 1
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config)
         if previous and previous["commit"] != result["commit"]:
-            print("O commit mudou. Use ler CAMINHO para recomeçar a leitura.")
+            emit(Note("O commit mudou. Use ler CAMINHO para recomeçar a leitura.", "warn"))
             return
         if requested_line is not None and not result["withheld"] and start > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
-        print(f"\n{_path_label(result['path'])}  ·  {result['commit'][:12]}  ·  {result['total_lines']} linhas")
+        rich = _rich()
+        if rich:
+            emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {result['total_lines']} linhas"))
+        else:
+            emit(Line(""), Spans((("accent", _path_label(result["path"])),
+                                  ("muted", f"  ·  {result['commit'][:12]}  ·  {result['total_lines']} linhas"))))
         if result["withheld"]:
-            print("Arquivo ocultado pela verificação de privacidade.")
+            emit(Note("Arquivo ocultado pela verificação de privacidade.", "warn"))
             _fields(result["flags"])
             return
-        for line, content in enumerate(result["lines"], start):
-            print(f"{line:>5} │ {_safe(content)}")
+        if rich:
+            theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start)))
+        else:
+            emit(*(_numbered(line, content) for line, content in enumerate(result["lines"], start)))
         if result["next_line"] is not None:
             self.page = result
-            print(f"/mais continua na linha {result['next_line']}.")
+            emit(Line(f"/mais continua na linha {result['next_line']}.", "muted"))
 
     def view(self, command):
         flags = {"/indexar": "--index", "/cobertura": "--index",
@@ -383,9 +639,14 @@ class Session:
                         same += 1
                     else:
                         changed += 1
-            print(f"\nCobertura de envio em {_safe(result['commit'][:12])}")
-            print(f"Elegíveis: {len(self.paths)}   Mesmo conteúdo: {same}   Alterados: {changed}")
-            print(f"Sem envio registrado: {len(self.paths) - len(old)}   Legados sem OID: {legacy}")
+            emit(Title(f"Cobertura de envio em {_safe(result['commit'][:12])}"))
+            if _rich():
+                emit(Field("Elegíveis", len(self.paths)), Field("Mesmo conteúdo", same),
+                     Field("Alterados", changed, tone="warn" if changed else ""),
+                     Field("Sem envio registrado", len(self.paths) - len(old)), Field("Legados sem OID", legacy))
+            else:
+                print(f"Elegíveis: {len(self.paths)}   Mesmo conteúdo: {same}   Alterados: {changed}")
+                print(f"Sem envio registrado: {len(self.paths) - len(old)}   Legados sem OID: {legacy}")
         else:
             {"/indexar": _show_index, "/politica": _show_policy,
              "/privacidade": _show_privacy}[command](result)
@@ -407,13 +668,14 @@ class Session:
             preview = self.run_cli([*args, "--privacy"])
             if preview is None:
                 return
-            print(f"\nDestino: {DESTINATIONS[self.provider]}\nModelo: {_safe(self.model)}")
-            print(f"Repositório: {_path_label(self.repo)}\nPerfil do relatório: {_path_label(self.data_dir)}")
-            _show_program(self.blue)
+            blocks = [Line(""), Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)),
+                      Field("Repositório", _path_label(self.repo)), Field("Perfil do relatório", _path_label(self.data_dir)),
+                      _program(self.blue)]
             if self.skill:
-                print(f"Foco: {self.skill}")
+                blocks.append(Field("Foco", self.skill))
             if self.lentes:
-                print("Lentes: " + ", ".join(self.lentes))
+                blocks.append(Field("Lentes", ", ".join(self.lentes)))
+            emit(*blocks)
             _show_privacy(preview)
             if not preview["allowed_to_send"]:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
@@ -434,24 +696,32 @@ class Session:
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
                     self.chat.approved = False
-            print(f"Destino: {DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")
+            if _rich():
+                blocks = [Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model))]
+            else:
+                blocks = [Field("Destino", f"{DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")]
             capabilities = provider_capabilities(self.provider)
             for key, label in (("conversation", "Conversa"), ("formal_audit", "Auditoria formal")):
                 capability = capabilities[key]
-                print(f"{label}: {'disponível' if capability['supported'] else 'indisponível'}. {capability['reason']}")
+                supported = capability["supported"]
+                blocks.append(Field(label, f"{'disponível' if supported else 'indisponível'}. {capability['reason']}",
+                                    tone="ok" if supported else "warn"))
+            emit(*blocks)
         elif command == "/modelo":
             validate_settings(self.provider, arg, self.blue, self.skill)
             self.model = arg
-            print(f"Modelo selecionado: {_safe(self.model)}")
+            emit(Note(f"Modelo selecionado: {_safe(self.model)}", "ok"))
         elif command == "/skill":
             if arg:
                 skill = None if arg.casefold() == "off" else arg.casefold()
                 validate_settings(self.provider, self.model, self.blue, skill)
                 self.skill = skill
+            elif _rich():  # the same layout as anaconda --skills
+                emit(Title("Focos de revisão", note="use /skill FOCO"), Commands(tuple(SKILLS.items()), column=24))
             else:
-                for name, description in SKILLS.items():
-                    print(f"  {name} · {description}")
-            print(f"Foco da revisão: {self.skill or 'geral'}")
+                emit(*(Spans((("", "  "), ("accent", name), ("muted", " · "), ("", description)), hang=4)
+                       for name, description in SKILLS.items()))
+            emit(Field("Foco da revisão", self.skill or "geral"))
         elif command == "/daybreak":
             mode = (arg or "on").casefold()
             if mode not in {"on", "off", "status"}:
@@ -465,7 +735,7 @@ class Session:
                 if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
                     raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
                 self.budget = int(arg)
-            print(f"Orçamento por prompt: {self.budget} unidades (bytes UTF-8).")
+            emit(Field("Orçamento por prompt", f"{self.budget} unidades (bytes UTF-8)."))
         if command != "/provedor" and self.chat_settings() != previous:
             self.chat.clear()
 
@@ -477,7 +747,7 @@ class Session:
             if arg.casefold() == "off":
                 self.slice_line = None
                 self.chat.clear()
-                print("Fatiamento desativado.")
+                emit(Note("Fatiamento desativado.", "ok"))
                 return
             if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
                 raise ValueError("Use /fatiar LINHA ou /fatiar off em um arquivo Python ou Java.")
@@ -485,9 +755,12 @@ class Session:
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True
                 self.chat.clear()
-                print(f"{_path_label(result['path'])} · {result['commit'][:12]}")
-                for row in result["lines"]:
-                    print(f"{row['line']:>5} │ {_safe(row['text'])}")
+                if _rich():
+                    emit(Title(_path_label(result["path"]), note=result["commit"][:12]))
+                    theme.emit_fragments(_numbered_fragments((row["line"], row["text"]) for row in result["lines"]))
+                else:
+                    emit(Spans((("accent", _path_label(result["path"])), ("muted", f" · {result['commit'][:12]}"))),
+                         *(_numbered(row["line"], row["text"]) for row in result["lines"]))
             return
         scope = self.scope
         if arg is not None and arg.isascii() and arg.isdecimal():
@@ -506,25 +779,31 @@ class Session:
         result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
         if result is not None:
             self.audit_id = result["audit_id"]
-            print(f"{result['summary']} ID {self.audit_id}")
-            print("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com /escopo "
-                  "e faça a pergunta com /perguntar.")
+            if _rich():
+                emit(*_analysis_blocks(result))
+                return
+            blocks = [Spans((("title", f"{result['summary']} ID "), ("accent", self.audit_id))),
+                      Line("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com /escopo "
+                           "e faça a pergunta com /perguntar.", "muted")]
             if result.get("selection_status") == "partial":
-                print("Seleção parcial. Consulte as omissões na cobertura do relatório.")
+                blocks.append(Note("Seleção parcial. Consulte as omissões na cobertura do relatório.", "warn"))
             if result.get("omitted_findings"):
-                print(f"Observações omitidas pelo limite do relatório: {result['omitted_findings']}.")
+                blocks.append(Note(f"Observações omitidas pelo limite do relatório: {result['omitted_findings']}.", "warn"))
             usage, planning = result["resource_usage"], result["planning"]
-            print(f"Orçamento usado: {planning['spent_bytes']}/{planning['budget_bytes']} bytes · "
-                  f"ASTs preparadas: {usage['ast_parses']} · ASTs reutilizadas: {usage['ast_cache_hits']}")
+            blocks.append(Line(f"Orçamento usado: {planning['spent_bytes']}/{planning['budget_bytes']} bytes · "
+                               f"ASTs preparadas: {usage['ast_parses']} · ASTs reutilizadas: {usage['ast_cache_hits']}"))
             metrics = result["cyclomatic_complexity"]
             if metrics["functions"]:
                 peak = metrics["functions"][0]
-                print(f"Complexidade ciclomática em {metrics['total']} funções. "
-                      f"Máxima de {peak['complexity']} em {_path_label(peak['path'])}:{peak['line']} "
-                      f"({_safe(peak['name'])}).")
-            for finding in result["findings"]:
-                print(f"{finding['rule_id']}  {_path_label(finding['path'])}:{finding['line']}  {_safe(finding['observation'])}")
-            print(f"Raiz Merkle {result['evidence_seal']['root']}")
+                blocks.append(Line(f"Complexidade ciclomática em {metrics['total']} funções. "
+                                   f"Máxima de {peak['complexity']} em {_path_label(peak['path'])}:{peak['line']} "
+                                   f"({_safe(peak['name'])})."))
+            blocks += [Spans((("warn", f"{finding['rule_id']}  "),
+                              ("accent", f"{_path_label(finding['path'])}:{finding['line']}  "),
+                              ("", _safe(finding["observation"]))), hang=2)
+                       for finding in result["findings"]]
+            blocks.append(Line(f"Raiz Merkle {result['evidence_seal']['root']}", "muted"))
+            emit(*blocks)
 
     def inspect_saved(self, command, arg):
         root = repository_root(self.repo)
@@ -542,16 +821,20 @@ class Session:
                 require_finding_directory(self.data_dir, root, arg, directory=self.repo)
                 decision = status(self.data_dir, arg, repository=root)
             _fields(decision)
-            print("Próximos estados: " + ", ".join(next_states(decision["state"])))
+            emit(Field("Próximos estados", ", ".join(next_states(decision["state"]))))
         elif command == "/historico":
             rows = history(self.data_dir, root, directory=self.repo, include_selection=True)
             if not rows:
-                print("Nenhuma auditoria encontrada para este repositório.")
+                emit(Note("Nenhuma auditoria encontrada para este repositório.", "info"))
+            blocks = []
             for row in rows:
                 selection = {"partial": "parcial", "selected_scope": "escopo selecionado"}.get(
                     row["selection_status"], "não informada")
-                print(f"{_safe(row['audit_id'])}  {_safe(row['started_at'])}  "
-                      f"{_path_label(row['scope'])}  {_safe(row['model'])}  seleção: {selection}")
+                blocks.append(Spans((("accent", f"{_safe(row['audit_id'])}  "), ("muted", f"{_safe(row['started_at'])}  "),
+                                     ("", f"{_path_label(row['scope'])}  {_safe(row['model'])}  "),
+                                     ("warn" if row["selection_status"] == "partial" else "muted",
+                                      f"seleção: {selection}")), hang=2))
+            emit(*blocks)
         elif command == "/exportar":
             # Validate the ID before using it in a filename.
             parts = arg.split(maxsplit=1)
@@ -565,7 +848,7 @@ class Session:
                 result = export_report(self.data_dir, root, audit_id, Path(dest).expanduser(), directory=self.repo)
             except FileExistsError:
                 raise ValueError("O arquivo já existe. Use /exportar AUDIT_ID OUTRO_ARQUIVO.md.") from None
-            print(f"Relatório exportado: {_path_label(result['path'])}")
+            emit(Note(f"Relatório exportado: {_path_label(result['path'])}", "ok"))
         else:
             _fields(inspect_report(self.data_dir, root, arg, command[1:], directory=self.repo))
             self.audit_id = arg
@@ -581,7 +864,7 @@ class Session:
         except KeyboardInterrupt:
             if parsed[0] != "/login":
                 raise
-            print("Login cancelado.")
+            emit(Note("Login cancelado.", "warn"))
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         param, _ = COMMANDS[command]
@@ -598,7 +881,7 @@ class Session:
             if not arg:
                 raise ValueError(f"Use {command} AUDIT_ID. Consulte os IDs em /historico.")
         if command == "/sair":
-            print("Até logo!")
+            emit(Line("Até logo!", "muted"))
             return False
         if command == "/ajuda":
             _help(arg)
@@ -609,18 +892,19 @@ class Session:
         elif command == "/login":
             login_args = arg.casefold().split() if arg else []
             if login_args in (["entrar"], ["codex", "entrar"]):
-                print("Iniciando autenticação do Codex pelo cliente oficial.")
+                emit(Note("Iniciando autenticação do Codex pelo cliente oficial.", "info"))
                 codex.login_chatgpt()
-                print("Login local do Codex confirmado pelo ChatGPT.")
+                emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"))
             elif login_args not in ([], ["codex"], ["claude-code"]):
                 raise ValueError("Use /login [codex|claude-code], /login entrar ou /login codex entrar.")
             elif (login_args[0] if login_args else self.provider) == "claude-code":
-                print("Claude Code · claude auth status")
+                emit(Title("Claude Code", note="claude auth status", lead=False) if _rich()
+                     else Line("Claude Code · claude auth status"))
                 _fields(claude_code.authentication_status())
-                print("Para entrar no Claude Code, use claude auth login no terminal.")
+                emit(Line("Para entrar no Claude Code, use claude auth login no terminal.", "muted"))
             elif codex.logged_in():
-                print("Login local do Codex confirmado pelo ChatGPT.")
-                print("Para iniciar o login, use /login entrar ou anaconda codex login.")
+                emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"),
+                     Line("Para iniciar o login, use /login entrar ou anaconda codex login.", "muted"))
             else:
                 raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. "
                                  "Use /login entrar ou anaconda codex login para entrar.")
@@ -630,7 +914,7 @@ class Session:
                 if result["attempts"]:
                     _fields(result["attempts"])
                 else:
-                    print("Nenhuma tentativa encontrada neste perfil.")
+                    emit(Note("Nenhuma tentativa encontrada neste perfil.", "info"))
         elif command in {"/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"}:
             from .investigation_ui import handle_case
             mutating = command in {"/caso-evento", "/caso-retomar", "/caso-vincular"}
@@ -654,7 +938,7 @@ class Session:
             self.ast_cache = AstCache()
             if self.clear_input_history:
                 self.clear_input_history()
-            print("Histórico do modelo e cache de contexto descartados.")
+            emit(Note("Histórico do modelo e cache de contexto descartados.", "ok"))
         elif command == "/config":
             if arg and arg.casefold() not in {"on", "off"}:
                 raise ValueError("Use /config [on|off].")
@@ -662,7 +946,8 @@ class Session:
                 self.include_config = arg.casefold() == "on"
                 self.chat.clear()
                 self.clear_navigation()
-            print(f"Configurações explícitas: {'ativas' if self.include_config else 'desativadas'}.")
+            emit(Field("Configurações explícitas", f"{'ativas' if self.include_config else 'desativadas'}.",
+                       tone="ok" if self.include_config else "muted"))
         elif command == "/contexto":
             if arg:
                 if arg.casefold() not in {"on", "off"}:
@@ -671,10 +956,11 @@ class Session:
                 if enabled != self.use_sources:
                     self.chat.clear()
                     self.use_sources = enabled
-            print(f"Fontes Git na conversa: {'ativas' if self.use_sources else 'desativadas'}.")
+            emit(Field("Fontes Git na conversa", f"{'ativas' if self.use_sources else 'desativadas'}.",
+                       tone="ok" if self.use_sources else "muted"))
         elif command == "/repo":
             self.select_repository(Path(arg))
-            print(f"Repositório selecionado: {_path_label(self.repo)}")
+            emit(Note(f"Repositório selecionado: {_path_label(self.repo)}", "ok"))
         elif command == "/escopo":
             scope = _scope(arg.replace("\\", "/"))
             try:
@@ -694,7 +980,7 @@ class Session:
                 self.audit_id = None
                 self.clear_navigation()
             self.use_sources = True
-            print(f"Escopo selecionado: {_path_label(self.scope)}")
+            emit(Note(f"Escopo selecionado: {_path_label(self.scope)}", "ok"))
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
             self.configure_review(command, arg)
         elif command == "/ler":
@@ -703,23 +989,30 @@ class Session:
             if self.page:
                 self.read_page(self.page["path"], self.page)
             else:
-                print("Nenhuma página seguinte. Use ler CAMINHO.")
+                emit(Note("Nenhuma página seguinte. Use ler CAMINHO.", "info"))
         elif command in {"/indexar", "/privacidade", "/politica", "/cobertura"}:
             self.view(command)
         elif command == "/buscar":
             found = self.run_cli([f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", f"--search={arg}"])
+            if _rich():
+                theme.emit_fragments(_search_fragments(found))
+                return
             coverage = found["coverage"]
-            print(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{coverage['eligible_files']} "
-                  f"arquivos pesquisados · {coverage['returned_results']}/{coverage['candidate_results']} resultados")
+            blocks = [Line(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{coverage['eligible_files']} "
+                           f"arquivos pesquisados · {coverage['returned_results']}/{coverage['candidate_results']} "
+                           "resultados", "muted")]
             shown = 0
             for hit in found["results"]:
-                print(f"{_path_label(hit['path'])}:{hit['start_line']}  {_safe(hit['snippet'])}")
+                blocks.append(Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),
+                                     ("", f"  {_safe(hit['snippet'])}")), hang=2))
                 for relation in hit["relations"][:2]:
-                    print(f"  chamada {_path_label(relation['source_path'])}:{relation['source_line']} -> "
-                          f"{_path_label(relation['target_path'])}:{relation['target_line']}")
+                    blocks.append(Line(f"  chamada {_path_label(relation['source_path'])}:{relation['source_line']} -> "
+                                       f"{_path_label(relation['target_path'])}:{relation['target_line']}", "muted"))
                     shown += 1
-            print(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
-                  f"Omitidas: {coverage['relations'] - shown} · Chamadas sem resolução: {coverage['unresolved_calls']}")
+            blocks.append(Line(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
+                               f"Omitidas: {coverage['relations'] - shown} · "
+                               f"Chamadas sem resolução: {coverage['unresolved_calls']}", "muted"))
+            emit(*blocks)
         elif command in {"/plano", "/auditar", "/comparar"}:
             self.audit(command, arg, authorized=authorized)
         elif command in {"/analisar", "/fatiar"}:
@@ -741,16 +1034,19 @@ class Session:
             _fields(graph["report_integrity"] if command == "/integridade" else graph)
         elif command == "/arquitetura":
             graph = module_graph(self.repo, self.scope, self.data_dir)
-            print(f"\nArquitetura · {_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}")
-            for directory in graph["directories"]:
-                print(f"  {_path_label(directory['path'])}  ({directory['direct_files']} arquivos diretos)")
-            print("Dependências Python")
-            for edge in graph["edges"]:
-                print(f"  {_safe(edge['source'])} → {_safe(edge['target'])}")
-            print("Componentes em ordem de dependência")
-            _fields(graph["topology"]["dependency_order"])
-            print("Dependências circulares")
-            _fields(graph["topology"]["cycles"])
+            if _rich():
+                _show_architecture(graph)
+            else:
+                print(f"\nArquitetura · {_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}")
+                for directory in graph["directories"]:
+                    print(f"  {_path_label(directory['path'])}  ({directory['direct_files']} arquivos diretos)")
+                print("Dependências Python")
+                for edge in graph["edges"]:
+                    print(f"  {_safe(edge['source'])} → {_safe(edge['target'])}")
+                print("Componentes em ordem de dependência")
+                _fields(graph["topology"]["dependency_order"])
+                print("Dependências circulares")
+                _fields(graph["topology"]["cycles"])
             _fields(graph["coverage"])
             _fields(graph["limitations"])
         elif command == "/checkpoint":
@@ -758,7 +1054,7 @@ class Session:
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
                                 slice_line=self.slice_line, use_sources=self.use_sources, include_config=self.include_config,
                                 investigation_id=self.investigation_id, page=self.page)
-            print(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}")
+            emit(Note(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}", "ok"))
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
             self.investigation_id = saved.get("investigation_id")
@@ -766,23 +1062,26 @@ class Session:
             self.audit_id = saved["audit_id"]
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
             if self.provider == "claude":
-                print("O checkpoint guarda a antiga API. Escolha /provedor claude-code ou /provedor codex antes de enviar.")
+                emit(Note("O checkpoint guarda a antiga API. Escolha /provedor claude-code ou /provedor codex antes de "
+                          "enviar.", "warn"))
             self.clear_navigation()
             self.page = saved.get("page")
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]
             self.include_config = saved.get("include_config", False)
             self.chat.clear()
-            print(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget} bytes UTF-8")
+            emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget} "
+                      "bytes UTF-8", "ok"))
             if self.page:
-                print(f"Use /mais para continuar na linha {self.page['next_line']}.")
+                emit(Line(f"Use /mais para continuar na linha {self.page['next_line']}.", "muted"))
             if self.investigation_id:
                 print(f"Caso: {_safe(self.investigation_id)} · status: {_safe(saved['investigation_status'])} · "
                       f"desatualizado: {'sim' if saved['investigation_stale'] else 'não'}")
                 if saved["investigation_stale"]:
                     reasons = saved["investigation_stale_reasons"]
                     changed = [label for key, label in (("commit", "commit"), ("policy", "política")) if key in reasons]
-                    print(f"Divergência de {' e '.join(changed)}. Confira /caso antes de usar a ação anterior.")
+                    emit(Note(f"Divergência de {' e '.join(changed)}. Confira /caso antes de usar a ação anterior.",
+                              "warn"))
                 elif saved["investigation_status"] == "completed":
                     print(f"Motivo da conclusão: {_safe(saved['investigation_completion_reason'] or 'Não registrado.')}")
                 elif saved["investigation_status"] in {"active", "paused"}:
@@ -793,7 +1092,7 @@ class Session:
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
             _show_program(self.blue)
             if saved["stale"]:
-                print("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.")
+                emit(Note("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.", "warn"))
         elif command == "/doctor":
             _fields(doctor())
         elif command == "/benchmark":
@@ -883,10 +1182,10 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                 if state.execute(line) is False:
                     return 0
             except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-                print(f"ANACONDA: {_safe(exc)}")
+                emit(Note(f"ANACONDA: {_safe(exc)}", "error"))
     except EOFError:
-        print("\nSessão encerrada.")
+        emit(Line("\nSessão encerrada.", "muted"))
         return 0
     except KeyboardInterrupt:
-        print("\nSessão interrompida.")
+        emit(Line("\nSessão interrompida.", "muted"))
         return 130

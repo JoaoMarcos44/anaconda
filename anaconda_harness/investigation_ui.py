@@ -8,6 +8,8 @@ from .ledger import recent_attempts
 from .local_tools import _read_json
 from .reporting import investigation_sections
 from .snapshot import repository_root
+from . import theme
+from .theme import Line, Note, Title, emit
 
 
 def _set_case(session, state):
@@ -87,15 +89,20 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
     if command == "/casos":
         rows = investigations.list_for_repo(session.data_dir, session.repo)
         if not rows:
-            print("Nenhum caso encontrado para este repositório.")
-        for row in rows:
+            emit(Note("Nenhum caso encontrado para este repositório.", "info"))
+        rich = theme.mode().rich
+        if rich and rows:
+            emit(Title("Investigações", note=str(len(rows)), lead=False))
+        for number, row in enumerate(rows):
+            if rich and number:
+                emit(Line(""))
             show({key: row[key] for key in ("id", "scope", "status", "next_action") if key in row})
         return
 
     if command == "/caso":
         if arg and arg.casefold() == "off":
             _set_case(session, None)
-            print("Caso desvinculado da sessão.")
+            emit(Note("Caso desvinculado da sessão.", "ok"))
             return
         case_id = arg or session.investigation_id
         if not case_id:
@@ -132,16 +139,16 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             raise ValueError("O caso está desatualizado; revise commit e política antes de retomá-lo.")
         for audit_id in state["unlinked_audits"]:
             state = investigations.link_audit(session.data_dir, session.repo, state["id"], audit_id, request_id=audit_id)
-            print(f"Auditoria recuperada e vinculada ao caso: {audit_id}")
+            emit(Note(f"Auditoria recuperada e vinculada ao caso: {audit_id}", "ok"))
         if state["status"] == "active":
-            print("O caso já está ativo.")
+            emit(Note("O caso já está ativo.", "info"))
         else:
             state = investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
                                           request_id="console-" + uuid4().hex)
         _set_case(session, state)
         show({"Caso": state["id"], "Status": state["status"], "Hipótese": state["hypothesis"],
               "Próxima ação": state["next_action"] or "Não registrada."})
-        print("Detalhes do caso: /caso")
+        emit(Line("Detalhes do caso: /caso", "muted"))
     elif command == "/caso-vincular":
         _preserve_pending_capacity(state, "link-" + arg, audit_id=arg)
         show(investigations.link_audit(session.data_dir, session.repo, state["id"], arg,
@@ -153,4 +160,4 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             path = write_markdown(content, destination)
         except FileExistsError:
             raise ValueError("O arquivo já existe. Escolha outro caminho para /caso-exportar.") from None
-        print(f"Relatório exportado: {path_label(path)}")
+        emit(Note(f"Relatório exportado: {path_label(path)}", "ok"))

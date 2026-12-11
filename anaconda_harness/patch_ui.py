@@ -3,12 +3,17 @@ from __future__ import annotations
 
 import sys
 
-from . import implementation
+from . import implementation, theme
 from .display import safe_text as _safe
 from .ledger import patches
 from .privacy import display_path
 from .review import DESTINATIONS
 from .snapshot import repository_root
+from .theme import Field, Item, Line, Note, Spans, Title, emit
+
+
+def _rich() -> bool:
+    return theme.mode().rich
 
 
 def _interativo() -> bool:
@@ -24,41 +29,99 @@ def _separar_testes(arg: str) -> tuple[tuple[str, ...], str]:
     return tuple(testes), " ".join(partes)
 
 
-def _resumo(session, preparo) -> None:
-    print(f"\nDestino: {DESTINATIONS[session.provider]} · {_safe(session.model)}")
+def _resumo_rico(session, preparo) -> None:
+    blocks = [Title("Pedido de patch"), Field("Destino", DESTINATIONS[session.provider]),
+              Field("Modelo", _safe(session.model))]
     if session.provider == "codex":
-        print("O Codex não informa o modelo efetivo: a identidade do patch ficará inconclusiva.")
-    print(f"Repositório: {_safe(display_path(str(preparo.raiz)))}\nCommit base: {preparo.commit}")
-    print(f"Arquivos-alvo ({len(preparo.alvos)}):")
-    for caminho in preparo.alvos:
-        print(f"  - {_safe(caminho)}")
-    print(f"Prompt: {preparo.bytes} bytes UTF-8 · custo estimado ≈ {preparo.tokens_estimados} tokens de entrada")
+        blocks.append(Note("O Codex não informa o modelo efetivo: a identidade do patch ficará inconclusiva.", "warn"))
     testes = ", ".join(preparo.testes) or "somente os testes novos do patch"
-    print(f"Testes no worktree descartável: {_safe(testes)}")
+    blocks += [Field("Repositório", _safe(display_path(str(preparo.raiz)))), Field("Commit base", preparo.commit),
+               Field("Prompt", f"{preparo.bytes} bytes UTF-8"),
+               Field("Custo estimado", f"≈ {preparo.tokens_estimados} tokens de entrada"),
+               Field("Testes", f"{_safe(testes)} · worktree descartável"),
+               Title("Arquivos-alvo", note=str(len(preparo.alvos)), level=2)]
+    blocks += [Item(_safe(caminho)) for caminho in preparo.alvos]
+    emit(*blocks)
+
+
+def _resumo(session, preparo) -> None:
+    if _rich():
+        _resumo_rico(session, preparo)
+        return
+    blocks = [Line(""), Field("Destino", f"{DESTINATIONS[session.provider]} · {_safe(session.model)}")]
+    if session.provider == "codex":
+        blocks.append(Note("O Codex não informa o modelo efetivo: a identidade do patch ficará inconclusiva.", "warn"))
+    blocks += [Field("Repositório", _safe(display_path(str(preparo.raiz)))), Field("Commit base", preparo.commit),
+               Line(f"Arquivos-alvo ({len(preparo.alvos)}):")]
+    blocks += [Item(_safe(caminho)) for caminho in preparo.alvos]
+    testes = ", ".join(preparo.testes) or "somente os testes novos do patch"
+    blocks += [Field("Prompt", f"{preparo.bytes} bytes UTF-8 · custo estimado ≈ {preparo.tokens_estimados} "
+                               "tokens de entrada"),
+               Field("Testes no worktree descartável", _safe(testes))]
+    emit(*blocks)
+
+
+def _estilo_diff(linha: str) -> str:
+    if linha.startswith(("+++", "---")):
+        return "muted"
+    if linha.startswith("+"):
+        return "diff.add"
+    if linha.startswith("-"):
+        return "diff.del"
+    if linha.startswith("@@"):
+        return "diff.hunk"
+    return ""
 
 
 def _mostrar_diff(diff: str) -> None:
-    for linha in diff.splitlines():
-        print("  " + _safe(linha))
+    if _rich():  # broken by cell, the line style kept, a continuation marker in the sign column
+        from .terminal import code_fragments
+        theme.emit_fragments(code_fragments([(linha, _estilo_diff(linha)) for linha in diff.splitlines()], indent=2))
+        return
+    emit(*(Spans((("", "  "), (_estilo_diff(linha), _safe(linha))), hang=4) for linha in diff.splitlines()))
+
+
+def _situacao(testes: dict) -> Note:
+    situacao = "prazo estourado" if testes["estourou_prazo"] else f"código {testes['codigo']}"
+    aprovado = not testes["estourou_prazo"] and testes["codigo"] == 0
+    return Note(f"{situacao} em {testes['tempo']:.1f} s", "ok" if aprovado else "error")
+
+
+def _titulo_patch(patch_id: str, estado: str) -> list:
+    """Rich: ``▸ Patch <curto>  ESTADO`` (the state in its tone) and the full ID as a field."""
+    m = theme.mode()
+    return [Line(""), Spans((("accent", theme.glyph("marker", m) + " "),
+                             ("title", f"Patch {implementation.id_curto(patch_id)}"), ("", "  "),
+                             (_ESTADOS.get(estado, ""), _safe(estado))), hang=2),
+            Field("ID", _safe(patch_id))]
 
 
 def _mostrar_resultado(resultado) -> None:
-    print(f"\nPatch {resultado.patch_id} (ID curto {implementation.id_curto(resultado.patch_id)}) · {resultado.estado}")
+    rich = _rich()
+    if rich:
+        blocks = _titulo_patch(resultado.patch_id, resultado.estado)
+    else:
+        blocks = [Title(f"Patch {resultado.patch_id} (ID curto {implementation.id_curto(resultado.patch_id)}) · "
+                        f"{resultado.estado}")]
     if resultado.resposta is not None:
-        print(f"Justificativa: {_safe(resultado.resposta.justificativa)}")
-        for risco in resultado.resposta.riscos:
-            print(f"  risco: {_safe(risco)}")
-    for motivo in resultado.motivos:
-        print(f"  motivo: {_safe(motivo)}")
+        blocks.append(Field("Justificativa", _safe(resultado.resposta.justificativa)))
+        blocks += [Field("risco", _safe(risco), indent="  ", tone="warn") for risco in resultado.resposta.riscos]
+    blocks += [Field("motivo", _safe(motivo), indent="  ", tone="error") for motivo in resultado.motivos]
+    emit(*blocks)
     if resultado.diff:
-        print("Diff proposto:")
+        emit(Title("Diff proposto", level=2) if rich else Line("Diff proposto:", "title"))
         _mostrar_diff(resultado.diff)
     if resultado.testes:
-        situacao = "prazo estourado" if resultado.testes["estourou_prazo"] else f"código {resultado.testes['codigo']}"
-        print(f"Testes: {situacao} em {resultado.testes['tempo']:.1f} s")
-        print(_safe(resultado.testes["saida"][-1500:]))
+        nota = _situacao(resultado.testes)
+        saida = resultado.testes["saida"][-1500:]
+        if rich:
+            from .terminal import code_fragments
+            emit(Note(f"Testes: {nota.text}", nota.kind))
+            theme.emit_fragments(code_fragments([(linha, "muted") for linha in saida.splitlines()], indent=2))
+        else:  # Line keeps the output's line breaks (safe_text with keep_newlines)
+            emit(Note(f"Testes: {nota.text}", nota.kind), Line(saida, "muted"))
     if resultado.estado == "VALIDADO":
-        print("Nada foi aplicado ou executado. Revise o diff e use /aplicar ID ou /descartar ID.")
+        emit(Note("Nada foi aplicado ou executado. Revise o diff e use /aplicar ID ou /descartar ID.", "warn"))
 
 
 def _implementar(session, arg: str, authorized: bool) -> None:
@@ -94,38 +157,61 @@ def _aplicar(session, arg: str) -> None:
     patch_id = implementation.resolver_id(session.data_dir, arg)
     registro, diff = implementation.diff_validado(session.data_dir, patch_id)
     head = implementation._head(repository_root(session.repo))
-    print(f"\nPatch {patch_id} · ID curto {implementation.id_curto(patch_id)} · base {registro['commit_base']}"
-          f" · HEAD {head}")
+    if _rich():
+        emit(*_titulo_patch(patch_id, registro["estado"]), Field("Commit base", _safe(registro["commit_base"])),
+             Field("HEAD", _safe(head), tone="" if head == registro["commit_base"] else "error"))
+    else:
+        emit(Title(f"Patch {patch_id} · ID curto {implementation.id_curto(patch_id)} · base {registro['commit_base']}"
+                   f" · HEAD {head}"))
     if head != registro["commit_base"]:
         raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar. "
                          "Nada foi aplicado.")
     testes = (registro["desfechos"] or {}).get("testes") or {}
     if testes:
-        print(f"Testes na validação: código {testes.get('codigo')} · "
-              f"{_safe(' '.join(testes.get('comando', [])[3:]))}")
+        emit(Field("Testes na validação", f"código {testes.get('codigo')} · "
+                                          f"{_safe(' '.join(testes.get('comando', [])[3:]))}"))
     else:
-        print("Testes: aguardando revisão do diff; nenhum código candidato foi executado.")
+        emit(Note("Testes: aguardando revisão do diff; nenhum código candidato foi executado.", "info"))
     _mostrar_diff(diff)
     _confirmar_aplicacao(session, patch_id)
     motivos, verificacao = implementation.verificar_apos_revisao(session.data_dir, session.repo, patch_id)
     if motivos:
         raise ValueError("Patch REJEITADO após os testes revisados: " + "; ".join(motivos))
     if testes_revisados := verificacao.get("testes"):
-        situacao = ("prazo estourado" if testes_revisados["estourou_prazo"]
-                    else f"código {testes_revisados['codigo']}")
-        print(f"Testes após revisão: {situacao} em {testes_revisados['tempo']:.1f} s")
+        nota = _situacao(testes_revisados)
+        emit(Note(f"Testes após revisão: {nota.text}", nota.kind))
     implementation.aplicar(session.data_dir, session.repo, patch_id, verificacao=verificacao)
-    print(f"Patch {patch_id} APLICADO na árvore de trabalho. Nada foi commitado; revise com git diff.")
+    emit(Note(f"Patch {patch_id} APLICADO na árvore de trabalho. Nada foi commitado; revise com git diff.", "ok"))
+
+
+def _cartao(r: dict) -> list:
+    """Rich /patches: ``curto  ESTADO  data hora  arquivos``, then the full ID (and the reason) in muted."""
+    blocks = [Spans((("accent", f"{implementation.id_curto(r['id'])}  "), (_ESTADOS.get(r["estado"], ""),
+                     f"{_safe(r['estado']):<10}  "), ("muted", f"{_safe(r['criado_em'][:16]).replace('T', ' ')}  "),
+                     ("", _safe(", ".join(r["arquivos"])))), hang=4),
+              Line(f"  {_safe(r['id'])}", "muted")]
+    if r["motivo"]:
+        blocks.append(Spans((("muted", f"  {_safe(r['motivo'][:120])}"),), hang=2))
+    return blocks
 
 
 def _listar(session) -> None:
     registros = patches(session.data_dir)
     if not registros:
-        print("Nenhum patch registrado neste perfil.")
-    for r in registros:
-        motivo = f" · {_safe(r['motivo'][:120])}" if r["motivo"] else ""
-        print(f"{implementation.id_curto(r['id'])}  {r['id']}  {r['estado']:<10} {r['criado_em'][:19]}  "
-              f"{_safe(', '.join(r['arquivos']))}{motivo}")
+        emit(Note("Nenhum patch registrado neste perfil.", "info"))
+    if _rich():
+        if registros:
+            emit(Title("Patches", note=str(len(registros)), lead=False),
+                 *(block for numero, r in enumerate(registros) for block in ([Line("")] if numero else []) + _cartao(r)))
+        return
+    emit(*(Spans((("accent", f"{implementation.id_curto(r['id'])}  "), ("muted", f"{r['id']}  "),
+                  (_ESTADOS.get(r["estado"], ""), f"{r['estado']:<10} "), ("muted", f"{r['criado_em'][:19]}  "),
+                  ("", _safe(", ".join(r["arquivos"]))),
+                  ("muted", f" · {_safe(r['motivo'][:120])}" if r["motivo"] else "")), hang=2)
+           for r in registros))
+
+
+_ESTADOS = {"VALIDADO": "info", "APLICADO": "ok", "REJEITADO": "error", "DESCARTADO": "muted"}
 
 
 def handle_patch(session, command: str, arg: str | None, *, authorized: bool = False) -> None:
@@ -135,6 +221,6 @@ def handle_patch(session, command: str, arg: str | None, *, authorized: bool = F
         _aplicar(session, arg)
     elif command == "/descartar":
         registro = implementation.descartar(session.data_dir, implementation.resolver_id(session.data_dir, arg))
-        print(f"Patch {registro['id']} DESCARTADO.")
+        emit(Note(f"Patch {registro['id']} DESCARTADO.", "ok"))
     else:
         _listar(session)
