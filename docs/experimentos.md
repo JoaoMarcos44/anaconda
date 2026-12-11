@@ -237,6 +237,8 @@ Esses recibos históricos acompanharam os módulos selecionados e os identificad
 
 Na rodada sobre `2d9196c`, os dois comparadores leram os mesmos recibos e logs de testes sintéticos executados por pytest 9.0.2 no Windows, com Python 3.14.1. Foram 13 comparações. O anterior aprovou quatro alterações que exigiam investigação: omissão de um parâmetro anteriormente aprovado, omissão de um parâmetro anteriormente falho, falha transformada em skip e alteração de uma asserção com o mesmo identificador. O novo comparador classificou as quatro como inconclusivas. Ambos reconheceram a correção efetiva e a nova falha do parâmetro. O novo também distinguiu erros de preparação e de desmontagem e verificou o reaparecimento de um subteste anteriormente falho. Os cenários são reproduzíveis em `tests/test_benchmark_suite_comparison.py` com `-k real_pytest`.
 
+Os ciclos RSI de precisão da seleção de lentes (`b9fa7ef` a `5a3d64b`) estão registrados em [Precisão das lentes](experiments/lentes-precisao.md). O registro cobre os conjuntos de desenvolvimento, de treino, cego e selado, a comparação entre ganho em desenvolvimento e ganho cego, o desenho em duas etapas com o verificador por lente e a medição final no conjunto C.
+
 ## Custo da exportação do caso
 
 O comando `/caso-exportar` relia o mesmo estado para conferir o escopo e montar o dossiê. No protótipo sobre `873dff88`, o comando usa a leitura de `export_state` nas duas etapas. Cada nova exportação consulta o Ledger novamente e reflete as decisões registradas desde a anterior.
