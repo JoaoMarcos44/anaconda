@@ -277,12 +277,19 @@ def test_clean_small_whole_files_without_dependencies_stay_as_before(tmp_path):
 
 @pytest.mark.parametrize("question", [
     "Veja `loja/inexistente.py` e Pedido.fechar",
-    "Veja `config/inexistente.json`",
 ])
 def test_missing_cited_file_is_still_an_error(tmp_path, question):
     revision = _revision(tmp_path, {"loja/pedido.py": PY_PEDIDO})
     with pytest.raises(ValueError, match="ausente ou ambíguo"):
         _context(revision, question)
+
+
+def test_missing_cited_data_file_is_dropped_with_a_note(tmp_path):
+    # R8 fail-soft: an absent cited data file is not an error; the question routes as if it had not been cited.
+    revision = _revision(tmp_path, {"loja/pedido.py": PY_PEDIDO})
+    context = _context(revision, "Veja `config/inexistente.json`")
+    assert "arquivo citado não encontrado no escopo: config/inexistente.json" in context.text
+    assert "config/inexistente.json" not in context.paths
 
 
 @pytest.mark.parametrize("question", ["Veja `../fora.py`", "Veja `/etc/x.py`"])
@@ -331,8 +338,9 @@ def test_json_named_by_a_literal_in_the_sent_code_is_sent_only_with_config_on(tm
 @pytest.mark.parametrize("name", ["config/secrets.json", "config/api_token.json", "config/credentials.yaml"])
 def test_secret_named_data_file_is_not_sent_even_when_cited(tmp_path, name):
     revision = _revision(tmp_path, {"app/run.py": PY_OTHER, name: '{"a": 1}\n'})
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
-        _context(revision, f"Por que `app/run.py` lê `{name}`?")
+    context = _context(revision, f"Por que `app/run.py` lê `{name}`?")
+    assert name not in context.paths and '"a": 1' not in context.text
+    assert f"arquivo citado não encontrado no escopo: {name}" in context.text
 
 
 def test_secret_named_data_file_named_by_code_is_not_sent(tmp_path):
@@ -361,8 +369,9 @@ WORKFLOW = "name: ci\non: push\n"
 
 def test_hidden_cited_data_file_needs_config_on(tmp_path):
     files = {"app/run.py": PY_OTHER, ".github/workflows/ci.yml": WORKFLOW}
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
-        _context(_revision(tmp_path / "off", files), "O que `.github/workflows/ci.yml` roda?")
+    off = _context(_revision(tmp_path / "off", files), "O que `.github/workflows/ci.yml` roda?")
+    assert ".github/workflows/ci.yml" not in off.paths and "on: push" not in off.text
+    assert "arquivo citado não encontrado no escopo: .github/workflows/ci.yml" in off.text
     context = _context(_revision(tmp_path, files, include_config=True), "O que `.github/workflows/ci.yml` roda?")
     assert context.paths == (".github/workflows/ci.yml",)
 
@@ -385,8 +394,8 @@ def test_uncited_properties_and_go_mod_are_not_sent(tmp_path):
 
 def test_secret_named_properties_is_not_sent_even_when_cited(tmp_path):
     revision = _revision(tmp_path, {"app/run.py": PY_OTHER, "config/credentials.properties": "a=1\n"})
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
-        _context(revision, "O que `config/credentials.properties` define?")
+    context = _context(revision, "O que `config/credentials.properties` define?")
+    assert "config/credentials.properties" not in context.paths and "a=1" not in context.text
 
 
 # --- Precision guards: fuzzy only when the name is clearly code, library frames ignored ---

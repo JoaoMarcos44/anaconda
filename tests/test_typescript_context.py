@@ -73,8 +73,9 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
     monkeypatch.setattr(conversation, "typescript_excerpt_variants", unexpected_parser)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, ((path,), ()))
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
-        conversation._build_context(revision, 1024, ((), ("render",)))
+    # R8 fail-soft: the name absent from the searched files routes as a question naming nothing.
+    unnamed = conversation._build_context(revision, 1024, ((), ()))
+    assert conversation._build_context(revision, 1024, ((), ("render",))).text == unnamed.text
 
     monkeypatch.setattr(conversation, "typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
     monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
@@ -281,10 +282,11 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
 
     with pytest.raises(ValueError, match="Arquivo citado ausente ou ambíguo"):
         session.ask("Explique render() em src/outro.ts.", settings, scope, confirm=confirm)
-    with pytest.raises(ValueError, match="Função ou método ausente ou ambíguo"):
-        conversation.Conversation().ask("Explique render().", settings,
-            conversation.GitScope(repo, "src", profile), confirm=confirm)
-    assert len(previews) == len(sent) == 1
+    # R8 fail-soft: the unresolved name in scope `src` sends only what `src` sends for a general question.
+    conversation.Conversation().ask("Explique render().", settings,
+        conversation.GitScope(repo, "src", profile), confirm=confirm)
+    assert len(previews) == len(sent) == 2
+    assert all(p.startswith("src/") for p in previews[-1].paths)
 
 
 TS_DECORATED = b"""const ARGS = ["$event"];

@@ -5,7 +5,7 @@ import ast
 from bisect import bisect_right
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 import hashlib
 import json
@@ -369,7 +369,10 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix="", n
     rust = file_suffix == ".rs"
     new_java_methods = ({match.end() for match in _NEW_JAVA_METHOD_PREFIX.finditer(question)}
                         if file_suffix == ".java" else set())
+    trace_lines = _trace_line_spans(question)
     for call in re.finditer(r"\(\)", question):
+        if any(first <= call.start() < last for first, last in trace_lines):
+            continue
         start = end = call.start()
         while start:
             char = question[start - 1]
@@ -503,11 +506,17 @@ def _question_frames(question):
     Library frames (JDK packages, site-packages, node_modules, Go/Rust toolchains) are left out; a Java frame
     names its file by package path, never by the bare file name.
     """
+    return [frame for _, frame in _located_frames(question) if frame is not None]
+
+
+def _located_frames(question):
+    """(start, frame) of every trace frame in question order; a library frame is (start, None)."""
     frames, java_spans = [], []
     for match in _JAVA_FRAME.finditer(question):
         java_spans.append(match.span())
         module, qualified, filename, line = match.groups()
         if module or _JAVA_LIBRARY.match(qualified + "."):
+            frames.append((match.start(), None))
             continue
         package = qualified.split("$", 1)[0].rsplit(".", 1)[0] if "." in qualified else ""
         path = f"{package.replace('.', '/')}/{filename}" if package else filename
@@ -525,9 +534,32 @@ def _question_frames(question):
             path, line = name, int(_PYTHON_FRAME_LINE.match(question, end)[1])
         else:
             continue
-        if PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES and line > 0 and not _LIBRARY_PATH.search(path):
-            frames.append((start, _TraceFrame(path, line, python)))
-    return [frame for _, frame in sorted(frames, key=lambda item: item[0])]
+        if PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES and line > 0:
+            frames.append((start, None if _LIBRARY_PATH.search(path) else _TraceFrame(path, line, python)))
+    return sorted(frames, key=lambda item: item[0])
+
+
+def _trace_line_spans(question):
+    """Spans of the lines a pasted trace is made of: each frame line led by at most one word (`File`, `at`, `3:`),
+    the indented source line right after it and the one- or two-word function line right before it.
+
+    A `name()` read there is code the trace quotes, not a target the operator names.
+    """
+    lines, offset = [], 0
+    for line in question.splitlines(keepends=True):
+        lines.append((offset, offset + len(line), line))
+        offset += len(line)
+    starts = [start for start, _ in _located_frames(question)]
+    spans = set()
+    for number, (first, last, line) in enumerate(lines):
+        if not any(first <= start < last and len(question[first:start].split()) <= 1 for start in starts):
+            continue
+        spans.add((first, last))
+        if number + 1 < len(lines) and lines[number + 1][2][:1].isspace() and lines[number + 1][2].strip():
+            spans.add(lines[number + 1][:2])
+        if number and 0 < len(lines[number - 1][2].split()) <= 2:
+            spans.add(lines[number - 1][:2])
+    return sorted(spans)
 
 
 def _frame_match(frame, available):
@@ -660,6 +692,10 @@ def _may_declare_java(source, name):
         not char.isprintable() and not char.isspace() for char in source)
 
 
+class _UnresolvedName(ValueError):
+    """The named function or method is absent or ambiguous in the authorized scope."""
+
+
 def _resolve_named_targets(files, root, functions, requested):
     """Add files containing the requested definitions and return Java spans."""
     resolved = {name: set() for name in functions}
@@ -707,7 +743,7 @@ def _resolve_named_targets(files, root, functions, requested):
                 raise ValueError("O JDK 17 ou superior é necessário para localizar um método Java. Cite o arquivo para usar a fonte completa.")
             if named_files and java_methods:
                 raise ValueError("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
-            raise ValueError("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
+            raise _UnresolvedName("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
         requested.update(paths)
     return java_methods
 
@@ -1340,17 +1376,30 @@ def _data_file(revision, candidates, *, cited):
 
 
 def _cited_data_files(revision, names):
-    """Cited data files, each resolved like a cited source file; absent, ambiguous or secret ones are an error."""
-    files = {}
+    """(cited data files, each resolved like a cited source file; names absent or ambiguous in the scope).
+
+    A secret one is an error.
+    """
+    files, missing = {}, []
     for name in names:
         literal = _cited_data_name(name)
         found = _data_file(revision, (literal, f"{revision.scope}/{literal}") if literal else (), cited=True)
         if found is None:
-            raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
+            missing.append(str(name))
+            continue
         files[found[0]] = found[1]
     if privacy_flags(files):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
-    return files
+    return files, missing
+
+
+def _with_missing_note(context, missing):
+    """The context with one visible line per cited data file not found in the scope; nothing else changes."""
+    if not missing:
+        return context
+    note = "\n".join(f"arquivo citado não encontrado no escopo: {name}" for name in missing)
+    body = context.text.partition("\n")[2] if context.text.startswith(envelope.LEGEND_HEAD) else context.text
+    return replace(context, text=f"{note}\n{body}" if body else note)
 
 
 def _data_block(path, source):
@@ -1710,7 +1759,14 @@ def _slice_context(revision: Revision, budget: int) -> SourceContext:
 def _with_cited_data(revision, budget, target, data_names, **options):
     """Cited data files follow the context the rest of the question selects, numbered and within the budget."""
     filenames, functions = target
-    data_files = _cited_data_files(revision, data_names)
+    data_files, missing = _cited_data_files(revision, data_names)
+    if missing:
+        target = (tuple(name for name in filenames if name not in missing), functions)
+        rest = [name for name in data_names if name not in missing]
+        # A cited data file absent from the scope is dropped: the question routes as if it had not been cited.
+        context = (_with_cited_data(revision, budget, target, rest, **options) if rest
+                   else _build_context(revision, budget, target, **options))
+        return _with_missing_note(context, missing)
     # The legend is reserved too: the code context may come back as whole-file JSON, without one.
     reserve = _sized("\n".join(_data_block(path, text)[1] for path, text in data_files.items())) + 1
     if reserve > budget:
@@ -1753,10 +1809,20 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             context = None
         if context is not None:
             return _with_referenced_data(_with_companions(context, companions, budget), revision, budget)
+    cited = target
     target = _without_frames(target, index.entries)
     if any(target):
-        context = _targeted_context(index, revision, budget, target, exact_java=exact_java, scoped_java=scoped_java,
-                                    question=question)
+        try:
+            context = _targeted_context(index, revision, budget, target, exact_java=exact_java,
+                                        scoped_java=scoped_java, question=question)
+        except _UnresolvedName:
+            frames = tuple(name for name in cited[0] if isinstance(name, _Frame))
+            # Java and new-method proposals keep their hard errors: a missing name there may be a new method
+            # only one cited Java file authorizes.
+            if (scoped_java or not functions or len(frames) != len(cited[0]) or _NEW_JAVA_METHOD_PREFIX.search(question)
+                    or any(path.casefold().endswith(".java") for path in index.entries)):
+                raise
+            return _unnamed_context(revision, budget, frames, question)
         context = _with_named_callers(index, question, target, context, budget)
         return _with_referenced_data(context, revision, budget)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
@@ -1773,6 +1839,17 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if privacy_flags(selected):
         raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
     return SourceContext(revision, tuple(selected), render(selected))
+
+
+def _unnamed_context(revision, budget, frames, question):
+    """An absent or ambiguous name is dropped: the frames alone answer first, then what a question naming nothing
+    gets (inference, then the whole-scope plan). Both stay within the same authorized scope."""
+    if frames:
+        try:
+            return _build_context(revision, budget, (frames, ()), question=question)
+        except ValueError:
+            pass  # The frames alone do not fit or resolve: the question is answered as if it named nothing.
+    return _build_context(revision, budget, ((), ()), question=question)
 
 
 def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
