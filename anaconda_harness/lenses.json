@@ -985,7 +985,7 @@
        "sink": ".",
        "vincular": "todos",
        "controle": [
-        "(?:\\b(?P<pu>\\w+)\\s*=\\s*(?:urllib\\.parse\\.)?(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)[\\s\\S]{0,4000}?\\b(?P=pu)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:\\A(?=[\\s\\S]{0,40000}?(?:\\b(?:gethostbyname|getaddrinfo|ip_address)\\([^\\n]{0,160}\\b@v@\\b))(?=[\\s\\S]{0,40000}?(?:\\.is_(?:private|loopback|global|reserved|link_local)\\b)))|(?:\\b@v@\\s*=\\s*[fF]?[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?[\\\"'])|(?:\\b@v@\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))"
+        "(?:\\b(?P<pu>\\w+)\\s*=\\s*(?:urllib\\.parse\\.)?(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)[\\s\\S]{0,4000}?\\b(?P=pu)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:(?:urlparse|urlsplit)\\(\\s*@v@\\s*\\)\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))|(?:\\b@v@\\s*=\\s*[fF]?[\\\"']https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?[\\\"'])|(?:\\b@v@\\.(?:hostname|netloc)\\s*(?:(?:not\\s+)?in\\b|[!=]=))"
        ]
       },
       {
@@ -1060,6 +1060,8 @@
       {
        "sink": ".",
        "vincular": "todos",
+       "veta": "\\bfollowRedirects\\(\\s*(?:HttpClient\\.)?Redirect\\.(?:ALWAYS|NORMAL)\\b|\\bset(?:Instance)?FollowRedirects\\(\\s*true\\b|\\.followRedirects\\(\\s*true\\b",
+       "escopo": "arquivo",
        "controle": [
         "(?:\\.(?:contains|containsKey|equals|equalsIgnoreCase)\\(\\s*@v@\\.getHost\\(\\)|\\b@v@\\.getHost\\(\\)\\s*\\)?\\s*\\.(?:equals|equalsIgnoreCase)\\()|(?:\\b@v@\\s*=\\s*\\\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\\\"'\\x60{\\n]{0,200})?\\\")"
        ]
@@ -1173,6 +1175,9 @@
       "\\.(?:get|post|put|patch|delete|head|request)\\(\\s*&?[a-z_]\\w{0,40}(?:\\.[a-z_]\\w{0,40}){0,3}\\.(?i:url|uri|endpoint|target|host|link|callback|webhook|destino|alvo|endereco)\\w*\\s*[,)]",
       "\\.parse::<\\s*(?:hyper::|http::)?Uri\\s*>\\(",
       ":\\s*(?:hyper::|http::)?Uri\\s*=\\s*[\\w.]+\\.parse\\("
+     ],
+     "compostos": [
+      {"sink": "\\b(?:from_str_with_resolver|from_reader_with_resolver|with_resolver)\\(", "exige": "\\bquick_xml\\b"}
      ],
      "neutralizadores": [
       {"sink": "\\.(?:get|post|put|patch|delete|head|request)\\(\\s*&?(?P<v>[A-Z][A-Z0-9_]*)\\s*[,)]", "escopo": "arquivo", "controle": ["\\b(?:pub(?:\\([^)\\n]*\\))?\\s+)?(?:const|static)\\s+@v@\\s*:\\s*&(?:'static\\s+)?str\\s*=\\s*\"https?://[A-Za-z0-9.-]{1,253}(?::\\d{1,5})?(?:/[^\"{}\\n]*)?\"\\s*;"], "veta": "\\blet\\s+(?:mut\\s+)?@v@\\b|\\bstatic\\s+mut\\s+@v@\\b"},
