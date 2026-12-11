@@ -126,7 +126,7 @@ def test_welcome_login_matches_selected_provider_without_extra_actions(provider,
     expected = "/login claude-code" if provider == "claude-code" else "/login entrar"
     other = "/login entrar" if provider == "claude-code" else "/login claude-code"
     assert expected in text and other not in text
-    assert len([line for line in text.splitlines() if line.lstrip().startswith("/")]) == 4
+    assert len([line for line in text.splitlines() if line.split() and line.split()[0] in COMMANDS]) == 4
     if width is not None:
         assert all(get_cwidth(line) <= width for line in text.splitlines())
 
