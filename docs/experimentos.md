@@ -239,6 +239,8 @@ Na rodada sobre `2d9196c`, os dois comparadores leram os mesmos recibos e logs d
 
 Os ciclos RSI de precisão da seleção de lentes (`b9fa7ef` a `5a3d64b`) estão registrados em [Precisão das lentes](experiments/lentes-precisao.md). O registro cobre os conjuntos de desenvolvimento, de treino, cego e selado, a comparação entre ganho em desenvolvimento e ganho cego, o desenho em duas etapas com o verificador por lente e a medição final no conjunto C.
 
+A generalização do construtor de contexto em conjuntos cegos novos (G e H, 2026-12-11) está em [Generalização do contexto](experiments/contexto-generalizacao.md): a queda de recall fora de A e B, o efeito do PR comparado com a base `07548e4`, o diagnóstico do G e as decisões de política pendentes.
+
 ## Custo da exportação do caso
 
 O comando `/caso-exportar` relia o mesmo estado para conferir o escopo e montar o dossiê. No protótipo sobre `873dff88`, o comando usa a leitura de `export_state` nas duas etapas. Cada nova exportação consulta o Ledger novamente e reflete as decisões registradas desde a anterior.
