@@ -1,5 +1,6 @@
 """Check serialized Python source variants at conversation budget boundaries."""
 
+import ast
 from hashlib import sha256
 from unittest.mock import Mock
 
@@ -16,6 +17,15 @@ BODY = (6, 7)
 MODULE = (1, 2, *BODY)
 HELPER = (1, 2, 3, 4, *BODY)
 QUESTION = f"Confira calcular() no arquivo {PATH}."
+
+
+def defined_on(source, numbers):
+    """R7/R3(b): a name whose def, class or module assignment is on the sent rows is not external."""
+    tree = ast.parse(source)
+    names = {node.name for node in tree.body
+             if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.lineno in numbers}
+    return names | {target.id for node in tree.body if isinstance(node, ast.Assign) and node.lineno in numbers
+                    for target in node.targets if isinstance(target, ast.Name)}
 
 
 @pytest.fixture
@@ -36,7 +46,8 @@ def contexts(tmp_path, request):
 
     def context(numbers):
         payload = {"path": PATH, "lines": [(n, lines[n - 1]) for n in numbers],
-                   "external_names": ["LIMITE", "helper", "math"]}
+                   "external_names": [name for name in ("LIMITE", "helper", "math")
+                                      if name not in defined_on(source, numbers)]}
         text = conversation._numbered_source("alvo", payload)
         return SourceContext(revision, (PATH,), text, tuple(numbers))
 
@@ -154,7 +165,9 @@ def long_contexts(tmp_path):
 
     def context(first):
         rows = [(number, lines[number - 1]) for number in range(first, len(lines) + 1)]
-        payload = {"path": PATH, "lines": rows, "external_names": ["helper", "math"]}
+        sent = defined_on(source, [number for number, _ in rows])
+        payload = {"path": PATH, "lines": rows,
+                   "external_names": [name for name in ("helper", "math") if name not in sent]}
         return SourceContext(revision, (PATH,), conversation._numbered_source("alvo", payload),
                              tuple(number for number, _ in rows))
 

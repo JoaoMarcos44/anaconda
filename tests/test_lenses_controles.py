@@ -5,10 +5,12 @@ reconhecido no mesmo fluxo (linha, função ou arquivo, conforme o neutralizador
 ambíguo mantém a lente. Segredos são sentinelas falsas; hosts usam example.test.
 """
 import copy
+import importlib.util
 import json
 import re
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 
@@ -5401,7 +5403,12 @@ def test_ciclo7_prefiltro_nao_muda_nenhuma_selecao(monkeypatch):
     entradas += [a for _, a in MAIUSCULAS_COM_DADO.values()] + list(MAIUSCULAS_CONSTANTES.values())
     entradas += [{"app/r.py": c} for c, _ in POPEN_C7.values()] + [{"q/q.go": c} for c, _ in GO_TIPOS_C7.values()]
     entradas += [a for _, a, _ in globals().get("SONDAS_7B", {}).values()]
-    entradas += __import__("test_lenses_recall_7b").sondas_7b()  # cycle 7b recall probes (code-defined sinks too)
+    # CI runs pytest with --import-mode=importlib, where test modules cannot import each other: load by path.
+    spec = importlib.util.spec_from_file_location("_lenses_recall_7b_sondas",
+                                                  Path(__file__).with_name("test_lenses_recall_7b.py"))
+    recall_7b = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recall_7b)
+    entradas += recall_7b.sondas_7b()  # cycle 7b recall probes (code-defined sinks too)
 
     def resumo(arquivos):
         s = lenses.selecionar(arquivos)
