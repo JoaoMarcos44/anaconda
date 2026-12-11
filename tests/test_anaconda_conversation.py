@@ -384,7 +384,7 @@ def test_symbol_uses_exact_generic_file_scope(tmp_path, codex, suffix, source):
     preview, = confirm.call_args.args
     assert preview.paths == (path,) and preview.lines == ()
     assert result["selected"] == [path] and result["commit"] == preview.revision.commit == head
-    assert "Use a linguagem do arquivo alvo ao propor código." in preview.text.splitlines()[0]
+    assert preview.text.splitlines()[0].startswith("Fontes Git") and "Use " not in preview.text.splitlines()[0]  # R7
     assert json.loads(preview.text.splitlines()[-1]) == {path: source}
     prompt = codex.call_args.args[0]
     assert preview.text in prompt and "alteracao local" not in prompt and "vizinho" not in prompt
@@ -435,11 +435,19 @@ def test_repeating_subset_or_unapproved_symbols_resolves_again(repeated_symbol_s
         with pytest.raises(ValueError, match="cancelado"):
             chat.ask("Confira calcular() em src/alvo.py.", settings, scope, confirm=confirm)
 
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
+    # R8 fail-soft: the ambiguous name resolves again as a question naming nothing, confirmed again.
+    if approve:
         chat.ask("E calcular()?", settings, scope, confirm=confirm)
+    else:
+        with pytest.raises(ValueError, match="cancelado"):
+            chat.ask("E calcular()?", settings, scope, confirm=confirm)
+    general = Mock(return_value=False)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask("Conte sobre o projeto.", settings, scope, confirm=general)
 
-    assert not chat.history and chat.hits == 0
-    assert confirm.call_count == 1 and codex.call_count == int(approve)
+    assert chat.hits == 0 and len(chat.history) == int(approve)  # A new target clears the history.
+    assert set(confirm.call_args.args[0].paths) == set(general.call_args.args[0].paths)
+    assert confirm.call_count == 2 and codex.call_count == 2 * int(approve)
 
 
 def test_history_uses_utf8_budget_and_omits_sensitive_responses(codex, monkeypatch):
@@ -839,9 +847,7 @@ def declined_context(monkeypatch):
 
 @pytest.mark.parametrize(("question", "error"), [
     ("Explique ausente.py.", "Arquivo citado"),
-    ("Explique naoexiste().", "ausente ou amb"),
     ("Explique total.py.", "Arquivo citado"),
-    ("Explique calcular().", "ausente ou amb"),
     ("Explique src/grande.py.", "or.amento"),
 ])
 def test_failed_target_does_not_poison_the_next_general_question(continuity_scope, declined_context, question, error):
@@ -855,6 +861,16 @@ def test_failed_target_does_not_poison_the_next_general_question(continuity_scop
         chat.ask("Conte sobre o projeto.", settings, scope, confirm=declined_context)
     assert set(declined_context.call_args.args[0].paths) == expected
     assert (chat.builds, chat.hits, chat.approved) == (1, 0, False)
+
+
+@pytest.mark.parametrize("question", ["Explique naoexiste().", "Explique calcular()."])
+def test_absent_or_ambiguous_name_sends_what_a_general_question_sends(continuity_scope, declined_context, question):
+    # R8 fail-soft: an absent or ambiguous name no longer fails; the confirmation lists the general selection.
+    scope, expected = continuity_scope
+    settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
+    with pytest.raises(ValueError, match="cancelado"):
+        Conversation().ask(question, settings, scope, confirm=declined_context)
+    assert set(declined_context.call_args.args[0].paths) == expected
 
 
 @pytest.mark.parametrize("previously_approved", [False, True])

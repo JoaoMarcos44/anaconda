@@ -178,7 +178,8 @@ def test_go_call_with_shadowed_type_name_does_not_select_a_method(tmp_path, monk
     ("type Reader struct{}\ntype Outer struct{ Reader }\nfunc (Reader) Read() {}\n", "Outer.Read"),
     ("type Other struct{}\ntype Reader = Other\nfunc (Other) Read() {}\n", "Reader.Read"),
     ("type Reader interface { Read() }\n", "Reader.Read"),
-    ("func (Reader) Read() {}\n", "Reader.Read"),
+    # A receiver whose type lives in another file of the package is proven: see test_cross_file_r5.
+    ("import Reader \"io\"\nfunc (Reader) Read() {}\n", "Reader.Read"),
     ("type Reader struct{}\ntype Reader struct{}\nfunc (Reader) Read() {}\n", "Reader.Read"),
     ("type Reader struct{}\nfunc (Reader) Read() {}\nfunc (*Reader) Read() {}\n", "Reader.Read"),
     ("type Reader struct{}; type Other struct{}\nfunc (Reader) Read() {}\n", "Reader.Read"),

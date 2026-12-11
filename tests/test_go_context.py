@@ -39,7 +39,8 @@ def test_go_recovers_only_a_complete_function_from_one_explicit_file(tmp_path, m
         excerpt = conversation._build_context(revision, budget, explicit)
         assert excerpt.paths == (path,) and excerpt.lines == (2, 3, *closing)
         assert "return n / 8" in excerpt.text and "omitido" not in excerpt.text
-        assert ('"}' + trailing + '"' in excerpt.text) == bool(closing)
+        rows = [line.split("|", 1)[1] for line in excerpt.text.splitlines() if line[:1].isdigit()]
+        assert ("}" + trailing in rows) == bool(closing)
 
     with monkeypatch.context() as patched:
         patched.setattr(typescript_context, "_parser_path", lambda *_: None)
@@ -49,7 +50,7 @@ def test_go_recovers_only_a_complete_function_from_one_explicit_file(tmp_path, m
     if closing:
         assert full.lines == ()  # nada a enxugar: segue o JSON integral, mais barato
     else:
-        assert full.lines == (1, 2, 3, *range(5, 205)) and "Arquivo citado inteiro" in full.text
+        assert full.lines == (1, 2, 3, *range(5, 205)) and " (arquivo)\n" in full.text
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, conversation._question_target("Explique grupos()."))
 
@@ -97,7 +98,7 @@ func Target(local Local, req *http.Request) {
     assert context.lines == (3, 4, 11, 12, 13, *core[:-1])
     assert context.base_context is None
     with pytest.raises(ValueError, match="excede o orçamento"):
-        conversation._build_context(revision, 400, target)
+        conversation._build_context(revision, 380, target)
 
 
 def test_go_does_not_treat_locally_bound_selectors_as_import_use(tmp_path):

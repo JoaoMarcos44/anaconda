@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from anaconda_harness import conversation, cross_file, typescript_context
+from anaconda_harness import conversation, cross_file, envelope, typescript_context
 from anaconda_harness.slicing import physical_lines
 from anaconda_harness.conversation import Revision, SourceContext
 from anaconda_harness.experiment_data import fixture_repository
@@ -47,11 +47,11 @@ def _lean_full(context, path, source):
         _full(context, path, source)
         return
     assert context.lines == tuple(rows) and context.lines_by_path == ((path, tuple(rows)),)
-    assert "Arquivo citado inteiro do commit" in context.text
+    assert " (arquivo)\n" in context.text
 
 
 def _rows(context):
-    return dict(json.loads(context.text.splitlines()[-1])["lines"])
+    return envelope.blocks(context.text, context.paths)[context.paths[0]].rows
 
 
 def _has_parser(revision, grammar=None):

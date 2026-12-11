@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import cli, codex, snapshot, terminal
+from anaconda_harness import cli, codex, envelope, snapshot, terminal
 from anaconda_harness.claims import claim_graph
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.dependencies import adjacency, maximum_coverage, topology
@@ -262,8 +262,7 @@ def test_console_and_cli_slice_deliver_only_selected_lines_after_consent(project
     result = invoke([*args, "--prompt", "Explique o cálculo", "--format", "json"], capsys)
     assert result["selected"] == ["src/a.py"]
     prompt = transport.call_args.args[0]
-    _, slice_json, _ = prompt.rsplit("\n", 2)
-    assert json.loads(slice_json)["lines"] == [[row["line"], row["text"]] for row in part["lines"]]
+    assert envelope.blocks(prompt, ("src/a.py",))["src/a.py"].rows == {row["line"]: row["text"] for row in part["lines"]}
     assert "valor + 2" in prompt and "45678" not in prompt
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src/a.py\n/fatiar 7\nPor quê?\nsim\n/sair\n"))
     assert terminal.session(data_dir=profile) == 0

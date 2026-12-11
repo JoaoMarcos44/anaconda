@@ -1,5 +1,7 @@
 """Exercise mapping and helper evidence at the serialized conversation boundary."""
 
+import ast
+
 import pytest
 
 from anaconda_harness import conversation
@@ -19,10 +21,16 @@ def contexts(tmp_path, source, selections, external):
     revision = scope.revision()
     lines = source.splitlines()
     result = {}
+    tree = ast.parse(source)
     for name, numbers in selections.items():
+        # R7/R3(b): a name whose def, class or module assignment is on the sent rows is not external.
+        sent = {node.name for node in tree.body
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.lineno in numbers}
+        sent |= {target.id for node in tree.body if isinstance(node, ast.Assign) and node.lineno in numbers
+                 for target in node.targets if isinstance(target, ast.Name)}
         payload = {"path": PATH, "lines": [(n, lines[n - 1]) for n in numbers],
-                   "external_names": external, "omitted": "restante do arquivo"}
-        text = conversation._numbered_source("Função do commit", payload)
+                   "external_names": [item for item in external if item not in sent]}
+        text = conversation._numbered_source("alvo", payload)
         result[name] = SourceContext(revision, (PATH,), text, tuple(numbers))
     return scope, result
 
@@ -47,7 +55,7 @@ def send(monkeypatch, scope, budget):
     return selected
 
 
-def test_wire_preserves_original_import_at_the_267_byte_boundary(tmp_path, monkeypatch):
+def test_wire_preserves_original_import_at_the_233_byte_boundary(tmp_path, monkeypatch):
     source = ('from types import MappingProxyType\n'
               'from decimal import Decimal\n'
               'ESCAPES = MappingProxyType({"x": "X"})\n'
@@ -57,8 +65,8 @@ def test_wire_preserves_original_import_at_the_267_byte_boundary(tmp_path, monke
               '    return ESCAPES[key], Decimal(3)\n')
     selections = {"body": (6, 7), "module": (2, 6, 7), "mapping": (1, 2, 3, 6, 7)}
     scope, choices = contexts(tmp_path, source, selections, ["Decimal", "ESCAPES"])
-    assert choices["module"].size_bytes == 267
-    assert choices["mapping"].size_bytes == 357
+    assert choices["module"].size_bytes == 233
+    assert choices["mapping"].size_bytes == 302  # R3(b): ESCAPES is defined on sent line 3
 
     selected = send(monkeypatch, scope, wire_size(choices["module"]))
     assert selected.lines == selections["module"]
@@ -110,8 +118,8 @@ def test_raw_budget_keeps_existing_helper_before_mapping():
     assert names == ["ESCAPES", "helper", "math"]
 
 
-@pytest.mark.parametrize(("offset", "expected"), [(0, "mapping"), (-1, "body")])
-def test_packed_mapping_fallback_uses_serialized_size(tmp_path, monkeypatch, offset, expected):
+@pytest.mark.parametrize(("offset", "expected"), [(0, "mapping"), (-1, "helper")])
+def test_mapping_fallback_uses_serialized_size(tmp_path, monkeypatch, offset, expected):
     source = ('from types import MappingProxyType as p\nX=p({})\n'
               'def h(v):\n    return v\n'
               'def calcular(v):\n' + '    v += 1\n' * 21 + '    return h(v), X\n'
@@ -119,7 +127,7 @@ def test_packed_mapping_fallback_uses_serialized_size(tmp_path, monkeypatch, off
     body = tuple(range(5, 28))
     selections = {"body": body, "helper": (3, 4, *body), "mapping": (1, 2, 3, 4, *body)}
     scope, choices = contexts(tmp_path, source, selections, ["X", "h"])
-    assert wire_size(choices["body"]) < wire_size(choices["mapping"]) < wire_size(choices["helper"])
+    assert wire_size(choices["body"]) < wire_size(choices["helper"]) < wire_size(choices["mapping"])
 
     selected = send(monkeypatch, scope, wire_size(choices["mapping"]) + offset)
     assert selected.lines == selections[expected]

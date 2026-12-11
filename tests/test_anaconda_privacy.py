@@ -240,6 +240,102 @@ class PrivacyTests(unittest.TestCase):
              patch.object(socket, "socket", side_effect=AssertionError("unexpected network access")):
             self.assertEqual(privacy_flags({"source.py": "no sensitive content"}), [])
 
+    def test_credentials_embedded_in_urls_are_detected_in_every_file_type(self):
+        cases = {
+            "settings.py": 'DATABASE_URL = "postgres://admin:hunter2@db/prod"',
+            "app.properties": "spring.datasource.url=jdbc:mysql://root:hunter2@db/x",
+            "deploy.yaml": "db-dsn: postgres://u:hunter2@h/d",
+            "README.md": "see https://u:s3cr3t@h/x",
+            "cache.ts": "const url = 'redis://:p4ss@cache:6379/0';",
+        }
+        for path, source in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(privacy_flags({path: source}), [flag(path, 1, "credential_url")])
+
+    def test_url_placeholders_references_and_non_credentials_are_safe(self):
+        safe = [
+            "postgres://user:password@localhost/db",
+            "postgres://${DB_USER}:${DB_PASS}@h/d",
+            "https://user:<password>@h",
+            "https://user:%PASS%@h",
+            "https://user:$PASS@h",
+            "https://user:{{x}}@h",
+            "https://user:SECRET@h",
+            "https://user:senha@h",
+            "https://user:pwd@h",
+            "https://user:pass@h",
+            "postgres://postgres:postgres@localhost/db",
+            "amqp://guest:guest@rabbit/",
+            "https://user:changeme@h",
+            "http://localhost:8080/x",
+            "http://[::1]:80/",
+            "git@github.com:org/repo.git",
+            "https://h/x?next=a:b@c",
+            "mailto:a@b.c",
+        ]
+        for line in safe:
+            with self.subTest(line=line):
+                self.assertEqual(privacy_flags({"notes.txt": line, "app.properties": "url=" + line}), [])
+
+    def test_go_mysql_dsn_without_scheme_is_detected(self):
+        cases = {
+            "db.go": 'db, err := sql.Open("mysql", "user:hunter2@tcp(h:3306)/d")',
+            "deploy.yaml": "dsn: user:hunter2@tcp(h:3306)/d",
+            "sock.go": 'dsn := "app:s3cr3t@unix(/tmp/mysql.sock)/d"',
+        }
+        for path, source in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(privacy_flags({path: source}), [flag(path, 1, "credential_url")])
+        for line in ("root@tcp(h:3306)/d", "user:password@tcp(h)/d", "root:root@tcp(h)/d",
+                     "user:${DB_PASS}@tcp(h)/d", "user:<senha>@udp(h)/d", "user:changeme@tcp(h)/d"):
+            with self.subTest(line=line):
+                self.assertEqual(privacy_flags({"db.go": f'dsn := "{line}"'}), [])
+
+    def test_connection_string_passwords_are_detected(self):
+        for source in ('conn = "Server=x;User Id=sa;Password=hunter2"',
+                       'var c = "Host=h;Username=u;Pwd=hunter2;Database=d";',
+                       "conn = 'Password=hunter2;Server=x'"):
+            with self.subTest(source=source):
+                self.assertEqual(privacy_flags({"db.cs": source}), [flag("db.cs", 1, "sensitive_assignment")])
+        for source in ("password = get_password()", "connect(password=pw)", 'q = "password=" + pw',
+                       'c = "Server=x;Password=${DB_PASS}"', 'c = "Server=x;Password=<secret>"',
+                       'c = "Server=x;Password=;Database=d"'):
+            with self.subTest(source=source):
+                self.assertEqual(privacy_flags({"db.cs": source}), [])
+
+    def test_password_like_key_segments_are_detected(self):
+        cases = {
+            "app.properties": ["db.pwd=hunter2", "smtp.pass=hunter2", "key.passphrase: hunter2"],
+            "deploy.yaml": ["db-pwd: hunter2", "smtp_pass: hunter2"],
+            ".env": ["DB_PASS=hunter2"],
+            ".env.local": ["SMTP_PWD=hunter2"],
+            "service.ini": ["password = hunter2"],
+            "tool.cfg": ["db.password=hunter2"],
+            "nginx.conf": ["upstream.pass: hunter2"],
+            "settings.py": ['dbPass = "hunter2"', 'DB_PWD = "hunter2"'],
+            "config.json": ['{"db_pass": "hunter2"}'],
+        }
+        for path, lines in cases.items():
+            for line in lines:
+                with self.subTest(path=path, line=line):
+                    rules = [item["rule"] for item in privacy_flags({path: line})]
+                    self.assertEqual(rules, ["sensitive_assignment"])
+
+    def test_pass_inside_a_word_placeholders_and_source_code_are_safe(self):
+        cases = {
+            "app.properties": ["cache.bypass=true", "nav.compass=north", "job.firstpass=hunter2",
+                               "db.pwd=${DB_PWD}", "smtp.pass=changeme", "db.pass="],
+            "deploy.yaml": ["bypass: hunter2", "compass: hunter2", "db-pwd: <password>"],
+            ".env": ["BYPASS=hunter2", "DB_PASS=$DB_PASS_FROM_VAULT"],
+            "settings.py": ['bypass = "hunter2"', 'compass = "hunter2"',
+                            "x.password = getpass()", "db.pwd = read_secret()"],
+            "Main.java": ["props.pass = loadPass();"],
+        }
+        for path, lines in cases.items():
+            for line in lines:
+                with self.subTest(path=path, line=line):
+                    self.assertEqual(privacy_flags({path: line}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

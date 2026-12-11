@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from anaconda_harness import conversation, cross_file, terminal, typescript_context
+from anaconda_harness import conversation, cross_file, envelope, terminal, typescript_context
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt, Revision
 from anaconda_harness.cross_file import Unresolved
 from anaconda_harness.experiment_data import fixture_repository
@@ -60,16 +60,9 @@ def _shown_lines(context):
     """Line numbers per file as they appear in the text actually sent."""
     shown = {}
     for line in context.text.splitlines():
-        if not line.startswith("{"):
-            continue
-        payload = json.loads(line)
-        if "lines" not in payload:
-            shown.update({path: None for path in payload if path in context.paths})
-            continue
-        numbers = []
-        for first, value in payload["lines"]:
-            numbers.extend(range(first, first + len(value)) if isinstance(value, list) else [first])
-        shown[payload["path"]] = tuple(numbers)
+        if line.startswith("{"):
+            shown.update({path: None for path in json.loads(line) if path in context.paths})
+    shown.update({path: tuple(item.rows) for path, item in envelope.blocks(context.text, context.paths).items()})
     return shown
 
 
@@ -84,10 +77,10 @@ def test_target_brings_dependency_blocks_types_and_constants_first(tmp_path, dou
     context = _context(_revision(tmp_path))
     assert context.paths == (CITED, "loja/modelo.py", "loja/taxas.py", "loja/regras.py")
     assert "FORA_DO_RECORTE" not in context.text
-    assert "Dependência em outro arquivo do commit (nome `Pedido`, tipo)" in context.text
-    assert "Dependência em outro arquivo do commit (nome `aplicar`, chamada)" in context.text
-    cited = json.loads(next(line for line in context.text.splitlines() if f'"path":"{CITED}"' in line))
-    assert "dependencies" not in cited and "unresolved_dependencies" not in cited
+    assert "@@ loja/modelo.py (dependência)" in context.text
+    assert "@@ loja/regras.py (dependência)" in context.text
+    cited = envelope.blocks(context.text, context.paths)[CITED]
+    assert not any(line.startswith(envelope.UNRESOLVED) for line in cited.meta)
     assert dict(context.lines_by_path)["loja/modelo.py"] == (41, 42)
     _consistent(context)
 
@@ -109,7 +102,7 @@ def test_prompt_window_discards_dependencies_first(tmp_path, doubles):
     budget = Prompt(system, target_only, conversation._messages([], "q")).size()
     prompt = Prompt(system, context, conversation._messages([], "q"))
     assert prompt.fit_history([], budget) <= budget
-    assert prompt.sources is target_only and "Dependência em outro arquivo" not in prompt.text
+    assert prompt.sources is target_only and "(dependência)" not in prompt.text
 
 
 def test_dependencies_never_exceed_the_floor_over_the_whole_cited_file(tmp_path, doubles):
@@ -118,8 +111,8 @@ def test_dependencies_never_exceed_the_floor_over_the_whole_cited_file(tmp_path,
     whole = len(conversation._source_json({CITED: CITED_SOURCE}, conversation._FULL_HEADER).encode("utf-8"))
     assert context.size_bytes <= max(whole * 1.25, whole + conversation._DEPENDENCY_FLOOR)
     assert "loja/modelo.py" not in context.paths
-    cited = json.loads(next(line for line in context.text.splitlines() if f'"path":"{CITED}"' in line))
-    assert {"name": "Pedido", "kind": "tipo", "reason": cross_file.BUDGET} in cited["unresolved_dependencies"]
+    cited = envelope.blocks(context.text, context.paths)[CITED]
+    assert "Pedido (tipo, orçamento)" in cited.meta[0] and cited.meta[0].startswith(envelope.UNRESOLVED)
 
 
 def test_small_cited_file_still_fits_a_proven_dependency_of_a_few_kilobytes(tmp_path, doubles):
@@ -152,23 +145,28 @@ def test_at_most_three_dependency_files(tmp_path, doubles):
 
 def test_file_scope_sends_nothing_from_other_files(tmp_path, doubles):
     context = _context(_revision(tmp_path, scope=CITED))
-    assert context.paths == (CITED,) and "Dependência em outro arquivo" not in context.text
+    assert context.paths == (CITED,) and "(dependência)" not in context.text
 
 
 def test_private_dependency_is_omitted(tmp_path, doubles):
     files = {**FILES, "loja/regras.py": 'api_key = "fixture-sensitive-1234"\n' + FILES["loja/regras.py"]}
     context = _context(_revision(tmp_path, files))
     assert "loja/regras.py" not in context.paths and "fixture-sensitive" not in context.text
-    cited = json.loads(next(line for line in context.text.splitlines() if f'"path":"{CITED}"' in line))
-    assert {"name": "aplicar", "kind": "chamada", "reason": cross_file.PRIVATE} in cited["unresolved_dependencies"]
+    cited = envelope.blocks(context.text, context.paths)[CITED]
+    assert "aplicar (chamada, privacidade)" in cited.meta[0] and cited.meta[0].startswith(envelope.UNRESOLVED)
 
 
 def test_without_unresolved_list_the_context_is_unchanged(tmp_path, doubles):
+    # R5: only None (unproven target) skips the analysis; an empty list still runs it, and an imported
+    # constant referenced in the cited file outside its imports is within reach.
     revision = _revision(tmp_path)
     doubles["unresolved"] = None
     without = _context(revision)
     doubles["unresolved"] = ()
-    assert _context(revision).text == without.text and without.paths == (CITED,)
+    empty = _context(revision)
+    assert without.paths == (CITED,) and dict(empty.restorable) == {CITED: (3,)}  # R6: import covered by its block
+    assert set(dict(empty.lines_by_path)[CITED]) | {3} == set(without.lines)
+    assert "@@ loja/taxas.py (dependência)\n1|TAXA = 3" in empty.text
 
 
 def test_whole_cited_file_also_gains_dependencies(tmp_path, doubles):
@@ -177,7 +175,7 @@ def test_whole_cited_file_also_gains_dependencies(tmp_path, doubles):
     doubles["unresolved"] = (Unresolved("Pedido", "tipo", ".modelo"),)
     context = _context(_revision(tmp_path, {**FILES, CITED: small}))
     assert context.lines_by_path == ((CITED, None), ("loja/modelo.py", (41, 42)))
-    assert json.loads(context.text.splitlines()[1]) == {CITED: small}
+    assert json.loads(context.text.splitlines()[2]) == {CITED: small}
     _consistent(context)
 
 

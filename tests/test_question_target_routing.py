@@ -68,7 +68,7 @@ def _is_full(context, path, source):
         return json.loads(context.text.splitlines()[-1]) == {path: source}
     # C4: recuo integral mantém comentários; só saem linhas de estrutura e imports sem uso.
     rows = cross_file.lean_rows(path, source, dict(enumerate(physical_lines(source), 1)), keep_comments=True)
-    return context.lines == tuple(rows) and "Arquivo citado inteiro do commit" in context.text
+    return context.lines == tuple(rows) and " (arquivo)\n" in context.text
 
 
 PY_PATH = "loja/pedido.py"

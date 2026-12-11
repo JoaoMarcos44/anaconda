@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from anaconda_harness import conversation, terminal
+from anaconda_harness import conversation, envelope, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.snapshot import MAX_FILE_BYTES
@@ -53,9 +53,10 @@ def test_mixed_reference_preview_and_exact_utf8_budget(mixed_repo, monkeypatch, 
     assert preview.paths == (JAVA_PATH, PYTHON_PATH)
     assert preview.reference_paths == (PYTHON_PATH,)
     assert preview.lines == (1, 2, 3, 4)  # C4: a `}` sozinha não vai
-    assert objects == [{"path": JAVA_PATH, "lines": [[n, JAVA.splitlines()[n - 1]] for n in (1, 2, 3, 4)],
-                        "omitted": "restante do arquivo"}, {PYTHON_PATH: PYTHON}]
-    assert "Use Java nas propostas de código." in preview.text
+    assert objects == [{PYTHON_PATH: PYTHON}]
+    assert envelope.blocks(preview.text, (JAVA_PATH,))[JAVA_PATH].rows == {
+        n: JAVA.splitlines()[n - 1] for n in (1, 2, 3, 4)}
+    assert preview.text.startswith(envelope.legend(preview.text.partition("\n")[2]) + "\n@@ " + JAVA_PATH + " (alvo)")
     assert "referência" in preview.text.casefold() and "referência" in capsys.readouterr().out.casefold()
     assert "int outra()" not in preview.text
     assert result["selected"] == [JAVA_PATH, PYTHON_PATH]

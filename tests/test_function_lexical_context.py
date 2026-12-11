@@ -1,12 +1,11 @@
 """Exercise lexical dependencies in bounded Git function previews."""
 
 import hashlib
-import json
 import subprocess
 
 import pytest
 
-from anaconda_harness import conversation, slicing
+from anaconda_harness import conversation, envelope, slicing
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_context import context, prepare
 from anaconda_harness.experiment_data import fixture_repository
@@ -48,8 +47,8 @@ def test_large_python_blob_is_previewed_only_for_one_named_function(tmp_path, mo
         assert "cancelado" in str(failure.value)
         assert context.paths == (path,) and context.revision.commit == commit
         assert context.lines == (1, 3, 4)
-        payload = json.loads(context.text.split("\n", 1)[1])
-        assert payload["lines"] == [[1, dependency.rstrip()], [3, "def calcular():"], [4, "    return Decimal(1)"]]
+        rows = envelope.blocks(context.text, context.paths)[path].rows
+        assert rows == {1: dependency.rstrip(), 3: "def calcular():", 4: "    return Decimal(1)"}
         assert "FORA_DO_RECORTE" not in context.text
     else:
         assert not previewed
@@ -79,7 +78,7 @@ def test_python_blob_at_the_ordinary_limit_sends_the_proven_excerpt(tmp_path, mo
                            confirm=lambda preview: previewed.append(preview) or False)
     context, = previewed
     assert context.lines == (2, 3)
-    assert json.loads(context.text.split("\n", 1)[1])["lines"] == [[2, "def calcular():"], [3, "    return 1"]]
+    assert envelope.blocks(context.text, context.paths)[path].rows == {2: "def calcular():", 3: "    return 1"}
     assert "x" * 64 not in context.text
 
 
@@ -738,19 +737,19 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
     assert len(captured) == 1
     context, = captured
     assert context.revision.commit == revision and context.paths == ("src/contas.py",)
-    payload = json.loads(context.text.split("\n", 1)[1])
+    block = envelope.blocks(context.text, context.paths)["src/contas.py"]
     if whole_file:
         # C4: o arquivo inteiro vai numerado, sem linhas em branco.
-        assert context.lines == tuple(n for n, _ in payload["lines"]) and "Arquivo citado inteiro" in context.text
+        assert context.lines == tuple(block.rows) and " (arquivo)\n" in context.text
         assert [n for n, text in enumerate(source.splitlines(), 1) if text.strip()] == list(context.lines)
     else:
-        assert payload["external_names"] == ["cadastro", "coluna", "planilha", "taxa"]
-        body = [[6, "def calcular(valores):"],
-                [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
-        assert payload["lines"] == [[1, "cadastro = None"], [3, "coluna = 'total'"], [4, "taxa = 2"], *body]
+        assert block.meta == ("nomes externos: planilha",)  # R7: definitions sent in rows 1, 3, 4
+        body = {6: "def calcular(valores):",
+                7: "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"}
+        assert block.rows == {1: "cadastro = None", 3: "coluna = 'total'", 4: "taxa = 2", **body}
         assert context.lines == (1, 3, 4, 6, 7)
         assert context.base_context.lines == (6, 7)
-        assert json.loads(context.base_context.text.split("\n", 1)[1])["lines"] == body
+        assert envelope.blocks(context.base_context.text, context.paths)["src/contas.py"].rows == body
 
 
 def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp_path, monkeypatch):
@@ -767,9 +766,8 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
     follow = "Confira também o arredondamento e explique as etapas do cálculo."
 
     def evidence(numbers):
-        return conversation._numbered_source("Função do commit", {"path": path,
-            "lines": [[n, source.splitlines()[n - 1]] for n in numbers],
-            "external_names": ["Valor", "os"], "omitted": "restante do arquivo"})
+        return envelope.framed(conversation._numbered_source("alvo", {"path": path,
+            "lines": [[n, source.splitlines()[n - 1]] for n in numbers], "external_names": ["Valor", "os"]}))
 
     primary, expanded = evidence((6, 7)), evidence((1, 2, 3, 4, 6, 7))
 
@@ -780,7 +778,7 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
     first_wire, next_wire = wire(expanded, first), wire(primary, follow)
     budget = len(first_wire.encode())
     assert len(next_wire.encode()) <= budget < len(wire(expanded, follow).encode())
-    assert len(wire(primary, follow, ((first, "Simulado."),)).encode()) > budget
+    assert len(wire(primary, follow, ((first, "Simulado com uma resposta longa."),)).encode()) > budget
     sent, confirms, parses, captured = [], [], [], []
     parse = slicing.parse_source
 
@@ -796,7 +794,7 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
 
     def complete(prompt, *_args, **_kwargs):
         sent.append(prompt)
-        return "Simulado.", None
+        return "Simulado com uma resposta longa.", None
 
     monkeypatch.setattr(slicing, "parse_source", parse_once)
     monkeypatch.setattr(conversation, "read_inventory", capture)
@@ -810,7 +808,7 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
     initial = chat.ask(first, settings, scope, confirm=confirm)
     result = chat.ask(follow, settings, scope, confirm=confirm)
     assert sent[0] == first_wire
-    assert sent[1] == next_wire and chat.history == [(follow, "Simulado.")]
+    assert sent[1] == next_wire and chat.history == [(follow, "Simulado com uma resposta longa.")]
     assert all(row["selected"] == [path] for row in (initial, result))
     assert result["prompt_bytes"] == len(sent[1].encode()) <= budget
     assert confirms == [(1, 2, 3, 4, 6, 7)] and parses == [source] and captured == [path]

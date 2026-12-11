@@ -27,6 +27,8 @@ SOURCE_EXTENSIONS = frozenset({
     ".sql", ".svelte", ".swift", ".ts", ".tsx", ".vue", ".zig",
 })
 CONFIG_EXTENSIONS = frozenset({".json", ".toml", ".yaml", ".yml"})
+# Conversations only: data files (plus go.mod) admitted when the question cites them by path. Never in audits.
+CITED_DATA_EXTENSIONS = CONFIG_EXTENSIONS | {".properties"}
 MAX_FILE_BYTES = 48 * 1024
 MAX_EXACT_PYTHON_BYTES = 64 * 1024
 MAX_EXACT_JAVA_BYTES = 96 * 1024
@@ -257,8 +259,21 @@ def _config_path(path: str, parts: list[str], scope: str) -> bool:
     return scope == path and all(not part.startswith(".") for part in parts)
 
 
+def _cited_data_path(path: str, parts: list[str], scope: str) -> bool:
+    """A data file a conversation question cited by path: the scope is that file, never hidden or secret-labelled."""
+    name = parts[-1]
+    if scope != path or any(part.startswith(".") for part in parts):
+        return False
+    if Path(name).suffix.casefold() not in CITED_DATA_EXTENSIONS and name != "go.mod":
+        return False
+    labels = set(re.split(r"[^a-z0-9]+", Path(name).stem.casefold()))
+    return not labels & {"auth", "credential", "credentials", "key", "passwd", "password", "secret", "secrets",
+                         "token", "tokens"}
+
+
 def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float,
-                missing_ok: bool, permits: Callable[[str], bool] | None, include_config: bool):
+                missing_ok: bool, permits: Callable[[str], bool] | None, include_config: bool,
+                cited_data: bool = False):
     scope_bytes = scope.encode("utf-8")
     found = scope == "."
     skipped: Counter[str] = Counter()
@@ -284,7 +299,8 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
                 skipped["path_encoding"] += 1
                 continue
             parts = path.split("/")
-            config = include_config and _config_path(path, parts, scope)
+            config = (include_config and _config_path(path, parts, scope)
+                      or cited_data and _cited_data_path(path, parts, scope))
             if any(part in ("", ".", "..") for part in parts) or "\\" in path:
                 skipped["invalid_path"] += 1
             elif permits is not None and not permits(path):
@@ -456,7 +472,7 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
 
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,
                env: dict[str, str], deadline: float, include_config: bool = False,
-               exact_python: bool = False, exact_java: bool = False) -> Inventory:
+               exact_python: bool = False, exact_java: bool = False, cited_data: bool = False) -> Inventory:
     normalized = _scope(scope)
     if permits is not None and not callable(permits):
         raise TypeError("permits must be callable")
@@ -470,17 +486,22 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
     if direct is None:
         commit = _head(root, env, deadline)
-    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config)
+    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config,
+                                      cited_data)
     entries = _metadata(root, candidates, skipped, env, deadline, _exact_scope(normalized, exact_python, exact_java))
     return Inventory(root, commit, normalized, entries, dict(skipped))
 
 
 def inventory(repo: Path, scope: str, *, missing_ok: bool = False,
               permits: Callable[[str], bool] | None = None, include_config: bool = False,
-              exact_python: bool = False, exact_java: bool = False) -> Inventory:
-    """Index eligible HEAD blobs by object ID and size without reading contents."""
+              exact_python: bool = False, exact_java: bool = False, cited_data: bool = False) -> Inventory:
+    """Index eligible HEAD blobs by object ID and size without reading contents.
+
+    `cited_data` (conversations only) admits the scope itself when it is a data file the question cited by path;
+    hidden paths, secret names and labels stay excluded.
+    """
     return _inventory(repo, scope, missing_ok, permits, _environment(), time.monotonic() + TIMEOUT_SECONDS,
-                      include_config, exact_python, exact_java)
+                      include_config, exact_python, exact_java, cited_data)
 
 
 def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], deadline: float,

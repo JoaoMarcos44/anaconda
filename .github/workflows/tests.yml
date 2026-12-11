@@ -151,6 +151,7 @@ jobs:
           TYPESCRIPT_TEST: ${{ github.workspace }}/tests/test_typescript_context.py
           GO_TEST: ${{ github.workspace }}/tests/test_go_context.py
           RUST_TEST: ${{ github.workspace }}/tests/test_rust_context.py
+          ROUTING_TEST: ${{ github.workspace }}/tests/test_question_routing_r5.py
         shell: python
         run: |
           import os
@@ -172,7 +173,8 @@ jobs:
               subprocess.run(
                   [sys.executable, "-I", "-B", "-m", "pytest", "-q", "--import-mode=importlib",
                    "-p", "no:cacheprovider", "--basetemp", str(Path(temporary) / "pytest"),
-                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"], os.environ["RUST_TEST"]],
+                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"], os.environ["RUST_TEST"],
+                   os.environ["ROUTING_TEST"]],
                   cwd=temporary, check=True,
               )
               cases = list(ElementTree.parse(report).iter("testcase"))

@@ -68,7 +68,7 @@ def test_rust_excerpt_preserves_attributes_and_requires_explicit_file(tmp_path):
     context = conversation._build_context(revision, 1024, explicit)
     # C4: a linha `}` (6) do alvo não é enviada.
     assert context.lines == (2, 3, 4, 5)
-    assert "Use Rust" in context.text and "#[inline]" in context.text and "// omitted" not in context.text
+    assert f"@@ {path} (alvo)" in context.text and "#[inline]" in context.text and "// omitted" not in context.text
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, conversation._question_target("Confira copy()."))
 

@@ -541,41 +541,63 @@ def _selected_go_method_lines(source, root, declarations, symbol, starts):
              and (identifier := spec.child_by_field_name("name")) is not None and identifier.text == owner]
     methods = [node for method_name, node in declarations
                if method_name == name and node.type == "method_declaration" and _go_receiver_name(node) == owner]
+    if not types and len(methods) == 1:
+        return _go_detached_method_lines(source, root, methods[0], owner, starts)
     if len(types) != 1 or len(methods) != 1:
         return [], []
     declaration, spec = types[0]
     underlying = spec.child_by_field_name("type")
-    if (spec.type != "type_spec" or len(declaration.named_children) != 1
-            or underlying is None or underlying.type == "interface_type"
+    if (spec.type != "type_spec" or underlying is None or underlying.type == "interface_type"
             or _go_receiver_shadowed(root, owner, spec)):
         return [], []
     node, = methods
     body = node.child_by_field_name("body")
     if body is None:
         return [], []
-    type_lines = _isolated_node_lines(source, declaration, starts)
+    grouped = len(declaration.named_children) != 1
+    # A grouped `type ( ... )` spec stands for its declaration: its own lines plus the `type (` line.
+    type_node = spec if grouped else declaration
+    type_lines = _go_node_lines(source, spec, starts) if grouped else _isolated_node_lines(source, declaration, starts)
     method_lines = _isolated_node_lines(source, node, starts)
     if not type_lines or not method_lines:
         return [], []
     called = _go_called_methods(root, node)
     whole = [*_go_sibling_methods(root, owner, node), *(called or ())]
     read = set().union(*(_go_receiver_reads(method) for method in [node, *whole] if _go_receiver_name(method) == owner))
-    lean = _go_kept_fields(source, declaration, underlying, read, starts)
+    lean = _go_kept_fields(source, type_node, underlying, read, starts)
+    if lean is not None and grouped:
+        lean = (lean[0] | {_line(declaration, starts)}, lean[1])
     core = sorted(set(method_lines) | (set(type_lines) if lean is None else lean[0]))
     if called is None:
         return core, []
     partial = _go_partial_writers(source, root, owner, node, whole, read, starts)
     if partial is None:
         return core, []
-    type_seeds = [(declaration, True)] if lean is None else [(field, True) for field in lean[1]]
+    type_seeds = [(type_node, True)] if lean is None else [(field, True) for field in lean[1]]
     seeds = [(node, True), *type_seeds, *((method, False) for method in whole)]
     hidden = [seed for function, lines in partial for seed in _partial_seeds(function, lines, starts)]
     expanded = _go_closure_lines(source, root, starts, seeds, hidden=hidden,
-                                 skip=() if lean is None else (declaration.id,))
+                                 skip=() if lean is None else (declaration.id, spec.id))
     # A proven method whose closure cannot be isolated reports no expansion, never a partial one.
     if expanded is None:
         return core, []
     return core, sorted(expanded.union(core, *(lines for _, lines in partial)))
+
+
+def _go_detached_method_lines(source, root, node, owner, starts):
+    """Receiver type declared in another file of the package (Go forbids foreign or interface receivers),
+    pointer or value receiver alike: the unique method is proven on its own, the type comes as a dependency."""
+    if _go_import_matches(root, {owner}) or node.child_by_field_name("body") is None:
+        return [], []
+    lines = list(_isolated_node_lines(source, node, starts))
+    if not lines:
+        return [], []
+    called = _go_called_methods(root, node)
+    if called is None:
+        return lines, []
+    whole = [*_go_sibling_methods(root, owner, node), *called]
+    expanded = _go_closure_lines(source, root, starts, [(node, True), *((method, False) for method in whole)])
+    return lines, [] if expanded is None else sorted(expanded.union(lines))
 
 
 def _go_kept_fields(source, declaration, underlying, read, starts):

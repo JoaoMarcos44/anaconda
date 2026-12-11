@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from anaconda_harness import cli, conversation, terminal
+from anaconda_harness import cli, conversation, envelope, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.policy import set_policy
@@ -29,6 +29,12 @@ public final class Total {
 }
 """
 PATH = "src/contas/Total.java"
+
+
+def _asks_for_java(prompt):
+    """The target's `.java` path names the language (R7/R5: no extra header sentence) in JSON or numbered form."""
+    json_keys = (f'"{PATH}":', f'\\"{PATH}\\":')  # plain or inside a JSON-encoded message
+    return any(key in prompt for key in json_keys) or (envelope.LEGEND_HEAD in prompt and f"@@ {PATH} (" in prompt)
 
 
 SIGNATURE_PATH = "src/Conta.java"
@@ -69,7 +75,7 @@ def test_cli_sends_java_evidence_and_keeps_original_file(java_repo, monkeypatch)
     assert cli.main(args, on_json=answer.append) == 0
     assert answer[0]["answer"] == proposal and answer[0]["selected"] == [PATH]
     prompt, = sent
-    assert "Use Java" in prompt and "return BigDecimal.ONE;" in prompt
+    assert _asks_for_java(prompt) and "return BigDecimal.ONE;" in prompt
     assert (repo / PATH).read_text(encoding="utf-8") == SOURCE
 
 
@@ -177,10 +183,8 @@ class Alvo {
     assert len(confirms) == 1
     assert calls == [({path: source}, ("calcular",), repo.resolve())]
     assert (chat.builds, chat.hits) == (1, 1)
-    assert json.loads(sent[1].splitlines()[-4]) == {"path": path,
-                                                    "lines": [[n, source.splitlines()[n - 1]] for n in (1, 2, 4)],
-                                                    "omitted": "restante do arquivo"}
-    assert "auxiliary_candidate_lines" not in sent[1]
+    assert envelope.blocks(sent[1], (path,))[path].rows == {n: source.splitlines()[n - 1] for n in (1, 2, 4)}
+    assert envelope.AUXILIARY not in sent[1]
     assert json.loads(sent[1].splitlines()[-3])["content"] == first
     assert json.loads(sent[1].splitlines()[-1])["content"] == follow
     receipt, = recent_attempts(profile, result["attempt_id"])
@@ -218,10 +222,12 @@ def test_java_full_file_fallback_scope(tmp_path, monkeypatch, question, has_jdk,
     context = conversation._build_context(revision, 32_000, target)
     assert context.base_context is None
     if ".calcular" in question or question == "Confira calcular().":
+        # R7/R5: without the language sentence the 3-line whole file is no larger than the excerpt, so an
+        # unpadded file goes whole (lean, numbered) below.
         assert context.lines == (2,)
     elif context.lines:
         # C4: recuo integral mantém comentários; só a `}` sozinha não vai.
-        assert context.lines == (1, 2, *range(4, 4 + padding)) and "Arquivo citado inteiro" in context.text
+        assert context.lines == (1, 2, *range(4, 4 + padding)) and " (arquivo)\n" in context.text
     else:
         assert json.loads(context.text.splitlines()[-1])[path] == source
 
@@ -269,10 +275,9 @@ def test_cli_qualified_java_method_selects_exact_owner_even_when_full_file_fits(
     fixture_repository(repo, {OWNER_PATH: source}, "Java method owners")
     assert run(question) == 0
     prompt, = sent
-    evidence = json.loads(prompt.splitlines()[-2])
-    assert evidence["path"] == OWNER_PATH
-    assert evidence["lines"] == [[line, source.splitlines()[line - 1]] for line in expected]
-    assert "auxiliary_candidate_lines" not in evidence
+    evidence = envelope.blocks(prompt, (OWNER_PATH,))[OWNER_PATH]
+    assert evidence.rows == {line: source.splitlines()[line - 1] for line in expected}
+    assert not evidence.meta
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
@@ -354,7 +359,8 @@ def test_cli_qualified_java_method_ignores_local_and_anonymous_type_declarations
 """
     fixture_repository(repo, {"src/Fora.java": source}, "Java lexical owner boundaries")
     assert run("Confira o método `Fora.Dupe.calcular` em Fora.java.") == 0
-    assert json.loads(sent[0].splitlines()[-2])["lines"] == [[line, source.splitlines()[line - 1]] for line in (1, 2, 3)]
+    assert envelope.blocks(sent[0], ("src/Fora.java",))["src/Fora.java"].rows == {
+        line: source.splitlines()[line - 1] for line in (1, 2, 3)}
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
@@ -506,8 +512,7 @@ def test_cli_plain_java_call_still_matches_by_method_name(java_cli):
     repo, run, sent = java_cli
     fixture_repository(repo, {OWNER_PATH: OWNER_SOURCE + "// fora do recorte\n" * 180}, "Plain Java call")
     assert run("Confira obj.calcular() em Externa.java.", 3200) == 0
-    payload = json.loads(sent[0].splitlines()[-2])
-    assert [line for line, _ in payload["lines"]] == [1, 2, 3, 4, 5, 6, 7]
+    assert list(envelope.blocks(sent[0], (OWNER_PATH,))[OWNER_PATH].rows) == [1, 2, 3, 4, 5, 6, 7]
 
 
 def test_question_target_rejects_unicode_escape_in_qualified_java_method():
@@ -597,9 +602,8 @@ class Total {
     expanded, = previews
     assert expanded.lines == (1, 2, 3, 4, 5)  # C4: a `}` sozinha não vai
     assert expanded.text in sent[0]
-    data = json.loads(expanded.text.splitlines()[-1])
-    assert data["field_candidate_lines"] == [[3, 3]]
-    assert "auxiliary_candidate_lines" not in data
+    data = envelope.blocks(expanded.text, expanded.paths)[expanded.paths[0]]
+    assert data.meta == (envelope.FIELDS + "3-3",)
     base = expanded.base_context
     assert base.lines == expanded.lines and "PADRAO = 7" in base.text
     base_budget = conversation.Prompt(settings.instructions, base, [{"role": "user", "content": question}]).size()
@@ -630,7 +634,7 @@ class Alvo {
     scope = conversation.GitScope(repo, "src", profile)
     first = "Confira calcular() em Alvo.java."
     follow = "Na mesma análise, explique o valor retornado quando a operação termina normalmente."
-    settings = conversation.ChatSettings(budget=2488)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha, +66 do guia de patches
+    settings = conversation.ChatSettings(budget=2171)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha, +66 do guia de patches; envelope compacto
     chat = conversation.Conversation()
     confirms = []
     session = terminal.Session(data_dir=profile)
@@ -643,7 +647,7 @@ class Alvo {
     assert chat.ask(first, settings, scope, confirm=confirm)["prompt_bytes"] == settings.budget
     expanded = chat.context
     assert confirms == [(1, 2, 3, 4, 6, 7)]
-    assert "auxiliary_candidate_lines" in sent[0]
+    assert envelope.AUXILIARY in sent[0]
     assert "O orçamento pode limitar o envio a parte destas linhas." in capsys.readouterr().out
 
     def unexpected_build(*_):
@@ -656,14 +660,14 @@ class Alvo {
         messages = conversation._messages([(first, "Java.")], follow)
         assert sent[1] == conversation.Prompt(settings.instructions, primary, messages).text
         assert primary.lines == expanded.lines
-        assert "auxiliary_candidate_lines" not in sent[1]
+        assert envelope.AUXILIARY not in sent[1]
         receipt, = recent_attempts(profile, result["attempt_id"])
         assert receipt["selection_id"] == hashlib.sha256(primary.text.encode("utf-8")).hexdigest()
         assert result["prompt_bytes"] == len(sent[1].encode("utf-8")) <= settings.budget
         assert chat.context is expanded and len(confirms) == 1
 
         assert chat.ask("Curto?", settings, scope, confirm=confirm)["prompt_bytes"] <= settings.budget
-        assert "auxiliary_candidate_lines" in sent[2]
+        assert envelope.AUXILIARY in sent[2]
         assert chat.history == [("Curto?", "Java.")]
         with pytest.raises(ValueError, match="O prompt excede o orçamento"):
             chat.ask("a " * 450, settings, scope, confirm=confirm)
@@ -694,7 +698,7 @@ def test_java_excerpt_marks_candidates_regardless_of_argument_type(java_cli, arg
     fixture_repository(repo, {PATH: source + "// fora do recorte\n" * 180}, "Java candidate types")
     assert run(f"Confira calcular() em {PATH}.", 3500) == 0
     prompt, = sent
-    assert json.loads(prompt.splitlines()[-2])["auxiliary_candidate_lines"] == [[5, 7]]
+    assert envelope.blocks(prompt, (PATH,))[PATH].meta == (envelope.AUXILIARY + "5-7",)
     assert "declarações candidatas por nome e aridade" in prompt
     assert "Verifique a compatibilidade dos tipos" in prompt
 
@@ -718,7 +722,7 @@ def test_java_excerpt_keeps_a_called_helper_even_when_its_line_is_shared(java_cl
     assert run(f"Confira calcular() em {PATH}.", 3500) == 0
     prompt, = sent
     assert "private static int limpa()" in prompt and "private static int auxiliar()" in prompt
-    assert json.loads(prompt.splitlines()[-2])["auxiliary_candidate_lines"] == [[6, 6]]
+    assert envelope.blocks(prompt, (PATH,))[PATH].meta == (envelope.AUXILIARY + "6-6",)
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
@@ -753,7 +757,7 @@ def test_cli_proposes_new_java_method_in_explicit_file(java_repo, monkeypatch, r
     result, = results
     assert result["answer"] == "Proposta Java." and result["selected"] == [PATH]
     assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= 32000
-    assert "Use Java" in prompt and "return BigDecimal.ONE;" in prompt
+    assert _asks_for_java(prompt) and "return BigDecimal.ONE;" in prompt
     assert "convertido" not in prompt and "def auxiliar" not in prompt
     assert (repo / PATH).read_bytes() == committed
     receipt, = recent_attempts(profile, result["attempt_id"])
@@ -997,7 +1001,7 @@ def test_cli_selects_escaped_java_declaration_by_decoded_name(java_escaped_metho
     assert run("Confira calcular().", 3200) == 0
     assert json.loads(capsys.readouterr().out)["selected"] == [PATH]
     prompt, = sent
-    assert r"\\u0063alcular()" in prompt and "fora do recorte" not in prompt
+    assert r"\u0063alcular()" in prompt and "fora do recorte" not in prompt
 
 
 @pytest.mark.parametrize(("question", "expected"), [
@@ -1059,12 +1063,11 @@ def test_conversation_keeps_quoted_java_path_with_parentheses(java_cli, tmp_path
     assert result["selected"] == [path] and confirmed == [((path,), lines)]
     prompt, = sent
     assert len(prompt.encode("utf-8")) == result["prompt_bytes"] <= budget
-    evidence = json.loads(prompt.splitlines()[-2])
     if lines:
-        assert evidence["path"] == path
-        assert evidence["lines"] == [[1, "class Exemplo {"], [2, "    int calcular() { return 42; }"]]
+        assert envelope.blocks(prompt, (path,))[path].rows == {1: "class Exemplo {",
+                                                              2: "    int calcular() { return 42; }"}
     else:
-        assert evidence == {path: source}
+        assert json.loads(prompt.splitlines()[-2]) == {path: source}
 
 
 def test_conversation_sends_authorized_quoted_windows_path_with_call_like_name(java_cli, tmp_path):
@@ -1082,7 +1085,7 @@ def test_conversation_sends_authorized_quoted_windows_path_with_call_like_name(j
                                             conversation.ChatSettings(), scope, confirm=confirm)
     assert result["selected"] == [path] and confirmed == [(path,)]
     prompt, = sent
-    assert r'\"fixture\":42' in prompt
+    assert '|{"fixture":42}' in prompt
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
@@ -1154,7 +1157,7 @@ def test_java_named_target_matches_declaration_and_keeps_overloads(java_repo, mo
     result = conversation.Conversation().ask("Confira calcular()", conversation.ChatSettings(), ctx,
                                               confirm=lambda _: True)
     assert result["selected"] == [PATH]
-    assert "Use Java" in sent[0].text
+    assert _asks_for_java(sent[0].text)
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
@@ -1182,8 +1185,7 @@ def test_java_ambiguous_method_needs_a_file_and_preview_keeps_original_lines(tmp
     result = chat.ask(question, settings, scope, confirm=lambda _: True)
     prompt, = sent
     assert result["selected"] == [PATH] and result["prompt_bytes"] <= settings.budget
-    data = json.loads(prompt.sources.text.split("\n", 1)[1])
-    observed = dict(data["lines"])
+    observed = envelope.blocks(prompt.sources.text, (PATH,))[PATH].rows
     assert observed[1] == "package contas;" and observed[2] == "import java.math.BigDecimal;"
     assert observed[127] == "        return BigDecimal.ONE;"
     assert observed[131] == "        return BigDecimal.valueOf(unidades);"
