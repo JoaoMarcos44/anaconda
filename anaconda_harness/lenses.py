@@ -6,7 +6,7 @@ em execução vira hipótese em texto para um humano, nunca comando.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import itertools
 import json
@@ -963,6 +963,21 @@ def _constante_de_local(contexto: _Contexto, nome: str, profundidade: int = 0) -
 _BASE_DE_JUNCAO = re.compile(r"(?:\bjoin|\bJoin|\bresolve|Paths\.get|Path\.of|new\s+File)\(\s*([A-Za-z_][\w.]*)\s*,")
 
 
+def _fa1_chamada_local(contexto: _Contexto, texto: str, ini: int, nome: str) -> bool:
+    """Integration round 5 (skeptic Fix 2): a bare call in FA1's joined tail that is still location/config data:
+    Path/fileURLToPath/str, a whole env/config read (`_LEITURA_CONFIG`), a call `_expr_local()` accepts, or a
+    bare `getenv(..)` imported `from os` (read as `os.getenv(..)`)."""
+    if nome in ("Path", "fileURLToPath", "str"):
+        return True
+    fim = ini + _fim_chamada(texto[ini:])
+    chamada = texto[ini:fim]
+    if _LEITURA_CONFIG.fullmatch(chamada) or re.fullmatch(_expr_local(), chamada):
+        return True
+    if nome == "getenv" and re.search(r"(?m)^\s*from\s+os\s+import\s+[^\n]*\bgetenv\b", "\n".join(contexto.codigo)):
+        return _LEITURA_CONFIG.fullmatch("os." + chamada) is not None
+    return False
+
+
 def _alvo_de_localizacao(contexto: _Contexto, i: int) -> bool:
     """FA1 (caminho): every name the sink statement can read is a location-derived (or literal / env-config)
     module constant: the join bases and the remaining data names and call receivers. A data name in the joined
@@ -974,7 +989,7 @@ def _alvo_de_localizacao(contexto: _Contexto, i: int) -> bool:
         return False
     bases = _BASE_DE_JUNCAO.findall(texto)
     juncao = _BASE_DE_JUNCAO.search(texto)
-    if juncao and any(m.group(1) not in ("Path", "fileURLToPath", "str")
+    if juncao and any(not _fa1_chamada_local(contexto, texto, juncao.end() + m.start(), m.group(1))
                       for m in re.finditer(r"(?<![\w.$])([A-Za-z_]\w*)\s*\(", texto[juncao.end():])):
         return False  # integration (main T-py-ajudante-aninhado-dado): an unresolved bare call in the joined tail
     nomes = set(_identificadores(texto, None, True)) | set(bases)
@@ -1707,12 +1722,48 @@ _PRINCIPAL = {  # G-D: the session principal object of each framework, then an i
 }
 _DADO_DA_REQUISICAO = re.compile(
     r"\breq\.(?:body|query|params|headers|cookies|get\(|header\()|\brequest\.(?:args|form|json|values|get_json|headers"
-    r"|cookies|GET|POST|data|query_params|body|params)\b|\bctx\.(?:request\.body|query|params)\b")
+    r"|cookies|GET|POST|data|query_params|body|params|META|COOKIES)\b|\bctx\.(?:request\.body|query|params)\b")
+_JWT_SEM_VERIFICAR = {  # cycle 9: a token decoded without signature check is request data
+    "typescript": re.compile(r"\bjwt\.decode\("),  # jsonwebtoken: decode never verifies
+    "python": re.compile(r"\bjwt\.decode\([^\n]*(?:[\"']verify_signature[\"']\s*:\s*False|\bverify\s*=\s*False)"),
+}
+_CHAMADA_VERIFICA = re.compile(r"(?<![\w$])(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$]*[vV]erif\w*\s*\(")
+
+
+def _valor_da_requisicao(arquivo: _Contexto, expr: str, k: int, prof: int = 0) -> bool:
+    """Cycle 9 (G-D): `expr`, read at line k, carries request data: a request token, an unverified JWT decode, or a
+    local of its function last bound before k from such an expression (followed up to 3 levels). Arguments of a
+    verification call (`jwt.verify(token, key)`) are not followed."""
+    if _DADO_DA_REQUISICAO.search(expr):
+        return True
+    sem_verificar = _JWT_SEM_VERIFICAR.get(arquivo.linguagem)
+    if sem_verificar is not None and sem_verificar.search(expr):
+        return True
+    if prof >= 3:
+        return False
+    texto = _sem_textos(expr)
+    for m in reversed(list(_CHAMADA_VERIFICA.finditer(texto))):
+        fim = m.end() - 1 + _fim_chamada(texto[m.end() - 1:])
+        texto = texto[:m.start()] + '""' + texto[fim:]
+    ini, _, proprio = _escopo(arquivo, k)
+    if not proprio:
+        return False
+    for x in dict.fromkeys(re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)(?![\w$])(?!\s*\()", texto)):
+        j = _ultima_atribuicao(arquivo, x, ini, k)
+        if j is None or j == ini or j >= k:
+            continue
+        a = re.match(r"\s*(?:(?:const|let|var|final|auto)\s+)?(?:[\w<>\[\]]+\s+)?" + re.escape(x)
+                     + r"\s*(?::[^=\n]{1,60})?:?=(?![=>])\s*(?P<r>.+?)\s*;?\s*$", _instrucao(arquivo.linhas, j))
+        if a and _valor_da_requisicao(arquivo, a.group("r"), j, prof + 1):
+            return True
+    return False
 
 
 def _principal_confiavel(contexto: _Contexto, objeto: str) -> bool:
     """G-D: the principal object is never (re)bound in the analysed files of the language from request data (a
-    session/DB load like `g.user = load(session[..])` is fine); `current_user` is never rebound at all."""
+    session/DB load like `g.user = load(session[..])` is fine); `current_user` is never rebound at all. Cycle 9:
+    the binding statement is judged with a local walk (`_valor_da_requisicao`: one intermediate variable no longer
+    launders a header, and an unverified `jwt.decode(..)` is request data)."""
     if contexto.indice is None:
         return False
     chave = ("principal", contexto.linguagem, objeto)
@@ -1727,7 +1778,9 @@ def _principal_confiavel(contexto: _Contexto, objeto: str) -> bool:
             ind.gastar(len(codigo) // 8 + 1)
             for k, linha in enumerate(codigo):
                 a = atrib.search(linha)
-                if a and (objeto == "current_user" or _DADO_DA_REQUISICAO.search(_instrucao(ind.arquivos[c][1], k))):
+                if a and (objeto == "current_user" or _valor_da_requisicao(
+                        _ctx_arquivo(contexto, c) if c != contexto.caminho else _do_arquivo(contexto),
+                        _instrucao(ind.arquivos[c][1], k), k)):
                     ok = False
         ind._resumos[chave] = ok
     return ind._resumos[chave]
@@ -1747,9 +1800,10 @@ _CARGA_ORM = re.compile(  # a single persisted entity loaded by the ORM (its pri
 
 
 def _sem_id_de_entidade(contexto: _Contexto, texto: str, i: int) -> str:
-    """G-D (sibling): `obj.id` / `obj.pk` / `obj.uuid` where obj is last bound, at the top level of the function
-    before line i, to one ORM-loaded entity (SQLAlchemy `Model.query...first()`, Django `Model.objects...get()`,
-    `get_object_or_404(Model, ..)`, `session.get(Model, ..)`) and never rebound otherwise (Python)."""
+    """G-D (sibling): `obj.id` / `obj.pk` where obj is last bound, at the top level of the function before line i,
+    to one ORM-loaded entity (SQLAlchemy `Model.query...first()`, Django `Model.objects...get()`,
+    `get_object_or_404(Model, ..)`, `session.get(Model, ..)`) and never rebound otherwise (Python). Cycle 9: never
+    `obj.uuid` (a uuid column is often client-supplied: `Model.create(uuid=request.json[..])`)."""
     if contexto.linguagem != "python":
         return texto
 
@@ -1761,7 +1815,7 @@ def _sem_id_de_entidade(contexto: _Contexto, texto: str, i: int) -> str:
             return m.group(0)
         a = re.match(r"\s*" + re.escape(obj) + r"\s*(?::[^=\n]{1,60})?=(?!=)(?P<r>.*)$", _instrucao(contexto.codigo, k))
         return _neutro(m) if a and _CARGA_ORM.fullmatch(a.group("r")) else m.group(0)
-    return re.sub(r"(?<![\w.])(?P<o>[a-z_]\w*)\.(?:id|pk|uuid)\b(?!\s*(?:\(|=(?!=)|\.))", troca, texto)
+    return re.sub(r"(?<![\w.])(?P<o>[a-z_]\w*)\.(?:id|pk)\b(?!\s*(?:\(|=(?!=)|\.))", troca, texto)
 
 
 def _sem_valores_confiaveis(contexto: _Contexto, texto: str, i: int) -> str:
@@ -1770,7 +1824,7 @@ def _sem_valores_confiaveis(contexto: _Contexto, texto: str, i: int) -> str:
     if contexto.lente is None or contexto.lente.id not in _LENTES_FAIXA:
         return texto
     texto = _sem_id_de_entidade(contexto, _sem_principal(contexto, _sem_leituras_de_mapa(contexto, texto, i)), i)
-    return _sem_config(texto) if contexto.lente.id in _LENTES_P4 else texto
+    return _sem_config(texto, contexto, i) if contexto.lente.id in _LENTES_P4 else texto
 
 
 _INTEIRO_JAVA = r"(?:long|int|short|byte|Long|Integer|Short|Byte)"
@@ -1798,6 +1852,8 @@ def _inteiro_tipado(contexto: _Contexto, x: str, j: int) -> bool:
     vistos = 0
     for l in contexto.codigo[ini:j + 1]:
         for m in re.finditer(tipo, l):
+            if m.group("t") == "var":
+                return False  # cycle 9: Java `var x = ..` / `final var x` is typed by its value, not an integer
             if m.group("t") in _PALAVRAS_NAO_TIPO:
                 continue  # `return x;`, `case x:`, `throw x;`: x is used, not declared
             if not re.fullmatch(inteiro, m.group("t")):
@@ -2669,6 +2725,34 @@ def _so_handle(linguagem: str, codigo: list[str], h: str) -> bool:
     return ligacoes > 0
 
 
+# Cycle 9 (x2): a basename value may still be ".." (the parent directory). On a delete / write / move sink, the
+# lenses.json controls crediting an unchecked basename binding (TS `path.basename`, Java `FilenameUtils.getName` /
+# `getFileName().toString()`, Go `filepath.Base`) are dropped; a basename behind a ".." exclusion is still credited
+# by the cycle-8 kinds (`_gb_variavel`, `_c8_nome`). Read sinks keep the old credit (kept control probes).
+_SINK_DESTRUTIVO = re.compile(
+    r"(?:\b(?:rmSync|rm|unlink|unlinkSync|rmdir|rmdirSync|writeFile|writeFileSync|appendFile|appendFileSync|"
+    r"createWriteStream|rename|renameSync|copyFile|copyFileSync|rmtree|remove|removedirs|write_text|write_bytes|"
+    r"RemoveAll|Remove|WriteFile|OpenFile|Rename|deleteRecursively|deleteIfExists|delete|forceDelete|"
+    r"deleteDirectory|writeString|newOutputStream|remove_dir_all|remove_file)\s*\(|\bos\.(?:replace|Create)\s*\("
+    r"|\bFiles\.(?:write|move|copy)\s*\(|\bnew\s+(?:FileOutputStream|FileWriter|PrintWriter)\s*\("
+    r"|\b(?:fs::write|File::create)\s*\()")
+_BASENAME_EM_CONTROLE = (
+    "path\\.basename\\(|", "|(?:\\b@v@\\s*=\\s*path\\.basename\\()",
+    "\\b@v@\\s*=\\s*(?:FilenameUtils\\.getName\\(|[^;\\n]{0,120}\\.getFileName\\(\\)\\.toString\\(\\))|",
+    "FilenameUtils\\.getName\\(|", "|[^;\\n]{0,120}\\.getFileName\\(\\)\\.toString\\(\\)",
+    "|\\b@v@\\s*:?=\\s*filepath\\.Base\\(")
+
+
+@lru_cache(maxsize=256)
+def _sem_basename(n: Neutralizador) -> Neutralizador:
+    controles = []
+    for c in n.controles:
+        for trecho in _BASENAME_EM_CONTROLE:
+            c = c.replace(trecho, "")
+        controles.append(c)
+    return n if tuple(controles) == n.controles else replace(n, controles=tuple(controles))
+
+
 def _neutralizado(neutros, sinks, contexto: _Contexto, i: int) -> bool:
     linha, logica = contexto.linhas[i], contexto.logicas[i][0]
     if contexto.lente is not None and contexto.lente.id == "injecao" and _shell_validado(contexto, i):
@@ -2680,6 +2764,8 @@ def _neutralizado(neutros, sinks, contexto: _Contexto, i: int) -> bool:
     if _SHELL_DINAMICO.search(logica):
         return False
     shell = contexto.lente is not None and contexto.lente.id == "injecao" and _shell_texto(contexto.linguagem, logica)
+    if contexto.lente is not None and contexto.lente.id == "caminho" and _SINK_DESTRUTIVO.search(logica):
+        neutros = tuple(_sem_basename(n) for n in neutros)  # cycle 9 (x2)
     for n in neutros:
         if shell and n.vincular != "nenhum":
             continue
@@ -4241,7 +4327,7 @@ _NORMALIZA = {
 # Path containment checks: (negated condition, whether the check compares strings, so the prefix must end with a
 # separator: "/srv/data" would let "/srv/data-evil/x" through).
 _CONTIDO = {
-    "java": (r"!\s*@v@(?P<c>\.(?:getCanonicalPath|getCanonicalFile|toRealPath)\(\))?\.startsWith\((?P<a>.*)\)", None),
+    "java": (r"!\s*@v@(?P<c>\.(?:getCanonicalPath|getCanonicalFile|toRealPath)\(\))?(?P<n>\.normalize\(\))?\.startsWith\((?P<a>.*)\)", None),
     "typescript": (r"!\s*@v@\.startsWith\((?P<a>.*)\)", True),
     "python": (r"not\s+@v@\.(?P<m>startswith|is_relative_to)\((?P<a>.*)\)", None),
     "go": (r"!\s*strings\.HasPrefix\(\s*@v@\s*,(?P<a>.*)\)", True),
@@ -4535,7 +4621,7 @@ def _contido(contexto: _Contexto, valor: str, condicao: str, ultima: int | None)
     if not (contido and _argumentos("(" + contido.group("a") + ")")[0] == contido.group("a")):
         return False
     canonico = "c" in contido.groupdict() and bool(contido.group("c"))
-    normalizado = canonico or _normalizado(contexto, ultima)
+    normalizado = canonico or bool(contido.groupdict().get("n")) or _normalizado(contexto, ultima)
     if textual is None:  # java: String unless the value is a Path; python: str.startswith vs Path
         textual = canonico or (ling == "java" and ultima is not None and (
             ".getCanonicalPath()" in contexto.logicas[ultima][0]
@@ -4543,7 +4629,84 @@ def _contido(contexto: _Contexto, valor: str, condicao: str, ultima: int | None)
             # character-prefix startsWith, so "/srv/files2" passes a "/srv/files" check
             or re.search(r"\bString\s+" + v + r"\s*=|\.toString\(\)\s*;?\s*$", contexto.logicas[ultima][0]))) \
             or (ling == "python" and contido.group("m") == "startswith")
-    return normalizado and (not textual or bool(_SEPARADOR.search(contido.group("a"))))
+    return normalizado and (not textual or bool(_SEPARADOR.search(contido.group("a")))) \
+        and _contido_base_ok(contexto, contido.group("a"), ultima)
+
+
+# integration round 5 (skeptic Fix 1): the prefix argument of a containment check must be a trusted base
+_CONTIDO_SUFIXO = re.compile(
+    r"(?:\s*\+\s*(?:File\.separator|os\.sep|path\.sep|string\(\s*(?:os|filepath)\.(?:PathSeparator|Separator)\s*\)"
+    r"|\"/\"|'/'|`/`)|\s*\.\s*(?:toString|getCanonicalPath|getCanonicalFile|toRealPath|normalize|toAbsolutePath|"
+    r"as_path|canonicalize|resolve|absolute)\(\s*\)(?:\?|\.unwrap\(\))?)$")
+_CONTIDO_EMBRULHO = re.compile(
+    r"(?:os\.path\.(?:realpath|abspath|normpath)|(?:filepath|path)\.(?:Clean|resolve|normalize)|Paths\.get|Path\.of|"
+    r"(?:pathlib\.)?Path|(?:std::path::)?(?:Path::new|PathBuf::from)|(?:std::)?fs::canonicalize|fs\.realpathSync|str)"
+    r"\(\s*&?(?P<b>[^(),]+?)\s*\)(?:\?|\.ok\(\)\?|\.unwrap\(\))?")
+_CONTIDO_RECEPTOR = re.compile(
+    r"(?:(?:Paths\.get|Path\.of|(?:std::path::)?(?:Path::new|PathBuf::from)|(?:pathlib\.)?Path)\(\s*&?(?P<w>[\w.]+)\s*\)"
+    r"|(?<![\w.$:])(?P<r>[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*))\s*\.\s*(?:join|resolve)\(")
+
+
+def _contido_base_crua(a: str) -> str:
+    """The base expression of a prefix argument: separators, canonicalizing suffixes and path wrappers removed."""
+    b = a.strip()
+    for _ in range(6):
+        anterior = b
+        b = _CONTIDO_SUFIXO.sub("", b.strip()).strip().lstrip("&").strip()
+        m = _CONTIDO_EMBRULHO.fullmatch(b)
+        if m:
+            b = m.group("b").strip()
+        if b == anterior:
+            break
+    return b
+
+
+def _contido_bases_da_juncao(contexto: _Contexto, ultima: int | None) -> set:
+    """Base expressions joined on the value's binding line (one hop through a plain name bound just before)."""
+    if ultima is None:
+        return set()
+    linhas = [ultima]
+    texto = contexto.logicas[ultima][0]
+    rhs = texto[texto.find("=") + 1:] if "=" in texto else texto
+    ini, _, proprio = _escopo(contexto, ultima)
+    if proprio:
+        for w in set(re.findall(r"(?<![\w.$])([a-z_]\w*)(?![\w$(])", _sem_textos(rhs))):
+            k = _ultima_atribuicao(contexto, w, ini, ultima)
+            if k is not None and k != ultima:
+                linhas.append(k)
+    bases = set()
+    for k in linhas:
+        t = contexto.logicas[k][0]
+        bases.update(_BASE_DE_JUNCAO.findall(t))
+        for m in _CONTIDO_RECEPTOR.finditer(t):
+            r = m.group("w") or m.group("r")
+            if r not in ("os.path", "path", "filepath", "path.posix", "std::path", "fs"):
+                bases.add(r)
+    return {b.lstrip("&").strip() for b in bases}
+
+
+def _contido_base_ok(contexto: _Contexto, a: str, ultima: int | None, local: bool = True) -> bool:
+    b = _contido_base_crua(a)
+    if local and ultima is not None and re.fullmatch(r"[A-Za-z_]\w*", b):
+        # a local bound once at top level before the join to a trusted base (`base = DESTINO.getCanonicalPath()`,
+        # `let root = fs::canonicalize(DATA_ROOT)?`)
+        ini, _, proprio = _escopo(contexto, ultima)
+        k = _ultima_atribuicao(contexto, b, ini, ultima) if proprio else None
+        if k is not None and k != ultima and _no_topo(contexto, k, ultima):
+            m = re.match(r"\s*(?:(?:let|const|var|final|String|File|Path|auto)\s+)?(?:mut\s+)?" + re.escape(b)
+                         + r"\s*(?::\s*[^=\n]{1,40}?)?\s*:?=\s*(?P<e>.+?)\s*;?\s*$", contexto.logicas[k][0])
+            if m and _contido_base_ok(contexto, m.group("e"), ultima, False):
+                return True
+    lit = re.fullmatch(r"\"([^\"\n]*)\"|'([^'\n]*)'", b)
+    if lit:
+        return bool((lit.group(1) or lit.group(2) or "").strip("/\\. "))  # never the root ("/") or ""
+    if not re.fullmatch(r"(?:(?:self|this)\.)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", b):
+        return False
+    if b in _contido_bases_da_juncao(contexto, ultima):
+        return True
+    k = ultima if ultima is not None else 0
+    return (_base_constante(contexto, b) or _base_de_config(contexto, b) or _c8_campo(contexto, b, k)
+            or _constante_de_local(contexto, b))
 
 
 _DIFERENTE = {
@@ -5663,7 +5826,7 @@ def _protegido(contexto: _Contexto, valor: str, i: int) -> bool:
                         resultado = True
                 if contexto.lente.id in _LENTES_P4 and _LEITURA_CONFIG.search(direita):
                     # P4: env/config reads are operator data; with only those (and literals) the value is credited
-                    direita = _sem_config(direita)
+                    direita = _sem_config(direita, contexto, k)
                     if _nomes_de_dados(direita) == []:
                         resultado = True
                 origens = _nomes_de_dados(direita)
@@ -5711,8 +5874,91 @@ _EXPR_CONFIG = (r"(?:(?:" + _LEITURA_CONFIG.pattern + r")(?:\s*(?:\?\?|\|\||\bor
                 + _LEITURA_CONFIG.pattern + r")){0,3})")
 
 
-def _sem_config(texto: str) -> str:
-    return _LEITURA_CONFIG.sub('""', texto)
+def _sem_config(texto: str, contexto: _Contexto | None = None, i: int | None = None) -> str:
+    """P4: env/config reads replaced by `""`. Cycle 9, with a context: not a key the analysed files of the language
+    write from request data (`_chaves_escritas`), nor `settings.X` where `settings` is a parameter or local of the
+    file (`_sombreado_ate`: a request-bound settings model)."""
+    if contexto is None or contexto.indice is None:
+        return _LEITURA_CONFIG.sub('""', texto)
+    escritas = _chaves_escritas(contexto)
+
+    def troca(m: re.Match) -> str:
+        if escritas and (_chave_lida(m.group(0)) in escritas or "*" in escritas):
+            return m.group(0)
+        if m.group(0).startswith("settings.") and _sombreado_ate(contexto, "settings", i or 0):
+            return m.group(0)
+        return '""'
+    return _LEITURA_CONFIG.sub(troca, texto)
+
+
+def _chave_lida(leitura: str) -> str:
+    m = re.search(r"[\"']([\w.-]+)[\"']", leitura) or re.search(r"\.([A-Za-z_]\w*)\s*$", leitura)
+    return m.group(1) if m else ""
+
+
+_ESCRITA_CONFIG = re.compile(  # cycle 9: writes of one config/env key, then the written value
+    r"(?:\b(?:current_)?app\.config|\bos\.environ)\[\s*[\"'](?P<k1>[\w.-]+)[\"']\s*\]\s*=(?![=>])(?P<v1>.*)"
+    r"|\bprocess\.env(?:\.(?P<k2>[A-Za-z_]\w*)|\[\s*[\"'](?P<k3>[\w.-]+)[\"']\s*\])\s*=(?![=>])(?P<v2>.*)"
+    r"|(?<![\w.])settings\.(?P<k4>[A-Z][A-Z0-9_]*)\s*=(?![=>])(?P<v3>.*)"
+    r"|(?:\b(?:current_)?app\.config\.setdefault|\bos\.environ\.setdefault|\bos\.putenv|\bos\.Setenv"
+    r"|\b(?:std::)?env::set_var)\(\s*[\"'](?P<k5>[\w.-]+)[\"']\s*,(?P<v4>.*)")
+_ATUALIZA_CONFIG = re.compile(r"(?:\b(?:current_)?app\.config|\bos\.environ)\.update\(")
+
+
+def _chaves_escritas(contexto: _Contexto) -> frozenset[str]:
+    """Cycle 9 (G-E): config/env keys some analysed file of the language writes with request data
+    (`_valor_da_requisicao`: direct, or through a local): `app.config[K] =`, `.update(K=..)` / `.update({"K": ..})`,
+    `setdefault`, `os.environ[K] =`, `os.putenv`/`os.Setenv`/`env::set_var`, `process.env.K =`, `settings.K =`.
+    An `.update(..)` of an opaque mapping built from request data writes every key ("*"). Memoized per language."""
+    ind = contexto.indice
+    chave = ("chaves_escritas", contexto.linguagem)
+    if chave not in ind._resumos:
+        escritas = set()
+        for c, (l, linhas) in sorted(ind.arquivos.items()):
+            if l != contexto.linguagem or not re.search(r"config|environ|process\.env|settings\.|env::set_var|Setenv|putenv",
+                                                       "\n".join(linhas)):
+                continue
+            codigo = ind.codigo(c)
+            ind.gastar(len(codigo) // 8 + 1)
+            arquivo = None
+            for k, linha in enumerate(linhas):
+                m, u = _ESCRITA_CONFIG.search(linha), _ATUALIZA_CONFIG.search(linha)
+                if m is None and u is None:
+                    continue
+                arquivo = arquivo or (_ctx_arquivo(contexto, c) if c != contexto.caminho else _do_arquivo(contexto))
+                instrucao = _instrucao(linhas, k)
+                if m is not None:
+                    k_ = next(g for g in (m.group("k1"), m.group("k2"), m.group("k3"), m.group("k4"), m.group("k5")) if g)
+                    if _valor_da_requisicao(arquivo, instrucao, k):
+                        escritas.add(k_)
+                    continue
+                corpo = instrucao[instrucao.find("(", _ATUALIZA_CONFIG.search(instrucao).start()):]
+                corpo = corpo[:_fim_chamada(corpo)]
+                for a in _argumentos(corpo):
+                    par = re.match(r"\s*(?P<k>[A-Za-z_]\w*)\s*=(?!=)", a)
+                    if _valor_da_requisicao(arquivo, a, k):
+                        escritas.add(par.group("k") if par else "*")  # a mapping argument: any of its keys
+        ind._resumos[chave] = frozenset(escritas)
+    return ind._resumos[chave]
+
+
+def _campo_religado_indireto(ind, linguagem: str, campo: str) -> bool:
+    """Integration round 5 (skeptic Fix 3): a write the `.f =` scans miss: `setattr(.., "f", ..)`, any `__dict__`
+    use, a bulk write on the instance (`setattr(self, ..)`, `Object.assign(this, ..)`, `vars(self).update`), or a
+    tuple/destructuring target holding `self.f` / `this.f` (`self.f, self.n = a, b`)."""
+    nome = re.escape(campo)
+    alvo = r"(?:self|this)\s*\.\s*" + nome + r"(?![\w$])"
+    item = r"(?:[\w.$*]+|" + alvo + r")"
+    tupla = re.compile(r"^\s*[(\[]?\s*(?:" + item + r"\s*,\s*)+" + item + r"\s*,?\s*[)\]]?\s*=(?![=>])")
+    setattr_ = re.compile(r"\bsetattr\s*\([^\n]*[\"']" + nome + r"[\"']"
+                          r"|\bsetattr\s*\(\s*(?:self|cls|this)\b|\bObject\.assign\(\s*this\b|\bvars\s*\(\s*self\s*\)")
+    for c in sorted(set(ind.com_palavra(campo)) | set(ind.com_palavra("__dict__"))):
+        if ind.arquivos[c][0] != linguagem:
+            continue
+        for linha in ind.codigo(c):
+            if "__dict__" in linha or setattr_.search(linha) or (tupla.search(linha) and re.search(alvo, linha.split("=")[0])):
+                return True
+    return False
 
 
 def _campo_de_config(contexto: _Contexto, x: str) -> bool:
@@ -5726,7 +5972,7 @@ def _campo_de_config(contexto: _Contexto, x: str) -> bool:
     if chave not in ind._resumos:
         atrib = re.compile(r"(?<![\w$])(?:self|this)\s*\.\s*" + re.escape(m.group(1)) + r"\s*(?:[-+*/%|&^]|\?\?|\|\||//)?=(?![=>])(.*)")
         outra = re.compile(r"\.\s*" + re.escape(m.group(1)) + r"\s*(?:[-+*/%|&^]|\?\?|\|\||//)?=(?![=>])")
-        ok, visto = True, False
+        ok, visto = not _campo_religado_indireto(ind, contexto.linguagem, m.group(1)), False
         for c in sorted(ind.com_palavra(m.group(1))):
             if ind.arquivos[c][0] != contexto.linguagem:
                 continue
@@ -6584,7 +6830,9 @@ def _origem_fixa(sinks, contexto: _Contexto, i: int) -> bool:
         if _uri_relativa(contexto, resto, argumento):
             continue
         if contexto.lente.id in _LENTES_P4:  # G-E: an inline operator-config base (`current_app.config["X"]`, `settings.X`)
-            argumento = _BASE_CONFIG_INLINE.sub(_BASE_CONFIG, argumento, count=1)
+            leitura = _BASE_CONFIG_INLINE.search(argumento)  # cycle 9: not a key written from request data
+            if leitura and _LEITURA_CONFIG.search(_sem_config(leitura.group(0), contexto, i)) is None:
+                argumento = _BASE_CONFIG_INLINE.sub(_BASE_CONFIG, argumento, count=1)
         base = next((b.group("b") for b in (f.match(argumento) for f in _BASE_E_BARRA) if b), None)
         if base == _BASE_CONFIG:
             continue
@@ -12979,7 +13227,7 @@ def _ga_raiz(contexto: _Contexto, expr: str, i: int, profundidade: int = 0) -> b
                                     for s in saidas)
     texto = re.sub(r"(?<![\w.])(?:os\.path\.join|filepath\.Join|path\.join|path\.resolve|str|Path)\(", "(", expr)
     if contexto.lente.id in _LENTES_P4:
-        texto = _sem_config(texto)
+        texto = _sem_config(texto, contexto, i)
     nomes = _nomes_de_dados(texto)
     return nomes is not None and all(_protegido(contexto, n, i) for n in nomes)
 
