@@ -5,11 +5,39 @@ import pytest
 
 from anaconda_harness import lenses
 
-from test_lenses_ciclo8_caminho2 import JAVA, PY, RS, TS
 
 
 def D(t):
     return textwrap.dedent(t).lstrip("\n")
+
+
+# Local copies of the test_lenses_ciclo8_caminho2 builders: CI runs pytest with
+# --import-mode=importlib, where test modules cannot import each other.
+def PY(corpo, extra=""):
+    return {"app/files.py": "import os\nfrom pathlib import Path\n\nfrom flask import abort, request, send_file\n" + extra
+            + "\nBASE = \"/srv/files\"\n\n\ndef download():\n    name = request.args[\"name\"]\n"
+            + textwrap.indent(D(corpo), "    ")}
+
+
+def TS(corpo, extra=""):
+    return {"src/files.ts": "import path from \"node:path\";\nimport fs from \"node:fs\";\nimport express from \"express\";\n"
+            + extra + "\nconst ROOT = \"/srv/files\";\nexport const app = express();\n\n"
+            "app.get(\"/f\", (req, res) => {\n  const name = String(req.query.name);\n"
+            + textwrap.indent(D(corpo), "  ") + "});\n"}
+
+
+def JAVA(corpo, extra=""):
+    return {"src/main/java/com/app/Files.java": "package com.app;\n\nimport java.io.IOException;\nimport java.nio.file.*;\n"
+            + extra + "import org.springframework.web.bind.annotation.*;\n\n@RestController\npublic class Files2 {\n"
+            "    private static final Path BASE = Paths.get(\"/srv/files\").toAbsolutePath().normalize();\n\n"
+            "    @GetMapping(\"/f\")\n    public byte[] get(@RequestParam String name) throws IOException {\n"
+            + textwrap.indent(D(corpo), "        ") + "    }\n}\n"}
+
+
+def RS(corpo, extra=""):
+    return {"src/files.rs": "use axum::extract::Path;\nuse std::path::PathBuf;\n" + extra
+            + "\nconst ROOT: &str = \"/srv/files\";\n\npub async fn get(Path(name): Path<String>) -> Option<Vec<u8>> {\n"
+            + textwrap.indent(D(corpo), "    ") + "}\n"}
 
 
 # name -> (lens, files, kept): kept=True means the lens must stay selected
