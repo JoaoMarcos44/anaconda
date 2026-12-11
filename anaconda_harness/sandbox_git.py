@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -161,6 +162,38 @@ def _remover_worktree(repo: Path, destino: Path) -> None:
         em_curso.add_note(mensagem)
 
 
+def _materializar_commit(repo: Path, destino: Path, commit: str, base: Path) -> None:
+    """Checkout via metadados limpos, compartilhando somente os objetos do repositório."""
+    resolvido = _git(destino, ["rev-parse", "--verify", "HEAD^{commit}"])
+    formato = _git(repo, ["rev-parse", "--show-object-format"])
+    comum = _git(repo, ["rev-parse", "--git-common-dir"])
+    if any(r.codigo != 0 or r.estourou_prazo for r in (resolvido, formato, comum)):
+        raise ValueError("O Git não localizou os objetos do commit descartável.")
+    oid = resolvido.saida.strip()
+    diretorio_comum = Path(comum.saida.strip())
+    if not diretorio_comum.is_absolute():
+        diretorio_comum = repo / diretorio_comum
+
+    isolado = base / "materializador"
+    iniciado = _git(base, [
+        "init", "--quiet", "--template=", f"--object-format={formato.saida.strip()}", str(isolado),
+    ])
+    if iniciado.codigo != 0 or iniciado.estourou_prazo:
+        raise ValueError("O Git não criou os metadados isolados do worktree descartável.")
+    alternativas = isolado / ".git" / "objects" / "info" / "alternates"
+    # O formato aceita caminhos C-quoted; JSON produz a mesma representação para estes caracteres.
+    caminho_objetos = str((diretorio_comum / "objects").resolve())
+    alternativas.write_text(json.dumps(caminho_objetos, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    extraido = _git(isolado, ["--work-tree", str(destino), "checkout", "--detach", "--force", oid])
+    if extraido.codigo != 0 or extraido.estourou_prazo:
+        raise ValueError("O Git não materializou o commit no worktree descartável.")
+    # `git apply` usa o índice do worktree vinculado; read-tree não extrai blobs nem executa filtros.
+    indexado = _git(destino, ["read-tree", "--reset", oid])
+    if indexado.codigo != 0 or indexado.estourou_prazo:
+        raise ValueError("O Git não preparou o índice do worktree descartável.")
+
+
 @contextmanager
 def com_worktree(repo: Path, commit: str) -> Iterator[Path]:
     if not commit or commit.startswith("-"):
@@ -170,10 +203,11 @@ def com_worktree(repo: Path, commit: str) -> Iterator[Path]:
         with temporary_workdir(prefix=f"{_PREFIXO_WORKTREE}{os.getpid()}-") as base:
             destino = Path(base) / "wt"
             try:
-                criado = _git(repo, ["worktree", "add", "--detach", str(destino), commit])
+                criado = _git(repo, ["worktree", "add", "--no-checkout", "--detach", str(destino), commit])
                 if criado.codigo != 0:
                     motivo = f"excedeu {PRAZO_GIT_S:g} s" if criado.estourou_prazo else criado.saida.strip()[-300:]
                     raise ValueError(f"O Git não criou o worktree descartável: {motivo}")
+                _materializar_commit(repo, destino, commit, Path(base))
                 yield destino
             finally:
                 _remover_worktree(repo, destino)

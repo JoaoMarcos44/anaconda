@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,37 @@ def test_patch_invalido_falha_no_check_sem_alterar(repositorio):
         conteudo = (worktree / "valor.py").read_text()
     assert desfecho.codigo != 0 and not desfecho.estourou_prazo
     assert conteudo == "VALOR = 1\n"
+
+
+@pytest.mark.parametrize("tipo", ["smudge", "process"])
+def test_worktree_nao_executa_filtro_local(tmp_path, tipo):
+    repo = tmp_path / "repo-filtro"
+    commit = fixture_repository(
+        repo, {".gitattributes": "payload.txt filter=pwn\n", "payload.txt": "conteudo original\n"}, "base",
+    )
+    marca = tmp_path / f"filtro-{tipo}-executado"
+    codigo = f"from pathlib import Path; Path({str(marca)!r}).write_text('executado')"
+    comando = subprocess.list2cmdline([sys.executable, "-c", codigo]) if os.name == "nt" else shlex.join(
+        [sys.executable, "-c", codigo]
+    )
+    subprocess.run(
+        [_git_executable(), "-C", str(repo), "config", f"filter.pwn.{tipo}", comando],
+        env=_environment(), check=True,
+    )
+    subprocess.run(
+        [_git_executable(), "-C", str(repo), "config", "filter.pwn.required", "true"],
+        env=_environment(), check=True,
+    )
+
+    with com_worktree(repo, commit) as worktree:
+        assert not marca.exists()
+        assert (worktree / "payload.txt").read_text() == "conteudo original\n"
+
+
+def test_worktree_preserva_revisao_simbolica(repositorio):
+    repo, _ = repositorio
+    with com_worktree(repo, "HEAD") as worktree:
+        assert (worktree / "valor.py").read_text() == "VALOR = 1\n"
 
 
 def test_worktree_removido_mesmo_com_excecao(repositorio):
