@@ -94,6 +94,7 @@ NEGATIVOS_COM_CONTROLE = {
         'export function ler(nome: string) {\n  const alvo = path.resolve(RAIZ, nome);\n'
         '  if (!alvo.startsWith(RAIZ + path.sep)) {\n    throw new Error("fora da raiz");\n  }\n'
         '  return fs.readFileSync(alvo);\n}\n',
+        'const PASTA_PUBLICA = path.resolve("/srv/publico");\n\n'
         'export function baixar(req: Request, res: Response) {\n'
         '  res.sendFile(req.params.nome, { root: PASTA_PUBLICA });\n}\n',
         'export function avatar(nome: string) {\n  const seguro = path.basename(nome);\n'
@@ -333,6 +334,8 @@ RECALL = {
     ("segredos", "rust"): [
         'let signing_key = "SENTINELA_FALSA_CHAVE_ASSINATURA";\n',
         'let chave = EncodingKey::from_secret(b"SENTINELA_FALSA_SEGREDO");\n',
+        # C7-2: URL must be a proven literal constant now (an unknown ALL-CAPS name is data)
+        'const URL: &str = "https://api.example.test/v1";\n'
         'let resp = cliente.get(URL).bearer_auth("SENTINELA_FALSA_TOKEN").send()?;\n',
     ],
     ("segredos", "go"): [
@@ -571,12 +574,15 @@ IDIOMAS_SEGUROS = {
         '    return requests.get(f"{API_BASE}/usuarios/{quote(uid, safe=\'\')}", timeout=5)\n',
     ],
     ("ssrf_xxe_redirect", "java"): [
+        # C7-2: the ALL-CAPS base must be a proven literal constant now
+        'private static final String BASE_URL = "https://api.example.test";\n'
         'public String perfil(String id) {\n'
         '    return rest.getForObject(BASE_URL + "/usuarios/" + URLEncoder.encode(id, StandardCharsets.UTF_8), String.class);\n}\n',
     ],
     ("ssrf_xxe_redirect", "typescript"): [
         'export async function buscar(caminho: string) {\n  const url = new URL(caminho, API_BASE);\n'
         '  if (url.origin !== new URL(API_BASE).origin) throw new Error("origem");\n  return fetch(url);\n}\n',
+        'const API_BASE = "https://api.example.test";\n'  # C7-2: a proven literal constant
         'export async function perfil(id: string) {\n'
         '  return fetch(`${API_BASE}/usuarios/${encodeURIComponent(id)}`);\n}\n',
     ],
@@ -2510,22 +2516,17 @@ def test_guarda_em_laco_mantem_lente(codigo):
 # suppress: entry names checked after the archive is opened, a Go map (mutable) allowlist, and a check whose
 # failure branch reassigns the value instead of exiting.
 CONTROLE_SEM_PROVA = [
-    ("caminho", "rust",
-     'fn extrair(arquivo: File, destino: &Path) -> zip::result::ZipResult<()> {\n'
-        '    let mut zip = ZipArchive::new(arquivo)?;\n    for i in 0..zip.len() {\n'
-        '        let mut item = zip.by_index(i)?;\n'
-        '        let Some(rel) = item.enclosed_name() else { continue };\n'
-        '        let mut saida = File::create(destino.join(rel))?;\n        io::copy(&mut item, &mut saida)?;\n'
-        '    }\n    Ok(())\n}\n'),
     ("ssrf_xxe_redirect", "go",
      'var permitidos = map[string]bool{"api.example.test": true}\n\n'
         'func buscar(bruto string) (*http.Response, error) {\n\tu, err := url.Parse(bruto)\n'
         '\tif err != nil || !permitidos[u.Hostname()] {\n\t\treturn nil, errors.New("host")\n\t}\n'
         '\treturn http.Get(u.String())\n}\n'),
+    # integration (cycle 8): the failing branch reassigns from the request again, so the check proves nothing; the
+    # canonical Django form (failing branch resets to a literal "/") is credited by P9, see test_lenses_ciclo8.py
     ("ssrf_xxe_redirect", "python",
      'def voltar(request):\n    proximo = request.GET.get("next", "/")\n'
         '    if not url_has_allowed_host_and_scheme(proximo, allowed_hosts={request.get_host()}):\n'
-        '        proximo = "/"\n    return redirect(proximo)\n'),
+        '        proximo = request.GET.get("fallback", "/")\n    return redirect(proximo)\n'),
 ]
 
 
@@ -3958,7 +3959,10 @@ def _casos_ciclo5b() -> dict:
         def listar(cur, n, args):
             cur.execute("SELECT * FROM t LIMIT " + _num(n), args)
     """) % corpo}
-    add("K11+py-ajudante-numerico", "injecao", PK11n("return str(int(n))"), False)
+    # C7-2: the receiver must be a proven handle (`cur = conn.cursor()`); a bare parameter receiver keeps the lens
+    add("K11+py-ajudante-numerico", "injecao", {"src/q.py": PK11n("return str(int(n))")["src/q.py"].replace(
+        "def listar(cur, n, args):\n", "def listar(conn, n, args):\n    cur = conn.cursor()\n")}, False)
+    add("K11-py-ajudante-numerico-receptor-parametro", "injecao", PK11n("return str(int(n))"), True)
     add("K11-py-ajudante-texto", "injecao", PK11n("return str(n)"), True)
 
     PK11h = lambda lista: {"src/q.py": D("""
@@ -5296,3 +5300,746 @@ def test_ciclo6_escala_com_constantes_nao_esgota_o_orcamento():
     selecao = lenses.selecionar(arquivos)
     assert not selecao.esgotado
     assert [l.id for l in selecao.lentes] == []
+
+
+# --- C7-1: whole-file prefilter per (file, lens) before the per-line scan ---
+
+def _java_sem_sink(f: int, n: int = 2000) -> str:
+    ls = ["package app.core;", "", "import java.util.*;", "", "public class Calc%d {" % f,
+          "    private final List<Integer> itens = new ArrayList<>();", ""]
+    m = 0
+    while len(ls) < n - 2:
+        ls += ["    public int metodo%d(int n, String rotulo) {" % m, "        int soma = 0;",
+               "        for (int i = 0; i < n; i++) {", "            soma += i * 2;",
+               "            if (soma > 100) { soma -= 7; }", "        }",
+               "        StringBuilder sb = new StringBuilder(rotulo);", "        sb.append(soma).append(':');",
+               "        itens.add(soma);", "        return sb.length() + soma;", "    }", ""]
+        m += 1
+    return "\n".join(ls + ["}"]) + "\n"
+
+
+def _enchimento(linguagem: str, f: int, n: int = 2000) -> str:
+    """Sink-free filler of about `n` lines in each language."""
+    if linguagem == "java":
+        return _java_sem_sink(f, n)
+    corpos = {
+        "python": (["def soma%d(n, rotulo):", "    total = 0", "    for i in range(n):", "        total += i * 2",
+                    "        if total > 100:", "            total -= 7", "    itens.append(total)",
+                    "    return len(rotulo) + total", ""], ["itens = []", ""], []),
+        "typescript": (["export function soma%d(n: number, rotulo: string): number {", "  let total = 0;",
+                        "  for (let i = 0; i < n; i++) {", "    total += i * 2;", "    if (total > 100) { total -= 7; }",
+                        "  }", "  itens.push(total);", "  return rotulo.length + total;", "}", ""],
+                       ["const itens: number[] = [];", ""], []),
+        "go": (["func Soma%d(n int, rotulo string) int {", "\ttotal := 0", "\tfor i := 0; i < n; i++ {",
+                "\t\ttotal += i * 2", "\t\tif total > 100 {", "\t\t\ttotal -= 7", "\t\t}", "\t}",
+                "\titens = append(itens, total)", "\treturn len(rotulo) + total", "}", ""],
+               ["package calc", "", "var itens []int", ""], []),
+        "rust": (["pub fn soma%d(n: usize, rotulo: &str, itens: &mut Vec<usize>) -> usize {", "    let mut total = 0;",
+                  "    for i in 0..n {", "        total += i * 2;", "        if total > 100 {", "            total -= 7;",
+                  "        }", "    }", "    itens.push(total);", "    rotulo.len() + total", "}", ""], [], []),
+    }
+    corpo, ls, _ = corpos[linguagem]
+    ls, m = list(ls), 0
+    while len(ls) < n:
+        ls += [corpo[0] % m] + corpo[1:]
+        m += 1
+    return "\n".join(ls) + "\n"
+
+
+_REPO_SQL = ('import java.sql.*;\nclass Repo {\n    ResultSet q(Statement st, String id) throws SQLException {\n'
+             '        return st.executeQuery("SELECT * FROM t WHERE id=" + id);\n    }\n}\n')
+_SINK_POR_LENTE = {
+    "injecao": ("src/app/Repo.java", _REPO_SQL),
+    "caminho": ("app/baixar.py", 'import os\nfrom flask import request\n\n\ndef baixar():\n    nome = request.args["f"]\n'
+                '    with open(os.path.join("/srv/dados", nome)) as f:\n        return f.read()\n'),
+    "desserializacao": ("web/carga.ts", RECALL[("desserializacao", "typescript")][0]),
+    "ssrf_xxe_redirect": ("svc/proxy.go", 'package svc\n\nimport "net/http"\n\n'
+                          'func Proxy(w http.ResponseWriter, r *http.Request) {\n'
+                          '\tresp, _ := http.Get(r.URL.Query().Get("url"))\n\tdefer resp.Body.Close()\n}\n'),
+    "segredos": ("cfg/src/chave.rs", RECALL[("segredos", "rust")][0]),
+}
+
+
+@pytest.mark.parametrize("lente", sorted(_SINK_POR_LENTE))
+def test_ciclo7_sink_de_escala_seleciona_sozinho_a_sua_lente(lente):
+    caminho, codigo = _SINK_POR_LENTE[lente]
+    assert [l.id for l in lenses.selecionar({caminho: codigo}).lentes] == [lente]
+
+
+def test_ciclo7_200_arquivos_java_sem_sink_nao_esgotam():
+    """200 sink-free Java files x 2000 lines: every (file, lens) is skipped by the whole-file prefilter, so the
+    budget is not exhausted (it was at b9fa7ef: fail-open with all five lenses) and no lens is selected."""
+    arquivos = {"src/app/Calc%d.java" % f: _java_sem_sink(f) for f in range(200)}
+    selecao = lenses.selecionar(arquivos)
+    assert not selecao.esgotado
+    assert [l.id for l in selecao.lentes] == []
+    arquivos["src/app/Repo.java"] = _REPO_SQL  # one real SQL concatenation sink: injection only
+    selecao = lenses.selecionar(arquivos)
+    assert not selecao.esgotado
+    assert [l.id for l in selecao.lentes] == ["injecao"]
+
+
+def test_ciclo7_repositorio_misto_grande_seleciona_exatamente_as_lentes_dos_sinks():
+    """Python/TS/Go/Rust/Java filler (200 files x 2000 lines) plus one sink per lens, each in a different file."""
+    sufixos = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java"}
+    arquivos = {f"src/{ling}/m{f}.{suf}": _enchimento(ling, f) for ling, suf in sufixos.items() for f in range(40)}
+    arquivos.update(_SINK_POR_LENTE.values())
+    selecao = lenses.selecionar(arquivos)
+    assert not selecao.esgotado
+    assert sorted(l.id for l in selecao.lentes) == sorted(_SINK_POR_LENTE)
+    for lente, (caminho, _) in _SINK_POR_LENTE.items():
+        assert {s.caminho for s in selecao.sinais_por_lente[lente] if s.papel == "sink"} == {caminho}, lente
+
+
+def test_ciclo7_prefiltro_nao_muda_nenhuma_selecao(monkeypatch):
+    """The prefilter is a strict over-approximation: forcing it to 'may match' gives the same lenses and the same
+    signals on a representative probe set (controls, ambiguous, recall, cycle-5/6 probes, the mixed repo sinks)."""
+    entradas = [{f"src/caso.{SUFIXOS[l]}": c} for grupo in (NEGATIVOS_COM_CONTROLE, AMBIGUOS, RECALL)
+                for (_, l), lista in sorted(grupo.items()) for c in lista]
+    entradas += [arquivos for _, (_, arquivos, _) in sorted(_CICLO5.items())]
+    entradas += [dict(_SINK_POR_LENTE.values())]
+    entradas += [a for _, a in MAIUSCULAS_COM_DADO.values()] + list(MAIUSCULAS_CONSTANTES.values())
+    entradas += [{"app/r.py": c} for c, _ in POPEN_C7.values()] + [{"q/q.go": c} for c, _ in GO_TIPOS_C7.values()]
+    entradas += [a for _, a, _ in globals().get("SONDAS_7B", {}).values()]
+    entradas += __import__("test_lenses_recall_7b").sondas_7b()  # cycle 7b recall probes (code-defined sinks too)
+
+    def resumo(arquivos):
+        s = lenses.selecionar(arquivos)
+        return ([l.id for l in s.lentes], {k: sorted(map(repr, v)) for k, v in s.sinais_por_lente.items()},
+                s.esgotado)
+    com = [resumo(a) for a in entradas]
+    monkeypatch.setattr(lenses, "_pode_casar", lambda *a, **k: True)
+    assert [resumo(a) for a in entradas] == com
+
+
+def test_ciclo7_prefiltro_cobre_cada_padrao_das_lentes():
+    """Every sink/source/composite pattern of every lens yields a requirement, and a pattern match on a probe line
+    always passes the prefilter (sampled on all probe lines)."""
+    linhas = {ln for grupo in (NEGATIVOS_COM_CONTROLE, AMBIGUOS, RECALL) for lista in grupo.values() for c in lista
+              for ln in c.splitlines()}
+    for lente_ in lenses.carregar():
+        for ling, padroes in lente_.sinks:
+            todos = tuple(padroes) + dict(lente_.fontes).get(ling, ()) + tuple(
+                p for p, _ in dict(lente_.compostos).get(ling, ()))
+            assert lenses._prefiltro(todos) is not None, (lente_.id, ling)
+            for p in todos:
+                for ln in linhas:
+                    if p.search(ln.lstrip()):
+                        assert lenses._pode_casar((p,), ln), (lente_.id, ling, p.pattern[:60], ln)
+
+
+
+# --- C7-2: ALL-UPPERCASE names are data unless proven literal constants ---
+
+_JH = 'import java.sql.*;\nimport javax.servlet.http.*;\nclass R {\n'
+MAIUSCULAS_COM_DADO = {  # tainted uppercase locals/params: each was suppressed at b9fa7ef (realistic false negatives)
+    "java-local": ("injecao", {"src/R.java": _JH + '    private static final String BASE = "SELECT * FROM t WHERE id=";\n'
+                   '    void q(HttpServletRequest request, Statement st) throws Exception {\n'
+                   '        String SQL = BASE + request.getParameter("id");\n        st.executeQuery(SQL);\n    }\n}\n'}),
+    "go-local": ("injecao", {"svc/r.go": 'package svc\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\n'
+                 'const base = "SELECT * FROM t WHERE id="\n\nfunc H(db *sql.DB, w http.ResponseWriter, r *http.Request) {\n'
+                 '\tQ := base + r.URL.Query().Get("id")\n\tdb.Query(Q)\n}\n'}),
+    "py-execute": ("injecao", {"app/r.py": 'from flask import request\n\nPREFIXO = "SELECT * FROM t WHERE n="\n\n\n'
+                   'def q(conn):\n    QUERY = PREFIXO + request.args["n"]\n    cur = conn.cursor()\n    cur.execute(QUERY)\n'}),
+    "py-open": ("caminho", {"app/f.py": 'from flask import request\n\n\ndef ler():\n'
+                '    ARQ = "/srv/dados/" + request.args["f"]\n    return open(ARQ).read()\n'}),
+    "go-http": ("ssrf_xxe_redirect", {"svc/h.go": 'package svc\n\nimport "net/http"\n\n'
+                'func P(w http.ResponseWriter, r *http.Request) {\n\tURL := r.URL.Query().Get("u")\n\thttp.Get(URL)\n}\n'}),
+    # the coordinator's five probes (kept at b9fa7ef too: the build line is itself a sink there)
+    "java-sonda": ("injecao", {"src/R.java": _JH + '    void q(HttpServletRequest request, Statement st) throws Exception {\n'
+                   '        String SQL = "SELECT * FROM t WHERE id=" + request.getParameter("id");\n'
+                   '        st.executeQuery(SQL);\n    }\n}\n'}),
+    "ts-sonda": ("injecao", {"src/r.ts": 'import { exec } from "child_process";\nimport express from "express";\n'
+                 'const app = express();\napp.get("/ls", (req, res) => {\n  const CMD = "ls " + req.query.dir;\n'
+                 '  exec(CMD);\n  res.send("ok");\n});\n'}),
+    "py-sonda": ("injecao", {"app/r.py": 'import os\nfrom flask import request\n\n\ndef ls():\n'
+                 '    CMD = "ls " + request.args["d"]\n    os.system(CMD)\n'}),
+    "go-sonda": ("injecao", {"svc/r.go": 'package svc\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\n'
+                 'func H(db *sql.DB, w http.ResponseWriter, r *http.Request) {\n'
+                 '\tQ := "SELECT * FROM t WHERE id=" + r.URL.Query().Get("id")\n\tdb.Query(Q)\n}\n'}),
+    "rs-sonda": ("injecao", {"src/r.rs": 'use std::process::Command;\nuse actix_web::{web, HttpResponse};\n\n'
+                 'async fn h(q: web::Query<Params>) -> HttpResponse {\n    let CMD = format!("ls {}", q.dir);\n'
+                 '    Command::new("sh").arg("-c").arg(&CMD).output().unwrap();\n    HttpResponse::Ok().finish()\n}\n'}),
+    # evasions of the constant credit: each keeps its lens
+    "java-nao-final": ("injecao", {"src/R.java": _JH + '    static String SQL = "SELECT * FROM t";\n'
+                       '    void q(Statement st) throws Exception {\n        st.executeQuery(SQL);\n    }\n}\n'}),
+    "java-parametro-sombra": ("injecao", {"src/R.java": _JH + '    private static final String SQL = "SELECT * FROM t";\n'
+                              '    void q(Statement st, String SQL) throws Exception {\n        st.executeQuery(SQL);\n    }\n}\n'}),
+    "java-cadeia": ("injecao", {"src/R.java": _JH + '    private static final String SQL = "SELECT * FROM t";\n'
+                    '    void q(HttpServletRequest request, Fab f) throws Exception {\n'
+                    '        f.para(request.getParameter("q")).executeQuery(SQL);\n    }\n}\n'}),
+    "java-prepare-com-dado": ("injecao", {"src/R.java": _JH + '    private static final String BASE = "SELECT * FROM t WHERE id=";\n'
+                              '    void q(HttpServletRequest request, Connection c) throws Exception {\n'
+                              '        PreparedStatement ps = c.prepareStatement(BASE + request.getParameter("id"));\n'
+                              '        ps.executeQuery();\n    }\n}\n'}),
+    "java-prepare-minuscula": ("injecao", {"src/R.java": _JH + '    private static final String base = "SELECT * FROM t WHERE id=";\n'
+                               '    void q(HttpServletRequest request, Connection c) throws Exception {\n'
+                               '        PreparedStatement ps = c.prepareStatement(base + request.getParameter("id"));\n'
+                               '        ps.executeQuery();\n    }\n}\n'}),
+    "ts-cadeia": ("injecao", {"src/r.ts": 'import Database from "better-sqlite3";\nconst db = new Database("x.db");\n'
+                  'export function h(req: any) {\n  db.prepare("SELECT * FROM t WHERE id=" + req.query.id).run();\n}\n'}),
+    "py-global": ("injecao", {"app/r.py": 'from flask import request\n\nQUERY = "SELECT * FROM t"\n\n\ndef mudar():\n'
+                  '    global QUERY\n    QUERY = request.args["q"]\n\n\ndef q(conn):\n    cur = conn.cursor()\n'
+                  '    cur.execute(QUERY)\n'}),
+    "py-atributo-de-modulo": ("injecao", {
+        "app/r.py": 'QUERY = "SELECT * FROM t"\n\n\ndef q(conn):\n    cur = conn.cursor()\n    cur.execute(QUERY)\n',
+        "app/m.py": 'from flask import request\nfrom app import r\n\n\ndef mudar():\n    r.QUERY = request.args["q"]\n'}),
+    "py-setattr": ("injecao", {
+        "app/r.py": 'QUERY = "SELECT * FROM t"\n\n\ndef q(conn):\n    cur = conn.cursor()\n    cur.execute(QUERY)\n',
+        "app/m.py": 'from flask import request\nfrom app import r\n\n\ndef mudar():\n'
+                    '    setattr(r, "QUERY", request.args["q"])\n'}),
+    "py-cursor-parametro": ("injecao", {"app/r.py": 'QUERY = "SELECT * FROM t"\n\n\ndef q(cur, f):\n'
+                            '    f.cursor_de(cur).execute(QUERY)\n'}),
+    "go-var": ("injecao", {"svc/r.go": 'package svc\n\nimport "database/sql"\n\nvar Q = "SELECT * FROM t"\n\n'
+               'func Set(x string) { Q = x }\n\nfunc H(db *sql.DB) {\n\tdb.Query(Q)\n}\n'}),
+    "go-receptor-nao-handle": ("injecao", {"svc/r.go": 'package svc\n\nconst Q = "SELECT * FROM t"\n\n'
+                               'func H(r *http.Request, f Fab) {\n\tf.Para(r.FormValue("db")).Query(Q)\n}\n'}),
+    "ts-let": ("injecao", {"src/r.ts": 'import { exec } from "child_process";\nlet CMD = "ls -la";\n'
+               'export function set(x: string) { CMD = x; }\nexport function h() {\n  exec(CMD);\n}\n'}),
+    "py-url-nao-constante": ("ssrf_xxe_redirect", {"app/u.py": 'import requests\nfrom flask import request\n\n\n'
+                             'def f():\n    API_URL = request.args["u"]\n    return requests.get(API_URL, timeout=5)\n'}),
+}
+MAIUSCULAS_CONSTANTES = {  # literal constants: credited exactly like lowercase ones
+    "java": {"src/R.java": _JH + '    private static final String SQL = "SELECT * FROM t";\n'
+             '    void q(Statement st) throws Exception {\n        st.executeQuery(SQL);\n    }\n}\n'},
+    "java-handle-maiusculo": {"src/R.java": _JH + '    private static final String SQL = "SELECT * FROM t";\n'
+                              '    void q(Statement ST) throws Exception {\n        ST.executeQuery(SQL);\n    }\n}\n'},
+    "java-jdbc-campo": {"src/R.java": _JH + '    private static final String SQL = "SELECT * FROM t";\n'
+                        '    private final JdbcTemplate jdbc;\n    R(JdbcTemplate jdbc) { this.jdbc = jdbc; }\n'
+                        '    void q() {\n        jdbc.queryForList(SQL);\n        jdbc.execute(SQL);\n    }\n}\n'},
+    "go": {"svc/r.go": 'package svc\n\nimport "database/sql"\n\nconst Q = "SELECT * FROM t"\n\n'
+           'func H(db *sql.DB) {\n\tdb.Query(Q)\n}\n'},
+    "python": {"app/r.py": 'import sqlite3\n\nQUERY = "SELECT * FROM t"\n\n\ndef q(conn):\n    cur = conn.cursor()\n'
+               '    cur.execute(QUERY)\n'},
+    "python-with": {"app/r.py": 'import sqlite3\n\nQUERY = "SELECT * FROM t"\n\n\ndef q():\n'
+                    '    with sqlite3.connect("x.db") as con:\n        con.execute(QUERY)\n'},
+    "rust": {"src/r.rs": 'use std::process::Command;\nconst CMD: &str = "ls";\npub fn h() {\n'
+             '    Command::new(CMD).output().unwrap();\n}\n'},
+    "python-url": {"app/u.py": 'import requests\n\nAPI_URL = "https://api.example.test/v1/itens"\n\n\n'
+                   'def f():\n    return requests.get(API_URL, timeout=5)\n'},
+    "go-url": {"svc/h.go": 'package svc\n\nimport "net/http"\n\nconst URL = "https://api.example.test/v1"\n\n'
+               'func P() {\n\thttp.Get(URL)\n}\n'},
+}
+
+
+@pytest.mark.parametrize("nome", sorted(MAIUSCULAS_COM_DADO))
+def test_ciclo7_maiuscula_com_dado_mantem_a_lente(nome):
+    lente, arquivos = MAIUSCULAS_COM_DADO[nome]
+    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+
+
+@pytest.mark.parametrize("nome", sorted(MAIUSCULAS_CONSTANTES))
+def test_ciclo7_maiuscula_constante_literal_e_creditada(nome):
+    assert [l.id for l in lenses.selecionar(MAIUSCULAS_CONSTANTES[nome]).lentes] == [], nome
+
+
+# --- C7-3: Popen of an interpreter reading stdin, Black-formatted and `with ... as p:` ---
+
+_POPEN_H = 'import subprocess\nfrom flask import request\n\n\ndef run():\n    user = request.args["c"]\n'
+POPEN_C7 = {  # name: (code, lens kept?)
+    "black": (_POPEN_H + '    p = subprocess.Popen(\n        ["bash"],\n        stdin=subprocess.PIPE,\n    )\n'
+              '    p.communicate(user)\n', True),
+    "with": (_POPEN_H + '    with subprocess.Popen(["bash"], stdin=subprocess.PIPE) as p:\n'
+             '        p.communicate(user.encode())\n', True),
+    "with-cabecalho-quebrado": (_POPEN_H + '    with subprocess.Popen(\n        ["bash"], stdin=subprocess.PIPE\n'
+                                '    ) as p:\n        p.stdin.write(user)\n', True),
+    "with-literal": (_POPEN_H + '    with subprocess.Popen(["bash"], stdin=subprocess.PIPE) as p:\n'
+                     '        p.communicate(b"ls -la\\n")\n', False),
+    "with-programa-fixo": (_POPEN_H + '    with subprocess.Popen(["ls", "-l"], stdin=subprocess.PIPE) as p:\n'
+                           '        p.communicate(user)\n', False),
+    "black-literal": (_POPEN_H + '    p = subprocess.Popen(\n        ["bash"],\n        stdin=subprocess.PIPE,\n    )\n'
+                      '    p.communicate("ls")\n', False),
+}
+
+
+@pytest.mark.parametrize("nome", sorted(POPEN_C7))
+def test_ciclo7_popen_de_interpretador_em_varias_linhas(nome):
+    codigo, mantida = POPEN_C7[nome]
+    assert (_ids("python", codigo) == ["injecao"]) == mantida, nome
+
+
+# --- C7-4 (adversarial): a Go type-parameter list split across lines still declares the parameters ---
+
+_GO_TIPOS = 'package q\n\nimport "database/sql"\n\nconst table = "itens"\n\n'
+GO_TIPOS_C7 = {  # name: (code, lens kept?)
+    "quebrado": (_GO_TIPOS + 'func Q[\n\tT ~string,\n](db *sql.DB, table T) {\n'
+                 '\tdb.Query("SELECT * FROM " + string(table))\n}\n', True),
+    "quebrado-dois": (_GO_TIPOS + 'func Q[\n\tT ~string,\n\tU any,\n](\n\tdb *sql.DB,\n\ttable T,\n) {\n'
+                      '\tdb.Query("SELECT * FROM " + string(table))\n}\n', True),
+    "uma-linha": (_GO_TIPOS + 'func Q[T ~string](db *sql.DB, table T) {\n'
+                  '\tdb.Query("SELECT * FROM " + string(table))\n}\n', True),
+    "sem-sombra": (_GO_TIPOS + 'func Q[\n\tT ~string,\n](db *sql.DB, x T) {\n\tdb.Query("SELECT * FROM " + table)\n}\n',
+                   False),
+}
+
+
+@pytest.mark.parametrize("nome", sorted(GO_TIPOS_C7))
+def test_ciclo7_parametros_de_tipo_go_em_varias_linhas(nome):
+    codigo, mantida = GO_TIPOS_C7[nome]
+    assert (_ids("go", codigo) == ["injecao"]) == mantida, nome
+
+
+# --- Cycle 7b precision classes: P1 (whole statement), P7 (auth header), P6 (fixed origin), P2e/P2f ---
+
+SONDAS_7B = {  # name: (lens, files, lens kept?)
+    'P1+java-concat-continuacao': ('injecao', {'src/R.java': 'import java.sql.*;\nimport java.util.*;\n\nclass R {\n    private static final Map<String, String> SORTS = Map.of("a", "a", "b", "b");\n    ResultSet q(Connection conn, String k) throws SQLException {\n        String sql = "SELECT a FROM t "\n                + "WHERE b LIKE ? AND (? IS NULL OR c = ?) "\n                + "ORDER BY " + SORTS.getOrDefault(k, "a");\n        PreparedStatement ps = conn.prepareStatement(sql);\n        return ps.executeQuery();\n    }\n}\n'}, False),
+    'P1+java-literal-proxima-linha': ('injecao', {'src/R.java': 'import java.sql.*;\nimport java.util.*;\n\nclass R {\n    void q(Connection conn, String a, String b) throws SQLException {\n        PreparedStatement ps = conn.prepareStatement(\n                "INSERT INTO t (a, b) VALUES (?, ?)");\n        ps.setString(1, a);\n        ps.setString(2, b);\n        ps.executeUpdate();\n    }\n}\n'}, False),
+    'P1-java-dado-na-continuacao': ('injecao', {'src/R.java': 'import java.sql.*;\nimport java.util.*;\n\nclass R {\n    ResultSet q(Connection conn, String name) throws SQLException {\n        String sql = "SELECT a FROM t "\n                + "WHERE b = \'" + name + "\'";\n        return conn.createStatement().executeQuery(sql);\n    }\n}\n'}, True),
+    'P1-java-primeiro-argumento-nao-literal': ('injecao', {'src/R.java': 'import java.sql.*;\nimport java.util.*;\n\nclass R {\n    void q(Connection conn, String base, String suffix) throws SQLException {\n        PreparedStatement ps = conn.prepareStatement(\n                base + suffix);\n        ps.executeUpdate();\n    }\n}\n'}, True),
+    'P1+py-continuacao': ('injecao', {'app/q.py': 'def q(cur, a):\n    cur.execute(\n        "SELECT a FROM t "\n        "WHERE b = %s",\n        (a,),\n    )\n'}, False),
+    'P1-py-continuacao-com-dado': ('injecao', {'app/q.py': 'def q(cur, a):\n    cur.execute(\n        "SELECT a FROM t "\n        "WHERE b = \'" + a + "\'"\n    )\n'}, True),
+    'P1+ts-literal-proxima-linha': ('injecao', {'src/q.ts': 'import { Pool } from "pg";\nexport async function q(pool: Pool, a: string) {\n  return pool.query(\n    "SELECT a FROM t WHERE b = $1",\n    [a],\n  );\n}\n'}, False),
+    'P7+java-defaultHeader': ('segredos', {'src/C.java': 'import org.springframework.web.client.RestClient;\n\nclass C {\n    RestClient make(String base, String apiKey) {\n        return RestClient.builder().baseUrl(base).defaultHeader("Authorization", "Bearer " + apiKey).build();\n    }\n}\n'}, False),
+    'P7+py-headers-dict': ('segredos', {'app/c.py': 'import os\nimport requests\n\nAPI_KEY = os.environ["API_KEY"]\n\n\ndef enviar(url, dados):\n    return requests.post(url, json=dados, headers={"Authorization": f"Bearer {API_KEY}"}, timeout=10)\n'}, False),
+    'P7+rs-bearer': ('segredos', {'src/c.rs': 'pub async fn f(client: &reqwest::Client, cfg: &Cfg, url: &str) -> reqwest::Result<()> {\n    client.get(url).bearer_auth(&cfg.key).send().await?;\n    Ok(())\n}\n'}, False),
+    'P7+ts-headers-objeto': ('segredos', {'src/c.ts': 'export async function f(url: string, apiKey: string) {\n  return fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });\n}\n'}, False),
+    'P7+go-header-set': ('segredos', {'svc/c.go': 'package svc\n\nimport "net/http"\n\nfunc F(req *http.Request, apiKey string) {\n\treq.Header.Set("Authorization", "Bearer "+apiKey)\n}\n'}, False),
+    'P7+java-x-api-key': ('segredos', {'src/C.java': 'class C {\n    void f(HttpRequest.Builder b, String apiKey) {\n        b.header("X-Api-Key", apiKey);\n    }\n}\n'}, False),
+    'P7-java-log': ('segredos', {'src/C.java': 'class C {\n    void f(String apiKey) {\n        log.info("calling with Bearer " + apiKey);\n    }\n}\n'}, True),
+    'P7-java-header-nao-auth': ('segredos', {'src/C.java': 'import org.springframework.web.client.RestClient;\n\nclass C {\n    RestClient make(String apiKey) {\n        return RestClient.builder().defaultHeader("X-Debug", "key=" + apiKey).build();\n    }\n}\n'}, True),
+    'P7-java-na-url': ('segredos', {'src/C.java': 'class C {\n    void f(RestClient client, String apiKey) {\n        client.get().uri("/x?token=" + apiKey).retrieve();\n    }\n}\n'}, True),
+    'P7-java-literal': ('segredos', {'src/C.java': 'class C {\n    String API_KEY = "sk_live_abcdef123456";\n    void f(HttpRequest.Builder b) {\n        b.header("Authorization", "Bearer " + API_KEY);\n    }\n}\n'}, True),
+    'P7-py-log-e-header': ('segredos', {'app/c.py': 'import os\nimport logging\nimport requests\n\nAPI_KEY = os.environ["API_KEY"]\n\n\ndef enviar(url):\n    logging.info("key %s", API_KEY)\n    return requests.get(url, headers={"Authorization": f"Bearer {API_KEY}"}, timeout=10)\n'}, True),
+    'P7+ts-concat': ('segredos', {'src/c.ts': 'export async function f(url: string, apiKey: string) {\n  return fetch(url, { headers: { Authorization: "Bearer " + apiKey } });\n}\n'}, False),
+    'P7+py-concat': ('segredos', {'app/c.py': 'import requests\n\n\ndef enviar(url, api_key):\n    return requests.get(url, headers={"Authorization": "Bearer " + api_key}, timeout=10)\n'}, False),
+    'P7+java-setBearerAuth': ('segredos', {'src/C.java': 'class C {\n    void f(HttpHeaders h, String apiToken) {\n        h.setBearerAuth(apiToken);\n    }\n}\n'}, False),
+    'P7+java-header-concat': ('segredos', {'src/C.java': 'class C {\n    void f(HttpRequest.Builder b, String apiKey) {\n        b.header("Authorization", "Bearer " + apiKey);\n    }\n}\n'}, False),
+    'P7-java-header-e-log': ('segredos', {'src/C.java': 'class C {\n    void f(HttpRequest.Builder b, String apiKey) {\n        b.header("Authorization", "Bearer " + apiKey); log.info("k=" + apiKey);\n    }\n}\n'}, True),
+    'P6+py-fstring': ('ssrf_xxe_redirect', {'app/p.py': 'import requests\n\nPAY_BASE = "https://pay.example.test/v2"\n\n\ndef reembolso(charge_id):\n    return requests.post(f"{PAY_BASE}/charges/{charge_id}/refunds", timeout=10)\n'}, False),
+    'P6+py-concat': ('ssrf_xxe_redirect', {'app/p.py': 'import requests\n\nPAY_BASE = "https://pay.example.test/v2"\n\n\ndef ver(cid):\n    return requests.get(PAY_BASE + "/charges/" + cid, timeout=10)\n'}, False),
+    'P6+java-uri-builder': ('ssrf_xxe_redirect', {'src/C.java': 'import org.springframework.web.client.RestClient;\n\nclass C {\n    private final RestClient client = RestClient.builder().baseUrl("https://api.example.test").build();\n    String q(String dest) {\n        return client.get().uri(b -> b.path("/quotes").queryParam("dest", dest).build()).retrieve().body(String.class);\n    }\n}\n'}, False),
+    'P6+java-uri-template': ('ssrf_xxe_redirect', {'src/C.java': 'import org.springframework.web.client.RestClient;\n\nclass C {\n    private final RestClient client = RestClient.builder().baseUrl("https://api.example.test").build();\n    String q(String id) {\n        return client.get().uri("/orders/{id}", id).retrieve().body(String.class);\n    }\n}\n'}, False),
+    'P6+ts-template': ('ssrf_xxe_redirect', {'src/p.ts': 'const BASE = "https://api.example.test/v1";\n\nexport async function f(id: string) {\n  return fetch(`${BASE}/itens/${encodeURIComponent(id)}`);\n}\n'}, False),
+    'P6+go-concat': ('ssrf_xxe_redirect', {'svc/p.go': 'package svc\n\nimport "net/http"\n\nconst base = "https://api.example.test/v1"\n\nfunc F(id string) (*http.Response, error) {\n\treturn http.Get(base + "/itens/" + id)\n}\n'}, False),
+    'P6+go-sprintf': ('ssrf_xxe_redirect', {'svc/p.go': 'package svc\n\nimport (\n\t"fmt"\n\t"net/http"\n)\n\nconst base = "https://api.example.test/v1"\n\nfunc F(id string) (*http.Response, error) {\n\treturn http.Get(fmt.Sprintf("%s/itens/%s", base, id))\n}\n'}, False),
+    'P6+rs-format-inline': ('ssrf_xxe_redirect', {'src/p.rs': 'const BASE: &str = "https://api.example.test/v1";\n\npub async fn f(client: &reqwest::Client, id: &str) -> reqwest::Result<String> {\n    client.get(format!("{BASE}/itens/{id}")).send().await?.text().await\n}\n'}, False),
+    'P6+rs-format-pos': ('ssrf_xxe_redirect', {'src/p.rs': 'const BASE: &str = "https://api.example.test/v1";\n\npub async fn f(client: &reqwest::Client, id: &str) -> reqwest::Result<String> {\n    client.get(format!("{}/itens/{}", BASE, id)).send().await?.text().await\n}\n'}, False),
+    'P6-py-sem-barra': ('ssrf_xxe_redirect', {'app/p.py': 'import requests\n\nPAY_BASE = "https://pay.example.test/v2"\n\n\ndef ver(path):\n    return requests.get(f"{PAY_BASE}{path}", timeout=10)\n'}, True),
+    'P6-py-host-dado': ('ssrf_xxe_redirect', {'app/p.py': 'import requests\n\n\ndef ver(host):\n    return requests.get(f"https://{host}/x", timeout=10)\n'}, True),
+    'P6-py-url-absoluta': ('ssrf_xxe_redirect', {'app/p.py': 'import requests\n\n\ndef ver(user_url):\n    return requests.get(user_url, timeout=10)\n'}, True),
+    'P6-py-base-religada': ('ssrf_xxe_redirect', {'app/p.py': 'import requests\n\nPAY_BASE = "https://pay.example.test/v2"\n\n\ndef mudar(x):\n    global PAY_BASE\n    PAY_BASE = x\n\n\ndef reembolso(charge_id):\n    return requests.post(f"{PAY_BASE}/charges/{charge_id}/refunds", timeout=10)\n'}, True),
+    'P6-py-base-de-outro-modulo': ('ssrf_xxe_redirect', {'app/p.py': 'import requests\n\nPAY_BASE = "https://pay.example.test/v2"\n\n\ndef reembolso(charge_id):\n    return requests.post(f"{PAY_BASE}/charges/{charge_id}/refunds", timeout=10)\n', 'app/q.py': 'from app import p\n\n\ndef mudar(x):\n    p.PAY_BASE = x\n'}, True),
+    'P6-java-uri-absoluta': ('ssrf_xxe_redirect', {'src/C.java': 'import org.springframework.web.client.RestClient;\n\nclass C {\n    private final RestClient client = RestClient.builder().baseUrl("https://api.example.test").build();\n    String q(String userUrl) {\n        return client.get().uri(userUrl).retrieve().body(String.class);\n    }\n}\n'}, True),
+    'P6-java-uri-host': ('ssrf_xxe_redirect', {'src/C.java': 'import org.springframework.web.client.RestClient;\n\nclass C {\n    private final RestClient client = RestClient.builder().baseUrl("https://api.example.test").build();\n    String q(String h) {\n        return client.get().uri(b -> b.host(h).path("/x").build()).retrieve().body(String.class);\n    }\n}\n'}, True),
+    'P6-ts-env': ('ssrf_xxe_redirect', {'src/p.ts': 'const BASE = process.env.API ?? "https://x.example.test";\n\nexport async function f(id: string) {\n  return fetch(`${BASE}/a/${id}`);\n}\n'}, False),  # L1-1 (cycle 8): env base + literal "/" is a fixed origin
+    'P6-ts-sem-barra': ('ssrf_xxe_redirect', {'src/p.ts': 'const BASE = "https://api.example.test";\n\nexport async function f(p: string) {\n  return fetch(`${BASE}${p}`);\n}\n'}, True),
+    'P6-go-sem-barra': ('ssrf_xxe_redirect', {'svc/p.go': 'package svc\n\nimport "net/http"\n\nconst base = "https://api.example.test"\n\nfunc F(p string) (*http.Response, error) {\n\treturn http.Get(base + p)\n}\n'}, True),
+    'P6-rs-sem-barra': ('ssrf_xxe_redirect', {'src/p.rs': 'const BASE: &str = "https://api.example.test";\n\npub async fn f(client: &reqwest::Client, p: &str) -> reqwest::Result<String> {\n    client.get(format!("{BASE}{p}")).send().await?.text().await\n}\n'}, True),
+    'P2-go-rel-erro-ignorado': ('caminho', {'svc/s.go': 'package svc\n\nimport (\n\t"net/http"\n\t"os"\n\t"path/filepath"\n\t"strings"\n)\n\ntype S struct{ Root string }\n\nfunc (s *S) Serve(w http.ResponseWriter, r *http.Request) {\n\tname := r.URL.Query().Get("f")\n\tfull := filepath.Join(s.Root, filepath.FromSlash(name))\n\trel, _ := filepath.Rel(s.Root, full)\n\tif strings.HasPrefix(rel, "..") {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\tf, _ := os.Open(full)\n\tinfo, _ := f.Stat()\n\thttp.ServeContent(w, r, info.Name(), info.ModTime(), f)\n}\n'}, True),
+    'P2-go-rel-so-pontos': ('caminho', {'svc/s.go': 'package svc\n\nimport (\n\t"net/http"\n\t"os"\n\t"path/filepath"\n\t"strings"\n)\n\ntype S struct{ Root string }\n\nfunc (s *S) Serve(w http.ResponseWriter, r *http.Request) {\n\tname := r.URL.Query().Get("f")\n\tfull := filepath.Join(s.Root, filepath.FromSlash(name))\n\trel, err := filepath.Rel(s.Root, full)\n\tif err != nil || rel == ".." {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\tf, _ := os.Open(full)\n\tinfo, _ := f.Stat()\n\thttp.ServeContent(w, r, info.Name(), info.ModTime(), f)\n}\n'}, True),
+    'P2-go-base-de-dado': ('caminho', {'svc/s.go': 'package svc\n\nimport (\n\t"net/http"\n\t"os"\n\t"path/filepath"\n\t"strings"\n)\n\ntype S struct{ Root string }\n\nfunc (s *S) Serve(w http.ResponseWriter, r *http.Request) {\n\tname := r.URL.Query().Get("f")\n\ts.Root = r.URL.Query().Get("root")\n\tfull := filepath.Join(s.Root, filepath.FromSlash(name))\n\trel, err := filepath.Rel(s.Root, full)\n\tif err != nil || strings.HasPrefix(rel, "..") {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\tf, _ := os.Open(full)\n\tinfo, _ := f.Stat()\n\thttp.ServeContent(w, r, info.Name(), info.ModTime(), f)\n}\n'}, True),
+    'P2-rs-raiz-nao-normalizada': ('caminho', {'src/store.rs': 'use std::path::{Path, PathBuf};\nuse std::io;\n\npub struct Store { root: PathBuf }\n\nimpl Store {\n    pub fn open(r: impl AsRef<Path>) -> io::Result<Self> { Ok(Self { root: PathBuf::from(r.as_ref()) }) }\n    fn locate(&self, rel: &str) -> Option<PathBuf> {\n        let c = std::fs::canonicalize(self.root.join(rel)).ok()?;\n        if c.starts_with(&self.root) && c.is_file() { Some(c) } else { None }\n    }\n    pub fn get(&self, rel: &str) -> io::Result<Vec<u8>> {\n        match self.locate(rel) { Some(p) => std::fs::read(p), None => Err(io::Error::from(io::ErrorKind::NotFound)) }\n    }\n}\n'}, True),
+    'P2-rs-disjuncao': ('caminho', {'src/store.rs': 'use std::path::{Path, PathBuf};\nuse std::io;\n\npub struct Store { root: PathBuf }\n\nimpl Store {\n    pub fn open(r: impl AsRef<Path>) -> io::Result<Self> { Ok(Self { root: std::fs::canonicalize(r)? }) }\n    fn locate(&self, rel: &str) -> Option<PathBuf> {\n        let c = std::fs::canonicalize(self.root.join(rel)).ok()?;\n        if c.starts_with(&self.root) || debug() { Some(c) } else { None }\n    }\n    pub fn get(&self, rel: &str) -> io::Result<Vec<u8>> {\n        match self.locate(rel) { Some(p) => std::fs::read(p), None => Err(io::Error::from(io::ErrorKind::NotFound)) }\n    }\n}\n'}, True),
+    'P2-rs-junta-depois': ('caminho', {'src/store.rs': 'use std::path::{Path, PathBuf};\nuse std::io;\n\npub struct Store { root: PathBuf }\n\nimpl Store {\n    pub fn open(r: impl AsRef<Path>) -> io::Result<Self> { Ok(Self { root: std::fs::canonicalize(r)? }) }\n    fn locate(&self, rel: &str) -> Option<PathBuf> {\n        let c = std::fs::canonicalize(self.root.join(rel)).ok()?;\n        if c.starts_with(&self.root) && c.is_file() { Some(c) } else { None }\n    }\n    pub fn get(&self, rel: &str, extra: &str) -> io::Result<Vec<u8>> {\n        match self.locate(rel) { Some(p) => std::fs::read(p.join(extra)), None => Err(io::Error::from(io::ErrorKind::NotFound)) }\n    }\n}\n'}, True),
+    'P2+ts-resolve-duplo': ('caminho', {'src/f.ts': 'import path from "path";\nimport fs from "fs";\n\nconst ROOT = path.resolve("/srv/dados");\n\nexport function local(tenant: string, name: string): string | null {\n  const t = path.resolve(ROOT, tenant);\n  if (!t.startsWith(ROOT + path.sep)) return null;\n  const c = path.resolve(t, name);\n  if (!c.startsWith(t + path.sep)) return null;\n  return c;\n}\n\nexport function ler(tenant: string, name: string) {\n  const p = local(tenant, name);\n  if (p === null) return null;\n  return fs.readFileSync(p);\n}\n'}, False),
+    'P2-ts-download-dado': ('caminho', {'src/d.ts': 'import express from "express";\nconst app = express();\napp.get("/d", (req, res) => {\n  res.download(req.query.f as string, (err) => { if (err) res.end(); });\n});\n'}, True),
+}
+
+
+@pytest.mark.parametrize("nome", sorted(SONDAS_7B))
+def test_ciclo7b_classes_de_precisao(nome):
+    lente, arquivos, mantida = SONDAS_7B[nome]
+    assert (lente in [l.id for l in lenses.selecionar(arquivos).lentes]) == mantida, nome
+
+
+# ---- Cycle 8 fix round (synthetic, fake data, example.test). Each probe: (lens, files, kept). ----
+SONDAS_C8: dict = {}
+
+# Items 1-3: Go helper FN (P1 statement), qualifier receivers, ssrf URL argument only
+GOH_I = 'package h\n\nimport (\n\t"database/sql"\n\t"fmt"\n\t"net/http"\n\t"strings"\n)\n\ntype H struct{ DB *sql.DB }\n\n'
+GOF_I = ('func (h *H) Find(w http.ResponseWriter, r *http.Request) {\n\tv := r.URL.Query().Get("v")\n'
+         '\tif !strings.%s(v, "@") { http.Error(w, "x", 400); return }\n'
+         '\tq := "SELECT a FROM t WHERE d IS NULL AND " +\n\t\tclause("lower(b)", v)\n'
+         '\trows, err := h.DB.QueryContext(r.Context(), q)\n\t_ = rows\n\t_ = err\n}\n')
+CL_I = 'func clause(col, v string) string { return fmt.Sprintf("%%s = \'%%s\'", col, %s) }\n\n'
+SONDAS_C8.update({
+ "I1-go-helper-aspas": ("injecao", {"h/h.go": GOH_I + CL_I % "strings.ToLower(v)" + GOF_I % "Contains"}, True),
+ "I1-go-helper-trimspace": ("injecao", {"h/h.go": GOH_I + CL_I % "strings.TrimSpace(v)" + GOF_I % "Contains"}, True),
+ "I1-go-hassuffix": ("injecao", {"h/h.go": GOH_I + CL_I % "v" + GOF_I % "HasSuffix"}, True),
+ "I1-go-helper-mesma-linha": ("injecao", {"h/h.go": GOH_I + CL_I % "v" + GOF_I.replace(' +\n\t\tclause', ' + clause') % "Contains"}, True),
+ "I1-java-format-helper": ("injecao", {"src/R.java": 'import java.sql.*;\nimport javax.servlet.http.*;\n\nclass R {\n'
+   '    private static String clause(String col, String v) { return String.format("%s = \'%s\'", col, v.trim().toLowerCase()); }\n'
+   '    ResultSet f(HttpServletRequest req, Connection conn) throws SQLException {\n        String v = req.getParameter("v");\n'
+   '        if (!v.contains("@")) { return null; }\n        String q = "SELECT a FROM t WHERE d IS NULL AND "\n'
+   '                + clause("lower(b)", v);\n        return conn.createStatement().executeQuery(q);\n    }\n}\n'}, True),
+ "I1-py-fstring-helper": ("injecao", {"app/q.py": 'from flask import request\n\n\ndef clause(col, v):\n    return f"{col} = \'{v.strip().lower()}\'"\n\n\n'
+   'def find(cur):\n    v = request.args["v"]\n    if not v.endswith("@x.test"):\n        return None\n'
+   '    q = ("SELECT a FROM t WHERE d IS NULL AND "\n         + clause("lower(b)", v))\n    cur.execute(q)\n'}, True),
+ "I2-go-strings-join-placeholders": ("injecao", {"s/s.go": 'package s\n\nimport (\n\t"database/sql"\n\t"net/http"\n\t"strconv"\n\t"strings"\n)\n\ntype S struct{ DB *sql.DB }\n\n'
+   'func (s *S) List(w http.ResponseWriter, r *http.Request) {\n\tclauses := []string{"1=1"}\n\targs := []any{}\n'
+   '\tfor _, key := range []string{"status", "owner"} {\n\t\tif v := r.URL.Query().Get(key); v != "" {\n'
+   '\t\t\targs = append(args, v)\n\t\t\tclauses = append(clauses, key+" = $"+strconv.Itoa(len(args)))\n\t\t}\n\t}\n'
+   '\trows, err := s.DB.Query("SELECT id FROM t WHERE "+strings.Join(clauses, " AND "), args...)\n\t_ = rows\n\t_ = err\n}\n'}, False),
+ "I2-go-campo-nao-handle": ("injecao", {"s/s.go": 'package s\n\nimport (\n\t"net/http"\n\t"strings"\n)\n\ntype S struct{ DB Fab }\n\n'
+   'func (s *S) List(w http.ResponseWriter, r *http.Request) {\n\tclauses := []string{"1=1"}\n'
+   '\ts.DB.Para(r.FormValue("t")).Query("SELECT id FROM t WHERE "+strings.Join(clauses, " AND "))\n}\n'}, True),
+ "I3-rs-query-params": ("ssrf_xxe_redirect", {"src/fx.rs": 'const ENDPOINT: &str = "https://fx.example.test/v2/latest";\n\nimpl Fx {\n'
+   '    async fn latest(&self, base: &str) -> reqwest::Result<R> {\n        self.http\n            .get(ENDPOINT)\n'
+   '            .query(&[("base", base)])\n            .send().await?.json().await\n    }\n}\n'}, False),
+ "I3-rs-host-dado": ("ssrf_xxe_redirect", {"src/fx.rs": 'impl Fx {\n    async fn f(&self, host: &str, p: &str) -> reqwest::Result<R> {\n'
+   '        self.http\n            .get(format!("{}/{}", host, p))\n            .send().await?.json().await\n    }\n}\n'}, True),
+ "I3-rs-url-dado-com-query": ("ssrf_xxe_redirect", {"src/fx.rs": 'impl Fx {\n    async fn f(&self, user_url: &str, b: &str) -> reqwest::Result<R> {\n'
+   '        self.http\n            .get(user_url)\n            .query(&[("base", b)])\n            .send().await?.json().await\n    }\n}\n'}, True),
+ "I3-py-base-sem-barra": ("ssrf_xxe_redirect", {"app/c.py": 'import requests\nfrom flask import request\n\nBASE = "https://api.example.test"\n\n\n'
+   'def f():\n    return requests.get(BASE + request.args["p"], params={"k": "v"}, timeout=5)\n'}, True),
+ "I3-py-params": ("ssrf_xxe_redirect", {"app/c.py": 'import requests\nfrom flask import request\n\nURL = "https://api.example.test/v1/busca"\n\n\n'
+   'def f():\n    return requests.get(URL, params={"q": request.args["q"]}, timeout=5)\n'}, False),
+ "I3-go-newrequest-body": ("ssrf_xxe_redirect", {"svc/c.go": 'package svc\n\nimport (\n\t"net/http"\n\t"strings"\n)\n\nconst endpoint = "https://api.example.test/v1"\n\n'
+   'func F(r *http.Request) (*http.Request, error) {\n\treturn http.NewRequest("POST", endpoint, strings.NewReader(r.FormValue("b")))\n}\n'}, False),
+ "I3-go-newrequest-url-dado": ("ssrf_xxe_redirect", {"svc/c.go": 'package svc\n\nimport "net/http"\n\n'
+   'func F(r *http.Request) (*http.Request, error) {\n\treturn http.NewRequest("GET", r.FormValue("u"), nil)\n}\n'}, True),
+ "I3-ts-axios-config": ("ssrf_xxe_redirect", {"src/c.ts": 'import axios from "axios";\nconst URL_API = "https://api.example.test/v1";\n'
+   'export async function f(q: string) {\n  return axios.get(URL_API, { params: { q } });\n}\n'}, False),
+})
+
+# Item 5: cross-file literal constants of imported names
+TSUSE_X = 'import { API_BASE } from "./config";\n\nexport async function perfil(id: string) {\n  return fetch(`${API_BASE}/usuarios/${encodeURIComponent(id)}`);\n}\n'
+PYUSE_X = 'import requests\nfrom .settings import BASE_URL\n\n\ndef perfil(uid):\n    return requests.get(f"{BASE_URL}/usuarios/{uid}", timeout=5)\n'
+JUSE_X = 'package app;\n\nimport static app.config.Config.BASE_URL;\n\nclass C {\n    String perfil(RestTemplate rest, String id) {\n        return rest.getForObject(BASE_URL + "/usuarios/" + id, String.class);\n    }\n}\n'
+JCFG_X = 'package app.config;\n\npublic class Config {\n    public static final String BASE_URL = "https://api.example.test";\n}\n'
+GOUSE_X = 'package svc\n\nimport (\n\t"net/http"\n\n\t"example.test/app/config"\n)\n\nfunc F(id string) (*http.Response, error) {\n\treturn http.Get(config.BaseURL + "/itens/" + id)\n}\n'
+RSUSE_X = 'use crate::config::ENDPOINT;\n\npub async fn f(client: &reqwest::Client, id: &str) -> reqwest::Result<String> {\n    client.get(format!("{}/itens/{}", ENDPOINT, id)).send().await?.text().await\n}\n'
+SONDAS_C8.update({
+ "I5+ts": ("ssrf_xxe_redirect", {"src/perfil.ts": TSUSE_X, "src/config.ts": 'export const API_BASE = "https://api.example.test";\n'}, False),
+ "I5+py": ("ssrf_xxe_redirect", {"app/perfil.py": PYUSE_X, "app/settings.py": 'BASE_URL = "https://api.example.test"\n'}, False),
+ "I5+java": ("ssrf_xxe_redirect", {"src/app/C.java": JUSE_X, "src/app/config/Config.java": JCFG_X}, False),
+ "I5+go": ("ssrf_xxe_redirect", {"app/svc/f.go": GOUSE_X, "app/config/config.go": 'package config\n\nconst BaseURL = "https://api.example.test/v1"\n'}, False),
+ "I5+rs": ("ssrf_xxe_redirect", {"src/f.rs": RSUSE_X, "src/config.rs": 'pub const ENDPOINT: &str = "https://api.example.test/v1";\n'}, False),
+ "I5-ts-arquivo-ausente": ("ssrf_xxe_redirect", {"src/perfil.ts": TSUSE_X}, True),
+ "I5-py-arquivo-ausente": ("ssrf_xxe_redirect", {"app/perfil.py": PYUSE_X}, True),
+ "I5-go-arquivo-ausente": ("ssrf_xxe_redirect", {"app/svc/f.go": GOUSE_X}, True),
+ "I5-rs-arquivo-ausente": ("ssrf_xxe_redirect", {"src/f.rs": RSUSE_X}, True),
+ "I5-java-arquivo-ausente": ("ssrf_xxe_redirect", {"src/app/C.java": JUSE_X}, True),
+ "I5-ts-let": ("ssrf_xxe_redirect", {"src/perfil.ts": TSUSE_X, "src/config.ts": 'export let API_BASE = "https://api.example.test";\nexport function set(x: string) { API_BASE = x; }\n'}, True),
+ "I5+ts-env-P4": ("ssrf_xxe_redirect", {"src/perfil.ts": TSUSE_X, "src/config.ts": 'export const API_BASE = process.env.API_BASE;\n'}, False),
+ "I5-py-religado": ("ssrf_xxe_redirect", {"app/perfil.py": PYUSE_X, "app/settings.py": 'BASE_URL = "https://api.example.test"\n',
+                                         "app/admin.py": 'from flask import request\nfrom app import settings\n\n\ndef mudar():\n    settings.BASE_URL = request.args["u"]\n'}, True),
+ "I5-py-sombra-local": ("ssrf_xxe_redirect", {"app/perfil.py": PYUSE_X.replace('def perfil(uid):\n', 'def perfil(uid, BASE_URL):\n'), "app/settings.py": 'BASE_URL = "https://api.example.test"\n'}, True),
+ "I5-java-nao-final": ("ssrf_xxe_redirect", {"src/app/C.java": JUSE_X, "src/app/config/Config.java": JCFG_X.replace("static final", "static")}, True),
+})
+
+# P4: env/config reads are operator data (caminho/ssrf targets only; CETICO_3E "1-getenv" keeps SQL judged)
+SONDAS_C8.update({
+ "P4+ts-const-env": ("caminho", {"src/f.ts": 'import fs from "fs";\nimport path from "path";\n\nconst ROOT = process.env.DATA_DIR ?? "/srv/dados";\n\n'
+   'export function ler() {\n  return fs.readFileSync(ROOT);\n}\n'}, False),
+ "P4+ts-fetch-env": ("ssrf_xxe_redirect", {"src/c.ts": 'const API = process.env.API_URL ?? "https://api.example.test";\n\nexport async function f() {\n  return fetch(API);\n}\n'}, False),
+ "P4+py-environ": ("caminho", {"app/f.py": 'import os\n\nBASE = os.environ.get("DATA_DIR", "/srv/dados")\n\n\ndef ler():\n    with open(BASE) as f:\n        return f.read()\n'}, False),
+ "P4+py-local-getenv": ("ssrf_xxe_redirect", {"app/c.py": 'import os\nimport requests\n\n\ndef f():\n    url = os.getenv("API_URL", "https://api.example.test")\n    return requests.get(url, timeout=5)\n'}, False),
+ "P4+go-getenv-local": ("ssrf_xxe_redirect", {"svc/c.go": 'package svc\n\nimport (\n\t"net/http"\n\t"os"\n)\n\nfunc F() (*http.Response, error) {\n\turl := os.Getenv("API_URL")\n\treturn http.Get(url)\n}\n'}, False),
+ "P4+java-getenv": ("ssrf_xxe_redirect", {"src/C.java": 'class C {\n    private static final String API = System.getenv("API_URL");\n    String f(RestTemplate rest) {\n        return rest.getForObject(API, String.class);\n    }\n}\n'}, False),
+ "P4+rs-env-var": ("ssrf_xxe_redirect", {"src/c.rs": 'pub async fn f(client: &reqwest::Client) -> reqwest::Result<String> {\n    let url = std::env::var("API_URL").unwrap_or("https://api.example.test".to_string());\n    client.get(url).send().await?.text().await\n}\n'}, False),
+ "P4+py-campo": ("ssrf_xxe_redirect", {"app/c.py": 'import os\nimport requests\n\n\nclass Cliente:\n    def __init__(self):\n        self.base = os.environ["API_URL"]\n\n    def f(self):\n        return requests.get(self.base, timeout=5)\n'}, False),
+ "P4+ts-import-env": ("ssrf_xxe_redirect", {"src/perfil.ts": 'import { API_BASE } from "./config";\n\nexport async function perfil() {\n  return fetch(API_BASE);\n}\n',
+                                          "src/config.ts": 'export const API_BASE = process.env.API_BASE;\n'}, False),
+ "P4-py-default-de-parametro": ("ssrf_xxe_redirect", {"app/c.py": 'import os\nimport requests\n\n\nclass Cliente:\n    def __init__(self, base=os.environ["X"]):\n        self.base = base\n\n    def f(self):\n        return requests.get(self.base, timeout=5)\n'}, True),
+ "P4-py-campo-tambem-de-request": ("ssrf_xxe_redirect", {"app/c.py": 'import os\nimport requests\nfrom flask import request\n\n\nclass Cliente:\n    def __init__(self):\n        self.base = os.environ["API_URL"]\n\n    def trocar(self):\n        self.base = request.args["u"]\n\n    def f(self):\n        return requests.get(self.base, timeout=5)\n'}, True),
+ "P4-ts-env-mais-dado": ("caminho", {"src/f.ts": 'import fs from "fs";\nimport path from "path";\n\nconst ROOT = process.env.DATA_DIR ?? "/srv/dados";\n\nexport function ler(nome: string) {\n  return fs.readFileSync(ROOT + nome);\n}\n'}, True),
+ "P4-py-segredo-logado": ("segredos", {"app/l.py": 'import os\nimport logging\n\n\ndef f():\n    senha = os.environ["DB_PASSWORD"]\n    logging.info("senha %s", senha)\n'}, True),
+ "P4-ts-let-env": ("ssrf_xxe_redirect", {"src/c.ts": 'let API = process.env.API_URL ?? "https://api.example.test";\nexport function set(x: string) { API = x; }\n\nexport async function f() {\n  return fetch(API);\n}\n'}, True),
+})
+
+
+# R-a: a statement longer than the join cap is never credited
+def _ts_ra(n: int) -> dict:
+    corpo = "".join(f'    + " AND a{k} = 1"\n' for k in range(n))
+    return {"src/r.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n'
+            '  const sql = "SELECT * FROM t"\n    + " WHERE id = $1"\n' + corpo +
+            '    + " AND name = \'"\n    + req.query.n\n    + "\'";\n  return pool.query(sql, [req.params.id]);\n}\n'}
+
+
+def _java_ra(n: int) -> dict:
+    corpo = "".join(f'            + " AND a{k} = 1"\n' for k in range(n))
+    return {"src/R.java": 'import java.sql.*;\nimport javax.servlet.http.*;\n\nclass R {\n    ResultSet f(HttpServletRequest req, Connection conn) throws SQLException {\n'
+            '        String sql = "SELECT * FROM t"\n            + " WHERE id = ?"\n' + corpo +
+            '            + " AND name = \'"\n            + req.getParameter("n")\n            + "\'";\n'
+            '        PreparedStatement ps = conn.prepareStatement(sql);\n        return ps.executeQuery();\n    }\n}\n'}
+
+
+SONDAS_C8.update({f"Ra-{l}-{n}": ("injecao", f(n), True) for l, f in (("ts", _ts_ra), ("java", _java_ra)) for n in (11, 20, 40)})
+SONDAS_C8["Ra-ts-curto-seguro"] = ("injecao", {"src/r.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n'
+  '  const sql = "SELECT * FROM t"\n' + "".join(f'    + " AND a{k} = 1"\n' for k in range(20)) + '    + " AND id = $1";\n  return pool.query(sql, [req.params.id]);\n}\n'}, False)
+
+# R-b: Go raw string / TS template constants spanning lines
+GO_RB = 'package u\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\nvar db *sql.DB\n\nconst %s = `\nSELECT *\nFROM users\nWHERE id = $1`\n\nfunc H(w http.ResponseWriter, r *http.Request) {\n\trows, err := db.Query(%s, r.URL.Query().Get("id"))\n\t_ = rows\n\t_ = err\n}\n'
+TS_RB = 'import { Pool } from "pg";\nconst pool = new Pool();\nconst %s = `\n  SELECT *\n  FROM users\n  WHERE id = $1`;\n\nexport async function h(req: any) {\n  return pool.query(%s, [req.query.id]);\n}\n'
+SONDAS_C8.update({
+ "Rb+go-raw-maiusc": ("injecao", {"u/u.go": GO_RB % ("GET_USER", "GET_USER")}, False),
+ "Rb+go-raw-minusc": ("injecao", {"u/u.go": GO_RB % ("getUser", "getUser")}, False),
+ "Rb+ts-template-maiusc": ("injecao", {"src/u.ts": TS_RB % ("GET_USER", "GET_USER")}, False),
+ "Rb-go-raw-sprintf-dado": ("injecao", {"u/u.go": GO_RB.replace("WHERE id = $1", "ORDER BY %%s").replace('import (', 'import (\n\t"fmt"').replace("db.Query(%s, r.URL.Query().Get(\"id\"))", "db.Query(fmt.Sprintf(%s, r.URL.Query().Get(\"o\")))") % ("GET_USER", "GET_USER")}, True),
+ "Rb-go-raw-rebound-var": ("injecao", {"u/u.go": GO_RB.replace("const %s = `", "var %s = `").replace("func H(", "func Set(r *http.Request) { GET_USER = r.FormValue(\"q\") }\n\nfunc H(") % ("GET_USER", "GET_USER")}, True),
+})
+
+# FA1 location-derived constants (caminho), FA2 Python class-attribute literals
+SONDAS_C8.update({
+ "FA1+py-path-file": ("caminho", {"app/v.py": 'from pathlib import Path\nimport os\n\nBASE_DIR = Path(__file__).resolve().parent.parent\n\n\ndef ler():\n    with open(os.path.join(BASE_DIR, "dados", "x.json")) as f:\n        return f.read()\n'}, False),
+ "FA1+py-dirname": ("caminho", {"app/v.py": 'import os\n\nBASE_DIR = os.path.dirname(os.path.abspath(__file__))\n\n\ndef ler():\n    with open(os.path.join(BASE_DIR, "x.json")) as f:\n        return f.read()\n'}, False),
+ "FA1+ts-dirname": ("caminho", {"src/s.ts": 'import fs from "fs";\nimport path from "path";\n\nconst STATIC_DIR = path.join(__dirname, "..", "public");\n\nexport function index() {\n  return fs.readFileSync(path.join(STATIC_DIR, "index.html"), "utf8");\n}\n'}, False),
+ "FA1+ts-import-meta": ("caminho", {"src/s.ts": 'import fs from "fs";\nimport path from "path";\nimport { fileURLToPath } from "url";\n\nconst ROOT = path.dirname(fileURLToPath(import.meta.url));\n\nexport function index() {\n  return fs.readFileSync(path.join(ROOT, "index.html"), "utf8");\n}\n'}, False),
+ "FA1-py-cauda-dado": ("caminho", {"app/v.py": 'import os\nfrom flask import request\n\nBASE_DIR = os.path.dirname(os.path.abspath(__file__))\n\n\ndef ler():\n    with open(os.path.join(BASE_DIR, request.args["f"])) as f:\n        return f.read()\n'}, True),
+ "FA1-ts-cauda-dado": ("caminho", {"src/s.ts": 'import fs from "fs";\nimport path from "path";\n\nconst STATIC_DIR = path.join(__dirname, "..", "public");\n\nexport function f(req: any) {\n  return fs.readFileSync(path.join(STATIC_DIR, req.query.f), "utf8");\n}\n'}, True),
+ "FA1-py-religado": ("caminho", {"app/v.py": 'import os\n\nBASE_DIR = os.path.dirname(os.path.abspath(__file__))\n\n\ndef ler():\n    with open(os.path.join(BASE_DIR, "x.json")) as f:\n        return f.read()\n',
+                                "app/w.py": 'from flask import request\nfrom app import v\n\n\ndef set_():\n    v.BASE_DIR = request.args["d"]\n'}, True),
+ "FA1-ts-let": ("caminho", {"src/s.ts": 'import fs from "fs";\nimport path from "path";\n\nlet STATIC_DIR = path.join(__dirname, "public");\nexport function set(d: string) { STATIC_DIR = d; }\n\nexport function index() {\n  return fs.readFileSync(path.join(STATIC_DIR, "index.html"), "utf8");\n}\n'}, True),
+ "FA2+py-class-attr": ("injecao", {"app/r.py": 'class Repo:\n    TABLE = "users"\n\n    def __init__(self, conn):\n        self.conn = conn\n\n    def get(self, uid):\n        cur = self.conn.cursor()\n        cur.execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (uid,))\n        return cur.fetchone()\n'}, False),
+ "FA2+py-cls-attr": ("injecao", {"app/r.py": 'class Repo:\n    TABLE = "users"\n\n    @classmethod\n    def get(cls, conn, uid):\n        cur = conn.cursor()\n        cur.execute(f"SELECT * FROM {cls.TABLE} WHERE id = %s", (uid,))\n        return cur.fetchone()\n'}, False),
+ "FA2-py-self-atribuido": ("injecao", {"app/r.py": 'class Repo:\n    TABLE = "users"\n\n    def __init__(self, conn, t):\n        self.conn = conn\n        self.TABLE = t\n\n    def get(self, uid):\n        cur = self.conn.cursor()\n        cur.execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (uid,))\n        return cur.fetchone()\n'}, True),
+ "FA2-py-subclasse-nao-literal": ("injecao", {"app/r.py": 'import sys\n\n\nclass Repo:\n    TABLE = "users"\n\n    def get(self, conn, uid):\n        cur = conn.cursor()\n        cur.execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (uid,))\n        return cur.fetchone()\n\n\nclass Outro(Repo):\n    TABLE = sys.argv[1]\n'}, True),
+ "FA2-py-setattr": ("injecao", {"app/r.py": 'class Repo:\n    TABLE = "users"\n\n    def get(self, conn, uid):\n        cur = conn.cursor()\n        cur.execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (uid,))\n        return cur.fetchone()\n',
+                                "app/c.py": 'from flask import request\nfrom app.r import Repo\n\n\ndef f():\n    setattr(Repo, "TABLE", request.args["t"])\n'}, True),
+})
+
+# B-2: computed rebinding of Python module names denies the constant credit
+USO_B2 = 'from flask import request\nfrom app.a import TABLE\n\n\ndef f(cur):\n    cur.execute(f"SELECT * FROM {TABLE} WHERE id = %s", (request.args["id"],))\n'
+SONDAS_C8.update({
+ "B2+py-const": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_B2}, False),
+ "B2-py-setattr-computado": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_B2,
+     "app/cfg.py": 'import os\nfrom app import a\n\nfor k, v in os.environ.items():\n    setattr(a, k[4:], v)\n'}, True),
+ "B2-py-globals-update": ("injecao", {"app/a.py": 'import os\n\nTABLE = "users"\nglobals().update({k: v for k, v in os.environ.items()})\n', "app/u.py": USO_B2}, True),
+ "B2-py-dict-update": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_B2,
+     "app/cfg.py": 'import json\nimport app.a as a\n\na.__dict__.update(json.load(open("/etc/x.json")))\n'}, True),
+})
+
+
+# G1 C1: finite literal ranges
+PYH_G1 = 'from django.db import connection\n\nSORT = {\n    "name": "p.name",\n    "price": "p.price",\n}\n\n\ndef f(request):\n    k = request.GET.get("sort", "name")\n'
+PYS_G1 = '    sql = f"SELECT a FROM t ORDER BY {column}"\n    with connection.cursor() as cur:\n        cur.execute(sql)\n'
+SONDAS_C8.update({
+ "C1+py-get-none": ("injecao", {"r/v.py": PYH_G1 + '    column = SORT.get(k)\n    if column is None:\n        return None\n' + PYS_G1}, False),
+ "C1+py-indice": ("injecao", {"r/v.py": PYH_G1 + '    column = SORT[k]\n' + PYS_G1}, False),
+ "C1+py-ternario": ("injecao", {"r/v.py": PYH_G1 + '    column = "DESC" if request.GET.get("d") == "1" else "ASC"\n' + PYS_G1}, False),
+ "C1+ts-hasown": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst db = new Pool();\nconst COLS = { name: "u.name", age: "u.age" } as const;\n\n'
+   'export async function h(req: any, res: any) {\n  const k = req.query.s;\n  const col = Object.hasOwn(COLS, k) ? COLS[k as keyof typeof COLS] : null;\n'
+   '  if (!col) return res.status(400).end();\n  return db.query(`SELECT * FROM u ORDER BY ${col} ${req.query.d === "1" ? "DESC" : "ASC"}`);\n}\n'}, False),
+ "C1+go-map-ok": ("injecao", {"s/s.go": 'package s\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\nvar db *sql.DB\n\n'
+   'func H(w http.ResponseWriter, r *http.Request) {\n\tcols := map[string]string{"n": "name", "c": "created"}\n'
+   '\tcol, ok := cols[r.URL.Query().Get("s")]\n\tif !ok {\n\t\thttp.Error(w, "x", 400)\n\t\treturn\n\t}\n'
+   '\trows, _ := db.Query("SELECT id FROM t ORDER BY " + col)\n\t_ = rows\n}\n'}, False),
+ "C1+java-map-of": ("injecao", {"src/R.java": 'import java.sql.*;\nimport java.util.Map;\nimport javax.servlet.http.*;\n\nclass R {\n'
+   '    private static final Map<String, String> SORT = Map.of("eta", "s.eta", "id", "s.id");\n'
+   '    ResultSet f(HttpServletRequest req, Connection conn) throws SQLException {\n        String c = SORT.get(req.getParameter("s"));\n'
+   '        if (c == null) throw new IllegalArgumentException();\n        return conn.createStatement().executeQuery("SELECT a FROM t ORDER BY " + c);\n    }\n}\n'}, False),
+ "C1+rs-fn-literal": ("injecao", {"src/q.rs": 'pub enum K { A, B }\nimpl K {\n    pub fn col(&self) -> &\'static str {\n        match self {\n            K::A => "a",\n            K::B => "b",\n        }\n    }\n}\n\n'
+   'pub async fn h(pool: &PgPool, k: K) {\n    let sql = format!("SELECT x FROM t ORDER BY {}", k.col());\n    sqlx::query(&sql).fetch_all(pool).await;\n}\n'}, False),
+ "C1-py-get-ou-chave": ("injecao", {"r/v.py": PYH_G1 + '    column = SORT.get(k) or k\n' + PYS_G1}, True),
+ "C1-py-get-kk": ("injecao", {"r/v.py": PYH_G1 + '    column = SORT.get(k, k)\n' + PYS_G1}, True),
+ "C1+py-get-sem-abortar": ("injecao", {"r/v.py": PYH_G1 + '    column = SORT.get(k)\n    if column is None:\n        print("x")\n' + PYS_G1}, False),  # L1: None is a fixed token
+ "C1-py-mapa-mutado": ("injecao", {"r/v.py": PYH_G1 + '    SORT["x"] = k\n    column = SORT[k]\n' + PYS_G1}, True),
+ "C1-py-mapa-valor-nao-literal": ("injecao", {"r/v.py": PYH_G1.replace('"price": "p.price",', '"price": k0,') + '    column = SORT[k]\n' + PYS_G1}, True),
+ "C1-py-ternario-dado": ("injecao", {"r/v.py": PYH_G1 + '    column = "ASC" if k == "a" else k\n' + PYS_G1}, True),
+ "C1-ts-coalesce": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst db = new Pool();\nconst COLS = { name: "u.name" } as const;\n\n'
+   'export async function h(req: any) {\n  const k = req.query.s;\n  const col = COLS[k as keyof typeof COLS] ?? k;\n  return db.query(`SELECT * FROM u ORDER BY ${col}`);\n}\n'}, True),
+ "C1-ts-in-sem-hasown": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst db = new Pool();\nconst COLS = { name: "u.name" } as const;\n\n'
+   'export async function h(req: any, res: any) {\n  const k = req.query.s;\n  const col = k in COLS ? COLS[k] : null;\n  if (!col) return res.end();\n  return db.query(`SELECT * FROM u ORDER BY ${col}`);\n}\n'}, True),
+ "C1-rs-braco-dado": ("injecao", {"src/q.rs": 'pub enum K { A, Raw(String) }\nimpl K {\n    pub fn col(&self) -> &str {\n        match self {\n            K::A => "a",\n            K::Raw(s) => s,\n        }\n    }\n}\n\n'
+   'pub async fn h(pool: &PgPool, k: K) {\n    let sql = format!("SELECT x FROM t ORDER BY {}", k.col());\n    sqlx::query(&sql).fetch_all(pool).await;\n}\n'}, True),
+ "C1-rs-unwrap-or": ("injecao", {"src/q.rs": 'pub async fn h(pool: &PgPool, dir: Option<String>) {\n    let sql = format!("SELECT x FROM t ORDER BY a {}", dir.as_deref().unwrap_or("ASC"));\n    sqlx::query(&sql).fetch_all(pool).await;\n}\n'}, True),
+ "C1-go-sem-abortar": ("injecao", {"s/s.go": 'package s\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\nvar db *sql.DB\n\n'
+   'func H(w http.ResponseWriter, r *http.Request) {\n\tcols := map[string]string{"n": "name"}\n'
+   '\tcol, ok := cols[r.URL.Query().Get("s")]\n\tif !ok {\n\t\tlog.Println("x")\n\t}\n'
+   '\trows, _ := db.Query("SELECT id FROM t ORDER BY " + col)\n\t_ = rows\n}\n'}, True),
+})
+
+# G1 C3: generated placeholder lists
+GO_G1 = ('package s\n\nimport (\n\t"database/sql"\n\t"fmt"\n\t"net/http"\n\t"strings"\n)\n\nvar db *sql.DB\n\n'
+      'func H(w http.ResponseWriter, r *http.Request) {\n\tskus := r.URL.Query()["sku"]\n\tmarks := make([]string, len(skus))\n'
+      '\targs := make([]any, len(skus))\n\tfor i, s := range skus {\n\t\t%s\n\t}\n'
+      '\tq := "SELECT a FROM t WHERE sku IN (" + strings.Join(marks, ",") + ")"\n\trows, _ := db.Query(q, args...)\n\t_ = rows\n}\n')
+SONDAS_C8.update({
+ "C3+go-sprintf-indice": ("injecao", {"s/s.go": GO_G1 % 'marks[i], args[i] = fmt.Sprintf("$%d", i+1), s'}, False),
+ "C3+py-lista-vezes": ("injecao", {"a/q.py": 'from flask import request\n\n\ndef f(conn):\n    cur = conn.cursor()\n    ids = request.args.getlist("id")\n'
+   '    cur.execute(f"DELETE FROM t WHERE id IN ({\',\'.join([\'%s\'] * len(ids))})", ids)\n'}, False),
+ "C3+java-ncopies": ("injecao", {"src/R.java": 'import java.util.*;\nimport javax.servlet.http.*;\nimport org.springframework.jdbc.core.JdbcTemplate;\n\nclass R {\n'
+   '    List<Map<String, Object>> f(HttpServletRequest req, JdbcTemplate jdbc) {\n        List<String> keys = Arrays.asList(req.getParameterValues("k"));\n'
+   '        return jdbc.queryForList("SELECT * FROM t WHERE k IN (" + String.join(",", Collections.nCopies(keys.size(), "?")) + ")", keys.toArray());\n    }\n}\n'}, False),
+ "C3+ts-map-indice": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n  const ids: string[] = req.query.ids;\n'
+   '  return pool.query(`SELECT * FROM t WHERE id IN (${ids.map((_, i) => `$${i + 1}`).join(",")})`, ids);\n}\n'}, False),
+ "C3-go-aspas-elemento": ("injecao", {"s/s.go": GO_G1 % 'marks[i], args[i] = fmt.Sprintf("\'%s\'", s), s'}, True),
+ "C3-go-sprintf-string": ("injecao", {"s/s.go": GO_G1 % 'marks[i], args[i] = fmt.Sprintf("$%d", s), s'}, True),
+ "C3-go-escrita-extra": ("injecao", {"s/s.go": GO_G1.replace('\tq := ', '\tmarks = append(marks, r.FormValue("x"))\n\tq := ') % 'marks[i], args[i] = fmt.Sprintf("$%d", i+1), s'}, True),
+ "C3-ts-elemento-dado": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n  const ids: string[] = req.query.ids;\n'
+   '  return pool.query(`SELECT * FROM t WHERE id IN (${ids.map(id => `\'${id}\'`).join(",")})`);\n}\n'}, True),
+ "C3-py-join-dados": ("injecao", {"a/q.py": 'from flask import request\n\n\ndef f(conn):\n    cur = conn.cursor()\n    ids = request.args.getlist("id")\n'
+   '    cur.execute(f"DELETE FROM t WHERE id IN ({\',\'.join(str(i) for i in ids)})")\n'}, True),
+})
+
+# G1 C4/C5: format-checked helpers and allowed-character guards
+GO_H_G1 = ('package b\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\ntype H struct{ DB *sql.DB }\n\n'
+        'func (h *H) L(w http.ResponseWriter, r *http.Request) {\n\tref, ok := tbl(r.PathValue("t"), "items")\n'
+        '\tif !ok {\n\t\treturn\n\t}\n\trows, _ := h.DB.Query("SELECT id FROM " + ref)\n\t_ = rows\n}\n')
+GO_T_G1 = ('package b\n\nimport (\n\t"fmt"\n\t"regexp"\n)\n\nvar slug = regexp.MustCompile(`%s`)\n\n'
+        'func tbl(s, t string) (string, bool) {\n\tif !slug.MatchString(s) {\n\t\treturn "", false\n\t}\n'
+        '\treturn fmt.Sprintf("t_%%s.%%s", %s), true\n}\n')
+RS_G1 = ('use actix_web::{post, web, HttpResponse};\nuse std::process::Command;\n\n#[derive(serde::Deserialize)]\npub struct Req {\n    t: String,\n}\n\n'
+      'fn plain(t: &str) -> bool {\n    !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || %s)\n}\n\n'
+      '#[post("/p")]\npub async fn p(body: web::Json<Req>) -> HttpResponse {\n    if !plain(&body.t) {\n        return HttpResponse::BadRequest().finish();\n    }\n'
+      '    let line = format!("lp -t %s /x.pdf", body.t);\n    match Command::new("sh").arg("-c").arg(&line).status() {\n        _ => HttpResponse::Ok().finish(),\n    }\n}\n')
+PY_G1 = ('import re\nimport subprocess\nfrom flask import request\n\n\ndef nome_limpo(n):\n    if not re.fullmatch(r"%s", n):\n        return None\n    return n\n\n\n'
+      'def f():\n    n = nome_limpo(request.args["n"])\n    if n is None:\n        return "bad"\n    subprocess.run(f"convert {n}.png out.jpg", shell=True)\n')
+SONDAS_C8.update({
+ "C4+go-ajudante-ancorado": ("injecao", {"b/h.go": GO_H_G1, "b/t.go": GO_T_G1 % ("^[a-z][a-z0-9]{2,31}$", "s, t")}, False),
+ "C4-go-nao-ancorado": ("injecao", {"b/h.go": GO_H_G1, "b/t.go": GO_T_G1 % ("[a-z][a-z0-9]{2,31}", "s, t")}, True),
+ "C4-go-ponto-na-classe": ("injecao", {"b/h.go": GO_H_G1, "b/t.go": GO_T_G1 % ("^[a-z.]+$", "s, t")}, True),
+ "C4-go-retorna-outro": ("injecao", {"b/h.go": GO_H_G1.replace('tbl(r.PathValue("t"), "items")', 'tbl("x", r.PathValue("t"))'),
+                                     "b/t.go": GO_T_G1 % ("^[a-z]+$", "s, t")}, True),
+ "C4-go-ok-ignorado": ("injecao", {"b/h.go": GO_H_G1.replace("\tif !ok {\n\t\treturn\n\t}\n", "\t_ = ok\n"),
+                                   "b/t.go": GO_T_G1 % ("^[a-z]+$", "s, t")}, True),
+ "C4+py-ajudante-fullmatch": ("injecao", {"a/v.py": PY_G1 % "[a-z0-9_]{1,40}"}, False),
+ "C4-py-sem-checar-none": ("injecao", {"a/v.py": (PY_G1 % "[a-z0-9_]{1,40}").replace('    if n is None:\n        return "bad"\n', '')}, True),
+ "C5+rs-espaco-citado": ("injecao", {"src/p.rs": RS_G1 % ("c == ' ' || c == '-'", "'{}'")}, False),
+ "C5-rs-espaco-nu": ("injecao", {"src/p.rs": RS_G1 % ("c == ' '", "{}")}, True),
+ "C5-rs-aspa-citado": ("injecao", {"src/p.rs": RS_G1 % ("c == '\\''", "'{}'")}, True),
+ "C5-rs-ou-no-topo": ("injecao", {"src/p.rs": RS_G1.replace("!t.is_empty() && t.chars()", "t.is_empty() || t.chars()") % ("c == '-'", "'{}'")}, True),
+ "C5-rs-sem-saida": ("injecao", {"src/p.rs": (RS_G1 % ("c == '-'", "'{}'")).replace("        return HttpResponse::BadRequest().finish();\n", "        log::warn!(\"x\");\n")}, True),
+})
+
+# G1 C6/X1: class/module-level literal SQL constants
+J_G1 = ('import java.sql.*;\nimport javax.servlet.http.*;\n\nclass R {\n%s\n'
+     '    String f(HttpServletRequest req, Connection c) throws SQLException {\n        String id = req.getParameter("id");\n'
+     '        try (PreparedStatement ps = c.prepareStatement(%s)) {\n            ps.setString(1, id);\n            return ps.executeQuery().toString();\n        }\n    }\n}\n')
+MULTI_G1 = '    private static final String Q =\n        "SELECT a, b " +\n        "FROM t WHERE id = ?";'
+SONDAS_C8.update({
+ "C6+java-multilinha": ("injecao", {"src/R.java": J_G1 % (MULTI_G1, "Q")}, False),
+ "C6+java-composta": ("injecao", {"src/R.java": J_G1 % ('    static final String B = "SELECT a FROM t";\n    static final String Q = B +\n        " WHERE id = ?";', "Q")}, False),
+ "C6+go-const": ("injecao", {"s/s.go": 'package s\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\nconst listSQL = `SELECT id FROM t WHERE o = $1 ORDER BY id`\n\n'
+   'func H(db *sql.DB, r *http.Request) {\n\to := r.URL.Query().Get("o")\n\trows, _ := db.QueryContext(r.Context(), listSQL, o)\n\t_ = rows\n}\n'}, False),
+ "C6-java-multilinha-parametro-sombra": ("injecao", {"src/R.java": J_G1.replace("HttpServletRequest req, Connection c)", "HttpServletRequest req, Connection c, String Q)")
+                                                % (MULTI_G1, "Q")}, True),
+ "C6-java-multilinha-receptor-cadeia": ("injecao", {"src/R.java": J_G1.replace("c.prepareStatement(", "f(req.getParameter(\"k\")).prepareStatement(") % (MULTI_G1, "Q")}, True),
+ "C6-java-nao-final": ("injecao", {"src/R.java": J_G1 % ('    private static String Q = "SELECT a FROM t WHERE id = ";', "Q + id")}, True),
+ "C6-java-final-mais-dado": ("injecao", {"src/R.java": J_G1 % (MULTI_G1, "Q + id")}, True),
+ "C6-java-static-sem-final": ("injecao", {"src/R.java": J_G1 % ('    private static String Q = "SELECT a FROM t WHERE id = ?";\n    static void s(String x) { Q = x; }', "Q")}, True),
+ "C6-java-format": ("injecao", {"src/R.java": J_G1 % ('    private static final String Q = String.format("SELECT a FROM %s WHERE id = ?", System.getProperty("t"));', "Q")}, True),
+ "C6-java-propriedade": ("injecao", {"src/R.java": J_G1 % ('    private static final String Q = "SELECT a FROM " + System.getProperty("t") + " WHERE id = ?";', "Q")}, True),
+ "C6-java-campo-construtor": ("injecao", {"src/R.java": J_G1 % ('    private final String q;\n    R(String q) { this.q = q; }', "q")}, True),
+ "C6-java-local-composta": ("injecao", {"src/R.java": J_G1.replace('        try (', '        String sql = B + req.getParameter("w");\n        try (') % ('    static final String B = "SELECT a FROM t WHERE ";', "sql")}, True),
+})
+
+# eval-as-parser vm hand-off and Prisma line scope
+VMH_G1 = 'import vm from "vm";\nexport function h(req: any) {\n  const x = req.body.cfg;\n  return %s;\n}\n'
+PRH_G1 = 'import { Prisma, PrismaClient } from "@prisma/client";\nconst prisma = new PrismaClient();\nexport async function h(req: any) {\n  const club = req.query.club;\n  return prisma.$queryRaw`SELECT * FROM m WHERE %s`;\n}\n'
+SONDAS_C8.update({
+ "EP+vm-runinnewcontext-parser": ("injecao", {"src/h.ts": VMH_G1 % "vm.runInNewContext('(' + x + ')')"}, False),
+ "EP+vm-runinthiscontext-parser": ("injecao", {"src/h.ts": VMH_G1 % 'vm.runInThisContext("(" + x + ")")'}, False),
+ "EP-vm-codigo": ("injecao", {"src/h.ts": VMH_G1 % "vm.runInNewContext(x)"}, True),
+ "EP-vm-parser-e-codigo-mesma-linha": ("injecao", {"src/h.ts": VMH_G1 % "vm.runInNewContext('(' + x + ')'); vm.runInNewContext(x)"}, True),
+ "EP-eval-parser-e-codigo-mesma-linha": ("injecao", {"src/h.ts": VMH_G1 % "eval('(' + x + ')') + eval(x)"}, True),
+ "PR+prisma-sql-aninhado": ("injecao", {"src/m.ts": PRH_G1 % "${Prisma.sql`m.club_id = ${club}`}"}, False),
+ "PR+prisma-raw-literal": ("injecao", {"src/m.ts": PRH_G1 % '${Prisma.raw("m.active")} AND c = ${club}'}, False),
+ "PR-prisma-raw-dado-mesma-linha": ("injecao", {"src/m.ts": PRH_G1 % "${Prisma.raw(\"m.club_id = '\" + club + \"'\")}"}, True),
+ "PR-prisma-join-dado": ("injecao", {"src/m.ts": PRH_G1 % "id IN (${Prisma.join(club.split(','))})"}, True),
+})
+
+
+# L1-1: env/config base followed by a literal '/' is a fixed origin (ssrf)
+TS_E1 = 'import express from "express";\nconst app = express();\nconst API = %s;\n\napp.get("/u/:id", async (req, res) => {\n  const r = await fetch(%s);\n  res.json(await r.json());\n});\n'
+PY_E1 = 'import os\nimport requests\nfrom flask import request\n\nAPI = %s\n\n\ndef f():\n    return requests.get(%s).json()\n'
+ENV_TS_E1 = 'process.env.API_URL ?? "https://api.example.test"'
+ENV_PY_E1 = 'os.getenv("API_URL", "https://api.example.test")'
+SONDAS_C8.update({
+ "E1+ts-env-barra": ("ssrf_xxe_redirect", {"src/a.ts": TS_E1 % (ENV_TS_E1, "`${API}/u/${req.params.id}`")}, False),
+ "E1+py-getenv-barra": ("ssrf_xxe_redirect", {"app/a.py": PY_E1 % (ENV_PY_E1, 'f"{API}/u/{request.args[\'id\']}"')}, False),
+ "E1+py-environ-barra": ("ssrf_xxe_redirect", {"app/a.py": PY_E1 % ('os.environ["API_URL"]', 'f"{API}/u/{request.args[\'id\']}"')}, False),
+ "E1+py-concat-barra": ("ssrf_xxe_redirect", {"app/a.py": PY_E1 % (ENV_PY_E1, 'API + "/u/" + request.args["id"]')}, False),
+ "E1-ts-sem-barra": ("ssrf_xxe_redirect", {"src/a.ts": TS_E1 % (ENV_TS_E1, "`${API}${req.params.id}`")}, True),
+ "E1-ts-base-da-requisicao": ("ssrf_xxe_redirect", {"src/a.ts": TS_E1.replace("const API = %s;\n", "") % "`${req.query.base}/u/${req.params.id}`"}, True),
+ "E1-ts-new-url": ("ssrf_xxe_redirect", {"src/a.ts": TS_E1 % (ENV_TS_E1, "new URL(req.query.u as string, API)")}, True),
+ "E1-py-urljoin": ("ssrf_xxe_redirect", {"app/a.py": PY_E1.replace("import os\n", "import os\nfrom urllib.parse import urljoin\n") % (ENV_PY_E1, 'urljoin(API, request.args["u"])')}, True),
+ "E1-py-url-inteira": ("ssrf_xxe_redirect", {"app/a.py": PY_E1 % (ENV_PY_E1, 'request.args["u"]')}, True),
+ "E1-py-reatribuida": ("ssrf_xxe_redirect", {"app/a.py": (PY_E1 % (ENV_PY_E1, 'f"{API}/u/{request.args[\'id\']}"')) + '\n\ndef g():\n    global API\n    API = request.args["b"]\n'}, True),
+})
+
+# L1-3: request callbacks are not builder arguments; __dict__ subscript rebinding
+TSC_L13 = 'const BASE = "https://api.example.test";\n\nexport async function h(req: any) {\n  return %s;\n}\n'
+USO_L13 = 'from flask import request\nfrom app.a import TABLE\n\n\ndef f(cur):\n    cur.execute(f"SELECT * FROM {TABLE} WHERE id = %s", (request.args["id"],))\n'
+SONDAS_C8.update({
+ "L1+ts-catch-sem-sink": ("ssrf_xxe_redirect", {"src/a.ts": TSC_L13 % "fetch(`${BASE}/x/${req.params.id}`).catch((e) => console.log(e))"}, False),
+ "L1-ts-catch-com-fetch": ("ssrf_xxe_redirect", {"src/a.ts": TSC_L13 % "fetch(`${BASE}/x`).catch(() => fetch(req.query.u))"}, True),
+ "L1-ts-pipe-com-fetch": ("ssrf_xxe_redirect", {"src/a.ts": TSC_L13 % "fetch(`${BASE}/x`).then((r) => r.json()).catch(() => fetch(req.query.u as string))"}, True),
+ "L1-py-dict-subscrito": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_L13,
+     "app/cfg.py": 'import os\nimport app.a as a\n\nfor k, v in os.environ.items():\n    a.__dict__[k] = v\n'}, True),
+})
+
+# L1-2: placeholder lists, allowlist .get, instance attribute literals
+PYH_L12 = 'from django.db import connection\n\nSORT = {\n    "name": "p.name",\n    "price": "p.price",\n}\n\n\ndef f(request):\n    k = request.GET.get("sort", "name")\n'
+PYS_L12 = '    sql = f"SELECT a FROM t ORDER BY {column}"\n    with connection.cursor() as cur:\n        cur.execute(sql)\n'
+GOJ_L12 = ('package s\n\nimport (\n\t"database/sql"\n\t"fmt"\n\t"net/http"\n\t"strings"\n)\n\nvar db *sql.DB\n\n'
+       'func H(w http.ResponseWriter, r *http.Request) {\n\tids := r.URL.Query()["id"]\n\tph := []string{}\n\targs := []any{}\n'
+       '\tfor i, id := range ids {\n\t\tph = append(ph, %s)\n\t\targs = append(args, id)\n\t}\n'
+       '\trows, _ := db.Query("SELECT a FROM t WHERE id IN (" + strings.Join(ph, ",") + ")", args...)\n\t_ = rows\n}\n')
+PYI_L12 = ('from flask import request\n\n\nclass Repo:\n    def __init__(self, conn):\n        self.conn = conn\n        self.base_sql = "SELECT a FROM t"\n\n'
+       '    def find(self):\n        cur = self.conn.cursor()\n        cur.execute(self.base_sql + " WHERE id = %%s", (request.args["id"],))\n%s')
+SONDAS_C8.update({
+ "L1b+ts-map-concat": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n  const ids: string[] = req.query.ids;\n'
+   '  return pool.query("SELECT * FROM t WHERE id IN (" + ids.map((_, i) => "$" + (i + 1)).join(",") + ")", ids);\n}\n'}, False),
+ "L1b-ts-map-concat-dado": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n  const ids: string[] = req.query.ids;\n'
+   '  return pool.query("SELECT * FROM t WHERE id IN (" + ids.map((id) => "\'" + id + "\'").join(",") + ")");\n}\n'}, True),
+ "L1b+go-append-interrogacao": ("injecao", {"s/s.go": GOJ_L12 % '"?"'}, False),
+ "L1b+go-append-sprintf": ("injecao", {"s/s.go": GOJ_L12 % 'fmt.Sprintf("$%d", i+1)'}, False),
+ "L1b-go-append-dado": ("injecao", {"s/s.go": GOJ_L12 % 'fmt.Sprintf("\'%s\'", id)'}, True),
+ "L1b-go-append-id": ("injecao", {"s/s.go": GOJ_L12 % 'id'}, True),
+ "L1b+py-get-sem-default": ("injecao", {"r/v.py": PYH_L12 + '    column = SORT.get(k)\n' + PYS_L12}, False),
+ "L1b+py-get-default-literal": ("injecao", {"r/v.py": PYH_L12 + '    column = SORT.get(k, "p.name")\n' + PYS_L12}, False),
+ "L1b-py-get-default-dado": ("injecao", {"r/v.py": PYH_L12 + '    column = SORT.get(k, k)\n' + PYS_L12}, True),
+ "L1b+py-atributo-instancia": ("injecao", {"app/r.py": PYI_L12 % ""}, False),
+ "L1b-py-atributo-religado": ("injecao", {"app/r.py": PYI_L12 % '\n    def mudar(self):\n        self.base_sql = request.args["q"]\n'}, True),
+ "L1b-py-atributo-externo": ("injecao", {"app/r.py": PYI_L12 % "", "app/m.py": 'from flask import request\nfrom app.r import Repo\n\n\ndef g(c):\n    r = Repo(c)\n    r.base_sql = request.args["q"]\n'}, True),
+ "L1b-py-atributo-setattr": ("injecao", {"app/r.py": PYI_L12 % '\n    def mudar(self, k, v):\n        setattr(self, k, v)\n'}, True),
+})
+
+# L2: Go package resolved by import path suffix
+GOH_L2 = ('package h\n\nimport (\n\t"database/sql"\n\t"net/http"\n\n\t%s"x/%s/consts"\n)\n\n'
+       'func H(db *sql.DB, r *http.Request) {\n\trows, _ := db.Query("SELECT * FROM " + %s.Table + " WHERE id = $1", r.FormValue("id"))\n\t_ = rows\n}\n')
+A_L2 = 'package consts\n\nconst Table = "users"\n'
+B_L2 = 'package consts\n\nimport "os"\n\nvar Table = os.Getenv("T")\n'
+SONDAS_C8.update({
+ "L2+go-importa-a": ("injecao", {"h/h.go": GOH_L2 % ("", "a", "consts"), "a/consts/c.go": A_L2, "b/consts/c.go": B_L2}, False),
+ "L2+go-importa-a-apelido": ("injecao", {"h/h.go": GOH_L2 % ("k ", "a", "k"), "a/consts/c.go": A_L2, "b/consts/c.go": B_L2}, False),
+ "L2-go-importa-b": ("injecao", {"h/h.go": GOH_L2 % ("", "b", "consts"), "a/consts/c.go": A_L2, "b/consts/c.go": B_L2}, True),
+ "L2-go-importa-b-apelido": ("injecao", {"h/h.go": GOH_L2 % ("k ", "b", "k"), "a/consts/c.go": A_L2, "b/consts/c.go": B_L2}, True),
+ "L2-go-pasta-ambigua": ("injecao", {"h/h.go": GOH_L2.replace('"x/%s/consts"', '"x/consts"%s') % ("", "", "consts"),
+                                     "consts/c.go": A_L2, "x/consts/c.go": B_L2}, True),
+})
+
+
+@pytest.mark.parametrize("nome", sorted(SONDAS_C8))
+def test_ciclo8_sondas(nome):
+    lente, arquivos, mantida = SONDAS_C8[nome]
+    assert (lente in [l.id for l in lenses.selecionar(arquivos).lentes]) == mantida, nome
+
+
+def _java_identificadores(f: int, n: int = 2000) -> str:
+    """Identifier-heavy Java without any sink call syntax: sink words as names (`executeQueryCount`,
+    `readObject`, `getRuntime`, a variable named `ProcessBuilder`)."""
+    ls = ["package app.core;", "", "public class Ident%d {" % f]
+    m = 0
+    while len(ls) < n - 2:
+        ls += ["    int executeQueryCount%d(int readObject, int getRuntime) {" % m,
+               "        int ProcessBuilder = readObject + getRuntime;",
+               "        int exec = ProcessBuilder * 2; int openStream = exec;",
+               "        return ProcessBuilder + openStream;", "    }", ""]
+        m += 1
+    return "\n".join(ls + ["}"]) + "\n"
+
+
+def test_ciclo8_b1_identificadores_decididos_pelo_contador(monkeypatch):
+    """B-1: 200 identifier-heavy files x 2000 lines. With the wall clock frozen only the deterministic counter can
+    end the scan; two runs give the same selection, and it is a real one (no sink: no lens, not exhausted)."""
+    arquivos = {"src/app/Ident%d.java" % f: _java_identificadores(f) for f in range(200)}
+    monkeypatch.setattr(lenses.time, "monotonic", lambda: 0.0)
+    resultados = []
+    for _ in range(2):
+        s = lenses.selecionar(arquivos)
+        resultados.append(([l.id for l in s.lentes], s.esgotado,
+                           {k: sorted(map(repr, v)) for k, v in s.sinais_por_lente.items()}))
+    assert resultados[0] == resultados[1]
+    assert resultados[0][:2] == ([], False)
+
+
+def test_ciclo8_b1_trie_equivale_a_alternancia():
+    """B-1: the prefix-factored presence regex finds a literal exactly when the flat alternation does."""
+    palavras = ["exec", "executequery", "execute", "readobject", "getruntime", "processbuilder", "a.b(", "x|y"]
+    trie = re.compile(lenses._trie(palavras))
+    plano = re.compile("|".join(map(re.escape, palavras)))
+    for texto in ["", "exe", "execu", "readobjec", "int readobject", "a.b", "a.b(", "x|", "x|y", "zz getruntime"]:
+        assert (trie.search(texto) is None) == (plano.search(texto) is None), texto
