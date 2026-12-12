@@ -15,6 +15,16 @@ def _unavailable() -> ValueError:
     return ValueError("Arquivo indisponível no escopo permitido.")
 
 
+# Why the one requested file was left out, for display only (the error text stays the same).
+_REFUSALS = {"binary": "control", "encoding": "encoding", "extension": "type"}
+
+
+def _refused(skipped) -> ValueError:
+    error = _unavailable()
+    error.read_refusal = next((reason for key, reason in _REFUSALS.items() if skipped.get(key)), None)
+    return error
+
+
 def _safe_path(value: str) -> str:
     if not isinstance(value, str) or any(unicodedata.category(char) in {"Cc", "Cf"} for char in value):
         raise _unavailable()
@@ -58,8 +68,11 @@ def _safe_line(line: str) -> str:
 
 
 def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
-                start: int = 1, limit: int = 60, include_config: bool = False) -> dict:
-    """Return one safe page of an eligible HEAD file, or withhold it entirely."""
+                start: int = 1, limit: int = 60, include_config: bool = False, tabs: int | None = None) -> dict:
+    """Return one safe page of an eligible HEAD file, or withhold it entirely.
+
+    ``tabs``: the console expands tabs to that width before escaping (people read spaces, not ``\\u0009``).
+    """
     if type(start) is not int or start < 1 or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Paginação inválida.")
     normalized_scope = _safe_path(scope)
@@ -84,10 +97,10 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
         raise ValueError("HEAD mudou; tente novamente.")
     entry = index.entries.get(normalized_path)
     if entry is None or entry.oid != oid:
-        raise _unavailable()
+        raise _refused(index.skipped)
     captured = snapshot.read_inventory(index, [normalized_path])
     if normalized_path not in captured.files:
-        raise _unavailable()
+        raise _refused(captured.skipped)
 
     source = captured.files[normalized_path]
     lines = physical_lines(source)
@@ -98,7 +111,7 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
         result["flags"] = [{"line": flag["line"], "rule": flag["rule"]} for flag in flags]
         return result
     page = lines[start - 1:start - 1 + limit]
-    result["lines"] = [_safe_line(line) for line in page]
+    result["lines"] = [_safe_line(line if tabs is None else line.expandtabs(tabs)) for line in page]
     if start - 1 + len(page) < len(lines):
         result["next_line"] = start + len(page)
     return result

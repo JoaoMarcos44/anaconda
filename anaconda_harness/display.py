@@ -1,4 +1,5 @@
 """Render untrusted text in a terminal."""
+from dataclasses import dataclass
 import re
 import sys
 import unicodedata
@@ -15,6 +16,21 @@ def safe_text(value: object, *, keep_newlines: bool = False) -> str:
         else:
             result.append(char)
     return "".join(result)
+
+
+def readable(value: object) -> str:
+    """Text people read (answers, /ler, diffs): CRLF as LF and tabs as spaces, before ``safe_text``.
+
+    A loose ``\\r`` and every other control stay for ``safe_text`` to escape.
+    """
+    return str(value).replace("\r\n", "\n").expandtabs(4)
+
+
+def kilobytes(number: int) -> str:
+    """``4,2 KB`` (``32 KB`` when round); below 1000, ``N bytes``."""
+    if number < 1000:
+        return f"{number} bytes"
+    return f"{number / 1000:.1f}".removesuffix(".0").replace(".", ",") + " KB"
 
 
 _GIT_ERRORS = {
@@ -47,6 +63,110 @@ _SCOPE_ERRORS = ("scope must be a relative POSIX path", "scope may not traverse 
 
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (/\S+)\?)? Digite /ajuda\.")
 
+# Case and checkpoint errors are raised in English by the ledger; people read them in Portuguese (key: console).
+_STALE = "O caso está desatualizado (commit ou política mudou). Confira {caso}."
+_CASE_ERRORS = {
+    "unknown investigation ID": {True: "ID de caso não encontrado. Use /casos para ver os IDs.",
+                                 False: "ID de caso não encontrado. Use anaconda casos --repo CAMINHO para ver os IDs."},
+    "no session checkpoint for this repository": {
+        True: "Nenhum checkpoint neste repositório. Salve um com /checkpoint.",
+        False: "Nenhum checkpoint neste repositório. Salve um com anaconda checkpoint --repo CAMINHO."},
+    "investigation is paused": {True: "O caso está pausado. Use /caso-retomar ID.",
+                                False: "O caso está pausado. Use anaconda caso-retomar ID --repo CAMINHO."},
+    "investigation is completed": {True: "O caso está concluído. Use /caso-retomar ID para reabri-lo.",
+                                   False: "O caso está concluído. Use anaconda caso-retomar ID --repo CAMINHO."},
+    "investigation is completed; resume it first": {
+        True: "O caso está concluído. Use /caso-retomar ID antes de pausá-lo.",
+        False: "O caso está concluído. Use anaconda caso-retomar ID --repo CAMINHO antes de pausá-lo."},
+    **{text: {True: _STALE.format(caso="/caso"), False: _STALE.format(caso="anaconda caso ID --repo CAMINHO")}
+       for text in ("stale investigation: commit or policy changed; explicitly rebase first",
+                    "stale investigation must be rebased before resuming",
+                    "stale investigation cannot start an attempt",
+                    "stale investigation cannot reuse evidence or paths")},
+    "investigation revision limit exceeded": {flag: "O caso atingiu o limite de revisões registradas."
+                                              for flag in (True, False)},
+    "audit link limit exceeded": {flag: "O caso atingiu o limite de auditorias vinculadas." for flag in (True, False)},
+    "attempt link limit exceeded": {flag: "O caso atingiu o limite de tentativas vinculadas." for flag in (True, False)},
+    "audit belongs to a different investigation": {flag: "A auditoria pertence a outro caso." for flag in (True, False)},
+    "audit repository or scope differs": {flag: "A auditoria é de outro repositório ou escopo."
+                                          for flag in (True, False)},
+    "repository differs from investigation": {True: "O caso é de outro repositório. Use /repo com o repositório do caso.",
+                                              False: "O caso é de outro repositório. Use --repo com o repositório do caso."},
+    "investigation scope differs from checkpoint scope": {flag: "O escopo do caso difere do escopo do checkpoint."
+                                                          for flag in (True, False)},
+    "request ID already used for a different event": {
+        flag: "Este request_id já foi usado em outro evento. Use um novo." for flag in (True, False)},
+    "invalid investigation event": {flag: "Evento de caso inválido. Confira type e os campos do evento."
+                                    for flag in (True, False)},
+}
+# Provider failures (codex.py, processes.py, executables.py keep their text; only the reading changes).
+_TIMEOUT = re.compile(r"(Codex|Claude Code) excedeu o limite de execução\.")
+# Only the request itself (the prompt was being sent) gets the hint to send less; a check gets a neutral one.
+_TIMEOUT_HINT = {
+    (True, True): " Nada entrou na conversa. ↑ recupera a pergunta; para enviar menos, use /escopo ou /orcamento.",
+    (True, False): " Para enviar menos, use /escopo ou /orcamento.",
+    (False, True): " Para enviar menos, use --scope ou --budget-tokens.",
+    (False, False): " Para enviar menos, use --scope ou --budget-tokens.",
+}
+_TIMEOUT_NEUTRAL = {True: " Tente de novo; veja /diagnostico.", False: " Tente de novo; veja anaconda diagnostico."}
+_RATE_LIMITED = "O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria."
+_RATE_HINT = {True: "Limite de uso do Codex atingido. Tente mais tarde ou use /provedor claude-code.",
+              False: "Limite de uso do Codex atingido. Tente mais tarde ou use --provider claude-code."}
+_LOGIN_HINT = re.compile(r"Use /login entrar[^.]*\.")
+_CHECKSUM = "O executável de Codex difere do checksum esperado."
+_CHECKSUM_NOTE = " Comum após atualizar o Codex. Nada foi enviado."
+_CHECKSUM_HINT = {True: _CHECKSUM_NOTE + " Veja /diagnostico.", False: _CHECKSUM_NOTE + " Veja anaconda diagnostico."}
+
+
+@dataclass(frozen=True)
+class ErrorContext:
+    """Where an error is shown: a conversation question, the doctor screen, and a timeout's own deadline.
+
+    ``timeout_seconds``/``timeout_stage`` come from ``processes.capture`` (``request`` or ``check``).
+    """
+    conversation: bool = False
+    in_doctor: bool = False
+    timeout_seconds: int | None = None
+    timeout_stage: str | None = None
+    read_refusal: str | None = None  # reader: control, encoding or type
+
+    @classmethod
+    def of(cls, exc, **kwargs) -> "ErrorContext":
+        return cls(conversation=getattr(exc, "during_conversation", False),
+                   timeout_seconds=getattr(exc, "timeout_seconds", None),
+                   timeout_stage=getattr(exc, "timeout_stage", None),
+                   read_refusal=getattr(exc, "read_refusal", None), **kwargs)
+
+
+_READ_REFUSALS = {
+    "control": {flag: "Arquivo recusado: contém caracteres de controle que poderiam alterar o terminal."
+                for flag in (True, False)},
+    "encoding": {flag: "Arquivo recusado: o conteúdo não está em UTF-8." for flag in (True, False)},
+    "type": {True: "Tipo de arquivo não legível por /ler (aceitos: código-fonte como .py, .js, .go, .java; "
+                   ".json, .toml e .yaml com /config on e o arquivo como escopo).",
+             False: "Tipo de arquivo não legível por anaconda ler (aceitos: código-fonte como .py, .js, .go, .java; "
+                    ".json, .toml e .yaml com --include-config e o arquivo como escopo)."},
+}
+
+
+def _provider_error(text: str, *, console: bool, context: ErrorContext) -> str:
+    conversation = context.conversation
+    if timeout := _TIMEOUT.fullmatch(text):
+        seconds = context.timeout_seconds
+        waited = f"em {seconds} s" if isinstance(seconds, int) and seconds > 0 else "no prazo"
+        hint = (_TIMEOUT_HINT[(console, conversation)] if context.timeout_stage == "request"
+                else _TIMEOUT_NEUTRAL[console])
+        return f"O {timeout.group(1)} não respondeu {waited}." + hint
+    if text.startswith("O Codex") and text.endswith(_RATE_LIMITED):
+        return _RATE_HINT[console]
+    if conversation:  # the same failure, told as a conversation (not a review or an audit)
+        text = text.replace("falha durante a revisão.", "falha durante a conversa.")
+    if text.startswith(_CHECKSUM):
+        text += _CHECKSUM_NOTE if context.in_doctor else _CHECKSUM_HINT[console]
+    if not console:
+        text = _LOGIN_HINT.sub("Rode anaconda login entrar.", text)
+    return text
+
 
 class Cancelado(ValueError):
     """A confirmation the person declined: the console shows it as information, the exit code stays an error."""
@@ -58,12 +178,20 @@ def repository_hint(repo, *, console: bool) -> str | None:
     return _REPO_STATE.get((repository_state(repo), console))
 
 
-def human_error(text: str, *, console: bool, repo=None) -> str:
+def human_error(text: str, *, console: bool, repo=None, conversation: bool = False, in_doctor: bool = False,
+                context: ErrorContext | None = None) -> str:
     """Presentation of an error message: Portuguese for Git's, and the next step where it was typed.
 
     The exception and its text stay as raised; only what people read changes. With ``repo``, a generic
-    Git failure names its cause when the folder shows it.
+    Git failure names its cause when the folder shows it; ``conversation`` tells a provider failure as one of
+    the conversation; ``context`` (``ErrorContext.of(exc)``) adds what the exception carries for display.
     """
+    if context is None:
+        context = ErrorContext(conversation=conversation, in_doctor=in_doctor)
+    if text == "Arquivo indisponível no escopo permitido." and context.read_refusal in _READ_REFUSALS:
+        return _READ_REFUSALS[context.read_refusal][console]
+    if text in _CASE_ERRORS:
+        return _CASE_ERRORS[text][console]
     if text == "Git command failed" and repo is not None and (hint := repository_hint(repo, console=console)):
         return hint
     if text in ("Git tree exceeds entry limit", "Git tree exceeds byte limit"):
@@ -71,6 +199,7 @@ def human_error(text: str, *, console: bool, repo=None) -> str:
         limit = MAX_TREE_ENTRIES if text.endswith("entry limit") else f"{MAX_TREE_BYTES // (1024 * 1024)} MB de nomes"
         return _TOO_MANY.format(limit=limit, scope="/escopo" if console else "--scope")
     text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
+    text = _provider_error(text, console=console, context=context)
     if not console and (unknown := _UNKNOWN.fullmatch(text)):  # the shell spelling: no slash
         hint = f" Você quis dizer anaconda {unknown.group(1)[1:]}?" if unknown.group(1) else ""
         return f"Comando desconhecido.{hint} Use anaconda ajuda."
@@ -91,7 +220,7 @@ def activity(message: str) -> None:
 
 
 def print_answer(answer: str) -> None:
-    text = safe_text(answer, keep_newlines=True)
+    text = safe_text(readable(answer), keep_newlines=True)
     encoding = getattr(sys.stdout, "encoding", None)
     if encoding and not sys.stdout.isatty():
         text = text.encode(encoding, errors="backslashreplace").decode(encoding)

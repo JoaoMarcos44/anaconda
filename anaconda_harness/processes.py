@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import errno
+import math
 import os
 import signal
 from queue import Empty, Queue
@@ -122,10 +123,22 @@ def _remaining(deadline):
     return max(0.0, deadline - time.monotonic())
 
 
+def _timed_out(label, budget, data) -> ProviderError:
+    error = ProviderError("timeout", f"{label} excedeu o limite de execução.")
+    error.timeout_seconds = math.ceil(budget) if budget > 0 else None  # the round limit given to this call
+    error.timeout_stage = "request" if data else "check"
+    return error
+
+
 def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_error=None, include_stderr=False, env=None):
-    """Bound both pipes without storing provider diagnostics, prompts or transcripts."""
-    if _remaining(deadline) == 0:
-        raise ProviderError("timeout", f"{label} excedeu o limite de execução.")
+    """Bound both pipes without storing provider diagnostics, prompts or transcripts.
+
+    A timeout carries, for display only, the deadline it waited (``timeout_seconds``) and whether the call sent
+    input (``timeout_stage``: ``request``) or was a check such as ``login status`` or ``--version`` (``check``).
+    """
+    budget = _remaining(deadline)
+    if budget == 0:
+        raise _timed_out(label, budget, data)
     with owned_process(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT if include_stderr else subprocess.DEVNULL) as process:
         done = Queue()
@@ -159,7 +172,7 @@ def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_erro
                     wrote = result
             code = process.wait(timeout=_remaining(deadline))
         except (Empty, subprocess.TimeoutExpired):
-            raise ProviderError("timeout", f"{label} excedeu o limite de execução.") from None
+            raise _timed_out(label, budget, data) from None
         if code and exit_error is not None:
             raise exit_error(code)
         if code or not wrote:

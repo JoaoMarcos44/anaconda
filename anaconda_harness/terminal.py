@@ -22,7 +22,8 @@ from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES
                        PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
                        shown_param, unknown_command)
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .display import Cancelado, activity, human_error, print_answer, repository_hint, safe_text as _safe
+from .display import (Cancelado, ErrorContext, activity, human_error, kilobytes, print_answer, readable, repository_hint,
+                      safe_text as _safe)
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
@@ -32,7 +33,8 @@ from .provider_usage import TOTAL_INPUT, token_counts
 from .ledger import classes_por_achado
 from .reader import read_source
 from .reporting import classes_section
-from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
+from .review import (AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, ProviderError, provider_capabilities,
+                     validate_settings)
 from .session_state import checkpoint, resume
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root, repository_state
 from .static_rules import RULES
@@ -503,6 +505,8 @@ def _show_privacy(result: dict) -> None:
     if rich and not result["selected"]:
         blocks.append(_none())
     blocks.append(_heading("Sinais encontrados"))
+    if not rich and not result["flags"]:
+        blocks.append(Line("  nenhum"))
     for flag in result["flags"]:
         location = _safe(flag["path"])
         if flag["line"] is not None:
@@ -633,13 +637,27 @@ _DOCTOR_VALUES = {"unavailable": "indisponível", "preflight": "conferida antes 
                   "response": "conferida na resposta"}
 
 
-def _doctor_screen(value):
-    """A copy of ``doctor()`` with its English status words in Portuguese (the JSON keeps them)."""
+def _doctor_screen(value, plain: bool = False):
+    """A copy of ``doctor()`` with its English status words in Portuguese (the JSON keeps them).
+
+    ``plain``: booleans as ``sim``/``não`` too (rich mode already shows them so, with a tone).
+    """
     if isinstance(value, dict):
-        return {key: _doctor_screen(item) for key, item in value.items()}
+        return {key: _doctor_screen(item, plain) for key, item in value.items()}
     if isinstance(value, list):
-        return [_doctor_screen(item) for item in value]
+        return [_doctor_screen(item, plain) for item in value]
+    if plain and isinstance(value, bool):
+        return _yes(value)
     return _DOCTOR_VALUES.get(value, value) if isinstance(value, str) else value
+
+
+def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
+    """One line after /diagnostico from what ``doctor()`` already knows: it starts no client and checks no login."""
+    destination = DESTINATIONS.get(provider, provider)
+    client = (report.get("providers") or {}).get(provider) or {}
+    if not client.get("cli_available"):
+        return Note(f"Falta: instalar o {destination} e conferir o PATH.", "warn")
+    return Note(f"{destination} instalado. Login: confira com {'anaconda login' if one_shot else '/login'}", "info")
 
 
 def _label(key) -> str:
@@ -669,10 +687,12 @@ def _fields(value, indent="") -> None:
 
 def _numbered(line, content) -> Spans:
     """A source line with its number in a muted gutter."""
-    return Spans((("muted", f"{line:>5} │ "), ("", _safe(content))), hang=8)
+    bar = "│" if theme.mode().unicode else "|"  # a cp1252 pipe or file gets the ASCII bar, as in rich mode
+    return Spans((("muted", f"{line:>5} {bar} "), ("", _safe(content))), hang=8)
 
 
 _CONTEXT_BEFORE = 3  # /ler CAMINHO:LINHA shows these lines above the target (rich)
+_TAB = 4  # /ler, answers and diffs show a tab as spaces up to this stop
 _OTHER_LANGUAGES = ("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com /escopo "
                     "e faça a pergunta com /perguntar.")
 
@@ -783,6 +803,10 @@ _EMPTY = {  # rich only: what to do when a list is empty
     "/tentativas": "  As tentativas aparecem aqui depois de /auditar ou de uma pergunta ao modelo.",
 }
 _SEND_PROMPT = "Digite sim para enviar (Enter cancela): "
+_CONFIG_NOTE = ("Com /config on, um .json, .toml ou .yaml do último commit entra quando o escopo é o próprio arquivo, "
+                "e os workflows quando o escopo é .github/workflows.")
+_DAYBREAK_NOTE = ("O Daybreak Blue exige inscrição aprovada na sua conta; sem ela o provedor recusa o pedido. "
+                  "/daybreak off desfaz.")
 _CLIENT_MISSING = "O Codex CLI não está instalado. Instale-o e confira com /diagnostico."
 
 
@@ -792,6 +816,71 @@ def _client_present(provider: str) -> bool:
 
 
 client_present = _client_present  # the suite replaces this hook: CI machines have no Codex
+_RESTARTED = "A conversa recomeçou: as perguntas anteriores não serão enviadas."
+_NOT_KEPT = "Esta resposta não entra no histórico (possível segredo)."
+_IDENTITY = "Identidade do modelo inconclusiva nesta resposta de conversa."
+_IDENTITY_AGAIN = "identidade do modelo inconclusiva (como acima)"
+
+
+def restart_chat(chat, **options) -> None:
+    """``chat.clear()``, saying so when earlier questions would have gone with the next one."""
+    had_history = bool(chat.history)
+    chat.clear(**options)
+    if had_history:
+        emit(Note(_RESTARTED, "info"))
+
+
+_CITATION = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.\w+:\d+)")
+_FENCE = "```"
+
+
+def _answer_line(text: str) -> Spans:
+    """One prose line of an answer, ``caminho:linha`` in accent (the text is escaped when rendered)."""
+    parts = [("accent" if index % 2 else "", piece) for index, piece in enumerate(_CITATION.split(text)) if piece]
+    return Spans((("", "  "), *parts), hang=2)
+
+
+def _ranges(numbers) -> str:
+    """``1–2, 4–9`` for 1, 2, 4, 5, 6, 7, 8, 9 (``-`` without Unicode)."""
+    dash = "–" if theme.mode().unicode else "-"
+    groups: list[list[int]] = []
+    for number in sorted(set(numbers)):
+        if groups and number == groups[-1][-1] + 1:
+            groups[-1].append(number)
+        else:
+            groups.append([number])
+    return ", ".join(str(group[0]) if len(group) == 1 else f"{group[0]}{dash}{group[-1]}" for group in groups)
+
+
+def _answer_blocks(result: dict, provider: str, model: str) -> list:
+    """Rich answer: header, prose with citations in accent, code blocks indented, then sources and next step."""
+    m = theme.mode()
+    rule, dot = theme.glyph("rule", m) * 2, theme.glyph("dot", m)
+    provider = result.get("provider") or provider
+    blocks: list = [Line(""), Spans((("muted", rule + " "), ("title", "Resposta"),
+                                     ("muted", f" {dot} {DESTINATIONS.get(provider, provider)} {dot} "
+                                               f"{result.get('model') or model}")), hang=3)]
+    code, cited = False, None
+    for line in readable(result["answer"]).split("\n"):
+        if line.strip().startswith(_FENCE):
+            code = not code
+            blocks.append(Line("  " + line.strip(), "muted"))
+        elif code:
+            blocks.append(Line("      " + line, hard=True))
+        else:
+            cited = cited or next(iter(_CITATION.findall(line)), None)
+            blocks.append(_answer_line(line))
+    selected = result.get("selected") or []
+    if selected:
+        footer = f"Fontes: {_count(len(selected), 'arquivo', 'arquivos')}"
+        if isinstance(result.get("prompt_bytes"), int):
+            footer += f" {dot} {kilobytes(result['prompt_bytes'])}"
+        if result.get("commit"):
+            footer += f" {dot} commit {result['commit'][:12]}"
+        blocks.append(Line("  " + footer, "muted"))
+    following = f"/ler {cited} para conferir a citação, " if cited else ""
+    blocks.append(Line(f"  Próximo: {following}outra pergunta ou /limpar para recomeçar.", "muted"))
+    return blocks
 _NOTHING_SENT = "Cancelado. Nada foi enviado."
 _CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
               "/analisar": "Análise cancelada.", "/lentes": "Busca de sinais cancelada.", "/buscar": "Busca cancelada.",
@@ -825,6 +914,7 @@ class Session:
     one_shot: bool = False  # one command from the shell: hints name ``anaconda ...``, not session commands
     commands_run: int = 0
     started: float = field(default_factory=time.monotonic)
+    identity_warned: bool = False  # the inconclusive-identity warning was shown in full once
 
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
@@ -871,13 +961,15 @@ class Session:
         excerpts = [(path, lines) for path, lines in context.lines_by_path if lines is not None]
         for path, lines in excerpts:
             where = f" em {_path_label(path)}" if len(excerpts) > 1 else ""
-            blocks.append(Field(f"Linhas da fatia{where}", ", ".join(map(str, lines)), indent="  "))
+            blocks.append(Field(f"Linhas da fatia{where}", _ranges(lines), indent="  "))
+        blocks.insert(4, Field("Tamanho", f"{kilobytes(context.size_bytes)} de {kilobytes(self.budget)}"))
         for path, lines in context.restorable:
             blocks.append(Note(f"Imports omitidos por estarem nas dependências, enviados se uma dependência sair, "
                                f"em {_path_label(path)}: " + ", ".join(map(str, lines)), "info"))
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
             blocks.append(Note(f"O limite de tamanho pode reduzir o envio a {subset}.", "warn"))
+        blocks.append(Line("Vale para as próximas perguntas desta conversa; /contexto off para parar.", "muted"))
         emit(*blocks)
 
     def ask(self, question: str, *, authorized: bool = False):
@@ -885,14 +977,35 @@ class Session:
             raise ValueError(_CLIENT_MISSING)
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config) if self.use_sources else None
         confirm = (lambda _: True) if authorized else self.confirm_sources
-        with motion.Waiting(f"Consultando {self.provider}") as waiting:
+        confirmed = []
+        with _working(f"Consultando {DESTINATIONS.get(self.provider, self.provider)}") as waiting:
             def confirm_paused(context):
+                confirmed.append(context)
                 with waiting.paused():
                     return confirm(context)
-            result = self.chat.ask(question, self.chat_settings(), source, confirm=confirm_paused, data_dir=self.data_dir)
-        if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
-            emit(Note("Identidade do modelo inconclusiva nesta resposta de conversa.", "warn"))
-        print_answer(result["answer"])
+            try:
+                result = self.chat.ask(question, self.chat_settings(), source, confirm=confirm_paused,
+                                       data_dir=self.data_dir)
+            except ProviderError as exc:
+                exc.during_conversation = True  # shown as a conversation failure; the exception stays as raised
+                raise
+        inconclusive = (result.get("provider_execution") or {}).get("evaluation_status") == "inconclusive"
+        if not _rich():
+            if inconclusive:
+                emit(Note(_IDENTITY, "warn"))
+            print_answer(result["answer"])
+        else:
+            if result.get("selected") and not confirmed:
+                emit(Line(f"Com as fontes aprovadas ({_count(len(result['selected']), 'arquivo', 'arquivos')}).",
+                          "muted"))
+            if inconclusive and not self.identity_warned:
+                emit(Note(_IDENTITY, "warn"))
+            elif inconclusive:  # a safety signal: shorter after the first time, never hidden
+                emit(Line(f"{theme.glyph('warn', theme.mode())} {_IDENTITY_AGAIN}", "muted"))
+            emit(*_answer_blocks(result, self.provider, self.model))
+        self.identity_warned = self.identity_warned or inconclusive
+        if privacy_flags({"answer": result["answer"]}):  # the conversation keeps no turn with a possible secret
+            emit(Note(_NOT_KEPT, "info"))
 
     def show_cache(self):
         if _rich():
@@ -1008,7 +1121,8 @@ class Session:
             start = requested_line if requested_line is not None else 1
             if requested_line is not None and _rich():  # a few lines before the target, which gets the mark
                 start = max(1, requested_line - _CONTEXT_BEFORE)
-        result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config)
+        result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config,
+                             tabs=_TAB)
         if previous and previous["commit"] != result["commit"]:
             emit(Note("O commit mudou. Use /ler CAMINHO para recomeçar a leitura.", "warn"))
             return
@@ -1167,6 +1281,8 @@ class Session:
                 validate_settings(self.provider, self.model, mode == "on", self.skill)
                 self.blue = mode == "on"
             _show_program(self.blue)
+            if mode == "on" and _rich():
+                emit(Line(_DAYBREAK_NOTE, "muted"))
         elif command == "/orcamento":
             if arg:
                 if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
@@ -1174,7 +1290,9 @@ class Session:
                 self.budget = int(arg)
             emit(Field("Limite de tamanho do envio", f"{_size(self.budget)} ({self.budget} bytes UTF-8)."))
         if command != "/provedor" and self.chat_settings() != previous:
-            self.chat.clear()
+            restart_chat(self.chat)
+        if (self.provider, self.model) != (previous.provider, previous.model):
+            self.identity_warned = False  # another model: its identity warning in full again
 
     def local_analysis(self, command, arg):
         args = [f"--repo={self.repo}", "--authorized", f"--ledger-dir={self.data_dir}"]
@@ -1183,7 +1301,7 @@ class Session:
         if command == "/fatiar":
             if arg.casefold() == "off":
                 self.slice_line = None
-                self.chat.clear()
+                restart_chat(self.chat)
                 emit(Note("Fatiamento desativado.", "ok"))
                 return
             usage = "Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo Python ou Java."
@@ -1202,7 +1320,7 @@ class Session:
                 self.apply_scope(scope)
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True
-                self.chat.clear()
+                restart_chat(self.chat)
                 if _rich():
                     numbers = [row["line"] for row in result["lines"]]
                     span = f" · linhas {min(numbers)}–{max(numbers)}" if numbers else ""
@@ -1279,8 +1397,9 @@ class Session:
 
     def apply_scope(self, scope: str) -> None:
         if self.scope != scope or not self.use_sources:
-            self.chat.clear()
+            restart_chat(self.chat)
         if self.scope != scope:
+            self._unlink_case("o escopo mudou", f"/escopo {_path_label(self.scope)} e /caso")
             self.investigation_id = None
         self.scope = scope
         if not self.investigation_id:
@@ -1566,6 +1685,7 @@ class Session:
             self.show_cache()
         elif command == "/limpar":
             self.chat = Conversation()
+            self.identity_warned = False  # a new conversation: the full warning again
             self.ast_cache = AstCache()
             self.last_ast_usage = None
             if self.clear_input_history:
@@ -1576,17 +1696,21 @@ class Session:
                 raise ValueError("Use /config [on|off].")
             if arg and self.include_config != (arg.casefold() == "on"):
                 self.include_config = arg.casefold() == "on"
-                self.chat.clear()
+                restart_chat(self.chat)
                 self.clear_navigation()
-            emit(Field("Configurações explícitas", f"{'ativas' if self.include_config else 'desativadas'}.",
-                       tone="ok" if self.include_config else "muted"))
+            state = f"{'ativas' if self.include_config else 'desativadas'}."
+            if _rich():  # a Note: the long label would push the value to a line of its own
+                emit(Note(f"Configurações explícitas: {state}", "ok" if self.include_config else "info"),
+                     Line(_CONFIG_NOTE, "muted"))
+            else:
+                emit(Field("Configurações explícitas", state))
         elif command == "/contexto":
             if arg:
                 if arg.casefold() not in {"on", "off"}:
                     raise ValueError("Use /contexto [on|off].")
                 enabled = arg.casefold() == "on"
                 if enabled != self.use_sources:
-                    self.chat.clear()
+                    restart_chat(self.chat)
                     self.use_sources = enabled
             emit(Field("Fontes Git na conversa", f"{'ativas' if self.use_sources else 'desativadas'}.",
                        tone="ok" if self.use_sources else "muted"))
@@ -1595,7 +1719,7 @@ class Session:
             emit(Note(f"Repositório selecionado: {_path_label(self.repo)}", "ok"))
             if (hint := repository_hint(self.repo, console=True)) is not None:  # no commit yet: say how
                 emit(Note(hint, "warn"))
-            else:
+            elif not _rich():  # rich mode shows its own "Próximo:" after the command
                 emit(Line("  Próximo passo: /analisar, /escopo PASTA ou digite uma pergunta.", "muted"))
         elif command == "/escopo":
             self.apply_scope(self.checked_scope(arg))
@@ -1693,13 +1817,14 @@ class Session:
             self.slice_line = saved.get("slice_line")
             self.use_sources = saved["use_sources"]
             self.include_config = saved.get("include_config", False)
-            self.chat.clear()
+            restart_chat(self.chat)
             emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · limite de tamanho {self.budget} "
                       "bytes UTF-8", "ok"))
             if self.page:
                 emit(Line(f"Use /mais para continuar na linha {self.page['next_line']}.", "muted"))
             if self.investigation_id:
-                print(f"Caso: {_safe(self.investigation_id)} · status: {_safe(saved['investigation_status'])} · "
+                from .investigation_ui import status_label
+                print(f"Caso: {_safe(self.investigation_id)} · situação: {status_label(saved['investigation_status'])} · "
                       f"desatualizado: {'sim' if saved['investigation_stale'] else 'não'}")
                 if saved["investigation_stale"]:
                     reasons = saved["investigation_stale_reasons"]
@@ -1709,8 +1834,8 @@ class Session:
                 elif saved["investigation_status"] == "completed":
                     print(f"Motivo da conclusão: {_safe(saved['investigation_completion_reason'] or 'Não registrado.')}")
                 elif saved["investigation_status"] in {"active", "paused"}:
-                    print(f"Hipótese: {_safe(saved['investigation_hypothesis'] or 'Não registrada.')}")
-                    print(f"Próxima ação: {_safe(saved['investigation_next_action'] or 'Não registrada.')}")
+                    print(f"Hipótese: {_safe(saved['investigation_hypothesis'] or 'não registrada')}")
+                    print(f"Próxima ação: {_safe(saved['investigation_next_action'] or 'não registrada')}")
             if self.slice_line is not None:
                 print(f"Fatia de contexto na linha {self.slice_line}.")
             print(f"Destino: {DESTINATIONS[self.provider]} · Foco: {self.skill or 'geral'}")
@@ -1718,7 +1843,9 @@ class Session:
             if saved["stale"]:
                 emit(Note("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.", "warn"))
         elif command == "/doctor":
-            _fields(_doctor_screen(doctor()))
+            report = doctor()
+            _fields(_doctor_screen(report, plain=not _rich()))
+            emit(_doctor_verdict(report, self.provider, self.one_shot))
         elif command == "/benchmark":
             _fields(benchmark(Path(arg)) if arg else benchmark_cases())
         elif command == "/relatorio":
@@ -1727,6 +1854,13 @@ class Session:
             self.audit_id = arg
         else:
             self.inspect_saved(command, arg)
+
+    def _unlink_case(self, why: str, back: str) -> None:
+        """Say that the selected case no longer applies, and how to come back to it."""
+        if self.investigation_id:
+            from .investigation_ui import short_case
+            emit(Note(f"O caso {short_case(self.investigation_id)} foi desvinculado ({why}). Para voltar: "
+                      f"{back} {_safe(self.investigation_id)}.", "info"))
 
     def select_repository(self, path: Path, scope: str | None = None) -> None:
         candidate = path.expanduser().resolve()
@@ -1744,12 +1878,15 @@ class Session:
         if not (root / target).is_relative_to(candidate):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         if (self.repo, self.scope) != (candidate, target):
+            self._unlink_case("o repositório mudou" if candidate != self.repo else "o escopo mudou",
+                              f"/repo {_path_label(self.repo)} e /caso" if candidate != self.repo
+                              else f"/escopo {_path_label(self.scope)} e /caso")
             self.repo, self.scope, self.audit_id = candidate, target, None
             self.investigation_id = None
             self.clear_navigation()
-            self.chat.clear()
+            restart_chat(self.chat)
         elif not self.use_sources:
-            self.chat.clear()
+            restart_chat(self.chat)
         self.use_sources = True
 
 
@@ -1770,7 +1907,7 @@ _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Dig
 
 def _error_blocks(exc, repo: Path | None = None) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
-    text = human_error(_safe(exc), console=True, repo=repo)
+    text = human_error(_safe(exc), console=True, repo=repo, context=ErrorContext.of(exc))
     if isinstance(exc, Cancelado):  # the person said no: information, not a failure
         return [Note(text, "info")]
     if not _rich():
