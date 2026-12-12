@@ -571,7 +571,7 @@ def test_checkpoint_resume_displays_restored_utf8_byte_limit(project, capsys, bu
     session.budget = 999
     session.execute("/retomar")
     output = capsys.readouterr().out
-    assert f"or\u00e7amento {budget} bytes UTF-8" in output
+    assert f"limite de tamanho {budget} bytes UTF-8" in output
     assert session.budget == budget and session.scope == "src"
 
 
@@ -584,6 +584,6 @@ def test_cli_resume_displays_saved_byte_limit_with_either_option(project, capsys
     for flag in ("--budget-bytes", "--budget-tokens"):
         assert cli.main(["retomar", "--repo", str(repo), "--ledger-dir", str(profile), flag, "999"]) == 0
         outputs.append(capsys.readouterr().out)
-        assert f"or\u00e7amento {budget} bytes UTF-8" in outputs[-1]
+        assert f"limite de tamanho {budget} bytes UTF-8" in outputs[-1]
         assert session_state.resume(profile, repo)["budget_tokens"] == budget
     assert outputs[0] == outputs[1]
