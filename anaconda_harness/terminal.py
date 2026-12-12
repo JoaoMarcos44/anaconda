@@ -22,7 +22,7 @@ from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES
                        PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
                        shown_param, unknown_command)
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .display import (Cancelado, activity, human_error, kilobytes, print_answer, readable, repository_hint,
+from .display import (Cancelado, ErrorContext, activity, human_error, kilobytes, print_answer, readable, repository_hint,
                       safe_text as _safe)
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
@@ -652,20 +652,12 @@ def _doctor_screen(value, plain: bool = False):
 
 
 def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
-    """One line after /diagnostico: ready to talk to the provider, or what is missing first."""
+    """One line after /diagnostico from what ``doctor()`` already knows: it starts no client and checks no login."""
     destination = DESTINATIONS.get(provider, provider)
     client = (report.get("providers") or {}).get(provider) or {}
     if not client.get("cli_available"):
         return Note(f"Falta: instalar o {destination} e conferir o PATH.", "warn")
-    if provider == "codex":
-        login = "anaconda login entrar" if one_shot else "/login entrar"
-        try:
-            logged = codex.logged_in()
-        except (ValueError, OSError) as exc:  # e.g. the checksum: say it as /login would
-            return Note("Falta: " + human_error(_safe(exc), console=not one_shot), "warn")
-        if not logged:
-            return Note(f"Falta: {login}", "warn")
-    return Note(f"Pronto para conversar com o {destination}.", "ok")
+    return Note(f"{destination} instalado. Login: confira com {'anaconda login' if one_shot else '/login'}", "info")
 
 
 def _label(key) -> str:
@@ -1298,6 +1290,8 @@ class Session:
             emit(Field("Limite de tamanho do envio", f"{_size(self.budget)} ({self.budget} bytes UTF-8)."))
         if command != "/provedor" and self.chat_settings() != previous:
             restart_chat(self.chat)
+        if (self.provider, self.model) != (previous.provider, previous.model):
+            self.identity_warned = False  # another model: its identity warning in full again
 
     def local_analysis(self, command, arg):
         args = [f"--repo={self.repo}", "--authorized", f"--ledger-dir={self.data_dir}"]
@@ -1689,6 +1683,7 @@ class Session:
             self.show_cache()
         elif command == "/limpar":
             self.chat = Conversation()
+            self.identity_warned = False  # a new conversation: the full warning again
             self.ast_cache = AstCache()
             self.last_ast_usage = None
             if self.clear_input_history:
@@ -1898,7 +1893,7 @@ _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Dig
 
 def _error_blocks(exc, repo: Path | None = None) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
-    text = human_error(_safe(exc), console=True, repo=repo, conversation=getattr(exc, "during_conversation", False))
+    text = human_error(_safe(exc), console=True, repo=repo, context=ErrorContext.of(exc))
     if isinstance(exc, Cancelado):  # the person said no: information, not a failure
         return [Note(text, "info")]
     if not _rich():

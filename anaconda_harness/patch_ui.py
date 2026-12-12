@@ -230,23 +230,21 @@ def _aplicar(session, arg: str) -> None:
     if testes_revisados := verificacao.get("testes"):
         nota = _situacao(testes_revisados)
         emit(Note(f"Testes após revisão: {nota.text}", nota.kind))
-    implementation.aplicar(session.data_dir, session.repo, patch_id, verificacao=verificacao)
+    aplicado = implementation.aplicar(session.data_dir, session.repo, patch_id, verificacao=verificacao)
     emit(Note(f"Patch {patch_id} APLICADO na árvore de trabalho. Nada foi commitado; revise com git diff.", "ok"))
-    emit(*_desfazer_blocos(*_arquivos_aplicados(diff)))
+    emit(*_desfazer_blocos(*_arquivos_aplicados(session.repo, aplicado or registro)))
 
 
-def _arquivos_aplicados(diff: str) -> tuple[list[str], list[str]]:
-    """(changed, new) paths of the validated diff: a block whose old side is ``/dev/null`` creates its file."""
-    alterados, novos, atual = [], [], None
-    for linha in diff.splitlines():
-        if linha.startswith("diff --git a/"):
-            atual = linha.split(" b/", 1)[1] if " b/" in linha else None
-            if atual is not None:
-                alterados.append(atual)
-        elif linha == "--- /dev/null" and atual is not None and atual in alterados:
-            alterados.remove(atual)
-            novos.append(atual)
-    return alterados, novos
+def _arquivos_aplicados(repo, registro: dict) -> tuple[list[str], list[str]]:
+    """(changed, new) among the record's validated files: a file absent from HEAD was created by the patch."""
+    arquivos = list(registro.get("arquivos") or [])
+    existentes = set(implementation._existentes_em_head(repository_root(repo), arquivos))
+    return [c for c in arquivos if c in existentes], [c for c in arquivos if c not in existentes]
+
+
+def _citado(caminho: str) -> str:
+    """A path as typed in a shell: in double quotes when it has a space or a shell character."""
+    return f'"{caminho}"' if any(c.isspace() or c in "'\"$`&|;<>()*?[]{}#~!" for c in caminho) else caminho
 
 
 def _desfazer_blocos(alterados: list[str], novos: list[str]) -> list:
@@ -254,9 +252,9 @@ def _desfazer_blocos(alterados: list[str], novos: list[str]) -> list:
     blocks = [Field("Alterados", _safe(", ".join(alterados)))] if alterados else []
     if novos:
         blocks.append(Field("Novos", _safe(", ".join(novos))))
-    desfazer = [f"git restore {' '.join(alterados)}"] if alterados else []
+    desfazer = [f"git restore {' '.join(map(_citado, alterados))}"] if alterados else []
     if novos:
-        desfazer.append(f"apague {' '.join(novos)}")
+        desfazer.append(f"apague {' '.join(map(_citado, novos))}")
     blocks += [Line("Revisar: git diff", "muted"), Line(_safe("Desfazer: " + " ; ".join(desfazer)), "muted")]
     return blocks
 

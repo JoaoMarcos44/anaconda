@@ -168,13 +168,13 @@ def test_applied_patch_lists_files_and_how_to_review_or_undo(ambiente, monkeypat
     assert "a + b" in (session.repo / "calc.py").read_text(encoding="utf-8")
 
 
-def test_applied_files_split_changed_and_new():
-    diff = (DIFF + "diff --git a/test_novo.py b/test_novo.py\nnew file mode 100644\n--- /dev/null\n"
-            "+++ b/test_novo.py\n@@ -0,0 +1 @@\n+x = 1\n")
-    assert patch_ui._arquivos_aplicados(diff) == (["calc.py"], ["test_novo.py"])
-    blocks = patch_ui._desfazer_blocos(["calc.py"], ["test_novo.py"])
+def test_applied_files_come_from_the_record_and_are_quoted(ambiente):
+    session, _ = ambiente
+    alterados, novos = patch_ui._arquivos_aplicados(session.repo, {"arquivos": ["calc.py", "dir com espaço/novo.py"]})
+    assert (alterados, novos) == (["calc.py"], ["dir com espaço/novo.py"])
+    blocks = patch_ui._desfazer_blocos(["calc.py", "a b.py"], ["dir com espaço/novo.py"])
     text = "\n".join(str(getattr(b, "text", "")) + str(getattr(b, "value", "")) for b in blocks)
-    assert "git restore calc.py ; apague test_novo.py" in text
+    assert 'git restore calc.py "a b.py" ; apague "dir com espaço/novo.py"' in text
 
 
 # ---------------------------------------------------------------- item 5: erros de caso/checkpoint
@@ -260,11 +260,30 @@ def test_case_scope_mismatch_names_both_scopes(case_repo):
 # ---------------------------------------------------------------- itens 9 e 10: provedor e CLI
 
 
+def _timeout(seconds, data):
+    """A real capture() timeout: a child that sleeps past the deadline (local, no provider)."""
+    import time
+    from anaconda_harness import processes
+    with pytest.raises(ProviderError) as caught:
+        processes.capture([sys.executable, "-c", "import time; time.sleep(30)"], ".", data, lambda s: s.read(),
+                          time.monotonic() + seconds, label="Codex")
+    return caught.value
+
+
+def test_capture_annotates_the_real_deadline_and_stage():
+    check, request = _timeout(1, b""), _timeout(2, b"prompt")
+    assert str(check) == str(request) == "Codex excedeu o limite de execução." and check.kind == "timeout"
+    assert (check.timeout_seconds, check.timeout_stage) == (1, "check")
+    assert (request.timeout_seconds, request.timeout_stage) == (2, "request")
+
+
 def test_timeout_during_conversation(monkeypatch):
     session = terminal.Session()
+    error = ProviderError("timeout", "Codex excedeu o limite de execução.")
+    error.timeout_seconds, error.timeout_stage = TIMEOUT_SECONDS, "request"
 
     def ask(*a, **k):
-        raise ProviderError("timeout", "Codex excedeu o limite de execução.")
+        raise error
     monkeypatch.setattr(session.chat, "ask", ask)
     with pytest.raises(ProviderError) as caught:
         session.ask("pergunta")
@@ -272,6 +291,19 @@ def test_timeout_during_conversation(monkeypatch):
     text = terminal._error_blocks(caught.value)[0].text
     assert text == (f"ANACONDA: O Codex não respondeu em {TIMEOUT_SECONDS} s. Nada entrou na conversa. "
                     "↑ recupera a pergunta; para enviar menos, use /escopo ou /orcamento.")
+
+
+def test_login_check_timeout_is_neutral_with_its_own_deadline(monkeypatch):
+    session = terminal.Session()
+    error = ProviderError("timeout", "Codex excedeu o limite de execução.")
+    error.timeout_seconds, error.timeout_stage = 10, "check"
+    monkeypatch.setattr(session.chat, "ask", lambda *a, **k: (_ for _ in ()).throw(error))
+    with pytest.raises(ProviderError) as caught:
+        session.ask("pergunta")
+    assert terminal._error_blocks(caught.value)[0].text == (
+        "ANACONDA: O Codex não respondeu em 10 s. Tente de novo; veja /diagnostico.")
+    bare = ProviderError("timeout", "Codex excedeu o limite de execução.")  # no deadline known
+    assert terminal._error_blocks(bare)[0].text == "ANACONDA: O Codex não respondeu no prazo. Tente de novo; veja /diagnostico."
 
 
 def test_rate_limit_and_failure_during_conversation():
@@ -283,6 +315,12 @@ def test_rate_limit_and_failure_during_conversation():
     shown = display.human_error(failure, console=True, conversation=True)
     assert "conversa" in shown and "revisão" not in shown and "auditoria" not in shown
     assert display.human_error(failure, console=True) == failure
+
+
+def test_checksum_hint_inside_doctor_does_not_point_to_doctor():
+    raw = "O executável de Codex difere do checksum esperado. Confira ANACONDA_CODEX_SHA256 na distribuição oficial."
+    shown = display.human_error(raw, console=True, in_doctor=True)
+    assert shown == raw + " Comum após atualizar o Codex. Nada foi enviado."
 
 
 def test_cli_login_and_checksum_messages():
@@ -319,6 +357,18 @@ def test_rich_answer_has_header_code_indent_footer_and_short_repeat_warning(monk
     assert snake[0] == ("start", "Consultando Codex CLI · Ctrl+C cancela")  # item 16
 
 
+@pytest.mark.parametrize("reset", ["/limpar", "/modelo gpt-y", "/provedor claude-code"])
+def test_full_identity_warning_returns_after_reset(monkeypatch, capsys, rich_tty, snake, reset):
+    session = terminal.Session()
+    session.ask = terminal.Session.ask.__get__(session)
+    monkeypatch.setattr(terminal.Conversation, "ask", lambda *a, **k: _answer())
+    session.ask("primeira")
+    session.execute(reset)
+    capsys.readouterr()
+    session.ask("segunda")
+    assert "Identidade do modelo inconclusiva nesta resposta de conversa." in capsys.readouterr().out
+
+
 def test_rich_answer_marks_citations_in_accent(rich_tty):
     blocks = terminal._answer_blocks(_answer(), "codex", "gpt-x")
     parts = [part for block in blocks for part in getattr(block, "parts", ())]
@@ -353,8 +403,7 @@ def test_case_switch_announces_restart(case_repo, capsys):
 
 def test_secret_answer_is_announced_as_not_kept(monkeypatch, capsys):
     session = terminal.Session()
-    monkeypatch.setattr(session.chat, "ask", lambda *a, **k: {"answer": "SEGREDO"})
-    monkeypatch.setattr(terminal, "privacy_flags", lambda files: [{"rule": "x"}] if "SEGREDO" in files["answer"] else [])
+    monkeypatch.setattr(session.chat, "ask", lambda *a, **k: {"answer": 'password = "Sentinela-Nao-Real-123"'})
     session.ask("pergunta")
     assert "Esta resposta não entra no histórico (possível segredo)." in capsys.readouterr().out
 
@@ -400,15 +449,29 @@ _DOCTOR = {"python": {"version": "3.12"}, "executables": {"codex": {"available":
            "providers": {"codex": {"cli_available": True, "checksum_configured": False}}}
 
 
-@pytest.mark.parametrize("logged, verdict", [(True, "Pronto para conversar com o Codex CLI."),
-                                             (False, "Falta: /login entrar")])
-def test_doctor_console_says_yes_no_and_a_verdict(monkeypatch, capsys, logged, verdict):
+def _no_binary(monkeypatch):
+    raw = "O executável de Codex difere do checksum esperado. Confira ANACONDA_CODEX_SHA256 na distribuição oficial."
+    for name in ("logged_in", "verified_binary", "executable"):  # a divergent checksum would fail here
+        monkeypatch.setattr(codex, name, lambda *a, **k: pytest.fail("o diagnóstico não inicia nem confere o binário"))
+    return raw
+
+
+def test_doctor_console_says_yes_no_and_a_verdict_without_starting_the_client(monkeypatch, capsys):
+    _no_binary(monkeypatch)
     monkeypatch.setattr(terminal, "doctor", lambda: _DOCTOR)
-    monkeypatch.setattr(codex, "logged_in", lambda: logged)
     terminal.Session().execute("/diagnostico")
     out = capsys.readouterr().out
     assert "True" not in out and "False" not in out and "sim" in out and "não" in out
-    assert out.rstrip().endswith(verdict)
+    assert out.rstrip().endswith("Codex CLI instalado. Login: confira com /login")
+    assert "/diagnostico" not in out
+
+
+def test_doctor_verdict_when_the_client_is_missing(monkeypatch, capsys):
+    _no_binary(monkeypatch)
+    missing = {**_DOCTOR, "providers": {"codex": {"cli_available": False, "checksum_configured": False}}}
+    monkeypatch.setattr(terminal, "doctor", lambda: missing)
+    terminal.Session().execute("/diagnostico")
+    assert capsys.readouterr().out.rstrip().endswith("Falta: instalar o Codex CLI e conferir o PATH.")
 
 
 def test_doctor_json_is_unchanged(monkeypatch, capsys):

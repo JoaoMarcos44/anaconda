@@ -1,4 +1,5 @@
 """Render untrusted text in a terminal."""
+from dataclasses import dataclass
 import re
 import sys
 import unicodedata
@@ -100,31 +101,55 @@ _CASE_ERRORS = {
 }
 # Provider failures (codex.py, processes.py, executables.py keep their text; only the reading changes).
 _TIMEOUT = re.compile(r"(Codex|Claude Code) excedeu o limite de execução\.")
+# Only the request itself (the prompt was being sent) gets the hint to send less; a check gets a neutral one.
 _TIMEOUT_HINT = {
     (True, True): " Nada entrou na conversa. ↑ recupera a pergunta; para enviar menos, use /escopo ou /orcamento.",
     (True, False): " Para enviar menos, use /escopo ou /orcamento.",
     (False, True): " Para enviar menos, use --scope ou --budget-tokens.",
     (False, False): " Para enviar menos, use --scope ou --budget-tokens.",
 }
+_TIMEOUT_NEUTRAL = {True: " Tente de novo; veja /diagnostico.", False: " Tente de novo; veja anaconda diagnostico."}
 _RATE_LIMITED = "O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria."
 _RATE_HINT = {True: "Limite de uso do Codex atingido. Tente mais tarde ou use /provedor claude-code.",
               False: "Limite de uso do Codex atingido. Tente mais tarde ou use --provider claude-code."}
 _LOGIN_HINT = re.compile(r"Use /login entrar[^.]*\.")
 _CHECKSUM = "O executável de Codex difere do checksum esperado."
-_CHECKSUM_HINT = {True: " Comum após atualizar o Codex. Nada foi enviado. Veja /diagnostico.",
-                  False: " Comum após atualizar o Codex. Nada foi enviado. Veja anaconda diagnostico."}
+_CHECKSUM_NOTE = " Comum após atualizar o Codex. Nada foi enviado."
+_CHECKSUM_HINT = {True: _CHECKSUM_NOTE + " Veja /diagnostico.", False: _CHECKSUM_NOTE + " Veja anaconda diagnostico."}
 
 
-def _provider_error(text: str, *, console: bool, conversation: bool) -> str:
+@dataclass(frozen=True)
+class ErrorContext:
+    """Where an error is shown: a conversation question, the doctor screen, and a timeout's own deadline.
+
+    ``timeout_seconds``/``timeout_stage`` come from ``processes.capture`` (``request`` or ``check``).
+    """
+    conversation: bool = False
+    in_doctor: bool = False
+    timeout_seconds: int | None = None
+    timeout_stage: str | None = None
+
+    @classmethod
+    def of(cls, exc, **kwargs) -> "ErrorContext":
+        return cls(conversation=getattr(exc, "during_conversation", False),
+                   timeout_seconds=getattr(exc, "timeout_seconds", None),
+                   timeout_stage=getattr(exc, "timeout_stage", None), **kwargs)
+
+
+def _provider_error(text: str, *, console: bool, context: ErrorContext) -> str:
+    conversation = context.conversation
     if timeout := _TIMEOUT.fullmatch(text):
-        from .review import TIMEOUT_SECONDS  # lazy: review is heavier than this module
-        return f"O {timeout.group(1)} não respondeu em {TIMEOUT_SECONDS} s." + _TIMEOUT_HINT[(console, conversation)]
+        seconds = context.timeout_seconds
+        waited = f"em {seconds} s" if isinstance(seconds, int) and seconds > 0 else "no prazo"
+        hint = (_TIMEOUT_HINT[(console, conversation)] if context.timeout_stage == "request"
+                else _TIMEOUT_NEUTRAL[console])
+        return f"O {timeout.group(1)} não respondeu {waited}." + hint
     if text.startswith("O Codex") and text.endswith(_RATE_LIMITED):
         return _RATE_HINT[console]
     if conversation:  # the same failure, told as a conversation (not a review or an audit)
         text = text.replace("falha durante a revisão.", "falha durante a conversa.")
     if text.startswith(_CHECKSUM):
-        text += _CHECKSUM_HINT[console]
+        text += _CHECKSUM_NOTE if context.in_doctor else _CHECKSUM_HINT[console]
     if not console:
         text = _LOGIN_HINT.sub("Rode anaconda login entrar.", text)
     return text
@@ -140,13 +165,16 @@ def repository_hint(repo, *, console: bool) -> str | None:
     return _REPO_STATE.get((repository_state(repo), console))
 
 
-def human_error(text: str, *, console: bool, repo=None, conversation: bool = False) -> str:
+def human_error(text: str, *, console: bool, repo=None, conversation: bool = False, in_doctor: bool = False,
+                context: ErrorContext | None = None) -> str:
     """Presentation of an error message: Portuguese for Git's, and the next step where it was typed.
 
     The exception and its text stay as raised; only what people read changes. With ``repo``, a generic
     Git failure names its cause when the folder shows it; ``conversation`` tells a provider failure as one of
-    the conversation.
+    the conversation; ``context`` (``ErrorContext.of(exc)``) adds what the exception carries for display.
     """
+    if context is None:
+        context = ErrorContext(conversation=conversation, in_doctor=in_doctor)
     if text in _CASE_ERRORS:
         return _CASE_ERRORS[text][console]
     if text == "Git command failed" and repo is not None and (hint := repository_hint(repo, console=console)):
@@ -156,7 +184,7 @@ def human_error(text: str, *, console: bool, repo=None, conversation: bool = Fal
         limit = MAX_TREE_ENTRIES if text.endswith("entry limit") else f"{MAX_TREE_BYTES // (1024 * 1024)} MB de nomes"
         return _TOO_MANY.format(limit=limit, scope="/escopo" if console else "--scope")
     text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
-    text = _provider_error(text, console=console, conversation=conversation)
+    text = _provider_error(text, console=console, context=context)
     if not console and (unknown := _UNKNOWN.fullmatch(text)):  # the shell spelling: no slash
         hint = f" Você quis dizer anaconda {unknown.group(1)[1:]}?" if unknown.group(1) else ""
         return f"Comando desconhecido.{hint} Use anaconda ajuda."

@@ -26,7 +26,7 @@ from .validation import minimize, ochiai
 from .codex import review
 from .commands import COMMANDS, PORTUGUESE_NAMES, command_name, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
-from .display import human_error, kilobytes, print_answer, safe_text
+from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
 from .ledger import audit_attempt, load, recent_attempts, save
 from .locking import audit_lock
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor, package_version
@@ -836,7 +836,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         return 2  # a usage error, like argparse's
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         text = safe_text(exc)
-        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False)}")
+        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, context=ErrorContext.of(exc))}")
         return 1
     except KeyboardInterrupt:
         _fail("ANACONDA: revisão interrompida.")
