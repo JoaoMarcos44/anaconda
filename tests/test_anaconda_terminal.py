@@ -116,7 +116,7 @@ class TerminalTests(unittest.TestCase):
             code, output, error = self.run_session(f"/repo {self.repo}\n/auditar\nsim\n/sair\n")
         self.assertEqual(code, 0, error)
         provider.assert_called_once()
-        self.assertIn("ID da auditoria: audit_", output)
+        self.assertIn("Relatório da análise audit_", output)
 
     def test_invalid_commands_and_missing_arguments_keep_session_alive(self):
         with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")):
@@ -125,7 +125,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("/ajuda", output)
         self.assertIn("/repo CAMINHO", output)
-        self.assertIn("/relatorio AUDIT_ID", output)
+        self.assertIn("/relatorio ID_DA_ANÁLISE", output)
 
     def test_invalid_repo_does_not_replace_the_current_repo(self):
         commands = f"/repo {self.repo}\n/repo {self.root / 'nao-existe'}\n/plano\n/sair\n"

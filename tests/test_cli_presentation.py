@@ -356,14 +356,32 @@ def test_json_fragments_keep_text_and_style_tokens():
 
 @pytest.mark.parametrize("rich_tty", [{"width": 100}, {"width": 100, "color": True}], indirect=True)
 def test_tty_json_is_valid_readable_and_safe(rich_tty, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "catalog", lambda: ATTACK)
-    assert cli.main(["--rules"]) == 0
+    # --rules became a text list on a TTY (simples e didático); --benchmark-cases still shows readable JSON.
+    monkeypatch.setattr(cli, "benchmark_cases", lambda: {"rules": ATTACK})
+    assert cli.main(["--benchmark-cases"]) == 0
     out = capsys.readouterr().out
     text = ANSI.sub("", out).replace("\r\n", "\n")
     assert json.loads(text) == {"rules": ATTACK}
     assert "padrão" in text
     for raw in ("\x1b[2J", "\u202e", "\x85", "\u2028"):
         assert raw not in out
+
+
+HOSTILE_RULES = [{"id": "ANA\x1b[2J", "name": "nome\u202e oculto", "severity": "MEDIUM",
+                  "recommendation": "linha\u2028quebrada \x85 fim"},
+                 {"id": "X", "name": "padrão ç", "severity": "OUTRA", "recommendation": ""}]
+
+
+@pytest.mark.parametrize("rich_tty", [{"width": 100}, {"width": 100, "color": True}], indirect=True)
+def test_tty_rules_are_a_safe_text_list(rich_tty, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "catalog", lambda: HOSTILE_RULES)
+    assert cli.main(["--rules"]) == 0
+    out = capsys.readouterr().out
+    text = ANSI.sub("", out)
+    assert "ANA\\u001b[2J  nome\\u202e oculto  (média)" in text and "padrão ç  (OUTRA)" in text
+    for raw in ("\x1b[2J", "\u202e", "\x85", "\u2028"):
+        assert raw not in out
+    assert not text.lstrip().startswith("{")
 
 
 def test_tty_json_on_a_non_utf_terminal_stays_ascii(rich_tty):

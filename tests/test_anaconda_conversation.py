@@ -66,7 +66,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
     monkeypatch.chdir(tmp_path)
     assert cli.main([]) == 0
     printed = capsys.readouterr().out
-    assert "Comando desconhecido" in printed and "Até logo!" in printed and "/plano não recebe argumentos" in printed
+    assert "Comando desconhecido" in printed and "Até logo." in printed and "/plano não recebe argumentos" in printed
     assert "Tokens lidos do cache na última resposta: 7" in printed
     assert "/sair\nresposta\\u001b[2J" in printed and "\x1b" not in printed
     prompts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]

@@ -23,8 +23,9 @@ TITLE_USAGE = "Uso"
 TITLE_ARGUMENTS = "Argumentos"
 TITLE_OPTIONS = "Opções"
 TITLE_EXAMPLES = "Exemplos"
-SUGGEST_CUTOFF = 0.65  # "--auth" -> "--authorized", but not "--bogus" -> "--blue"
+SUGGEST_CUTOFF = 0.75  # "--rep" -> "--repo", but not "--foo" -> "--to" nor "--bogus" -> "--blue"
 HELP_COMMAND = "anaconda --help"
+START = "Comece por: anaconda (abre o console) · anaconda analisar . · anaconda ajuda"
 
 USAGE = (
     ("anaconda", "abrir o console"),
@@ -73,7 +74,11 @@ def _suggestion(message: str, options: list[str]) -> str:
     for word in match.group(1).split():
         if not word.startswith("--"):
             continue
-        close = difflib.get_close_matches(word.split("=", 1)[0], options, n=1, cutoff=SUGGEST_CUTOFF)
+        name = word.split("=", 1)[0]
+        prefixed = [option for option in options if option.startswith(name)]
+        if len(prefixed) == 1:  # "--auth" -> "--authorized"
+            return prefixed[0]
+        close = difflib.get_close_matches(name, options, n=1, cutoff=SUGGEST_CUTOFF)
         if close:
             return close[0]
     return ""
@@ -130,7 +135,8 @@ class Parser(argparse.ArgumentParser):
             formatter.add_arguments(group._group_actions)
             formatter.end_section()
         body = formatter.format_help()
-        text = _usage_text(width) + "\n\n" + body + "\n" + _examples_text(width)
+        start = "\n".join(_wrap(START, width))
+        text = _usage_text(width) + "\n\n" + start + "\n\n" + body + "\n" + _examples_text(width)
         if m.rich and width < 40:  # argparse does not break long option names: break them by cell
             text = "\n".join(part for line in text.split("\n") for part in theme.wrap(line, m.width, hard=True))
         return text

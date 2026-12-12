@@ -71,7 +71,7 @@ def test_session_loop_continues_after_a_cancelled_question(monkeypatch, capsys):
     monkeypatch.setattr(terminal.Conversation, "ask", interrupt)
     assert terminal.session() == 0
     out = capsys.readouterr().out
-    assert "Pergunta cancelada." in out and "Até logo!" in out
+    assert "Pergunta cancelada." in out and "Até logo." in out
 
 
 # ---------------------------------------------------------------- P0-2 / P1-1 cobra e paleta

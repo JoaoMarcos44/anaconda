@@ -162,11 +162,12 @@ def test_lru_parses_by_blob_across_commits_without_reusing_changed_or_denied_con
 
 def test_console_accounts_for_local_cache_separately_from_provider_tokens(project, monkeypatch, capsys):
     repo, profile, _ = project
-    monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src\n/analisar\n/analisar\n/cache\n/limpar\n/cache\n/sair\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src\n/analisar\n/cache\n/analisar\n/cache\n/limpar\n/cache\n/sair\n"))
     assert terminal.session(data_dir=profile) == 0
     output = capsys.readouterr().out
-    assert "ASTs preparadas: 2 · ASTs reutilizadas: 0" in output
-    assert "ASTs preparadas: 0 · ASTs reutilizadas: 2" in output
+    # The AST counts left the /analisar screen (simples e didático) and live in /cache.
+    assert "ASTs na última análise local: preparadas 2 · reutilizadas 0" in output
+    assert "ASTs na última análise local: preparadas 0 · reutilizadas 2" in output
     assert "cache de AST da sessão: 2/32" in output and "cache de AST da sessão: 0/32" in output
     assert "Tokens lidos do cache na última resposta: não informado" in output
 

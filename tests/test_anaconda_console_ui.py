@@ -180,13 +180,14 @@ class ConsoleDisplayTests(unittest.TestCase):
             message = "".join(text for _, text in console._message())
         self.assertEqual(message, "◆ repo · src · modelo\n› ")  # P1-3: marca ◆ fixa
 
-    def test_context_is_cut_from_the_left_and_escapes_controls(self):
-        with console_input(columns=24) as (console, _, _):
+    def test_context_keeps_the_repository_cuts_model_then_scope_and_escapes_controls(self):
+        # E2E rodada 3: o nome do repositório tem prioridade; antes o corte pela esquerda o perdia.
+        with console_input(columns=30) as (console, _, _):
             console._context = ("C:/x/repo\x1b[2J", "pasta/muito/longa/do/escopo", "modelo-final")
             first = "".join(text for _, text in console._message()).splitlines()[0]
-        self.assertTrue(first.startswith("◆ …"))  # P1-3: a marca nunca é cortada
-        self.assertTrue(first.endswith("modelo-final"))
-        self.assertLessEqual(get_cwidth(first), 20)
+        self.assertTrue(first.startswith("◆ repo\\u001b[2J · …"))  # P1-3: a marca nunca é cortada
+        self.assertTrue(first.endswith("escopo") and "modelo" not in first)
+        self.assertLessEqual(get_cwidth(first), 26)
         self.assertNotIn("\x1b", first)
 
     def test_no_color_uses_one_bit_output(self):
@@ -202,7 +203,7 @@ class ConsoleDisplayTests(unittest.TestCase):
             pipe.send_text("/sair\r")
             self.assertEqual(console.read("repo", ".", "modelo"), "/sair")
         text = "".join(output.text)
-        for fragment in ("┌", "┐", "└", "┘", "modelo", "›"):  # the context line is cut from the left
+        for fragment in ("┌", "┐", "└", "┘", "repo", "›"):  # the model is cut before the repository name
             self.assertIn(fragment, text)
 
     def test_write_keeps_lines_but_escapes_terminal_controls(self):

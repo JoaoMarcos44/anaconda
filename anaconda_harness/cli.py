@@ -22,7 +22,7 @@ from .validation import minimize, ochiai
 from .codex import review
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
-from .display import print_answer, safe_text
+from .display import human_error, print_answer, safe_text
 from .ledger import audit_attempt, load, recent_attempts, save
 from .locking import audit_lock
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor, package_version
@@ -39,6 +39,7 @@ from .workflow import prior_coverage, prior_git_blobs, status, transition
 
 
 DEFAULT_MODEL = DEFAULT_MODELS["codex"]
+_AUTHORIZE_ANALYSIS = "Para analisar outro repositório, acrescente --authorized (confirma que você pode ler esse código)."
 
 
 def _choices(values) -> str:
@@ -63,10 +64,11 @@ def _build_parser() -> Parser:
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
-    mode.add_argument("--claims", metavar="AUDIT_ID", help="consultar o grafo de hipóteses e evidências")
+    mode.add_argument("--claims", metavar="AUDIT_ID", help="consultar o grafo de hipóteses: o que foi suspeitado, com quais evidências e decisões")
     mode.add_argument("--verify-evidence", metavar="AUDIT_ID", help="verificar a integridade do relatório")
     mode.add_argument("--minimize", type=Path, metavar="JSON", help="reduzir um caso com resultados registrados")
-    mode.add_argument("--ochiai", type=Path, metavar="JSON", help="classificar linhas pela cobertura importada")
+    mode.add_argument("--ochiai", type=Path, metavar="JSON", help="classificar linhas pela cobertura importada (Ochiai: quanto mais testes "
+                           "reprovados passam pela linha, maior a nota)")
     mode.add_argument("--benchmark", type=Path, metavar="RESULTADOS_JSON", help="pontuar resultados offline")
     mode.add_argument("--benchmark-cases", action="store_true", help="mostrar os casos do corpus sem o gabarito")
 
@@ -109,7 +111,9 @@ def _build_parser() -> Parser:
                           help="foco aplicado à revisão; veja os focos disponíveis com --skills")
     provider.add_argument("--budget-bytes", "--budget-tokens", dest="budget_tokens", metavar="BYTES", type=int,
                           default=32_000, help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
-    provider.add_argument("--blue", action="store_true", help="solicitar o programa oficial Daybreak Blue")
+    provider.add_argument("--blue", action="store_true",
+                          help="solicitar o programa oficial Daybreak Blue do Codex (acesso especial da conta; "
+                               "o provedor confirma a habilitação)")
     provider.add_argument("--expect-selection", metavar="SHA256",
                           help="enviar somente o lote e destino identificados pela prévia --privacy")
 
@@ -137,9 +141,10 @@ def _build_parser() -> Parser:
     output.add_argument("--format", choices=("json", "markdown", "text", "sarif"), metavar="FORMATO",
                         help="formato de saída: json, markdown, text ou sarif")
     output.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"), metavar="DIRETORIO",
-                        help="diretório de dados do Ledger (padrão: .anaconda no diretório atual)")
+                        help="pasta onde o ANACONDA guarda as análises (padrão: .anaconda no diretório atual)")
     output.add_argument("--evidence-file", type=Path, metavar="ARQUIVO_JSON", help="incluir registros de evidência em --claims")
-    output.add_argument("--expected-root", metavar="RAIZ", help="comparar a raiz Merkle com uma cópia independente")
+    output.add_argument("--expected-root", metavar="RAIZ", help="comparar a raiz Merkle (impressão digital do relatório salvo) com uma cópia "
+                             "independente")
     return parser
 
 
@@ -265,6 +270,8 @@ def _prompt_focus(case_focus, lens_ids, use_index):
 
 def _repository_action(args):
     if not args.authorized:
+        if args.analyze:
+            raise ValueError(_AUTHORIZE_ANALYSIS)
         raise ValueError("Informe --authorized para usar o repositório indicado.")
     root = repository_root(args.repo)
     if args.set_policy:
@@ -570,8 +577,11 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
             if args.provider == "claude-code" and not args.authorized:
                 raise ValueError("Para enviar uma pergunta ao Claude Code, informe --authorized.")
-            if args.repo is not None and (not args.authorized or not args.scope):
-                raise ValueError("Para incluir fontes na pergunta, informe --repo, --scope e --authorized.")
+            if args.repo is not None and not args.authorized:
+                raise ValueError("Para incluir o código do repositório na pergunta, acrescente --authorized "
+                                 "(confirma que você pode ler esse código).")
+            if args.repo is not None and not args.scope:
+                raise ValueError("Para incluir fontes na pergunta, informe também --scope.")
             if args.scope is not None and args.repo is None:
                 raise ValueError("Um escopo de fontes exige --repo e --authorized.")
         elif args.repo is None and not other_mode:
@@ -652,11 +662,14 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                 cli_views.print_doctor(result)
             elif args.skills:
                 cli_views.print_skills(result)
+            elif args.rules:
+                cli_views.print_rules(result["rules"])
             else:
                 cli_views.print_json(result)
         return 0
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-        _fail(f"ANACONDA: {safe_text(exc)}")
+        text = safe_text(exc)
+        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False)}")
         return 1
     except KeyboardInterrupt:
         _fail("ANACONDA: revisão interrompida.")
