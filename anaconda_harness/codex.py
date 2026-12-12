@@ -23,9 +23,12 @@ from .review import INSTRUCTIONS as INSTRUCTIONS
 MAX_EVENTS_BYTES = 8 * 1024 * 1024
 _CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
                    "-c", 'openai_base_url=""', "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"')
-# Digests of the native .exe assets (x86_64, aarch64) published in openai/codex rust-v0.174.0.
+# Digests of the native .exe assets (x86_64, aarch64) published in openai/codex
+# rust-v0.174.0 and rust-v0.177.3 (GitHub release asset digests).
 _WINDOWS_RELEASE_DIGESTS = ("943ad74573ce3d54e8d052600ce1a43e2aeeba8b9622743915ec4505c94409c4",
-                            "c04346a227c6331ce94f60bb1f446d689c985cc0d9e5da217015311df6529415")
+                            "c04346a227c6331ce94f60bb1f446d689c985cc0d9e5da217015311df6529415",
+                            "93964f27dbf1e66e88abb933a8dc31e8e8985228ed3a12d001edff8753d082c2",
+                            "6c349112a1c3e95cabaea1114cb4ef64b9d300a140cf57ccbbc332ebc3a9bd2b")
 _BREAKER = CircuitBreaker()
 
 
