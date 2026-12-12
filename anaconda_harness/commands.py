@@ -95,19 +95,11 @@ HELP_GROUPS.update({
 })
 
 
-START_ACTIONS = (
-    ("/login entrar", "entrar no ChatGPT pelo Codex"),
-    ("/analisar", "examinar o escopo local"),
-    ("/perguntar TEXTO", "conversar com o modelo selecionado"),
-    ("/ajuda investigação", "casos; /ajuda mostra todos os comandos"),
-)
-
-
 FIRST_STEPS = (
     ("/login entrar", "1. entre com sua conta ChatGPT pelo Codex (só na primeira vez)"),
-    ("/analisar", "2. procure problemas no código, sem enviar nada para fora"),
+    ("/analisar", "2. faça uma checagem rápida de erros comuns, sem enviar nada"),
     ("/perguntar TEXTO", "3. ou simplesmente digite uma pergunta sobre o código"),
-    ("/ajuda investigação", "casos; /ajuda mostra todos os comandos, com exemplos"),
+    ("/ajuda", "ver todos os comandos, com exemplos"),
 )
 
 HELP_EXAMPLES = (
@@ -119,20 +111,18 @@ HELP_EXAMPLES = (
 
 
 def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
-    """Rich welcome: the beginner path, in the order it is used."""
+    """Welcome (rich and plain): the beginner path, in the order it is used."""
     if provider == "claude-code":
         return (("/login claude-code", "1. confira se o Claude Code já está conectado"), *FIRST_STEPS[1:])
     return FIRST_STEPS
 
 
-def start_actions(provider: str = "codex") -> tuple[tuple[str, str], ...]:
-    if provider == "claude-code":
-        return (("/login claude-code", "consultar login do Claude Code"), *START_ACTIONS[1:])
-    return START_ACTIONS
-
+# Portuguese names of English commands: help and completion show them first; both keep working.
+PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 
 _ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",
-            "/exit": "/sair", "--doctor": "/doctor"}
+            "/exit": "/sair", "--doctor": "/doctor", "/diagnóstico": "/doctor",
+            **{alias: name for name, alias in PORTUGUESE_NAMES.items()}}
 
 
 def command_name(word: str) -> str:
@@ -143,7 +133,7 @@ def command_name(word: str) -> str:
 
 
 def unknown_command(name: str) -> ValueError:
-    matches = get_close_matches(name[:64], COMMANDS, n=1, cutoff=0.65)
+    matches = get_close_matches(name[:64], [*COMMANDS, *PORTUGUESE_NAMES.values()], n=1, cutoff=0.65)
     hint = f" Você quis dizer {matches[0]}?" if matches else ""
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 

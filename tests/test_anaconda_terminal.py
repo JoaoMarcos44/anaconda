@@ -116,7 +116,7 @@ class TerminalTests(unittest.TestCase):
             code, output, error = self.run_session(f"/repo {self.repo}\n/auditar\nsim\n/sair\n")
         self.assertEqual(code, 0, error)
         provider.assert_called_once()
-        self.assertIn("ID da auditoria: audit_", output)
+        self.assertIn("Relatório da análise audit_", output)
 
     def test_invalid_commands_and_missing_arguments_keep_session_alive(self):
         with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")):

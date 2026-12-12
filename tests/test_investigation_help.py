@@ -13,7 +13,7 @@ from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.utils import get_cwidth
 
 from anaconda_harness import claude_code, cli, codex, console_ui, conversation, terminal
-from anaconda_harness.commands import COMMANDS, COMMAND_GROUPS
+from anaconda_harness.commands import COMMANDS, COMMAND_GROUPS, command_name
 
 
 NEEDED = {"/casos", "/caso", "/caso-retomar", "/caso-exportar"}
@@ -36,7 +36,7 @@ def local_only(monkeypatch):
 
 
 def commands_in(text):
-    return {line.split()[0] for line in text.splitlines() if line.strip().startswith("/")}
+    return {command_name(line.split()[0]) for line in text.splitlines() if line.strip().startswith("/")}
 
 
 @pytest.mark.parametrize("entry", ["tui", "cli"])
@@ -68,7 +68,7 @@ def test_full_catalog_and_every_existing_command_topic_remain_available(capsys):
         for topic in (name, name.lstrip("/")):
             session.execute(f"/ajuda {topic}")
             console = capsys.readouterr().out
-            assert f"{name} {arguments}".rstrip() in console and description in console
+            assert terminal._usage(name)[0] in console and description in console  # /achados names /findings
             assert cli.main(["ajuda", topic]) == 0
             assert capsys.readouterr().out == console
 
@@ -133,8 +133,10 @@ def test_welcome_login_matches_selected_provider_without_extra_actions(provider,
 
 @pytest.mark.parametrize("width", [None, 24, 60, 100], ids=["text", "24", "60", "100"])
 def test_welcome_exposes_the_case_help_journey(width, monkeypatch, capsys):
+    # The welcome now points to /ajuda (simples e didático); its footer leads to /ajuda investigação.
     text = welcome("codex", width, monkeypatch, capsys)
-    assert "/ajuda investigação" in text
+    assert any(line.split()[:1] == ["/ajuda"] for line in text.splitlines())
+    assert "/ajuda investigação" in terminal._HELP_FOOTER
 
 
 def test_provider_command_remains_a_local_selection(capsys):

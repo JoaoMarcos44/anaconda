@@ -133,7 +133,7 @@ def test_plan_uses_fields_meter_and_warnings(rich, width):
     assert r"C:/repo/x\u001b[2J\u202eoculto\ud800" in "".join(text.split())  # wrapped, never truncated
     assert "Repositório:" not in text
     assert "▕█" in text and "7%" in text  # 2104 of 32000
-    assert "Seleção parcial" in text and "Auditoria formal indisponível" in text
+    assert "Seleção parcial" in text and "Com o Codex, só a conversa" in text
     assert _styled(out, "warn").count("!") >= 2
     assert "nenhuma registrada" in _styled(out, "muted")
 
@@ -143,7 +143,7 @@ def test_plan_plain_is_the_legacy_text(capsys):
                               repository="C:/repo", model="gpt", selected=["src/app.py"]))
     assert capsys.readouterr().out == (
         "\nPlano offline\nRepositório: C:/repo\nCommit: " + "a" * 40 + "\nEscopo: src\nModelo: gpt\n"
-        "Provedor: codex-exec\nPrograma solicitado: padrão\nArquivos elegíveis: 2 · Lidos no lote: 2\n"
+        "Provedor: codex-exec\nPrograma solicitado: padrão\nArquivos elegíveis: 2 · Arquivos lidos: 2\n"
         "Arquivos selecionados: 1\n  - src/app.py\nReserva do prompt: 2104 de 32000 bytes UTF-8\n"
         "Omissões: nenhuma registrada\n")
 
@@ -181,7 +181,7 @@ def test_generic_fields_nest_align_and_mark_states(rich):
 
 def test_generic_fields_plain_is_unchanged(capsys):
     terminal._fields({"python": "3.14", "codex_cli": None, "git_ok": True, "extras": [], "lista": ["x"]})
-    assert capsys.readouterr().out == "python: 3.14\ncodex cli: indisponível\ngit ok: True\nextras: —\nlista\n  • x\n"
+    assert capsys.readouterr().out == "Python: 3.14\ncodex cli: indisponível\ngit ok: True\nextras: —\nlista\n  • x\n"
 
 
 # ---------------------------------------------------------------- lenses and patches
@@ -308,7 +308,7 @@ def test_plan_lists_context_omissions_under_their_own_subtitle(rich):
     assert not any("src/big.py" in line for line in lines[selected:omitted])
     assert "src/big.py" in lines[omitted + 1] and " · orçamento" in _styled(out, "muted")
     assert re.search(r"^Arquivos elegíveis +2$", "\n".join(lines), re.M)
-    assert re.search(r"^Lidos no lote +2$", "\n".join(lines), re.M)
+    assert re.search(r"^Arquivos lidos +2$", "\n".join(lines), re.M)
 
 
 def test_plan_without_omissions_has_no_omitted_subtitle(rich):
@@ -440,9 +440,10 @@ def test_analysis_summary_becomes_fields_and_a_meter(rich, monkeypatch, tmp_path
     session = terminal.Session(repo=tmp_path, scope="src")
     session.local_analysis("/analisar", "1000")
     text = _text(out)
-    for label, value in (("Observações", "1"), ("Arquivos Python", "1"), ("ID", "audit_" + "d" * 32),
-                         ("Raiz Merkle", "e" * 64)):
+    for label, value in (("Achados", "1"), ("Arquivos Python", "1"), ("ID da análise", "audit_" + "d" * 32),
+                         (r"Tamanho analisado", r"900 bytes \(limite 1 KB\)")):
         assert re.search(rf"^{label} +{value}$", text, re.M), label
+    assert "Raiz Merkle" not in text  # the seal stays in /relatorio
     assert "90%" in _styled(out, "warn")  # meter warns from 80%
     assert text.splitlines()[1] == "▸ Análise local"
 
