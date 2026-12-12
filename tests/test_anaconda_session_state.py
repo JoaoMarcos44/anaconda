@@ -94,7 +94,7 @@ def test_resume_rechecks_scope_policy_and_absence(git_state):
     set_policy(profile, repo, ["src"], [], False)
     assert resume(profile, repo)["scope"] == "src"
     head["paths"].remove("src")
-    with pytest.raises(ValueError, match="scope"):
+    with pytest.raises(ValueError, match="escopo"):
         resume(profile, repo)
 
 

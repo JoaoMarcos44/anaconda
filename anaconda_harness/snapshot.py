@@ -322,7 +322,7 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
     if not found:
         if missing_ok:
             return [], Counter({"scope_absent": 1})
-        raise ValueError("scope is absent from HEAD")
+        raise ValueError("A pasta ou arquivo do escopo não existe no último commit (HEAD).")
     return candidates, skipped
 
 
@@ -468,6 +468,18 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
         return revision
     _, root = _repository(location, env, deadline)
     return root, _head(root, env, deadline)
+
+
+def exists_in_head(root: Path, scope: str) -> bool:
+    """Whether ``scope`` (relative to the Git root) names a tree or blob in HEAD."""
+    if scope == ".":
+        return True
+    env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
+    try:
+        _run(root, ["cat-file", "-e", f"HEAD:{scope}"], env, deadline)
+    except ValueError:
+        return False
+    return True
 
 
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,
