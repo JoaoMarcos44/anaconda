@@ -112,7 +112,7 @@ def test_help_plain_keeps_legacy_text_and_unglues_long_usages(capsys):
     assert "\n  /analisar [CAMINHO ou BYTES]  analisar o código Python" in out
     pad = " " * 32
     assert "\n  /login [entrar|codex [entrar]|claude-code]\n" + pad + "consultar autenticação" in out
-    assert "\n  /decidir FINDING_ID ESTADO NOTA\n" + pad + "registrar uma decisão humana" in out
+    assert "\n  /decidir ID_DO_ACHADO ESTADO NOTA\n" + pad + "registrar uma decisão humana" in out
     assert "\x1b" not in out
     terminal._help("investigação")
     assert capsys.readouterr().out.startswith("/casos — listar investigações locais do repositório\n")
@@ -143,7 +143,7 @@ def test_plan_plain_is_the_legacy_text(capsys):
                               repository="C:/repo", model="gpt", selected=["src/app.py"]))
     assert capsys.readouterr().out == (
         "\nPlano offline\nRepositório: C:/repo\nCommit: " + "a" * 40 + "\nEscopo: src\nModelo: gpt\n"
-        "Provedor: codex-exec\nPrograma solicitado: padrão\nArquivos elegíveis: 2 · Arquivos lidos: 2\n"
+        "Serviço do modelo: Codex CLI\nPrograma solicitado: padrão\nArquivos elegíveis: 2 · Arquivos lidos: 2\n"
         "Arquivos selecionados: 1\n  - src/app.py\nReserva do prompt: 2104 de 32000 bytes UTF-8\n"
         "Omissões: nenhuma registrada\n")
 
@@ -158,14 +158,14 @@ def test_privacy_marks_permission_with_state_glyph(rich):
     terminal._show_privacy(_privacy(False, [{"path": ATTACK, "line": 3, "rule": "segredo"}]))
     _assert_safe(out)
     _assert_fits(_text(out), 50)
-    assert "✗ " in _styled(out, "error") and "Permitido enviar: não" in _text(out)
+    assert "✗ " in _styled(out, "error") and "Envio bloqueado: possível segredo." in _text(out)
 
 
 def test_privacy_plain_is_the_legacy_text(capsys):
     terminal._show_privacy(_privacy(True, [{"path": "a.py", "line": 3, "rule": "segredo"}]))
     assert capsys.readouterr().out == (
         "\nPrivacidade local\nCommit: " + "b" * 40 + "\nEscopo: src\nArquivos selecionados:\n  - src/app.py\n"
-        "Sinais encontrados:\n  - a.py:3 - segredo\nPermitido enviar: sim (política, privacidade e limites)\n")
+        "Sinais encontrados:\n  - a.py:3 — segredo\nPermitido enviar: sim (política, privacidade e limites)\n")
 
 
 def test_generic_fields_nest_align_and_mark_states(rich):

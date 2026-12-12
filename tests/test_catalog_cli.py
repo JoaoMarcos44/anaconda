@@ -181,8 +181,8 @@ class CatalogoCliTests(unittest.TestCase):
         code, out, err = self.console([f'/repo "{self.repo}"', "/escopo src", "/investigar CWE-89",
                                        "/auditar", "não", "/auditar", "sim", "/sair"])
         self.assertEqual(code, 0, err)
-        self.assertIn("Lente ativada", out)  # summary on screen; the lens text stays in the prompt below
-        self.assertIn("cancelada", out)
+        self.assertIn("Lente injecao ativada", out)  # summary on screen; the lens text stays in the prompt below
+        self.assertIn("Cancelado. Nada foi enviado.", out)
         (selected, focus), = self.envios
         self.assertIn("[injecao]", focus["lentes"])
 
@@ -195,7 +195,7 @@ class CatalogoCliTests(unittest.TestCase):
         self.assertIn("estatico", out)
         self.assertIn("sem lente", out)
         self.assertIn("verificação humana", out)
-        self.assertIn("cancelada", out)
+        self.assertIn("Cancelado. Nada foi registrado.", out)
         self.assertRegex(out, r"investigation_[0-9a-f]{32}")
         self.assertIn("CWE-208", out.split("/caso")[-1] if "/caso" in out else out)
         self.assertEqual(self.envios, [])

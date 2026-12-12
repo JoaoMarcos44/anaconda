@@ -102,7 +102,7 @@ def test_failed_case_command_preserves_existing_conversation(case_chat, tmp_path
         creation = tmp_path / "denied.json"
         creation.write_text(json.dumps({"hypothesis": "Outra hipótese", "contract": "Contrato"}), encoding="utf-8")
         monkeypatch.setattr("builtins.input", lambda _: "não")
-        command, expected = f"/caso-criar {creation}", "cancelada"
+        command, expected = f"/caso-criar {creation}", "Cancelado"
     elif failure == "capacity":
         monkeypatch.setattr(investigations, "MAX_REVISIONS",
                             len(investigations.get(session.data_dir, second_id)["revisions"]))

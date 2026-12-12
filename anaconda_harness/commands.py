@@ -27,29 +27,29 @@ COMMANDS = {
     "/caso-criar": ("ARQUIVO_JSON", "criar investigação local com hipótese, contrato e orçamento"),
     "/caso-evento": ("ARQUIVO_JSON", "registrar progresso, pausa ou revisão da investigação ativa"),
     "/caso-retomar": ("[ID]", "retomar explicitamente o caso selecionado ou o ID informado"),
-    "/caso-vincular": ("AUDIT_ID", "associar uma auditoria local compatível ao caso ativo"),
+    "/caso-vincular": ("AUDIT_ID", "associar uma análise local compatível ao caso ativo"),
     "/caso-exportar": ("[ARQUIVO]", "exportar progresso ou dossiê da investigação ativa"),
-    "/vinculos": ("[AUDIT_ID]", "ver hipóteses, alternativas, evidências e decisões de uma auditoria"),
-    "/vincular": ("ARQUIVO_JSON", "registrar vínculos de evidência na auditoria selecionada"),
-    "/integridade": ("[AUDIT_ID]", "conferir o selo de evidências da auditoria"),
+    "/vinculos": ("[AUDIT_ID]", "ver hipóteses, alternativas, evidências e decisões de uma análise"),
+    "/vincular": ("ARQUIVO_JSON", "registrar vínculos de evidência na análise selecionada"),
+    "/integridade": ("[AUDIT_ID]", "conferir o selo de evidências da análise"),
     "/arquitetura": ("", "mapear diretórios e importações locais do Python"),
     "/cobertura": ("", "contar arquivos enviados e alterações desde o envio"),
     "/provedor": ("[codex|claude-code]", "consultar ou selecionar o destino da revisão"),
     "/modelo": ("NOME", "selecionar o modelo do provedor"),
     "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
-    "/daybreak": ("[on|off|status]", "ativar, desativar ou consultar o programa Daybreak Blue"),
+    "/daybreak": ("[on|off|status]", "consultar (sem argumento), ativar ou desativar o programa Daybreak Blue"),
     "/login": ("[entrar|codex [entrar]|claude-code]", "consultar autenticação ou iniciar login do Codex"),
-    "/orcamento": ("[BYTES]", "consultar ou definir a reserva por prompt em bytes UTF-8"),
+    "/orcamento": ("[BYTES]", "limite de tamanho do envio em bytes UTF-8 (32000 = 32 KB); sem valor, consultar"),
     "/plano": ("", "planejar uma revisão offline"),
     "/politica": ("", "consultar a política do repositório"),
     "/privacidade": ("", "examinar o lote em busca de dados sensíveis"),
-    "/tentativas": ("[ID]", "consultar tentativas de auditoria e recibos de conversa do perfil"),
-    "/auditar": ("", "enviar a seleção para revisão após confirmação"),
+    "/tentativas": ("[ID]", "consultar tentativas de revisão e recibos de conversa do histórico local"),
+    "/auditar": ("", "enviar a seleção para revisão pelo modelo após confirmação"),
     "/checkpoint": ("", "salvar escopo, modelo e orçamento"),
     "/retomar": ("", "restaurar o checkpoint do repositório"),
-    "/historico": ("", "listar as auditorias locais do repositório"),
-    "/findings": ("[AUDIT_ID]", "consultar hipóteses de uma auditoria"),
-    "/estado": ("FINDING_ID", "consultar decisões e próximos estados possíveis"),
+    "/historico": ("", "listar as análises locais do repositório"),
+    "/findings": ("[AUDIT_ID]", "consultar hipóteses de uma análise"),
+    "/estado": ("FINDING_ID", "estado de um achado: decisões e próximos estados possíveis"),
     "/decidir": ("FINDING_ID ESTADO NOTA", "registrar uma decisão humana com justificativa"),
     "/evidencias": ("[AUDIT_ID]", "consultar citações e suas origens"),
     "/critico": ("[AUDIT_ID]", "examinar as evidências e limitações registradas"),
@@ -58,17 +58,39 @@ COMMANDS = {
     "/relatorio": ("[AUDIT_ID]", "ler um relatório salvo"),
     "/exportar": ("[AUDIT_ID [ARQUIVO]]", "gravar o relatório e as decisões em Markdown"),
     "/lentes": ("[auto|off|cobertura]", "listar lentes, aplicar as sugeridas pelo escopo ou ver a cobertura do catálogo"),
-    "/investigar": ("CLASSE [criar]", "aplicar a lente de CWE-n, CAPEC-n, VRT ou família (off desativa) ou registrar a hipótese para um humano"),
+    "/investigar": ("CLASSE [criar]", "aplicar a lente de CWE-n, CAPEC-n, VRT ou família (off desativa); detalhes mostra o texto completo; criar registra a hipótese para um humano"),
     "/classificar": ("FINDING_ID CLASSE", "rotular um achado salvo com uma classe CWE, CAPEC ou VRT do catálogo"),
     "/implementar": ("TEXTO", "pedir um patch ao modelo (prefixo opcional --testes=CAMINHO) e validar o diff sem executá-lo"),
     "/aplicar": ("PATCH_ID", "após revisão, testar e aplicar um patch VALIDADO, com dupla confirmação e sem commit"),
     "/descartar": ("PATCH_ID", "descartar um patch VALIDADO"),
-    "/patches": ("", "listar os patches registrados no perfil"),
+    "/patches": ("", "listar os patches registrados no histórico local"),
     "/benchmark": ("[CAMINHO_JSON]", "ver casos de referência ou pontuar resultados offline"),
     "/doctor": ("", "verificar a instalação local"),
     "/sair": ("", "encerrar a sessão"),
 }
 
+
+# What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
+_SHOWN_PARAMS = {"/investigar": "CLASSE [criar|detalhes]"}
+
+
+def shown_param(name: str) -> str:
+    """The syntax of a command in help, toolbar and error hints (IDs named as in the glossary)."""
+    param = _SHOWN_PARAMS.get(name, COMMANDS[name][0])
+    return param.replace("AUDIT_ID", "ID_DA_ANÁLISE").replace("FINDING_ID", "ID_DO_ACHADO")
+
+
+# One concrete example per main command: (in the console, from the shell).
+COMMAND_EXAMPLES = {
+    "/analisar": ("/analisar src", "anaconda analisar ."),
+    "/lentes": ("/lentes auto", "anaconda lentes auto"),
+    "/investigar": ("/investigar CWE-89", "anaconda investigar CWE-89"),
+    "/plano": ("/plano", "anaconda plano --repo . --scope src"),
+    "/privacidade": ("/privacidade", "anaconda privacidade --repo . --scope src"),
+    "/auditar": ("/auditar", "anaconda auditar --repo . --scope src --provider claude-code"),
+    "/historico": ("/historico", "anaconda historico --repo ."),
+    "/ajuda": ("/ajuda lentes", "anaconda ajuda lentes"),
+}
 
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {

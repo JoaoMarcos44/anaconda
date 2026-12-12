@@ -99,7 +99,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr.getvalue())
         self.assertEqual(stderr.getvalue(), "")
         provider.assert_called_once()
-        self.assertEqual(output.lower().count("cancelada"), 2)
+        self.assertEqual(output.count("Cancelado. Nada foi enviado."), 2)
         self.assertIn("Revisão de teste", output)
         audit_id = re.search(r"audit_[0-9a-f]{32}", output)
         self.assertIsNotNone(audit_id)

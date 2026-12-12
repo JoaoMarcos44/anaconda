@@ -18,12 +18,12 @@ from . import claude_code, cli, cli_views, codex, motion, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import (COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, PORTUGUESE_NAMES, command_name,
-                       first_steps, parse_command, unknown_command)
+from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, PORTUGUESE_NAMES,
+                       command_name, first_steps, parse_command, shown_param, unknown_command)
 from . import console_ui
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .display import activity, human_error, print_answer, safe_text as _safe
+from .display import Cancelado, activity, human_error, print_answer, safe_text as _safe
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
@@ -33,7 +33,7 @@ from .provider_usage import TOTAL_INPUT, token_counts
 from .ledger import classes_por_achado
 from .reader import read_source
 from .reporting import classes_section
-from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
+from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root
 from .static_rules import RULES
@@ -96,9 +96,9 @@ def _heading(text: str) -> Line | Title:
     return Title(text, level=2) if _rich() else Line(text + ":")
 
 
-def _none() -> Line:
-    """The rich empty state of a list."""
-    return Line("  nenhum", "muted")
+def _none(feminine: bool = False) -> Line:
+    """The rich empty state of a list (``nenhuma`` for a feminine noun)."""
+    return Line("  nenhuma" if feminine else "  nenhum", "muted")
 
 
 def _count(number, singular: str, plural: str) -> str:
@@ -256,7 +256,7 @@ def _show_plan(result: dict) -> None:
     header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]))
               for key, label in (("repository", "Repositório"), ("commit", "Commit"),
                                  ("scope", "Escopo"), ("model", "Modelo"))]
-    header.append(Field("Provedor", _safe(result["provider"])))
+    header.append(Field("Serviço do modelo", _MODEL_SERVICES.get(result["provider"], _safe(result["provider"]))))
     formal = []
     if result.get("serving_model_metadata") == "unavailable":
         formal.append(Note("Com o Codex, só a conversa e a análise local estão disponíveis.", "warn"))
@@ -294,6 +294,9 @@ def _show_plan(result: dict) -> None:
                   Field("Arquivos selecionados", len(selected)), *files, reserve_field, *partial, *omitted,
                   *_limits(result), omissions]
     emit(*blocks)
+
+
+_MODEL_SERVICES = {AUDIT_PROVIDERS[name]: DESTINATIONS[name] for name in AUDIT_PROVIDERS}
 
 
 def _program(blue: bool) -> Field:
@@ -353,12 +356,24 @@ def _show_index(result: dict) -> None:
     blocks = [Title("Índice local"), Field("Commit", _safe(result["commit"])),
               Field("Escopo", _path_label(result["scope"])),
               Field("Arquivos elegíveis", _safe(result["eligible_count"]))]
-    blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes, oid {_safe(item['oid'])})")
+    blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes)")
                for item in result["files"][:60]]
     if len(result["files"]) > 60:
-        blocks.append(Note("Exibindo os primeiros 60. Use Tab em ler para consultar os demais caminhos.", "info"))
+        blocks.append(Note("Exibindo os primeiros 60. Use Tab em /ler para consultar os demais caminhos.", "info"))
     blocks.append(_omissions(result["skipped"]))
     emit(*blocks)
+
+
+# Privacy flag rules (keys stay in the JSON; people read these).
+_PRIVACY_REASONS = {
+    "sensitive_path": "caminho com possível segredo", "private_key_header": "cabeçalho de chave privada",
+    "recognized_token": "token de acesso reconhecido", "sensitive_assignment": "atribuição com possível segredo",
+    "credential_url": "endereço com usuário e senha", "invalid_configuration": "configuração ilegível (não conferida)",
+}
+
+
+def _privacy_reason(rule) -> str:
+    return _PRIVACY_REASONS.get(rule, _safe(rule))
 
 
 def _show_privacy(result: dict) -> None:
@@ -373,12 +388,16 @@ def _show_privacy(result: dict) -> None:
         location = _safe(flag["path"])
         if flag["line"] is not None:
             location += ":" + _safe(flag["line"])
-        blocks.append(Item(f"{location} - {_safe(flag['rule'])}"))
+        blocks.append(Item(f"{location} — {_privacy_reason(flag['rule'])}"))
     if rich and not result["flags"]:
         blocks.append(_none())
     allowed = result["allowed_to_send"]
-    blocks.append(Note(f"Permitido enviar: {_yes(allowed)} (política, privacidade e limites)",
-                       "ok" if allowed else "error"))
+    if result["flags"] and not allowed:  # the detection is unchanged; only its reading is
+        blocks.append(Note("Envio bloqueado: possível segredo. Próximo: /escopo outra pasta ou remova o segredo e faça "
+                           "commit.", "error"))
+    else:
+        blocks.append(Note(f"Permitido enviar: {_yes(allowed)} (política, privacidade e limites)",
+                           "ok" if allowed else "error"))
     if result.get("selection_status") == "partial":
         blocks.append(Note("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.", "warn"))
     blocks += _limits(result)
@@ -408,7 +427,7 @@ _HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe ou /ajuda investiga
 
 def _usage(name: str) -> tuple[str, str]:
     """The Portuguese name first; the English one stays valid and is named after the description."""
-    param, description = COMMANDS[name]
+    param, description = shown_param(name), COMMANDS[name][1]
     if name in PORTUGUESE_NAMES:
         return f"{PORTUGUESE_NAMES[name]} {param}".rstrip(), f"{description} (ou {name})"
     return f"{name} {param}".rstrip(), description
@@ -432,13 +451,17 @@ def _help(topic: str | None = None) -> None:
         if name not in COMMANDS:
             raise unknown_command(name)
         names = [name]
-    if names is not None:
-        rows = [_usage(name) for name in names]
-        if _rich():
-            emit(Commands(tuple(rows), fixed=True))
-        else:
-            for usage, description in rows:
+    if names is not None:  # a group is its commands' individual helps, in order (console and CLI alike)
+        rich = _rich()
+        for name in names:
+            usage, description = _usage(name)
+            if rich:
+                emit(Commands(((usage, description),), fixed=True))
+            else:
                 print(f"{usage} — {description}")
+            if name in COMMAND_EXAMPLES:
+                console, shell = COMMAND_EXAMPLES[name]
+                emit(Line(f"  Exemplo: {console} (no terminal: {shell})", "muted"))
         return
     rich = _rich()
     blocks = [Title("Comandos da sessão")]
@@ -475,6 +498,11 @@ _LABELS = {
     "cli_available": "CLI disponível", "checksum_configured": "Checksum configurado",
     "capabilities": "Recursos", "conversation": "Conversa", "formal_audit": "Revisão pelo modelo",
     "supported": "Suportado", "reason": "Motivo", "identity_check": "Conferência do modelo",
+    "coverage": "Cobertura", "eligible_files": "Arquivos elegíveis", "eligible_python": "Python elegíveis",
+    "analyzed_python": "Python analisados", "syntax_errors": "Erro de sintaxe", "not_read_python": "Python não lidos",
+    "non_python": "Outras linguagens", "unresolved_imports": "Imports não resolvidos",
+    "ambiguous_imports": "Imports ambíguos",
+    "skipped": "Omitidos",
 }
 
 
@@ -574,7 +602,7 @@ def _search_fragments(found: dict) -> list:
         shown += len(relations)
         fragments += theme.render(relations, m)
     if not found["results"]:
-        fragments += theme.render([_none()], m)
+        fragments += theme.render([_none(), Line("  " + _HUNT, "muted")], m)
     fragments += theme.render([Line(""),
                                Field("Arquivos pesquisados", f"{coverage['searchable_files']} de {coverage['eligible_files']}"),
                                Field("Resultados", f"{coverage['returned_results']} de {coverage['candidate_results']}"),
@@ -592,11 +620,11 @@ def _show_architecture(graph: dict) -> None:
     blocks += [Item(f"{_path_label(item['path'])}  ({item['direct_files']} arquivos diretos)")
                for item in graph["directories"]] or [_none()]
     blocks.append(Title("Dependências Python", level=2))
-    blocks += [Item(f"{_safe(edge['source'])} {arrow} {_safe(edge['target'])}") for edge in graph["edges"]] or [_none()]
+    blocks += [Item(f"{_safe(edge['source'])} {arrow} {_safe(edge['target'])}") for edge in graph["edges"]] or [_none(True)]
     blocks.append(Title("Componentes em ordem de dependência", level=2))
     emit(*blocks)
     _fields(graph["topology"]["dependency_order"], "  ")
-    emit(Title("Dependências circulares", level=2), *([] if graph["topology"]["cycles"] else [_none()]))
+    emit(Title("Dependências circulares", level=2), *([] if graph["topology"]["cycles"] else [_none(True)]))
     _fields(graph["topology"]["cycles"], "  ")
 
 
@@ -609,10 +637,14 @@ _NEXT = {  # rich only: the likely next step after an important command
     "/indexar": "Próximo: /ler CAMINHO para abrir um arquivo (Tab completa o caminho).",
     "/plano": "Próximo: /privacidade para conferir o lote e /auditar para enviar.",
 }
+_NEXT_CODEX = {"/plano": "Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code)."}
+_HUNT = "nada por aqui ainda — /analisar começa a caçada"  # rich only: the last line of an empty state
 _EMPTY = {  # rich only: what to do when a list is empty
     "/historico": "  Use /analisar para uma análise local ou /auditar para uma revisão pelo modelo.",
     "/tentativas": "  As tentativas aparecem aqui depois de /auditar ou de uma pergunta ao modelo.",
 }
+_SEND_PROMPT = "Digite sim para enviar (Enter cancela): "
+_NOTHING_SENT = "Cancelado. Nada foi enviado."
 _CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
               "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado.",
               "/aplicar": "Interrompido. Confira git status e git diff: o patch pode ter sido aplicado em parte."}
@@ -654,12 +686,12 @@ class Session:
         else:
             print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
         if context is None:
-            return console_ui.ask("Autoriza enviar esta pergunta e o histórico da conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
+            return console_ui.ask("Enviar esta pergunta e o histórico da conversa? " + _SEND_PROMPT).strip().casefold() in {
                 "enviar", "sim"}
         revision = context.revision
         if _rich():
             self._show_sources(context)
-            return console_ui.ask("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
+            return console_ui.ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
                 "enviar", "sim"}
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
@@ -676,7 +708,7 @@ class Session:
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
             print(f"O orçamento pode limitar o envio a {subset}.")
-        return console_ui.ask("Usar estas fontes nas perguntas desta conversa? Digite ENVIAR ou sim: ").strip().casefold() in {
+        return console_ui.ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
             "enviar", "sim"}
 
     def _show_sources(self, context: SourceContext) -> None:
@@ -825,7 +857,7 @@ class Session:
             start = requested_line if requested_line is not None else 1
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config)
         if previous and previous["commit"] != result["commit"]:
-            emit(Note("O commit mudou. Use ler CAMINHO para recomeçar a leitura.", "warn"))
+            emit(Note("O commit mudou. Use /ler CAMINHO para recomeçar a leitura.", "warn"))
             return
         if requested_line is not None and not result["withheld"] and start > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
@@ -876,10 +908,11 @@ class Session:
             if _rich():
                 emit(Field("Elegíveis", len(self.paths)), Field("Mesmo conteúdo", same),
                      Field("Alterados", changed, tone="warn" if changed else ""),
-                     Field("Sem envio registrado", len(self.paths) - len(old)), Field("Legados sem OID", legacy))
+                     Field("Sem envio registrado", len(self.paths) - len(old)),
+                     Field("Sem versão do arquivo", legacy))
             else:
                 print(f"Elegíveis: {len(self.paths)}   Mesmo conteúdo: {same}   Alterados: {changed}")
-                print(f"Sem envio registrado: {len(self.paths) - len(old)}   Legados sem OID: {legacy}")
+                print(f"Sem envio registrado: {len(self.paths) - len(old)}   Sem versão do arquivo: {legacy}")
         else:
             {"/indexar": _show_index, "/politica": _show_policy,
              "/privacidade": _show_privacy}[command](result)
@@ -891,6 +924,7 @@ class Session:
             result = self.run_cli([*args, "--plan"])
             if result is not None:
                 _show_plan(result)
+                self._plan_secrets(args)
         elif command == "/comparar":
             result = self.run_cli([*args, f"--compare={argument}"])
             if result is not None:
@@ -902,7 +936,7 @@ class Session:
             if preview is None:
                 return
             blocks = [Line(""), Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)),
-                      Field("Repositório", _path_label(self.repo)), Field("Perfil do relatório", _path_label(self.data_dir)),
+                      Field("Repositório", _path_label(self.repo)), Field("Histórico local", _path_label(self.data_dir)),
                       _program(self.blue)]
             if self.skill:
                 blocks.append(Field("Foco", self.skill))
@@ -912,13 +946,24 @@ class Session:
             _show_privacy(preview)
             if not preview["allowed_to_send"]:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
-            if not authorized and console_ui.ask("Autoriza este envio? Digite ENVIAR ou sim: ").strip().casefold() not in {"enviar", "sim"}:
-                raise ValueError("Auditoria cancelada.")
+            if not authorized and console_ui.ask(_SEND_PROMPT).strip().casefold() not in {"enviar", "sim"}:
+                raise Cancelado(_NOTHING_SENT)
             with motion.Waiting(f"Auditando com {self.provider}"):
                 result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
             if result is not None:
                 self.audit_id = result.get("audit_id")
                 _show_report(result, self.data_dir)
+
+    def _plan_secrets(self, args: list[str]) -> None:
+        """After /plano: name the planned files a possible secret would block (the local /privacidade check)."""
+        try:
+            preview = self.run_cli([*args, "--privacy"])
+        except (LedgerError, ValueError, OSError):
+            return  # the plan is already on screen; /privacidade reports the reason
+        paths = list(dict.fromkeys(_safe(flag["path"]) for flag in (preview or {}).get("flags", [])))
+        if paths:
+            emit(Note(f"{_count(len(paths), 'arquivo', 'arquivos')} com possível segredo "
+                      f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {', '.join(paths)}.", "warn"))
 
     def configure_review(self, command, arg):
         previous = self.chat_settings()
@@ -935,7 +980,7 @@ class Session:
             else:
                 blocks = [Field("Destino", f"{DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")]
             capabilities = provider_capabilities(self.provider)
-            for key, label in (("conversation", "Conversa"), ("formal_audit", "Auditoria formal")):
+            for key, label in (("conversation", "Conversa"), ("formal_audit", "Revisão pelo modelo")):
                 capability = capabilities[key]
                 supported = capability["supported"]
                 blocks.append(Field(label, f"{'disponível' if supported else 'indisponível'}. {capability['reason']}",
@@ -957,7 +1002,7 @@ class Session:
                        for name, description in SKILLS.items()))
             emit(Field("Foco da revisão", self.skill or "geral"))
         elif command == "/daybreak":
-            mode = (arg or "on").casefold()
+            mode = (arg or "status").casefold()
             if mode not in {"on", "off", "status"}:
                 raise ValueError("Use /daybreak [on|off|status].")
             if mode != "status":
@@ -969,7 +1014,7 @@ class Session:
                 if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
                     raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
                 self.budget = int(arg)
-            emit(Field("Orçamento por prompt", f"{self.budget} unidades (bytes UTF-8)."))
+            emit(Field("Limite de tamanho do envio", f"{_size(self.budget)} ({self.budget} bytes UTF-8)."))
         if command != "/provedor" and self.chat_settings() != previous:
             self.chat.clear()
 
@@ -1076,7 +1121,7 @@ class Session:
             if command == "/decidir":
                 parts = arg.split(maxsplit=2)
                 if len(parts) != 3:
-                    raise ValueError("Use /decidir FINDING_ID ESTADO NOTA.")
+                    raise ValueError("Use /decidir ID_DO_ACHADO ESTADO NOTA.")
                 note = _argument(parts[2])
                 if not note:
                     raise ValueError("Informe uma justificativa para a decisão.")
@@ -1113,14 +1158,14 @@ class Session:
             try:
                 result = export_report(self.data_dir, root, audit_id, Path(dest).expanduser(), directory=self.repo)
             except FileExistsError:
-                raise ValueError("O arquivo já existe. Use /exportar AUDIT_ID OUTRO_ARQUIVO.md.") from None
+                raise ValueError("O arquivo já existe. Use /exportar ID_DA_ANÁLISE OUTRO_ARQUIVO.md.") from None
             emit(Note(f"Relatório exportado: {_path_label(result['path'])}", "ok"))
         else:
             report = inspect_report(self.data_dir, root, arg, command[1:], directory=self.repo)
             empty = command == "/findings" and not report.get("findings")
             _fields({key: value for key, value in report.items() if key != "kind" and not (empty and key == "findings")})
             if empty:
-                emit(Note("Nenhum achado nesta análise.", "info"))
+                emit(Note("Nenhum achado nesta análise.", "info"), *([Line("  " + _HUNT, "muted")] if _rich() else []))
             self.audit_id = arg
 
     def execute(self, line: str):
@@ -1134,8 +1179,9 @@ class Session:
                     self.ask(line.strip())
                 return None
             result = self.execute_command(*parsed)
-            if result is not False and _rich() and parsed[0] in _NEXT:
-                emit(Line(_NEXT[parsed[0]], "muted"))
+            following = (_NEXT_CODEX if self.provider == "codex" else {}).get(parsed[0], _NEXT.get(parsed[0]))
+            if result is not False and _rich() and following:
+                emit(Line(following, "muted"))
             return result
         except KeyboardInterrupt:
             emit(Note(_CANCELLED.get(parsed[0] if parsed else "/perguntar", "Comando cancelado."), "warn"))
@@ -1150,7 +1196,9 @@ class Session:
             return
         arg = _argument(value, with_line=command == "/ler")
         if not arg and param and (value or not param.startswith("[")):
-            raise ValueError(f"Use {command} {param}.")
+            if command == "/estado":
+                raise ValueError("Use /estado ID_DO_ACHADO (veja /achados).")
+            raise ValueError(f"Use {command} {shown_param(command)}.")
         if param.startswith("[AUDIT_ID") and not arg:
             arg = self.audit_id
             if not arg:
@@ -1197,7 +1245,7 @@ class Session:
                 if result["attempts"]:
                     _fields(result["attempts"])
                 else:
-                    emit(Note("Nenhuma tentativa encontrada neste perfil.", "info"),
+                    emit(Note("Nenhuma tentativa encontrada no histórico local.", "info"),
                          *([Line(_EMPTY["/tentativas"], "muted")] if _rich() else []))
         elif command in {"/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"}:
             from .investigation_ui import handle_case
@@ -1277,7 +1325,7 @@ class Session:
             if self.page:
                 self.read_page(self.page["path"], self.page)
             else:
-                emit(Note("Nenhuma página seguinte. Use ler CAMINHO.", "info"))
+                emit(Note("Nenhuma página seguinte. Use /ler CAMINHO.", "info"))
         elif command in {"/indexar", "/privacidade", "/politica", "/cobertura"}:
             self.view(command)
         elif command == "/buscar":
@@ -1315,7 +1363,7 @@ class Session:
         elif command in {"/vinculos", "/vincular", "/integridade"}:
             audit_id = self.audit_id if command == "/vincular" else arg
             if not audit_id:
-                raise ValueError("Selecione primeiro a auditoria com /vinculos AUDIT_ID.")
+                raise ValueError("Selecione primeiro a análise com /vinculos ID_DA_ANÁLISE.")
             root = repository_root(self.repo)
             repository_report(self.data_dir, root, audit_id, directory=self.repo)
             graph = claim_graph(self.data_dir, audit_id, Path(arg) if command == "/vincular" else None,
@@ -1337,8 +1385,11 @@ class Session:
                 _fields(graph["topology"]["dependency_order"])
                 print("Dependências circulares")
                 _fields(graph["topology"]["cycles"])
-            _fields(graph["coverage"])
-            _fields(graph["limitations"])
+            coverage = dict(graph["coverage"])
+            coverage["skipped"] = ({_skip_label(reason): number for reason, number in coverage["skipped"].items()}
+                                   or "nenhum") if "skipped" in coverage else "nenhum"
+            limitations = [_safe(text).replace("constam em skipped", "constam em Omitidos") for text in graph["limitations"]]
+            _fields({"coverage": coverage, "limitations": limitations})
         elif command == "/checkpoint":
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
@@ -1425,6 +1476,8 @@ _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Dig
 def _error_blocks(exc) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
     text = human_error(_safe(exc), console=True)
+    if isinstance(exc, Cancelado):  # the person said no: information, not a failure
+        return [Note(text, "info")]
     if not _rich():
         return [Note(f"ANACONDA: {text}", "error")]
     unknown = _UNKNOWN.fullmatch(text)
@@ -1496,7 +1549,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                 except (LedgerError, ValueError, OSError, RuntimeError) as exc:
                     emit(*_error_blocks(exc))
                     if console:
-                        console.mark_error()
+                        console.mark_error(not isinstance(exc, Cancelado))
         except EOFError:
             emit(Line("\nSessão encerrada.", "muted"))
             return 0

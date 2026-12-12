@@ -115,7 +115,7 @@ def _require_finding(conn, finding_id: str, repository: Path | None = None) -> N
     if _has_table(conn, "anaconda_findings"):
         row = conn.execute("SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)).fetchone()
     if row is None:
-        raise ValueError(f"unknown finding ID: {finding_id}")
+        raise ValueError(f"ID do achado não encontrado: {finding_id}.")
     if repository is not None:
         identity = json.loads(row[0])
         if not isinstance(identity, list) or not identity:
@@ -164,7 +164,7 @@ def status(data_dir: Path, finding_id: str, *, repository: Path | None = None) -
     _validate_finding(finding_id)
     store = _store(data_dir)
     if _missing(store):
-        raise ValueError(f"unknown finding ID: {finding_id}")
+        raise ValueError(f"ID do achado não encontrado: {finding_id}.")
     with store.connect() as conn:
         conn.execute("BEGIN")
         try:
@@ -183,7 +183,7 @@ def transition(data_dir: Path, finding_id: str, target: str, note: str, *, repos
         raise ValueError("transition note is required")
     store = _store(data_dir)
     if _missing(store):
-        raise ValueError(f"unknown finding ID: {finding_id}")
+        raise ValueError(f"ID do achado não encontrado: {finding_id}.")
     with store.connect() as conn:
         with store.transaction(conn):
             store._checked_version(conn)

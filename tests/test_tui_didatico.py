@@ -241,7 +241,7 @@ def test_portuguese_names_route_and_lead_help_and_completion(capsys):
     assert names.index("/achados") == names.index("/findings") - 1
     assert set(COMMANDS) <= set(names)
     terminal._help("achados")
-    assert capsys.readouterr().out.startswith("/achados [AUDIT_ID]")
+    assert capsys.readouterr().out.startswith("/achados [ID_DA_ANÁLISE]")
     assert parse_command("achados") == ("/findings", "")
     assert parse_command("diagn\u00f3stico") == ("/doctor", "")
     assert parse_command("/diagno\u0301stico") == ("/doctor", "")  # NFD, as some keyboards send it
@@ -279,7 +279,7 @@ def test_investigate_shows_a_human_summary_and_details_on_request(capsys):
     session = terminal.Session()
     session.execute("/investigar CWE-89")
     out = capsys.readouterr().out
-    assert "CWE-89 · " in out and "Lente injecao:" in out and "Lente ativada; /auditar vai usá-la." in out
+    assert "CWE-89 · " in out and "Lente injecao:" in out and "Lente injecao ativada. Ativas agora: injecao." in out
     assert "- source:" not in out and "Bucket" not in out and "bucket" not in out
     assert session.lentes == ("injecao",)
     session.execute("/investigar CWE-89 detalhes")

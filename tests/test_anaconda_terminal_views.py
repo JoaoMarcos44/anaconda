@@ -56,11 +56,12 @@ class TerminalLocalViewsTests(unittest.TestCase):
                                  call([*base, "--policy", *common])])
         for command in ("/indexar", "/privacidade", "/politica"):
             self.assertIn(command, output)
-        for value in ("abc123", "src/modulo/a.py", "abcdef", "37", "limite de arquivos: 1",
+        for value in ("abc123", "src/modulo/a.py", "37", "limite de arquivos: 1",
                       "secret_pattern", "7", "src/**", "src/private/**"):
             self.assertIn(value, output)
         self.assertIn("Arquivos elegíveis: 2", output)
-        self.assertIn("Permitido enviar: não", output)
+        self.assertNotIn("abcdef", output)  # the Git object ID stays in the JSON, not on screen
+        self.assertIn("Envio bloqueado: possível segredo.", output)
         self.assertIn("Configurada: sim", output)
 
     def test_local_views_escape_control_characters_and_omit_raw_content(self):

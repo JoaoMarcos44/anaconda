@@ -249,6 +249,8 @@ def farewell(m: theme.Mode, commands: int, minutes: int) -> list[tuple[str, str]
     styles = theme.scales(len(tail))
     counts = [f"{commands} comando{'s' if commands != 1 else ''}" if commands else "", f"{minutes} min" if minutes else ""]
     counts = f" {theme.glyph('dot', m)} ".join(item for item in counts if item)
+    shades = theme.scales(len(counts))  # the counts in the same tail-to-head gradient as the snake
     return [("", "  "), *((f"class:{style}", char) for style, char in zip(styles, tail)),
             ("class:accent", theme.glyph("diamond", m)), ("", "  Até logo."),
-            *([("class:muted", "  " + counts)] if counts else []), ("", "\n")]
+            *([("", "  ")] if counts else []), *((f"class:{style}", char) for style, char in zip(shades, counts)),
+            ("", "\n")]

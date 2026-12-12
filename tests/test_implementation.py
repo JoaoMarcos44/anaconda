@@ -192,7 +192,7 @@ def test_aplicar_por_id_curto_com_id_errado_recusa(ambiente):
     _, out, _, _ = console(repo, perfil, [f"/aplicar {pid[6:14]}", "sim", "00000000", "/sair"])
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert unico_patch(perfil)["estado"] == "VALIDADO"
-    assert "cancelada" in out
+    assert "Nada foi aplicado." in out
 
 
 def test_aplicar_recusa_se_head_mudou(ambiente):
