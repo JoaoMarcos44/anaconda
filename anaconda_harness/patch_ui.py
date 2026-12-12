@@ -74,11 +74,12 @@ def _estilo_diff(linha: str) -> str:
 
 
 def _mostrar_diff(diff: str) -> None:
+    linhas = diff.removesuffix("\n").split("\n")  # only LF splits: safe_text shows any other break as \u000d etc.
     if _rich():  # broken by cell, the line style kept, a continuation marker in the sign column
         from .terminal import code_fragments
-        theme.emit_fragments(code_fragments([(linha, _estilo_diff(linha)) for linha in diff.splitlines()], indent=2))
+        theme.emit_fragments(code_fragments([(linha, _estilo_diff(linha)) for linha in linhas], indent=2))
         return
-    emit(*(Spans((("", "  "), (_estilo_diff(linha), _safe(linha))), hang=4) for linha in diff.splitlines()))
+    emit(*(Spans((("", "  "), (_estilo_diff(linha), _safe(linha))), hang=4) for linha in linhas))
 
 
 def _situacao(testes: dict) -> Note:
