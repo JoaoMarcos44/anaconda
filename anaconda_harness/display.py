@@ -18,6 +18,9 @@ def safe_text(value: object, *, keep_newlines: bool = False) -> str:
 
 def activity(message: str) -> None:
     """Acknowledge slow commands on an interactive terminal without affecting JSON or pipes."""
+    from . import motion  # lazy: motion imports theme, which imports this module
+    if motion.announce(message):  # the snake on screen shows it on its own line, under its lock
+        return
     if sys.stderr.isatty():
         print(safe_text(message), file=sys.stderr, flush=True)
 

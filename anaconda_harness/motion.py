@@ -22,6 +22,17 @@ DELAY = 0.3  # a quick operation draws nothing
 INTERVAL = 0.1  # 10 fps
 HINT = "Ctrl+C cancela"
 _MOTION_ENV = ("ANACONDA_REDUCED_MOTION", "ANACONDA_NO_ANIMATION")
+_CANCEL_SUFFIX = " · Ctrl+C para cancelar"
+_current: list["Waiting"] = []  # the snake on screen, if any
+
+
+def announce(message: str) -> bool:
+    """Show ``message`` as the label of the snake on screen; False when there is none."""
+    if not _current:
+        return False
+    from .display import safe_text
+    _current[-1].set_label(safe_text(message).removesuffix(_CANCEL_SUFFIX))
+    return True
 
 
 def reduced_motion() -> bool:
@@ -97,6 +108,10 @@ class Waiting:
         self._start = 0.0
         self._t = 0
 
+    def set_label(self, label: str) -> None:
+        with self._lock:
+            self.label = label
+
     @property
     def active(self) -> bool:
         return self.output is not None
@@ -104,12 +119,15 @@ class Waiting:
     def __enter__(self):
         if self.active:
             self._start = self.clock()
+            _current.append(self)
             self._thread = threading.Thread(target=self._loop, name="anaconda-snake", daemon=True)
             self._thread.start()
         return self
 
     def __exit__(self, *exc) -> None:
         self._stop.set()
+        if self in _current:
+            _current.remove(self)
         if self._thread is not None:
             self._thread.join(timeout=1)
         with self._lock:
@@ -121,12 +139,33 @@ class Waiting:
                     self.output.flush()
 
     def _loop(self) -> None:
-        if self._wait(self.delay):
-            return
-        while not self._stop.is_set():
-            self.tick()
-            if self.static or self._wait(self.interval):
+        try:
+            if self._wait(self.delay):
                 return
+            while not self._stop.is_set():
+                self.tick()
+                if self.static or self._wait(self.interval):
+                    return
+        except Exception:  # noqa: BLE001 - a drawing failure must never surface as a traceback
+            self._give_up()
+
+    def _give_up(self) -> None:
+        """Stop drawing for good: erase the line and show the cursor, ignoring further errors."""
+        with self._lock:
+            self._paused = True
+            try:
+                self._erase()
+                self.output.show_cursor()
+                self.output.flush()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _width(self) -> int:
+        try:
+            columns = self.output.get_size().columns
+        except Exception:  # noqa: BLE001 - no size: keep the width known at the start
+            return self.m.width
+        return max(theme.MIN_WIDTH, min(columns, theme.MAX_WIDTH))
 
     def tick(self) -> None:
         """Draw the current frame (the static line under reduced motion)."""
@@ -137,7 +176,7 @@ class Waiting:
                 fragments = [("class:accent", theme.glyph("diamond", self.m)),
                              ("", f"  {self.label}{theme.glyph('ellipsis', self.m)}")]
             else:
-                fragments = spinner_frame(self._t, self.clock() - self._start, self.m.width, self.m, self.label)
+                fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label)
                 self._t += 1
             self._erase()
             self.output.hide_cursor()

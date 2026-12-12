@@ -376,3 +376,82 @@ def test_toolbar_puts_the_destination_first():
         console._session.default_buffer.reset(document=Document(""))
         status = _text(console._toolbar()).strip()
     assert status.startswith("codex · fontes Git desligadas") and status.endswith("Tab completar · /ajuda")
+
+
+# ---------------------------------------------------------------- revisão cética (M1-M3, B1-B3, E2E-1)
+
+
+def test_activity_during_the_snake_becomes_its_label_and_never_hits_stderr(monkeypatch):
+    from anaconda_harness import display
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    monkeypatch.delenv("ANACONDA_NO_ANIMATION", raising=False)
+    log = []
+
+    class Err(io.StringIO):
+        def isatty(self):
+            return True
+
+        def write(self, text):
+            log.append(("stderr", text))
+            return len(text)
+
+    monkeypatch.setattr(sys, "stderr", Err())
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        display.activity("Consultando Codex · gpt · Ctrl+C para cancelar")
+        waiting.tick()
+    assert log == []
+    assert "Consultando Codex · gpt" in buffer.getvalue() and "para cancelar" not in buffer.getvalue()
+    display.activity("Consultando Codex · gpt · Ctrl+C para cancelar")  # sem cobra: como antes
+    assert "".join(text for _, text in log) == "Consultando Codex · gpt · Ctrl+C para cancelar\n"
+
+
+def test_snake_reads_the_width_on_every_tick(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    columns = [80]
+    buffer = io.StringIO()
+    output = Vt100_Output(buffer, lambda: Size(rows=24, columns=columns[0]))
+    waiting = motion.Waiting("Consultando codex", output=output, m=theme.Mode(rich=True, width=80), delay=60)
+    with waiting:
+        waiting.tick()
+        assert "Ctrl+C cancela" in buffer.getvalue()
+        mark = len(buffer.getvalue())
+        columns[0] = 30
+        waiting.tick()
+        assert "Ctrl+C" not in buffer.getvalue()[mark:]
+
+
+def test_snake_thread_error_stops_drawing_without_traceback(monkeypatch):
+    import threading
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    hooked = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: hooked.append(args))
+    waiting, buffer = _waiting(delay=0, interval=0.01)
+    monkeypatch.setattr(waiting, "tick", lambda: (_ for _ in ()).throw(RuntimeError("falha")))
+    with waiting:
+        waiting._thread.join(timeout=2)
+    assert hooked == [] and buffer.getvalue().endswith("\x1b[?25h")
+
+
+def test_ctrl_c_in_apply_warns_about_a_partial_patch(monkeypatch, capsys):
+    from anaconda_harness import patch_ui
+    session = terminal.Session()
+    monkeypatch.setattr(patch_ui, "handle_patch", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert session.execute("/aplicar abc") is None
+    out = capsys.readouterr().out
+    assert "git status" in out and "em parte" in out
+
+
+def test_hidden_break_refusal_names_the_character_and_line():
+    from anaconda_harness.patching import validar_patch
+    from anaconda_harness.policy import ScopePolicy
+    diff = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\x0cy = 3\n")
+    motivo = " ".join(validar_patch(diff, {"a.py"}, ScopePolicy()).motivos)
+    assert "quebra de linha" in motivo and "\\x0c" in motivo and "linha 6" in motivo
+
+
+def test_short_placeholder_on_narrow_terminals():
+    with create_pipe_input() as pipe:
+        wide, narrow = _console(pipe, columns=80), _console(pipe, columns=30)
+    assert _text(wide._placeholder()) == "Digite um comando ou uma pergunta"
+    assert _text(narrow._placeholder()) == "Comando ou pergunta"
