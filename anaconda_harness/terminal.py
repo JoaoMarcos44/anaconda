@@ -18,12 +18,13 @@ from . import claude_code, cli, cli_views, codex, motion, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, PORTUGUESE_NAMES,
-                       command_name, first_steps, parse_command, shown_param, unknown_command)
+from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP, KEYS_TOPIC,
+                       PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
+                       shown_param, unknown_command)
 from . import console_ui
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .display import Cancelado, activity, human_error, print_answer, safe_text as _safe
+from .display import Cancelado, activity, human_error, print_answer, repository_hint, safe_text as _safe
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
@@ -35,7 +36,7 @@ from .reader import read_source
 from .reporting import classes_section
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
-from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root
+from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root, repository_state
 from .static_rules import RULES
 from .theme import Commands, Field, Item, Line, Meter, Note, Spans, Title, emit
 from .workflow import next_states, prior_git_blobs, status, transition
@@ -238,7 +239,7 @@ def _numbered_fragments(rows) -> list:
 def _limits(result: dict) -> list:
     blocks = []
     if result.get("exhausted_budgets"):
-        blocks.append(Note("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]), "warn"))
+        blocks.append(Note("Limite de tamanho acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]), "warn"))
     if result.get("capacity_blockers"):
         blocks.append(Note("Limite de registros do caso: " + ", ".join(_safe(item) for item in result["capacity_blockers"]),
                            "warn"))
@@ -421,13 +422,13 @@ def _show_policy(result: dict) -> None:
     emit(*blocks)
 
 
-_HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe ou /ajuda investigação para comandos de casos. "
-                "Caminhos são relativos à raiz Git.")
+_HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe, /ajuda investigação para comandos de casos e "
+                "/ajuda teclas para atalhos e acessibilidade. Caminhos são relativos à raiz Git.")
 
 
 def _usage(name: str) -> tuple[str, str]:
     """The Portuguese name first; the English one stays valid and is named after the description."""
-    param, description = shown_param(name), COMMANDS[name][1]
+    param, description = shown_param(name), shown_description(name)
     if name in PORTUGUESE_NAMES:
         return f"{PORTUGUESE_NAMES[name]} {param}".rstrip(), f"{description} (ou {name})"
     return f"{name} {param}".rstrip(), description
@@ -436,7 +437,8 @@ def _usage(name: str) -> tuple[str, str]:
 def completion_commands() -> dict[str, str]:
     """Names offered by Tab: each Portuguese name right before the English command it stands for."""
     names = {}
-    for name, (_, description) in COMMANDS.items():
+    for name in COMMANDS:
+        description = shown_description(name)
         if name in PORTUGUESE_NAMES:
             names[PORTUGUESE_NAMES[name]] = description
         names[name] = description
@@ -445,6 +447,9 @@ def completion_commands() -> dict[str, str]:
 
 def _help(topic: str | None = None) -> None:
     group = HELP_GROUPS.get(topic.casefold()) if topic else None
+    if group == KEYS_TOPIC:
+        emit(Title(KEYS_TOPIC), *(Line(line) for line in KEYS_HELP))
+        return
     names = COMMAND_GROUPS[group] if group else None
     if topic and not group:
         name = command_name(topic)
@@ -644,6 +649,15 @@ _EMPTY = {  # rich only: what to do when a list is empty
     "/tentativas": "  As tentativas aparecem aqui depois de /auditar ou de uma pergunta ao modelo.",
 }
 _SEND_PROMPT = "Digite sim para enviar (Enter cancela): "
+_CLIENT_MISSING = "O Codex CLI não está instalado. Instale-o e confira com /diagnostico."
+
+
+def _client_present(provider: str) -> bool:
+    """Presence only (PATH lookup): integrity is still checked by the provider before any call."""
+    return provider != "codex" or codex.installed_path() is not None
+
+
+client_present = _client_present  # the suite replaces this hook: CI machines have no Codex
 _NOTHING_SENT = "Cancelado. Nada foi enviado."
 _CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
               "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado.",
@@ -707,7 +721,7 @@ class Session:
                   f"em {_path_label(path)}: " + ", ".join(map(str, lines)))
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
-            print(f"O orçamento pode limitar o envio a {subset}.")
+            print(f"O limite de tamanho pode reduzir o envio a {subset}.")
         return console_ui.ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
             "enviar", "sim"}
 
@@ -728,10 +742,12 @@ class Session:
                                f"em {_path_label(path)}: " + ", ".join(map(str, lines)), "info"))
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
-            blocks.append(Note(f"O orçamento pode limitar o envio a {subset}.", "warn"))
+            blocks.append(Note(f"O limite de tamanho pode reduzir o envio a {subset}.", "warn"))
         emit(*blocks)
 
     def ask(self, question: str, *, authorized: bool = False):
+        if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
+            raise ValueError(_CLIENT_MISSING)
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config) if self.use_sources else None
         confirm = (lambda _: True) if authorized else self.confirm_sources
         with motion.Waiting(f"Consultando {self.provider}") as waiting:
@@ -1068,8 +1084,8 @@ class Session:
                 return
             findings, scanned = len(result["findings"]), len(result["coverage"]["scanned"])
             summary = (f"{_count(findings, 'achado', 'achados')} das regras locais em "
-                       f"{_count(scanned, 'arquivo Python', 'arquivos Python')}. ID da análise ")
-            blocks = [Spans((("title", summary), ("accent", self.audit_id)))]
+                       f"{_count(scanned, 'arquivo Python', 'arquivos Python')}.")
+            blocks = [Spans((("title", summary),)), Spans((("", "ID da análise: "), ("accent", self.audit_id)))]
             empty = _nothing_analyzed(result)
             blocks += ([empty] if empty is not None else []) + _skipped_notes(result, paths_by_reason, self.one_shot)
             if result.get("omitted_findings"):
@@ -1148,6 +1164,8 @@ class Session:
                                      ("", f"{_path_label(row['scope'])}  {_safe(row['model'])}  "),
                                      ("warn" if row["selection_status"] == "partial" else "muted",
                                       f"seleção: {selection}")), hang=2))
+            if rows and _rich():
+                blocks.append(Line("o rastro termina aqui — /analisar continua", "muted"))
             emit(*blocks)
         elif command == "/exportar":
             # Validate the ID before using it in a filename.
@@ -1297,13 +1315,17 @@ class Session:
         elif command == "/repo":
             self.select_repository(Path(arg))
             emit(Note(f"Repositório selecionado: {_path_label(self.repo)}", "ok"))
+            if (hint := repository_hint(self.repo, console=True)) is not None:  # no commit yet: say how
+                emit(Note(hint, "warn"))
+            else:
+                emit(Line("  Próximo passo: /analisar, /escopo PASTA ou digite uma pergunta.", "muted"))
         elif command == "/escopo":
             scope = _scope(arg.replace("\\", "/"))
             try:
                 root = repository_root(self.repo)
             except ValueError:
-                if self.investigation_id:
-                    raise ValueError("Não foi possível abrir o repositório Git indicado.") from None
+                raise ValueError(repository_hint(self.repo, console=True)
+                                 or "Não foi possível abrir o repositório Git indicado.") from None
             else:
                 if not (root / scope).is_relative_to(self.repo.resolve()):
                     raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
@@ -1414,7 +1436,7 @@ class Session:
             self.use_sources = saved["use_sources"]
             self.include_config = saved.get("include_config", False)
             self.chat.clear()
-            emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget} "
+            emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · limite de tamanho {self.budget} "
                       "bytes UTF-8", "ok"))
             if self.page:
                 emit(Line(f"Use /mais para continuar na linha {self.page['next_line']}.", "muted"))
@@ -1455,7 +1477,8 @@ class Session:
         try:
             root = repository_root(candidate)
         except ValueError as exc:
-            raise ValueError("Não foi possível abrir o repositório Git indicado.") from exc
+            raise ValueError(repository_hint(candidate, console=True)
+                             or "Não foi possível abrir o repositório Git indicado.") from exc
         subdir = candidate.relative_to(root).as_posix()
         target = scope if scope is not None else (self.scope if candidate == self.repo else subdir)
         if scope is None and target == ".":
@@ -1476,9 +1499,9 @@ _INSTRUCTION = re.compile(r"(?<=[.?!])\s+(?=(?:Use|Digite|Consulte|Confira|Infor
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Digite /ajuda\.")
 
 
-def _error_blocks(exc) -> list:
+def _error_blocks(exc, repo: Path | None = None) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
-    text = human_error(_safe(exc), console=True)
+    text = human_error(_safe(exc), console=True, repo=repo)
     if isinstance(exc, Cancelado):  # the person said no: information, not a failure
         return [Note(text, "info")]
     if not _rich():
@@ -1538,6 +1561,11 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         for name, purpose in first_steps(state.provider):
             print(f"  {name:<18} {purpose}")
         print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
+    welcome_state = repository_state(state.repo)
+    if welcome_state == "none":
+        emit(Note("Sem repositório Git nesta pasta — use /repo CAMINHO", "warn"))
+    elif welcome_state == "empty":
+        emit(Note("O repositório ainda não tem commits — rode git add . e git commit -m inicial", "warn"))
     with console_ui.active(console):  # confirmations read through the console (Ctrl+C cancels them)
         try:
             while True:
@@ -1550,7 +1578,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                     if console:
                         console.mark_error(False)
                 except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-                    emit(*_error_blocks(exc))
+                    emit(*_error_blocks(exc, state.repo))
                     if console:
                         console.mark_error(not isinstance(exc, Cancelado))
         except EOFError:

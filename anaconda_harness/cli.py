@@ -8,6 +8,7 @@ from difflib import get_close_matches
 from functools import partial
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -63,7 +64,7 @@ def _build_parser() -> Parser:
     mode.add_argument("--skills", action="store_true", help="listar os focos de revisão disponíveis")
     mode.add_argument("--rules", action="store_true", help="listar regras AST locais")
     mode.add_argument("--attempts", nargs="?", const="", metavar="ATTEMPT_ID",
-                      help="consultar as últimas 100 tentativas de auditoria e recibos de conversa do perfil ou um ID")
+                      help="consultar as últimas 100 tentativas de revisão e recibos de conversa do perfil ou um ID")
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
@@ -517,6 +518,72 @@ def _reject_typo(args, question: str) -> None:
                            'Para perguntar ao modelo, use anaconda --prompt "..."')
 
 
+# Git Bash (MSYS) turns "/ajuda" into "<install root>/ajuda" before Python sees it. Only the real
+# install root counts (from the MSYS environment), never a folder that merely happens to be called "git".
+_MSYS_ROOT_VARIABLES = ("EXEPATH", "MSYSTEM_PREFIX", "MINGW_PREFIX")
+_WINDOWS_ABSOLUTE = re.compile(r"[A-Za-z]:/")
+_MSYS_SUBDIRS = {"bin", "usr", "mingw32", "mingw64", "ucrt64", "clang32", "clang64", "clangarm64"}
+
+
+def _msys_roots() -> tuple[str, ...]:
+    """Install roots under MSYS: each variable and, for ``.../bin`` or ``.../mingw64``, its parent."""
+    if not os.environ.get("MSYSTEM"):
+        return ()
+    roots = []
+    for variable in _MSYS_ROOT_VARIABLES:
+        value = os.environ.get(variable, "").replace("\\", "/").rstrip("/")
+        if not _WINDOWS_ABSOLUTE.match(value):
+            continue
+        roots.append(value)
+        parent, _, last = value.rpartition("/")
+        if last.casefold() in _MSYS_SUBDIRS and len(parent) > 2:
+            roots.append(parent)
+    return tuple(dict.fromkeys(roots))
+
+
+def _msys_name(word: str) -> str | None:
+    """The name after the install root in a Git Bash conversion of ``/name``, or None."""
+    word = word.replace("\\", "/")
+    for root in _msys_roots():
+        rest = word[len(root) + 1:]
+        if word[:len(root) + 1].casefold() == root.casefold() + "/" and re.fullmatch(r"[\w-]+", rest):
+            return rest
+    return None
+
+
+def _undo_msys_words(words: list[str]) -> list[str]:
+    """The positional words with ``/command`` restored: the first word, and the topics of ``ajuda``.
+
+    Option values never reach here (argparse already separated them). A converted path that is not a
+    command is refused before anything could be sent.
+    """
+    if not words:
+        return words
+    name = _msys_name(words[0])
+    if name is None:
+        first = words[0]
+    elif command_name(name) in COMMANDS:
+        first = "/" + name
+    else:
+        # Never "use anaconda NAME": an unknown NAME without slash would go to the model as a question.
+        typo = _command_typo(name)
+        hint = f" Você quis dizer anaconda {typo}?" if typo else ""
+        raise _CommandTypo(f"Comando desconhecido: /{name}.{hint} Use anaconda ajuda para ver os comandos.")
+    rest = list(words[1:])
+    if command_name(first) == "/ajuda":
+        rest = [f"/{topic}" if (topic := _msys_name(word)) is not None and command_name(topic) in COMMANDS
+                else word for word in rest]
+    return [first, *rest]
+
+
+def _cli_alias(words: list[str] | None) -> list[str] | None:
+    """``anaconda achados ID``: a Portuguese name followed only by arguments is the command, not a question."""
+    if words and len(words) > 1 and not words[0].startswith(("/", "-")) \
+            and command_name(words[0]) in COMMANDS and all(_argument_like(word) for word in words[1:]):
+        return ["/" + words[0], *words[1:]]
+    return words
+
+
 def _command_help(argv: list[str]) -> list[str]:
     """``anaconda [opções] COMANDO ... --help`` is ``anaconda ajuda COMANDO``: the command's help, not the global one.
 
@@ -529,7 +596,7 @@ def _command_help(argv: list[str]) -> list[str]:
     try:
         with contextlib.redirect_stderr(io.StringIO()):
             words = _build_parser().parse_known_intermixed_args(rest)[0].words
-        command = parse_command(" ".join(words)) if words else None
+        command = parse_command(" ".join(_undo_msys_words(words))) if words else None
     except (SystemExit, ValueError):
         return argv
     if command is None or argv.index(words[0]) > flags[-1]:
@@ -554,7 +621,9 @@ def _patch_command(args, command):
 
 
 def main(argv=None, *, ast_cache=None, on_json=None) -> int:
-    if argv is None:
+    if argv is None:  # a real start (launcher, ``-m``, ``cli:main``): fix Git Bash pipes once, here
+        from .launcher import utf8_for_msys
+        utf8_for_msys()
         argv = sys.argv[1:]
     if not argv:
         from .terminal import session
@@ -568,6 +637,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     parser = _build_parser()
     args = parser.parse_intermixed_args(argv)
     try:
+        args.words = _cli_alias(_undo_msys_words(args.words))
         args.ast_cache = ast_cache
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
             raise ValueError("--rule, --review-bytes e --test-results exigem --analyze.")

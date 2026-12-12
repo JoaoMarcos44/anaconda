@@ -29,7 +29,7 @@ START = "Comece por: anaconda (abre o console) · anaconda analisar . · anacond
 
 USAGE = (
     ("anaconda", "abrir o console"),
-    ("anaconda COMANDO [ARGS]", "executar um comando da sessão, como anaconda /ajuda"),
+    ("anaconda COMANDO [ARGS]", "executar um comando da sessão, como anaconda ajuda"),
     ("anaconda [opções] [TEXTO]", "executar uma operação de script ou enviar uma pergunta"),
 )
 EXAMPLES = (

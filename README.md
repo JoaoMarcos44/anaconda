@@ -1,6 +1,6 @@
 # ANACONDA
 
-O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
+O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite, na pasta `.anaconda/` do diretório atual (na primeira gravação nessa pasta, o ANACONDA cria nela um `.gitignore` para que o histórico local não entre no Git; um `.gitignore` existente é mantido). O histórico da conversa fica em memória durante a sessão.
 
 A versão 1.4.0 está em piloto para revisão assistida de Python. O ensaio com Claude Code cobre um defeito de cálculo, a correção e um controle negativo. [Resultados do piloto](docs/experimentos.md#execução-real-na-fixture-de-desconto)
 
@@ -11,7 +11,7 @@ anaconda analisar .
 anaconda ajuda analisar
 ```
 
-O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da auditoria. `anaconda` abre o console interativo. A barra inicial é opcional para os mesmos comandos no console e no shell.
+O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da análise. `anaconda` abre o console interativo. A barra inicial é opcional no console; no shell, escreva o comando sem a barra.
 
 ## Começar no PowerShell
 
@@ -32,9 +32,9 @@ anaconda update
 anaconda --version
 ```
 
-Os comandos da sessão também funcionam diretamente no shell. Use `anaconda /ajuda ler` para ver a sintaxe de leitura e `anaconda /ler src/main.py --repo .` para ler as linhas do commit. `anaconda /daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console /daybreak on`. Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
+Os comandos da sessão também funcionam diretamente no shell. Use `anaconda ajuda ler` para ver a sintaxe de leitura e `anaconda ler src/main.py --repo .` para ler as linhas do commit. `anaconda daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console daybreak on`. No Git Bash, escreva o comando sem a barra (o Git Bash converte `/ajuda` em um caminho). Quando a saída do Git Bash não é um terminal (pipe ou arquivo), o texto sai em UTF-8 para preservar os acentos; JSON e SARIF não mudam, pois já são ASCII. Se você definiu `PYTHONIOENCODING`, ela prevalece. Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
 
-Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos sem argumentos. Perguntas e caminhos digitados ficam fora dessa lista.
+Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos recentes. Comandos de leitura e análise, como `/analisar`, `/escopo`, `/ler` e `/investigar`, voltam com seus argumentos (até 120 caracteres); perguntas, `/buscar`, `/perguntar`, `/implementar`, `/decidir` e `/login` ficam fora dessa lista. Veja os atalhos com `/ajuda teclas`.
 
 ## Fazer uma pergunta
 
@@ -55,7 +55,7 @@ anaconda perguntar "Como uso o comando /ler?" --format json
 
 ## Investigar bugs com regras locais
 
-Escolha um repositório Git e o escopo Python. O motor percorre a AST do commit, planeja por cobertura dentro do orçamento e registra os achados no Hermes Review Ledger.
+Escolha um repositório Git e o escopo Python. O motor percorre a AST do commit, planeja por cobertura dentro do limite de tamanho e registra os achados no Hermes Review Ledger.
 
 ```text
 /repo C:\projetos\meu-projeto
@@ -87,7 +87,7 @@ Para entrar com o ChatGPT, digite `/login entrar` no console ou `anaconda codex 
 
 `/daybreak` registra o programa solicitado. A habilitação da conta depende de confirmação do provedor. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
 
-Com um transporte de auditoria compatível, `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/findings` para copiar o ID de um achado, `/estado FINDING_ID` para consultar as decisões possíveis e `/decidir FINDING_ID UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
+Com um transporte de auditoria compatível, `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/achados` para copiar o ID de um achado, `/estado ID_DO_ACHADO` para consultar as decisões possíveis e `/decidir ID_DO_ACHADO UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
 
 Consulte `/tentativas` ou `anaconda --attempts` para identificar a seleção, o destino e o desfecho das últimas 100 tentativas de auditoria do perfil. Uma tentativa que ficou em `started` tem desfecho desconhecido. Cada relatório novo inclui uma raiz Merkle que você pode guardar em outro local para conferência.
 

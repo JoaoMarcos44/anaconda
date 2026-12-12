@@ -166,7 +166,7 @@ def test_scope_in_a_repository_without_commits(tmp_path, monkeypatch, capsys):
     repo.mkdir()
     git(repo, "init", "-q")
     out = _console([f'/repo "{repo}"', "/escopo app"], tmp_path / "perfil", monkeypatch, capsys)
-    assert "O repositório ainda não tem commits; faça um commit antes de escolher a pasta." in out
+    assert "O repositório ainda não tem commits. Rode git add . e git commit -m inicial." in out
     assert "Git command failed" not in out and "último commit" not in out
 
 
@@ -207,7 +207,7 @@ def test_saved_views_use_portuguese_labels_and_empty_state(project, monkeypatch,
 def test_export_keeps_markdown_escapes(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
-    audit_id = out.split("ID da análise ")[1].split()[0]
+    audit_id = out.split("ID da análise: ")[1].split()[0]
     from anaconda_harness.inspection import audit_markdown, repository_report
     exported = audit_markdown(profile.absolute(), repository_report(profile.absolute(), repo, audit_id))
     assert "audit\\_" in exported

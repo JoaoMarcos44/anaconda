@@ -145,7 +145,7 @@ class ConsoleDisplayTests(unittest.TestCase):
             console.read("repo", ".", "modelo", provider="codex", sources=False, blue=True)
             console._session.default_buffer.reset(document=Document(""))
             status = "".join(text for _, text in console._toolbar())
-            self.assertIn("fontes Git desligadas", status)  # P2-1: estado por extenso
+            self.assertIn("fontes Git desativadas", status)  # P2-1: estado por extenso
             self.assertIn("codex · Daybreak Blue", status)  # P2-1: destino primeiro, sem rótulo
             self.assertIn("Tab completar · /ajuda", status)
             self.assertLessEqual(get_cwidth(status), 90)
@@ -270,7 +270,8 @@ class ConsoleKeyboardTests(unittest.TestCase):
                 for item in ("ajuda", "pergunta privada", "/perguntar texto", "/ler pasta/privada", "/plano"):
                     history.append_string(item)
             self.assertEqual(len(history.get_strings()), 64)
-            self.assertEqual(set(history.get_strings()), {"ajuda", "/plano"})
+            # Ciclo 5: /ler keeps its path argument; questions and /perguntar stay out.
+            self.assertEqual(set(history.get_strings()), {"ajuda", "/plano", "/ler pasta/privada"})
             self.assertEqual(list(history.load_history_strings()), history.get_strings()[::-1])
 
     def test_arrows_browse_in_memory_history(self):
@@ -310,7 +311,7 @@ class ConsoleKeyboardTests(unittest.TestCase):
                     enter.join()
 
     def test_ctrl_c_and_ctrl_d_propagate_to_caller(self):
-        for key, exception in (("\x03", KeyboardInterrupt), ("\x04", EOFError)):
+        for key, exception in (("\x03\x03", KeyboardInterrupt), ("\x04", EOFError)):  # Ctrl+C: 2 toques
             with self.subTest(key=key), console_input() as (console, pipe, _):
                 pipe.send_text(key)
                 with self.assertRaises(exception):

@@ -16,15 +16,25 @@ from review_ledger.models import LedgerError
 from review_ledger.storage import Store
 
 from .integrity import merkle, seal, verify_seal
+from .locking import ignore_default_profile
 from .privacy import display_path
 from .provenance import failure_category, identity, require_identity
 from .review import ProviderError
 
 
+class _Store(Store):
+    """The Ledger store; opening it in the default ``.anaconda/`` folder also keeps that folder out of Git."""
+
+    def connect(self):
+        connection = super().connect()  # creates the folder
+        ignore_default_profile(Path(self.data_dir))
+        return connection
+
+
 def _store(data_dir: Path) -> Store:
     data_dir = Path(data_dir)
     profile_key = hashlib.sha256(str(data_dir.resolve()).encode()).hexdigest()
-    return Store(data_dir, profile_key)
+    return _Store(data_dir, profile_key)
 
 
 def _missing(store) -> bool:

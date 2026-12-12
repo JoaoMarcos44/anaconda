@@ -29,6 +29,12 @@ def isolate_terminal_color_overrides(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def assume_provider_client_installed(monkeypatch):
+    # The console says "Codex CLI não está instalado" before a confirmation; CI machines have no Codex.
+    monkeypatch.setattr("anaconda_harness.terminal.client_present", lambda provider: True)
+
+
 @pytest.fixture
 def rich_tty(monkeypatch, request):
     """Make every stream look like a real terminal to ``theme.mode`` (rich mode, D1).
