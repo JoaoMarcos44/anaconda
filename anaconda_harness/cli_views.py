@@ -152,3 +152,25 @@ def skills_blocks(skills: dict) -> list:
 
 def print_skills(skills: dict, stream=None) -> None:
     theme.emit(*skills_blocks(skills), stream=stream)
+
+
+# ---------------------------------------------------------------- rules
+
+_SEVERITY = {"HIGH": "alta", "MEDIUM": "média", "LOW": "baixa"}
+
+
+def rules_blocks(rules: list) -> list:
+    """``ANA101  Valor padrão mutável  (média)``, the recommendation muted below."""
+    blocks: list = [theme.Title("Regras locais", note="análise sem enviar nada", lead=False)]
+    for rule in rules:
+        severity = _SEVERITY.get(rule.get("severity"), rule.get("severity"))
+        blocks.append(theme.Spans((("", "  "), ("accent", safe_text(rule.get("id"))), ("", "  "),
+                                   ("title", safe_text(rule.get("name"))), ("muted", f"  ({safe_text(severity)})")),
+                                  hang=4))
+        if rule.get("recommendation"):
+            blocks.append(theme.Line("    " + safe_text(rule["recommendation"]), "muted"))
+    return blocks
+
+
+def print_rules(rules: list, stream=None) -> None:
+    theme.emit(*rules_blocks(rules), stream=stream)
