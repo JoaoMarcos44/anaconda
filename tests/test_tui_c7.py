@@ -253,8 +253,16 @@ def test_case_scope_mismatch_names_both_scopes(case_repo):
     session = terminal.Session(repo=repo, scope=".", data_dir=profile)
     with pytest.raises(ValueError) as caught:
         session.execute_command("/caso", case_id)
-    assert str(caught.value) == (f'Este caso usa o escopo src; a sessão está em ".". '
+    assert str(caught.value) == (f'Este caso usa o escopo "src"; a sessão está em ".". '
                                  f"Use /escopo src e repita /caso {case_id}.")
+
+
+def test_case_scope_mismatch_from_the_shell_names_the_cli_form(case_repo, capsys):
+    repo, profile, case_id = case_repo
+    assert cli.main(["caso", case_id, "--repo", str(repo), "--scope", "src/app.py", "--ledger-dir", str(profile)]) == 1
+    err = capsys.readouterr().err
+    assert f'Este caso usa o escopo "src"; a sessão está em "src/app.py".' in err
+    assert f"Use anaconda caso {case_id} --repo CAMINHO --scope src." in err and "/escopo" not in err
 
 
 # ---------------------------------------------------------------- itens 9 e 10: provedor e CLI
@@ -497,3 +505,92 @@ def test_plain_privacy_without_signals_says_none(capsys):
     terminal._show_privacy({"commit": "c" * 40, "scope": ".", "selected": ["a.py"], "flags": [],
                             "allowed_to_send": True})
     assert "Sinais encontrados:\n  nenhum\n" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- E2E do ciclo 7
+
+
+def test_plain_read_uses_an_ascii_bar_without_unicode(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"a.py": "x = 1\n"}, "bar")
+    monkeypatch.setattr(terminal.theme, "_encodes_glyphs", lambda stream: False)
+    terminal.Session(repo=repo, data_dir=tmp_path / "p").execute("/ler a.py")
+    out = capsys.readouterr().out
+    assert "    1 | x = 1" in out and "│" not in out
+
+
+def test_case_create_rich_shows_the_summary(case_repo, tmp_path, capsys, rich_tty):
+    repo, profile, _ = case_repo
+    data = tmp_path / "caso.json"
+    data.write_text(json.dumps({"hypothesis": "Hipótese nova", "contract": "Contrato novo"}), encoding="utf-8")
+    terminal.Session(repo=repo, scope="src", data_dir=profile).execute_command("/caso-criar", str(data),
+                                                                             authorized=True)
+    out = capsys.readouterr().out
+    created = investigations.list_for_repo(profile, repo)[0]["id"]
+    assert f"✓ Caso criado: {created[len('investigation_'):][:8]}" in out
+    assert "Hipótese nova" in out and "Contrato novo" in out and "Próximo:" in out
+    assert "baselines" not in out and "source_validation" not in out and len(out.splitlines()) < 30
+
+
+def test_case_create_plain_keeps_the_raw_state(case_repo, tmp_path, capsys):
+    repo, profile, _ = case_repo
+    data = tmp_path / "caso.json"
+    data.write_text(json.dumps({"hypothesis": "H", "contract": "C"}), encoding="utf-8")
+    terminal.Session(repo=repo, scope="src", data_dir=profile).execute_command("/caso-criar", str(data),
+                                                                             authorized=True)
+    assert "baselines" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", ["scope", "repo"])
+def test_changing_scope_or_repo_says_the_case_was_unlinked(case_repo, tmp_path, capsys, change):
+    repo, profile, case_id = case_repo
+    session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    session.execute(f"/caso {case_id}")
+    capsys.readouterr()
+    if change == "scope":
+        session.execute("/escopo .")
+        why, back = "o escopo mudou", f"/escopo src e /caso {case_id}"
+    else:
+        other = tmp_path / "outro"
+        fixture_repository(other, {"b.py": "b = 1\n"}, "outro")
+        session.execute(f'/repo "{other}"')
+        why, back = "o repositório mudou", f"/caso {case_id}"
+    out = capsys.readouterr().out
+    short = case_id[len("investigation_"):][:8]
+    assert f"O caso {short} foi desvinculado ({why})." in out and back in out
+    session.execute("/escopo .")
+    assert "desvinculado" not in capsys.readouterr().out  # no case: nothing to say
+
+
+@pytest.mark.parametrize("files, path, expected", [
+    ({"a.py": "x = '\x1b[31m'\n"}, "a.py",
+     "Arquivo recusado: contém caracteres de controle que poderiam alterar o terminal."),
+    ({"dados.bin.txt": "x\n"}, "dados.bin.txt", "Tipo de arquivo não legível por /ler"),
+])
+def test_read_refusals_are_told_apart(tmp_path, files, path, expected):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, files, "ler")
+    with pytest.raises(ValueError) as caught:
+        terminal.Session(repo=repo, data_dir=tmp_path / "p").execute(f"/ler {path}")
+    assert str(caught.value) == "Arquivo indisponível no escopo permitido."  # a exceção não muda
+    assert expected in terminal._error_blocks(caught.value)[0].text
+
+
+def test_cli_read_refusal_names_the_cli_command(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"notas.txt": "x\n"}, "ler")
+    assert cli.main(["ler", "notas.txt", "--repo", str(repo), "--ledger-dir", str(tmp_path / "p")]) == 1
+    assert "Tipo de arquivo não legível por anaconda ler" in capsys.readouterr().err
+
+
+def test_config_on_rich_keeps_the_value_on_one_line(capsys, rich_tty):
+    terminal.Session().execute("/config on")
+    out = capsys.readouterr().out
+    assert any("Configurações explícitas" in line and "ativas" in line for line in out.splitlines())
+
+
+def test_repo_rich_shows_a_single_next_step(case_repo, capsys, rich_tty):
+    repo, profile, _ = case_repo
+    terminal.Session(data_dir=profile).execute(f'/repo "{repo}"')
+    out = capsys.readouterr().out
+    assert out.count("Próximo") == 1

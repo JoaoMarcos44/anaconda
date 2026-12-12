@@ -41,9 +41,18 @@ def select_case(session, case_id, *, adopt_scope=False):
 
 def _scope_mismatch(state, session) -> str:
     """Which scope the case uses, which one the session is on, and how to line them up."""
-    case_scope = _safe(display_path(state["scope"]))
-    return (f'Este caso usa o escopo {case_scope}; a sessão está em "{_safe(display_path(session.scope))}". '
-            f"Use /escopo {case_scope} e repita /caso {_safe(state['id'])}.")
+    case_scope, case_id = _safe(display_path(state["scope"])), _safe(state["id"])
+    told = f'Este caso usa o escopo "{case_scope}"; a sessão está em "{_safe(display_path(session.scope))}". '
+    shown = f'"{case_scope}"' if " " in case_scope else case_scope
+    if getattr(session, "one_shot", False):  # typed in the shell: the shell spelling
+        return told + f"Use anaconda caso {case_id} --repo CAMINHO --scope {shown}."
+    return told + f"Use /escopo {shown} e repita /caso {case_id}."
+
+
+def short_case(case_id) -> str:
+    """The first 8 characters after ``investigation_`` (display only; commands take the full ID)."""
+    text = str(case_id)
+    return _safe(text[len("investigation_"):][:8] if text.startswith("investigation_") else text[:8])
 
 
 _STATUS = {"active": "ativo", "paused": "pausado", "completed": "concluído"}
@@ -68,7 +77,8 @@ def _limits(budgets) -> str:
 
 def _summary(state) -> list:
     """Rich /caso: the case at a glance; the full state stays in /caso-exportar and in plain mode."""
-    commit, current = state.get("commit") or "", state.get("current_commit") or ""
+    commit = state.get("commit") or ""
+    current = state.get("current_commit") or commit  # a case just created is at HEAD
     where = "atual" if commit == current else f"o HEAD agora é {_safe(current[:12])}"
     status = status_label(state["status"]) + (" · desatualizado" if state.get("stale") else "")
     pending = len(state.get("unlinked_audits") or [])
@@ -196,7 +206,10 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
         _set_case(session, state)
-        show(state)
+        if theme.mode().rich:
+            emit(Note(f"Caso criado: {short_case(state['id'])}", "ok"), *_summary(state))
+        else:
+            show(state)
         return
 
     state = _active(session, arg if command == "/caso-retomar" else None,

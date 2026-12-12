@@ -128,12 +128,25 @@ class ErrorContext:
     in_doctor: bool = False
     timeout_seconds: int | None = None
     timeout_stage: str | None = None
+    read_refusal: str | None = None  # reader: control, encoding or type
 
     @classmethod
     def of(cls, exc, **kwargs) -> "ErrorContext":
         return cls(conversation=getattr(exc, "during_conversation", False),
                    timeout_seconds=getattr(exc, "timeout_seconds", None),
-                   timeout_stage=getattr(exc, "timeout_stage", None), **kwargs)
+                   timeout_stage=getattr(exc, "timeout_stage", None),
+                   read_refusal=getattr(exc, "read_refusal", None), **kwargs)
+
+
+_READ_REFUSALS = {
+    "control": {flag: "Arquivo recusado: contém caracteres de controle que poderiam alterar o terminal."
+                for flag in (True, False)},
+    "encoding": {flag: "Arquivo recusado: o conteúdo não está em UTF-8." for flag in (True, False)},
+    "type": {True: "Tipo de arquivo não legível por /ler (aceitos: código-fonte como .py, .js, .go, .java; "
+                   ".json, .toml e .yaml com /config on e o arquivo como escopo).",
+             False: "Tipo de arquivo não legível por anaconda ler (aceitos: código-fonte como .py, .js, .go, .java; "
+                    ".json, .toml e .yaml com --include-config e o arquivo como escopo)."},
+}
 
 
 def _provider_error(text: str, *, console: bool, context: ErrorContext) -> str:
@@ -175,6 +188,8 @@ def human_error(text: str, *, console: bool, repo=None, conversation: bool = Fal
     """
     if context is None:
         context = ErrorContext(conversation=conversation, in_doctor=in_doctor)
+    if text == "Arquivo indisponível no escopo permitido." and context.read_refusal in _READ_REFUSALS:
+        return _READ_REFUSALS[context.read_refusal][console]
     if text in _CASE_ERRORS:
         return _CASE_ERRORS[text][console]
     if text == "Git command failed" and repo is not None and (hint := repository_hint(repo, console=console)):

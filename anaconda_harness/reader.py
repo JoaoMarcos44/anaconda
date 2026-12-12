@@ -15,6 +15,16 @@ def _unavailable() -> ValueError:
     return ValueError("Arquivo indisponível no escopo permitido.")
 
 
+# Why the one requested file was left out, for display only (the error text stays the same).
+_REFUSALS = {"binary": "control", "encoding": "encoding", "extension": "type"}
+
+
+def _refused(skipped) -> ValueError:
+    error = _unavailable()
+    error.read_refusal = next((reason for key, reason in _REFUSALS.items() if skipped.get(key)), None)
+    return error
+
+
 def _safe_path(value: str) -> str:
     if not isinstance(value, str) or any(unicodedata.category(char) in {"Cc", "Cf"} for char in value):
         raise _unavailable()
@@ -87,10 +97,10 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
         raise ValueError("HEAD mudou; tente novamente.")
     entry = index.entries.get(normalized_path)
     if entry is None or entry.oid != oid:
-        raise _unavailable()
+        raise _refused(index.skipped)
     captured = snapshot.read_inventory(index, [normalized_path])
     if normalized_path not in captured.files:
-        raise _unavailable()
+        raise _refused(captured.skipped)
 
     source = captured.files[normalized_path]
     lines = physical_lines(source)

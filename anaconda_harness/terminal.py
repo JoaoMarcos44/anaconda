@@ -687,7 +687,8 @@ def _fields(value, indent="") -> None:
 
 def _numbered(line, content) -> Spans:
     """A source line with its number in a muted gutter."""
-    return Spans((("muted", f"{line:>5} │ "), ("", _safe(content))), hang=8)
+    bar = "│" if theme.mode().unicode else "|"  # a cp1252 pipe or file gets the ASCII bar, as in rich mode
+    return Spans((("muted", f"{line:>5} {bar} "), ("", _safe(content))), hang=8)
 
 
 _CONTEXT_BEFORE = 3  # /ler CAMINHO:LINHA shows these lines above the target (rich)
@@ -1398,6 +1399,7 @@ class Session:
         if self.scope != scope or not self.use_sources:
             restart_chat(self.chat)
         if self.scope != scope:
+            self._unlink_case("o escopo mudou", f"/escopo {_path_label(self.scope)} e /caso")
             self.investigation_id = None
         self.scope = scope
         if not self.investigation_id:
@@ -1696,10 +1698,12 @@ class Session:
                 self.include_config = arg.casefold() == "on"
                 restart_chat(self.chat)
                 self.clear_navigation()
-            emit(Field("Configurações explícitas", f"{'ativas' if self.include_config else 'desativadas'}.",
-                       tone="ok" if self.include_config else "muted"))
-            if _rich():
-                emit(Line(_CONFIG_NOTE, "muted"))
+            state = f"{'ativas' if self.include_config else 'desativadas'}."
+            if _rich():  # a Note: the long label would push the value to a line of its own
+                emit(Note(f"Configurações explícitas: {state}", "ok" if self.include_config else "info"),
+                     Line(_CONFIG_NOTE, "muted"))
+            else:
+                emit(Field("Configurações explícitas", state))
         elif command == "/contexto":
             if arg:
                 if arg.casefold() not in {"on", "off"}:
@@ -1715,7 +1719,7 @@ class Session:
             emit(Note(f"Repositório selecionado: {_path_label(self.repo)}", "ok"))
             if (hint := repository_hint(self.repo, console=True)) is not None:  # no commit yet: say how
                 emit(Note(hint, "warn"))
-            else:
+            elif not _rich():  # rich mode shows its own "Próximo:" after the command
                 emit(Line("  Próximo passo: /analisar, /escopo PASTA ou digite uma pergunta.", "muted"))
         elif command == "/escopo":
             self.apply_scope(self.checked_scope(arg))
@@ -1851,6 +1855,13 @@ class Session:
         else:
             self.inspect_saved(command, arg)
 
+    def _unlink_case(self, why: str, back: str) -> None:
+        """Say that the selected case no longer applies, and how to come back to it."""
+        if self.investigation_id:
+            from .investigation_ui import short_case
+            emit(Note(f"O caso {short_case(self.investigation_id)} foi desvinculado ({why}). Para voltar: "
+                      f"{back} {_safe(self.investigation_id)}.", "info"))
+
     def select_repository(self, path: Path, scope: str | None = None) -> None:
         candidate = path.expanduser().resolve()
         if not candidate.is_dir():
@@ -1867,6 +1878,9 @@ class Session:
         if not (root / target).is_relative_to(candidate):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         if (self.repo, self.scope) != (candidate, target):
+            self._unlink_case("o repositório mudou" if candidate != self.repo else "o escopo mudou",
+                              f"/repo {_path_label(self.repo)} e /caso" if candidate != self.repo
+                              else f"/escopo {_path_label(self.scope)} e /caso")
             self.repo, self.scope, self.audit_id = candidate, target, None
             self.investigation_id = None
             self.clear_navigation()
