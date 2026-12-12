@@ -197,7 +197,7 @@ def test_long_python_preview_warns_before_unicode_followup(long_contexts, monkey
         with pytest.raises(ValueError, match="(?i)cancelado"):
             chat.ask(QUESTION, settings, scope, confirm=session.confirm_sources)
     preview = capsys.readouterr().out
-    assert "O orçamento pode limitar o envio a parte destas linhas." in preview
+    assert "O limite de tamanho pode reduzir o envio a parte destas linhas." in preview
     assert chat.context.text == choices["helper"].text
     assert parsed.call_count == 1 and numbered.call_count == 2 and answer.call_count == 1
     if not approved:

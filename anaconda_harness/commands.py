@@ -74,6 +74,17 @@ COMMANDS = {
 _SHOWN_PARAMS = {"/investigar": "CLASSE [criar|detalhes]"}
 
 
+# What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
+_SHOWN_DESCRIPTIONS = {
+    "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
+    "/checkpoint": "salvar escopo, modelo e limite de tamanho",
+}
+
+
+def shown_description(name: str) -> str:
+    return _SHOWN_DESCRIPTIONS.get(name, COMMANDS[name][1])
+
+
 def shown_param(name: str) -> str:
     """The syntax of a command in help, toolbar and error hints (IDs named as in the glossary)."""
     param = _SHOWN_PARAMS.get(name, COMMANDS[name][0])
@@ -115,6 +126,15 @@ HELP_GROUPS.update({
     for topic in (group.casefold(), "".join(char for char in unicodedata.normalize("NFD", group.casefold())
                                           if not unicodedata.combining(char)))
 })
+
+# Help topics that are not command groups: shown by the console's /ajuda TÓPICO.
+KEYS_TOPIC = "Teclas e acessibilidade"
+HELP_GROUPS["teclas"] = KEYS_TOPIC
+KEYS_HELP = (
+    "Tab completa · ↑/↓ comandos recentes · Ctrl+C limpa a linha ou cancela · Ctrl+C duas vezes ou Ctrl+D sai"
+    " · Ctrl+L limpa a tela",
+    "Sem animação: ANACONDA_REDUCED_MOTION=1 · Sem cores: NO_COLOR=1",
+)
 
 
 FIRST_STEPS = (

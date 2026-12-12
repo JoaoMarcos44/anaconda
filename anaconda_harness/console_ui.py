@@ -23,7 +23,8 @@ import time
 from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
-from .commands import COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name, first_steps, shown_param
+from .commands import (COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name, first_steps, parse_command,
+                       shown_description, shown_param)
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -180,8 +181,12 @@ class _ConsoleCompleter(Completer):
                 if option.startswith(prefix.casefold()):
                     yield Completion(option, start_position=-len(prefix))
             return
+        if command == "investigar" and re.fullmatch(r"\S+\s+\S*", argument):  # after CLASSE
+            command, argument = "investigar CLASSE", argument.split(maxsplit=1)[1] if len(argument.split()) > 1 else ""
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
-                   "contexto": ("on", "off")}
+                   "contexto": ("on", "off"), "config": ("on", "off"), "lentes": ("auto", "off", "cobertura"),
+                   "fatiar": ("off",), "caso": ("off",), "investigar": ("off",),
+                   "investigar CLASSE": ("criar", "detalhes")}
         if command in choices:
             for option in choices[command]:
                 if option.startswith(argument.casefold()):
@@ -205,19 +210,40 @@ class _ConsoleCompleter(Completer):
                 break
 
 
+# Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
+# Never questions, patches, decisions, login or anything else that may carry text or a secret.
+_HISTORY_WITH_ARGUMENTS = frozenset({
+    "/analisar", "/escopo", "/ler", "/lentes", "/investigar", "/ajuda", "/repo", "/relatorio", "/findings",
+    "/fatiar", "/buscar", "/indexar", "/plano", "/privacidade", "/arquitetura", "/historico"})
+_HISTORY_MAX_CHARS = 120
+
+
+def _history_line(string: str) -> str | None:
+    """The line kept in arrow history, or None: a command alone, or a safe command with its arguments."""
+    line = string.strip()
+    if not line or len(line) > _HISTORY_MAX_CHARS or "\n" in line or "\r" in line:
+        return None
+    words = line.split(maxsplit=1)
+    if len(words) == 1:
+        return line if len(line) <= 40 and command_name(line) in COMMANDS else None
+    try:
+        parsed = parse_command(line)
+    except ValueError:
+        return None
+    return line if parsed is not None and parsed[0] in _HISTORY_WITH_ARGUMENTS else None
+
+
 class _CommandHistory(History):
-    """One bounded navigation buffer. Questions and command arguments stay out of arrow history."""
+    """One bounded navigation buffer. Questions and arguments of other commands stay out of arrow history."""
 
     def __init__(self):
         super().__init__()
         self._commands = deque(maxlen=64)
 
     def store_string(self, string):
-        if len(string) > 40:
-            return
-        word = string.strip()
-        if command_name(word) in COMMANDS and (not self._commands or self._commands[-1] != word):
-            self._commands.append(word)
+        line = _history_line(string)
+        if line is not None and (not self._commands or self._commands[-1] != line):
+            self._commands.append(line)
 
     def append_string(self, string):
         self.store_string(string)
@@ -233,23 +259,54 @@ class _CommandHistory(History):
             yield command
 
 
-def _ctrl_c_bindings() -> KeyBindings:
-    """Ctrl+C clears typed text; on an empty prompt it interrupts (the caller ends the session)."""
+CTRL_C_WINDOW = 2.0  # seconds between two Ctrl+C on an empty prompt that end the session
+_CTRL_C_HINT = "Ctrl+C de novo (ou Ctrl+D) encerra a sessão."
+
+
+class _CtrlC:
+    """Ctrl+C clears typed text; on an empty prompt the first touch warns and a second one in time exits."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self.armed_at: float | None = None
+
+    def press(self, *, has_text: bool) -> str:
+        if has_text:
+            self.armed_at = None
+            return "clear"
+        now = self._clock()
+        if self.armed_at is not None and now - self.armed_at <= CTRL_C_WINDOW:
+            self.armed_at = None
+            return "exit"
+        self.armed_at = now
+        return "warn"
+
+    def disarm(self, *_):
+        self.armed_at = None
+
+
+def _ctrl_c_bindings(ctrl_c: _CtrlC) -> KeyBindings:
     bindings = KeyBindings()
 
     @bindings.add("c-c")
     def _(event):
         buffer = event.app.current_buffer
-        if buffer.text:
+        action = ctrl_c.press(has_text=bool(buffer.text))
+        if action == "clear":
             buffer.reset()
-        else:
+        elif action == "exit":
             event.app.exit(exception=KeyboardInterrupt())
+        else:
+            event.app.invalidate()  # the empty prompt shows the hint
 
     return bindings
 
 
+_PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler"})
+
+
 class _ConsoleUI:
-    def __init__(self, commands: dict[str, str], *, input=None, output=None):
+    def __init__(self, commands: dict[str, str], *, input=None, output=None, clock=time.monotonic):
         self._output = output if output is not None else get_app_session().output
         self._color_depth = ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else None
         self._style = theme.style_for(self._color_depth is not None)
@@ -259,6 +316,7 @@ class _ConsoleUI:
         self._sources = False
         self._failed = False
         self._intro_played = False
+        self._ctrl_c = _CtrlC(clock)
         self._session = PromptSession(
             message=self._message,
             completer=self._completer,
@@ -270,10 +328,11 @@ class _ConsoleUI:
             placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
-            key_bindings=_ctrl_c_bindings(),
+            key_bindings=_ctrl_c_bindings(self._ctrl_c),
             input=input,
             output=self._output,
         )
+        self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
 
     def _width(self) -> int:
         return max(1, self._output.get_size().columns)
@@ -300,11 +359,14 @@ class _ConsoleUI:
         if avail - get_cwidth(name) - 3 < 2:
             line = line[:1]
         mark = [("class:accent", theme.glyph("diamond", self._mode()) + " ")]
-        prompt = ("class:warn" if self._failed else "class:prompt", "› ")
+        # after a failure: a glyph as well as the colour (NO_COLOR, colour blindness)
+        prompt = ("class:warn", "! › ") if self._failed else ("class:prompt", "› ")
         return [*mark, *_fit_left(line, max(1, width - 2)), ("", "\n"), prompt]
 
     def _placeholder(self):
         """The long hint when it fits inside the frame (borders and ``› ``), else a short one."""
+        if self._ctrl_c.armed_at is not None:
+            return [("class:muted", _CTRL_C_HINT)]
         text = _PLACEHOLDER if get_cwidth(_PLACEHOLDER) + 6 <= self._width() else _PLACEHOLDER_SHORT
         return [("class:muted", text)]
 
@@ -314,7 +376,7 @@ class _ConsoleUI:
 
     def _toolbar(self):
         sep = ("class:bottom-toolbar.muted", " · ")
-        state = "ligadas" if self._sources else "desligadas"
+        state = "ativas" if self._sources else "desativadas"
         parts = _bar([(1, [("class:bottom-toolbar.value", self._destination)]),
                       (1, [("", "fontes Git " + state)]),
                       (2, [("class:bottom-toolbar.key", "Tab"), ("", " completar")]),
@@ -322,8 +384,11 @@ class _ConsoleUI:
         text = self._session.default_buffer.text[:128].lstrip()
         if text:
             name = command_name(text.split(maxsplit=1)[0])
-            if name in COMMANDS:
-                param, description = shown_param(name), COMMANDS[name][1]
+            if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
+                parts = [("", " "), ("class:bottom-toolbar.key", _safe(name)), ("", " " + _safe(shown_param(name))),
+                         sep, ("", "Tab completa caminhos depois de /indexar ")]
+            elif name in COMMANDS:
+                param, description = shown_param(name), shown_description(name)
                 parts = [("", " "), ("class:bottom-toolbar.key", _safe(PORTUGUESE_NAMES.get(name, name)))]
                 if param:
                     parts.append(("", " " + _safe(param)))
@@ -403,6 +468,7 @@ class _ConsoleUI:
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._completer.paths = tuple(paths)
+        self._ctrl_c.disarm()
         return self._session.prompt()
 
     def confirm(self, prompt: str) -> str:

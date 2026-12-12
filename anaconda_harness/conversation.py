@@ -1934,7 +1934,7 @@ class Prompt:
         selection_id = self.sources.selection_id if self.sources else None
         with conversation_receipt(profile, provider=AUDIT_PROVIDERS[settings.provider], model=settings.model,
                                   commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
-            activity(f"Consultando {DESTINATIONS[settings.provider]} · {settings.model} · Ctrl+C para cancelar")
+            activity(f"Consultando {DESTINATIONS[settings.provider]} · {settings.model} · Ctrl+C cancela")
             if settings.provider == "claude-code":
                 reply = claude_code.complete(self.text, settings.model, authorized=authorized)
             else:

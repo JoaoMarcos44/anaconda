@@ -164,7 +164,7 @@ class Alvo {
     assert confirms == [((path,), (1, 2, 4, 5), expanded.text)]
     preview = capsys.readouterr().out
     assert "Linhas da fatia: 1, 2, 4, 5" in preview
-    assert "O orçamento pode limitar o envio a parte destas linhas." in preview
+    assert "O limite de tamanho pode reduzir o envio a parte destas linhas." in preview
     first_receipt, = recent_attempts(profile, first_result["attempt_id"])
     assert first_receipt["selection_id"] == hashlib.sha256(expanded.text.encode("utf-8")).hexdigest()
 
@@ -648,7 +648,7 @@ class Alvo {
     expanded = chat.context
     assert confirms == [(1, 2, 3, 4, 6, 7)]
     assert envelope.AUXILIARY in sent[0]
-    assert "O orçamento pode limitar o envio a parte destas linhas." in capsys.readouterr().out
+    assert "O limite de tamanho pode reduzir o envio a parte destas linhas." in capsys.readouterr().out
 
     def unexpected_build(*_):
         pytest.fail("A recuperação do recorte não deve reler o Git ou chamar o JDK")

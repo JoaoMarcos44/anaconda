@@ -22,7 +22,7 @@ DELAY = 0.3  # a quick operation draws nothing
 INTERVAL = 0.1  # 10 fps
 HINT = "Ctrl+C cancela"
 _MOTION_ENV = ("ANACONDA_REDUCED_MOTION", "ANACONDA_NO_ANIMATION")
-_CANCEL_SUFFIX = " · Ctrl+C para cancelar"
+_CANCEL_SUFFIX = " · Ctrl+C cancela"
 _current: list["Waiting"] = []  # the snake on screen, if any
 
 

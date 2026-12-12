@@ -174,6 +174,9 @@ def _mono_style():
     from prompt_toolkit.styles import Style
     mono = {key: "reverse bold" if key.endswith((".key", ".value")) else "reverse"
             for key in BAR_STYLES if key.startswith("bottom-toolbar")}
+    # Without colour the selected completion would look like the others.
+    mono.update({"completion-menu.completion.current": "reverse bold",
+                 "completion-menu.meta.completion.current": "reverse bold"})
     return Style.from_dict({**TOKENS, **BAR_STYLES, **mono})
 
 

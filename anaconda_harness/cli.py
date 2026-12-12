@@ -64,7 +64,7 @@ def _build_parser() -> Parser:
     mode.add_argument("--skills", action="store_true", help="listar os focos de revisão disponíveis")
     mode.add_argument("--rules", action="store_true", help="listar regras AST locais")
     mode.add_argument("--attempts", nargs="?", const="", metavar="ATTEMPT_ID",
-                      help="consultar as últimas 100 tentativas de auditoria e recibos de conversa do perfil ou um ID")
+                      help="consultar as últimas 100 tentativas de revisão e recibos de conversa do perfil ou um ID")
     mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
     mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
     mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")

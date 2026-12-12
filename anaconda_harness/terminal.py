@@ -18,8 +18,9 @@ from . import claude_code, cli, cli_views, codex, motion, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, PORTUGUESE_NAMES,
-                       command_name, first_steps, parse_command, shown_param, unknown_command)
+from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP, KEYS_TOPIC,
+                       PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
+                       shown_param, unknown_command)
 from . import console_ui
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
@@ -238,7 +239,7 @@ def _numbered_fragments(rows) -> list:
 def _limits(result: dict) -> list:
     blocks = []
     if result.get("exhausted_budgets"):
-        blocks.append(Note("Orçamento acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]), "warn"))
+        blocks.append(Note("Limite de tamanho acumulado insuficiente: " + ", ".join(result["exhausted_budgets"]), "warn"))
     if result.get("capacity_blockers"):
         blocks.append(Note("Limite de registros do caso: " + ", ".join(_safe(item) for item in result["capacity_blockers"]),
                            "warn"))
@@ -421,13 +422,13 @@ def _show_policy(result: dict) -> None:
     emit(*blocks)
 
 
-_HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe ou /ajuda investigação para comandos de casos. "
-                "Caminhos são relativos à raiz Git.")
+_HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe, /ajuda investigação para comandos de casos e "
+                "/ajuda teclas para atalhos e acessibilidade. Caminhos são relativos à raiz Git.")
 
 
 def _usage(name: str) -> tuple[str, str]:
     """The Portuguese name first; the English one stays valid and is named after the description."""
-    param, description = shown_param(name), COMMANDS[name][1]
+    param, description = shown_param(name), shown_description(name)
     if name in PORTUGUESE_NAMES:
         return f"{PORTUGUESE_NAMES[name]} {param}".rstrip(), f"{description} (ou {name})"
     return f"{name} {param}".rstrip(), description
@@ -436,7 +437,8 @@ def _usage(name: str) -> tuple[str, str]:
 def completion_commands() -> dict[str, str]:
     """Names offered by Tab: each Portuguese name right before the English command it stands for."""
     names = {}
-    for name, (_, description) in COMMANDS.items():
+    for name in COMMANDS:
+        description = shown_description(name)
         if name in PORTUGUESE_NAMES:
             names[PORTUGUESE_NAMES[name]] = description
         names[name] = description
@@ -445,6 +447,9 @@ def completion_commands() -> dict[str, str]:
 
 def _help(topic: str | None = None) -> None:
     group = HELP_GROUPS.get(topic.casefold()) if topic else None
+    if group == KEYS_TOPIC:
+        emit(Title(KEYS_TOPIC), *(Line(line) for line in KEYS_HELP))
+        return
     names = COMMAND_GROUPS[group] if group else None
     if topic and not group:
         name = command_name(topic)
@@ -716,7 +721,7 @@ class Session:
                   f"em {_path_label(path)}: " + ", ".join(map(str, lines)))
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
-            print(f"O orçamento pode limitar o envio a {subset}.")
+            print(f"O limite de tamanho pode reduzir o envio a {subset}.")
         return console_ui.ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
             "enviar", "sim"}
 
@@ -737,7 +742,7 @@ class Session:
                                f"em {_path_label(path)}: " + ", ".join(map(str, lines)), "info"))
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
-            blocks.append(Note(f"O orçamento pode limitar o envio a {subset}.", "warn"))
+            blocks.append(Note(f"O limite de tamanho pode reduzir o envio a {subset}.", "warn"))
         emit(*blocks)
 
     def ask(self, question: str, *, authorized: bool = False):
@@ -1429,7 +1434,7 @@ class Session:
             self.use_sources = saved["use_sources"]
             self.include_config = saved.get("include_config", False)
             self.chat.clear()
-            emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · orçamento {self.budget} "
+            emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · limite de tamanho {self.budget} "
                       "bytes UTF-8", "ok"))
             if self.page:
                 emit(Line(f"Use /mais para continuar na linha {self.page['next_line']}.", "muted"))

@@ -195,3 +195,123 @@ def test_present_codex_keeps_the_flow(project, monkeypatch, capsys):
     repo, profile = project
     _console([f'/repo "{repo}"', "/perguntar onde fica a busca?"], profile, monkeypatch, capsys)
     assert asked == ["onde fica a busca?"]
+
+
+# ---------------------------------------------------------------- itens 5-11: teclado, prompt, histórico, Tab
+
+
+from contextlib import contextmanager  # noqa: E402
+
+from prompt_toolkit.completion import CompleteEvent  # noqa: E402
+from prompt_toolkit.data_structures import Size  # noqa: E402
+from prompt_toolkit.document import Document  # noqa: E402
+from prompt_toolkit.input import create_pipe_input  # noqa: E402
+from prompt_toolkit.output import DummyOutput  # noqa: E402
+
+from anaconda_harness import console_ui, theme  # noqa: E402
+
+
+class _Output(DummyOutput):
+    def get_size(self):
+        return Size(rows=24, columns=100)
+
+
+@contextmanager
+def _ui(clock=None):
+    kwargs = {} if clock is None else {"clock": clock}
+    with create_pipe_input() as pipe:
+        yield console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=_Output(), **kwargs), pipe
+
+
+def _text(fragments):
+    return "".join(text for _, text in fragments)
+
+
+def test_ctrl_c_on_empty_prompt_twice_within_two_seconds_ends_the_session():
+    with _ui(clock=iter([0.0, 1.5]).__next__) as (ui, pipe):
+        pipe.send_text("\x03\x03")
+        with pytest.raises(KeyboardInterrupt):
+            ui.read("repo", ".", "modelo")
+
+
+def test_first_ctrl_c_on_empty_prompt_only_warns():
+    with _ui(clock=iter([0.0, 3.0]).__next__) as (ui, pipe):
+        pipe.send_text("\x03\x03\r")  # the second touch is late: it warns again
+        assert ui.read("repo", ".", "modelo") == ""
+
+
+def test_ctrl_c_warning_is_shown_in_the_empty_prompt():
+    with _ui(clock=iter([0.0]).__next__) as (ui, _):
+        ui._ctrl_c.press(has_text=False)
+        assert ui._placeholder() == [("class:muted", "Ctrl+C de novo (ou Ctrl+D) encerra a sessão.")]
+
+
+def test_ctrl_c_with_text_clears_and_ctrl_d_still_exits():
+    with _ui(clock=iter([0.0, 0.5]).__next__) as (ui, pipe):
+        pipe.send_text("texto\x03\r")
+        assert ui.read("repo", ".", "modelo") == ""
+    with _ui() as (ui, pipe):
+        pipe.send_text("\x04")
+        with pytest.raises(EOFError):
+            ui.read("repo", ".", "modelo")
+
+
+def test_failed_command_marks_the_prompt_with_a_glyph():
+    with _ui() as (ui, _):
+        ui.mark_error(True)
+        assert ui._message()[-1] == ("class:warn", "! › ")
+        ui.mark_error(False)
+        assert ui._message()[-1] == ("class:prompt", "› ")
+
+
+def test_no_color_marks_the_current_completion():
+    style = theme._mono_style()
+    for name in ("completion-menu.completion.current", "completion-menu.meta.completion.current"):
+        attrs = style.get_attrs_for_style_str(f"class:{name}")
+        assert attrs.reverse and attrs.bold
+
+
+def test_help_keys_topic_and_footer(capsys):
+    terminal._help("teclas")
+    out = capsys.readouterr().out
+    assert ("Tab completa · ↑/↓ comandos recentes · Ctrl+C limpa a linha ou cancela · "
+            "Ctrl+C duas vezes ou Ctrl+D sai · Ctrl+L limpa a tela") in out
+    assert "Sem animação: ANACONDA_REDUCED_MOTION=1 · Sem cores: NO_COLOR=1" in out
+    terminal._help()
+    assert "/ajuda teclas" in capsys.readouterr().out
+
+
+def test_history_keeps_safe_commands_with_arguments_only():
+    history = console_ui._CommandHistory()
+    lines = ["/analisar src", "escopo app/db.py", "/ler app/db.py:10", "/lentes auto", "/investigar CWE-89",
+             "/buscar busca", "/repo C:/projetos/x", "/achados", "/perguntar minha senha é 123",
+             "/implementar algo", "/decidir f_1 aceito nota", "/login entrar", "uma pergunta livre",
+             "achados importantes no app.py?", "/ler " + "x" * 130]
+    for line in lines:
+        history.append_string(line)
+    assert history.get_strings() == lines[:8]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("/lentes ", ["auto", "off", "cobertura"]),
+    ("/config ", ["on", "off"]),
+    ("/fatiar ", ["off"]),
+    ("/caso ", ["off"]),
+    ("/investigar ", ["off"]),
+    ("/investigar CWE-89 ", ["criar", "detalhes"]),
+    ("/daybreak ", ["on", "off", "status"]),
+    ("/ajuda tec", ["teclas"]),
+])
+def test_tab_completes_subarguments(text, expected):
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    found = [item.text for item in completer.get_completions(Document(text), CompleteEvent(completion_requested=True))]
+    assert found == expected
+
+
+@pytest.mark.parametrize("typed", ["/analisar ", "/escopo ", "/ler "])
+def test_toolbar_says_paths_come_after_indexing(typed):
+    with _ui() as (ui, _):
+        ui._session.default_buffer.reset(document=Document(typed))
+        assert "Tab completa caminhos depois de /indexar" in _text(ui._toolbar())
+        ui._completer.paths = ("app/db.py",)
+        assert "depois de /indexar" not in _text(ui._toolbar())

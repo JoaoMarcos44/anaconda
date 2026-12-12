@@ -32,10 +32,10 @@ def test_ctrl_c_with_text_clears_the_buffer_and_keeps_the_prompt():
         assert console.read("repo", ".", "modelo") == "/sair"
 
 
-def test_ctrl_c_on_empty_prompt_still_interrupts():
+def test_ctrl_c_on_empty_prompt_still_interrupts():  # ciclo 5: dois toques em até 2 s
     with create_pipe_input() as pipe:
         console = _console(pipe)
-        pipe.send_text("\x03")
+        pipe.send_text("\x03\x03")
         with pytest.raises(KeyboardInterrupt):
             console.read("repo", ".", "modelo")
 
@@ -354,7 +354,7 @@ def test_prompt_arrow_warns_after_a_failure_and_recovers():
     with create_pipe_input() as pipe:
         console = _console(pipe)
         console.mark_error()
-        assert console._message()[-1] == ("class:warn", "› ")
+        assert console._message()[-1] == ("class:warn", "! › ")  # ciclo 5: glifo além da cor
         console.mark_error(False)
         assert console._message()[-1] == ("class:prompt", "› ")
 
@@ -375,7 +375,7 @@ def test_toolbar_puts_the_destination_first():
         console = _console(pipe, columns=100)
         console._session.default_buffer.reset(document=Document(""))
         status = _text(console._toolbar()).strip()
-    assert status.startswith("codex · fontes Git desligadas") and status.endswith("Tab completar · /ajuda")
+    assert status.startswith("codex · fontes Git desativadas") and status.endswith("Tab completar · /ajuda")
 
 
 # ---------------------------------------------------------------- revisão cética (M1-M3, B1-B3, E2E-1)
@@ -398,12 +398,12 @@ def test_activity_during_the_snake_becomes_its_label_and_never_hits_stderr(monke
     monkeypatch.setattr(sys, "stderr", Err())
     waiting, buffer = _waiting(delay=60)
     with waiting:
-        display.activity("Consultando Codex · gpt · Ctrl+C para cancelar")
+        display.activity("Consultando Codex · gpt · Ctrl+C cancela")
         waiting.tick()
     assert log == []
     assert "Consultando Codex · gpt" in buffer.getvalue() and "para cancelar" not in buffer.getvalue()
-    display.activity("Consultando Codex · gpt · Ctrl+C para cancelar")  # sem cobra: como antes
-    assert "".join(text for _, text in log) == "Consultando Codex · gpt · Ctrl+C para cancelar\n"
+    display.activity("Consultando Codex · gpt · Ctrl+C cancela")  # sem cobra: como antes
+    assert "".join(text for _, text in log) == "Consultando Codex · gpt · Ctrl+C cancela\n"
 
 
 def test_snake_reads_the_width_on_every_tick(monkeypatch):
