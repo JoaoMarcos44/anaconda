@@ -329,6 +329,27 @@ class _ConsoleUI:
         self._print(_safe(text, keep_newlines=True))
 
 
+def _console_input():
+    """On Windows, read decoded key records (``ReadConsoleInputW``), never VT text.
+
+    Windows Terminal/ConPTY may encode keys in win32-input-mode
+    (``CSI Vk;Sc;Uc;Kd;Cs;Rc _``). prompt_toolkit's VT reader does not decode that,
+    so typed text and Enter reached the prompt as ``[65;30;97;1;32;1_``. The native
+    reader gets the console's own key records in every mode. Elsewhere: the default.
+    """
+    if sys.platform != "win32":
+        return None
+    from prompt_toolkit.input.win32 import ConsoleInputReader, Win32Input, _Win32InputBase
+
+    class _NativeWin32Input(Win32Input):
+        def __init__(self) -> None:
+            _Win32InputBase.__init__(self)  # skip Win32Input's VT probe and VT reader
+            self._use_virtual_terminal_input = False  # raw_mode must not enable VT input
+            self.console_input_reader = ConsoleInputReader()
+
+    return _NativeWin32Input()
+
+
 def interactive_console(commands: dict[str, str]) -> _ConsoleUI | None:
     """Create a visual prompt only when both streams support interaction."""
     try:
@@ -337,4 +358,4 @@ def interactive_console(commands: dict[str, str]) -> _ConsoleUI | None:
         return None
     if not interactive or os.environ.get("TERM", "").strip().casefold() == "dumb":
         return None
-    return _ConsoleUI(commands)
+    return _ConsoleUI(commands, input=_console_input())
