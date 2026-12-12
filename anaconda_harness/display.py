@@ -23,7 +23,7 @@ _GIT_ERRORS = {
 }
 _HISTORY_HINT = {True: " Use /historico.", False: " Use anaconda historico --repo CAMINHO para ver os IDs."}
 _FINDINGS_HINT = {True: " Use /achados para ver os IDs.",
-                  False: " Use anaconda /achados ID_DA_ANÁLISE --repo CAMINHO para ver os IDs."}
+                  False: " Use anaconda achados ID_DA_ANÁLISE --repo CAMINHO para ver os IDs."}
 _SCOPE_HINT = {True: "Use um caminho dentro do repositório (ex.: src). Para outro repositório: /repo CAMINHO.",
                False: "Use um caminho dentro do repositório (ex.: src). "
                       "Para outro repositório: anaconda analisar --repo CAMINHO --authorized."}

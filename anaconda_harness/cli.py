@@ -8,6 +8,7 @@ from difflib import get_close_matches
 from functools import partial
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -517,6 +518,44 @@ def _reject_typo(args, question: str) -> None:
                            'Para perguntar ao modelo, use anaconda --prompt "..."')
 
 
+# Git Bash (MSYS) turns "/ajuda" into "<install dir>/ajuda" before Python sees it.
+_MSYS_PATH = re.compile(r"[A-Za-z]:/(?:[^/]+/)*?(?:Git|msys64|msys32|msys2)/([\w-]+)", re.IGNORECASE)
+
+
+def _msys_name(word: str) -> str | None:
+    """The name after the Git Bash prefix of a converted ``/name``, or None."""
+    word = word.replace("\\", "/")
+    root = os.environ.get("EXEPATH", "").replace("\\", "/").rstrip("/")
+    if root and word.casefold().startswith(root.casefold() + "/") and re.fullmatch(r"[\w-]+", word[len(root) + 1:]):
+        return word[len(root) + 1:]
+    match = _MSYS_PATH.fullmatch(word)
+    return match.group(1) if match else None
+
+
+def _undo_msys(argv: list[str]) -> list[str]:
+    """``C:/Program Files/Git/ajuda`` is ``/ajuda`` when ``ajuda`` is a command: nothing else changes."""
+    out = []
+    for word in argv:
+        name = _msys_name(word)
+        out.append("/" + name if name is not None and command_name(name) in COMMANDS else word)
+    return out
+
+
+def _refuse_msys(words: list[str] | None) -> None:
+    """A converted path in place of a command is refused before anything could be sent."""
+    name = _msys_name(words[0]) if words else None
+    if name is not None:
+        raise _CommandTypo(f"O Git Bash converteu /{name} em caminho. Use anaconda {name} (sem barra).")
+
+
+def _cli_alias(words: list[str] | None) -> list[str] | None:
+    """``anaconda achados ID``: a Portuguese name followed only by arguments is the command, not a question."""
+    if words and len(words) > 1 and not words[0].startswith(("/", "-")) \
+            and command_name(words[0]) in COMMANDS and all(_argument_like(word) for word in words[1:]):
+        return ["/" + words[0], *words[1:]]
+    return words
+
+
 def _command_help(argv: list[str]) -> list[str]:
     """``anaconda [opções] COMANDO ... --help`` is ``anaconda ajuda COMANDO``: the command's help, not the global one.
 
@@ -564,10 +603,12 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         from .rsi import main_cli
         return main_cli(argv[1:])
 
-    argv = _command_help(list(argv))
+    argv = _command_help(_undo_msys(list(argv)))
     parser = _build_parser()
     args = parser.parse_intermixed_args(argv)
     try:
+        _refuse_msys(args.words)
+        args.words = _cli_alias(args.words)
         args.ast_cache = ast_cache
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
             raise ValueError("--rule, --review-bytes e --test-results exigem --analyze.")
