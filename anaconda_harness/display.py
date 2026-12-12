@@ -1,4 +1,5 @@
 """Render untrusted text in a terminal."""
+import re
 import sys
 import unicodedata
 
@@ -44,6 +45,9 @@ _SCOPE_HINT = {True: "Use um caminho dentro do repositório (ex.: src). Para out
 _SCOPE_ERRORS = ("scope must be a relative POSIX path", "scope may not traverse parents")
 
 
+_UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (/\S+)\?)? Digite /ajuda\.")
+
+
 class Cancelado(ValueError):
     """A confirmation the person declined: the console shows it as information, the exit code stays an error."""
 
@@ -67,6 +71,9 @@ def human_error(text: str, *, console: bool, repo=None) -> str:
         limit = MAX_TREE_ENTRIES if text.endswith("entry limit") else f"{MAX_TREE_BYTES // (1024 * 1024)} MB de nomes"
         return _TOO_MANY.format(limit=limit, scope="/escopo" if console else "--scope")
     text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
+    if not console and (unknown := _UNKNOWN.fullmatch(text)):  # the shell spelling: no slash
+        hint = f" Você quis dizer anaconda {unknown.group(1)[1:]}?" if unknown.group(1) else ""
+        return f"Comando desconhecido.{hint} Use anaconda ajuda."
     if text.startswith("ID de análise não encontrado: ") and text.endswith(".") and "Use " not in text:
         text += _HISTORY_HINT[console]
     elif text.startswith("ID do achado não encontrado: ") and text.endswith(".") and "Use " not in text:

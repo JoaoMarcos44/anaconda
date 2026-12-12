@@ -181,8 +181,12 @@ def _bare(word: str) -> str:
     return "/" + unicodedata.normalize("NFC", word).casefold()
 
 
+SUGGEST_CUTOFF = 0.75  # "/analizar" -> "/analisar"; "/teclas" is not "/caso"
+
+
 def unknown_command(name: str) -> ValueError:
-    matches = get_close_matches(name[:64], [*COMMANDS, *PORTUGUESE_NAMES.values()], n=1, cutoff=0.65)
+    matches = get_close_matches(name[:64], [*COMMANDS, *PORTUGUESE_NAMES.values()], n=1,
+                                cutoff=SUGGEST_CUTOFF)
     hint = f" Você quis dizer {matches[0]}?" if matches else ""
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 

@@ -315,3 +315,25 @@ def test_toolbar_says_paths_come_after_indexing(typed):
         assert "Tab completa caminhos depois de /indexar" in _text(ui._toolbar())
         ui._completer.paths = ("app/db.py",)
         assert "depois de /indexar" not in _text(ui._toolbar())
+
+
+# ---------------------------------------------------------------- item 13: comando desconhecido na CLI
+
+
+def test_unknown_command_in_the_cli_uses_shell_syntax(capsys, no_send):
+    assert cli.main(["/analizar"]) == 1
+    err = capsys.readouterr().err
+    assert "Comando desconhecido. Você quis dizer anaconda analisar? Use anaconda ajuda." in err
+    assert "/ajuda" not in err
+
+
+def test_unknown_help_topic_in_the_cli_has_no_far_suggestion(capsys, no_send):
+    assert cli.main(["ajuda", "teclaz"]) == 1
+    err = capsys.readouterr().err
+    assert "Comando desconhecido." in err and "quis dizer" not in err and "Use anaconda ajuda." in err
+
+
+def test_unknown_command_in_the_console_keeps_console_syntax():
+    from anaconda_harness.commands import unknown_command
+    assert str(unknown_command("/analizar")) == "Comando desconhecido. Você quis dizer /analisar? Digite /ajuda."
+    assert "Você quis" not in str(unknown_command("/teclas"))
