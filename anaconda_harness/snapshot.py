@@ -470,16 +470,23 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
     return root, _head(root, env, deadline)
 
 
-def exists_in_head(root: Path, scope: str) -> bool:
-    """Whether ``scope`` (relative to the Git root) names a tree or blob in HEAD."""
-    if scope == ".":
-        return True
+class NoCommits(ValueError):
+    """The repository exists but HEAD has no commit yet."""
+
+
+def head_kind(root: Path, scope: str) -> str | None:
+    """Git object type of ``scope`` in HEAD ("tree", "blob", ...), None when absent; NoCommits without HEAD."""
     env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
     try:
-        _run(root, ["cat-file", "-e", f"HEAD:{scope}"], env, deadline)
+        _head(root, env, deadline)
     except ValueError:
-        return False
-    return True
+        raise NoCommits("O repositório ainda não tem commits; faça um commit antes de escolher a pasta.") from None
+    if scope == ".":
+        return "tree"
+    try:
+        return _run(root, ["cat-file", "-t", f"HEAD:{scope}"], env, deadline).strip().decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        return None
 
 
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,

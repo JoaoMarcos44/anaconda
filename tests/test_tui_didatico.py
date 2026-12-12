@@ -62,6 +62,56 @@ def test_analysis_explains_rules_names_the_secret_file_and_hides_jargon(project,
     assert "Até logo." in out
 
 
+SKIP_KEYS = ("binary", "encoding", "extension", "file_limit", "file_size", "hidden", "invalid_path", "other",
+             "path_encoding", "path_length", "policy", "privacy", "privacy_path", "prompt_budget", "review_budget",
+             "scope_absent", "secret", "submodule", "symlink", "syntax_error", "total_size")
+ROUTINE = {"extension", "hidden", "binary", "symlink", "submodule", "other"}
+
+
+@pytest.mark.parametrize("key", SKIP_KEYS)
+def test_every_omission_reason_is_portuguese(key):
+    notes = terminal._skipped_notes({"coverage": {"skipped": {key: 2}}, "selection_status": "partial"}, {})
+    text = " ".join(note.text for note in notes)
+    assert key not in text and "2 arquivos" in text
+    styles = {getattr(note, "kind", getattr(note, "style", None)) for note in notes}
+    assert styles == ({"muted"} if key in ROUTINE else {"warn"}), styles
+
+
+def test_routine_omissions_share_one_muted_summary_and_unknown_keys_are_generic():
+    notes = terminal._skipped_notes({"coverage": {"skipped": {"extension": 10, "hidden": 2, "motivo_novo": 1}}}, {})
+    texts = [note.text for note in notes]
+    assert "12 arquivos fora da análise (tipo de arquivo não analisado, arquivo oculto)." in texts
+    assert any("1 arquivo ignorado por outro motivo" in text for text in texts)
+    assert not any("motivo_novo" in text for text in texts)
+
+
+def test_skipped_paths_survive_a_broken_policy(project, monkeypatch):
+    from review_ledger.models import LedgerError
+    repo, profile = project
+    session = terminal.Session(repo=repo, data_dir=profile)
+
+    def broken(*args, **kwargs):
+        raise LedgerError("corrupt", "perfil corrompido")
+    monkeypatch.setattr(terminal, "policy_for", broken)
+    assert session._skipped_paths({"coverage": {"skipped": {"privacy": 1}, "scanned": []}, "commit": "x"}, ".") == {}
+
+
+def test_skipped_paths_reuse_the_session_ast_cache(project, monkeypatch, capsys):
+    repo, profile = project
+    (repo / "app" / "ruim.py").write_text("def (:\n", encoding="utf-8")
+    commit(repo)
+    session = terminal.Session(repo=repo, data_dir=profile)
+    monkeypatch.setattr(terminal, "activity", lambda message: None)
+    session.local_analysis("/analisar", None)
+    parsed = []
+    from anaconda_harness import triage
+    monkeypatch.setattr(triage, "parse_source", lambda source: parsed.append(source))
+    result = {"coverage": {"skipped": {"syntax_error": 1, "privacy": 1}, "scanned": ["app/db.py"]},
+              "commit": git(repo, "rev-parse", "HEAD")}
+    found = session._skipped_paths(result, ".")
+    assert found == {"privacy": ["app/server.py"], "syntax_error": ["app/ruim.py"]} and parsed == []
+
+
 def test_analysis_lists_at_most_five_paths_per_reason():
     result = {"coverage": {"skipped": {"privacy": 7, "review_budget": 1}}, "selection_status": "partial"}
     notes = terminal._skipped_notes(result, {"privacy": [f"s{n}.py" for n in range(7)]})
@@ -95,13 +145,49 @@ def test_ast_counts_move_to_cache_view():
 def test_missing_scope_is_refused_at_once(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/escopo naoexiste", "/escopo app"], profile, monkeypatch, capsys)
-    assert "ANACONDA: A pasta naoexiste não existe no último commit. Use /indexar para ver os arquivos." in out
+    assert "ANACONDA: O caminho naoexiste não existe no último commit. Use /indexar para ver os arquivos." in out
     assert "Escopo selecionado: naoexiste" not in out and "Escopo selecionado: app" in out
 
 
-def test_unknown_audit_id_is_portuguese(tmp_path):
-    with pytest.raises(ValueError, match=r"^ID de análise não encontrado: xyz\. Use /historico\.$"):
+def test_unknown_audit_id_is_portuguese_with_a_hint_for_where_it_was_typed(tmp_path, monkeypatch, capsys):
+    with pytest.raises(ValueError, match=r"^ID de análise não encontrado: xyz\.$"):
         load(tmp_path / "perfil", "xyz")
+    assert cli.main(["--report", "xyz", "--ledger-dir", str(tmp_path / "perfil")]) == 1
+    assert capsys.readouterr().err == ("ANACONDA: ID de análise não encontrado: xyz. "
+                                       "Use anaconda historico --repo CAMINHO para ver os IDs.\n")
+    out = _console(["/relatorio xyz"], tmp_path / "perfil", monkeypatch, capsys)
+    assert "ID de análise não encontrado: xyz. Use /historico." in out and "anaconda historico" not in out
+
+
+def test_scope_in_a_repository_without_commits(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "vazio"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    out = _console([f'/repo "{repo}"', "/escopo app"], tmp_path / "perfil", monkeypatch, capsys)
+    assert "O repositório ainda não tem commits; faça um commit antes de escolher a pasta." in out
+    assert "Git command failed" not in out and "último commit" not in out
+
+
+def test_scope_kind_comes_from_git_not_from_the_name(project, monkeypatch, capsys):
+    repo, profile = project
+    (repo / "v1.2").mkdir()
+    (repo / "v1.2" / "m.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "LEIAME").write_text("texto\n", encoding="utf-8")
+    commit(repo)
+    out = _console([f'/repo "{repo}"', "/escopo v1.2", "/escopo v1.2/nada", "/escopo LEIAME/x"], profile,
+                   monkeypatch, capsys)
+    assert "Escopo selecionado: v1.2" in out
+    assert "O caminho v1.2/nada não existe no último commit." in out
+    assert "LEIAME/x não existe no último commit" in out
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("Git command failed", "O Git não conseguiu ler o repositório."),
+    ("Git operation timed out", "O Git demorou demais para responder."),
+])
+def test_git_errors_are_shown_in_portuguese_with_a_next_step(message, expected):
+    plain = terminal._error_blocks(ValueError(message))[0].text
+    assert plain.startswith("ANACONDA: " + expected) and "Git " + "command" not in plain and plain != "ANACONDA: " + expected
 
 
 # ---------------------------------------------------------------- itens 3 e 4: rótulos e relatório
@@ -136,9 +222,13 @@ def test_plain_welcome_uses_numbered_steps(monkeypatch, capsys, tmp_path):
     assert [usage for usage, _ in first_steps()][-1] == "/ajuda"
 
 
-def test_history_shows_local_day_and_time():
-    assert terminal._when("2026-12-12T03:46:10+00:00").count("/") == 1
-    assert len(terminal._when("2026-12-12T03:46:10+00:00")) == len("12/12 03:46")
+def test_history_shows_local_day_and_time_and_the_year_only_when_it_differs():
+    from datetime import datetime
+    now = datetime.now().astimezone()
+    this_year = now.replace(month=1, day=2, hour=12, minute=0).isoformat()
+    last_year = now.replace(year=now.year - 1, month=1, day=2, hour=12, minute=0).isoformat()
+    assert terminal._when(this_year) == "02/01 12:00"
+    assert terminal._when(last_year) == f"02/01/{now.year - 1} 12:00"
     assert terminal._when("nao-e-data") == "nao-e-data"
 
 
@@ -150,6 +240,34 @@ def test_portuguese_names_route_and_lead_help_and_completion(capsys):
     assert set(COMMANDS) <= set(names)
     terminal._help("achados")
     assert capsys.readouterr().out.startswith("/achados [AUDIT_ID]")
+    assert parse_command("achados") == ("/findings", "")
+    assert parse_command("diagn\u00f3stico") == ("/doctor", "")
+    assert parse_command("/diagno\u0301stico") == ("/doctor", "")  # NFD, as some keyboards send it
+
+
+@pytest.mark.parametrize("line", ["achados importantes no app.py?", "diagnóstico do erro em app.py",
+                                  "diagno\u0301stico do erro em app.py"])
+def test_portuguese_words_starting_a_question_still_go_to_the_model(line):
+    assert parse_command(line) is None
+
+
+def test_findings_without_id_names_the_portuguese_command(capsys):
+    with pytest.raises(ValueError, match=r"^Use /achados ID_DA_ANÁLISE\. Consulte os IDs em /historico\.$"):
+        terminal.Session().execute_command("/findings", "")
+
+
+def test_toolbar_shows_the_portuguese_name():
+    from prompt_toolkit.document import Document
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from anaconda_harness import console_ui
+    with create_pipe_input() as pipe:
+        console = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=DummyOutput())
+        pipe.send_text("/sair\r")
+        console.read("repo", ".", "modelo")
+        console._session.default_buffer.reset(document=Document("/findings"))
+        text = "".join(fragment[1] for fragment in console._toolbar())
+    assert "/achados" in text and "/findings" not in text
 
 
 # ---------------------------------------------------------------- item 8: /investigar
@@ -187,11 +305,14 @@ def test_help_starts_with_first_commands_and_explains_terms(capsys):
     assert "impressão digital do relatório salvo" in out and "maior a nota" in out
 
 
-@pytest.mark.parametrize("args", [["--analyze", "--repo", "."], ["uma pergunta", "--repo", "."]])
-def test_missing_authorization_explains_itself(args, capsys):
+@pytest.mark.parametrize("args, text", [
+    (["--analyze", "--repo", "."], "Para analisar outro repositório, acrescente --authorized"),
+    (["uma pergunta", "--repo", "."], "Para incluir o código do repositório na pergunta, acrescente --authorized"),
+    (["--prompt", "uma pergunta", "--repo", "."], "Para incluir o código do repositório na pergunta, acrescente --authorized"),
+])
+def test_missing_authorization_explains_itself(args, text, capsys):
     assert cli.main(args) == 1
-    assert capsys.readouterr().err == ("ANACONDA: Para analisar outro repositório, acrescente --authorized "
-                                       "(confirma que você pode ler esse código).\n")
+    assert capsys.readouterr().err == f"ANACONDA: {text} (confirma que você pode ler esse código).\n"
 
 
 def test_unrelated_option_gets_no_suggestion():

@@ -291,7 +291,7 @@ def test_switching_cases_clears_unrelated_implicit_audit(case_audits, tmp_path, 
     else:
         session.execute(f"/{form} {case_b}")
     assert session.investigation_id != case_a
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
 
 
@@ -299,7 +299,7 @@ def test_explicit_audit_request_remains_available_after_switch(case_audits, caps
     _, _, _, case_b, audit_a, _ = case_audits
     session = session_with_report(case_audits)
     session.execute(f"/caso {case_b}")
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
     session.execute(f"/relatorio {audit_a}")
     session.execute("/relatorio")
@@ -355,7 +355,7 @@ def test_switch_clears_pending_audit_that_does_not_qualify(case_audits, problem)
     session = session_with_report(case_audits, candidate)
     session.execute(f"/caso {case_b}")
     assert session.investigation_id == case_b and case_a != case_b
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
 
 
@@ -366,7 +366,7 @@ def test_switch_does_not_automatically_choose_between_pending_audits(case_audits
     session = Session(repo=repo, scope="src", data_dir=profile)
     session.execute(f"/caso {case_a}")
     session.execute(f"/caso {case_b}")
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
 
 

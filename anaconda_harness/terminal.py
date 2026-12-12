@@ -22,7 +22,7 @@ from .commands import (COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, POR
                        first_steps, parse_command, unknown_command)
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .display import activity, print_answer, safe_text as _safe
+from .display import activity, human_error, print_answer, safe_text as _safe
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
@@ -34,8 +34,7 @@ from .reader import read_source
 from .reporting import classes_section
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
-from .slicing import parse_source
-from .snapshot import _scope, exists_in_head, inventory, read_inventory, repository_root
+from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root
 from .static_rules import RULES
 from .theme import Commands, Field, Item, Line, Meter, Note, Spans, Title, emit
 from .workflow import next_states, prior_git_blobs, status, transition
@@ -113,24 +112,35 @@ def _size(number) -> str:
 
 
 def _when(value) -> str:
-    """``12/12 03:46`` in local time for a recorded ISO timestamp; anything else as recorded."""
+    """``12/12 03:46`` in local time for a recorded ISO timestamp (``12/12/2025 03:46`` in another year)."""
     try:
         moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return _safe(value)
-    return (moment.astimezone() if moment.tzinfo else moment).strftime("%d/%m %H:%M")
+    local = moment.astimezone() if moment.tzinfo else moment
+    return local.strftime("%d/%m %H:%M" if local.year == datetime.now().year else "%d/%m/%Y %H:%M")
 
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
-_SKIP_REASONS = {"privacy": "possível segredo", "syntax_error": "erro de sintaxe", "review_budget": "limite de tamanho",
-                 "prompt_budget": "limite de tamanho do envio"}
-_SKIP_WHY = {"privacy": "por conter possível segredo", "syntax_error": "por erro de sintaxe",
+_SKIP_REASONS = {
+    "privacy": "possível segredo", "secret": "possível segredo", "privacy_path": "caminho com possível segredo",
+    "syntax_error": "erro de sintaxe", "review_budget": "limite de tamanho", "prompt_budget": "limite de tamanho do envio",
+    "file_size": "arquivo grande demais", "total_size": "limite total de leitura", "file_limit": "limite de arquivos",
+    "policy": "bloqueado pela política", "encoding": "codificação de texto não suportada",
+    "path_encoding": "nome de arquivo ilegível", "path_length": "caminho longo demais", "invalid_path": "caminho inválido",
+    "scope_absent": "pasta ou arquivo ausente do commit",
+    "extension": "tipo de arquivo não analisado", "hidden": "arquivo oculto", "binary": "arquivo binário",
+    "symlink": "link simbólico", "submodule": "submódulo Git", "other": "tipo especial do Git",
+}
+_SKIP_WHY = {"privacy": "por conter possível segredo", "secret": "por ter nome de arquivo de segredo",
+             "syntax_error": "por erro de sintaxe",
              "review_budget": "pelo limite de tamanho (use /analisar BYTES para ampliar)"}
+_ROUTINE_SKIPS = ("extension", "hidden", "binary", "symlink", "submodule", "other")  # expected, not a warning
 _LISTED = 5
 
 
 def _skip_label(reason) -> str:
-    return _safe(_SKIP_REASONS.get(reason, reason))
+    return _SKIP_REASONS.get(reason, "outro motivo")
 
 
 def _listed(paths) -> str:
@@ -139,11 +149,19 @@ def _listed(paths) -> str:
 
 
 def _skipped_notes(result: dict, paths_by_reason: dict) -> list:
-    """One warning per omission reason of /analisar, naming the files when they are known."""
-    notes = []
-    for reason, number in result["coverage"].get("skipped", {}).items():
+    """Routine omissions in one muted line; a warning per reason that limits the analysis, naming files."""
+    skipped = result["coverage"].get("skipped", {})
+    notes, routine = [], [reason for reason in _ROUTINE_SKIPS if skipped.get(reason)]
+    if routine:
+        number = sum(skipped[reason] for reason in routine)
+        noun = "arquivo fora da análise" if number == 1 else "arquivos fora da análise"
+        notes.append(Line(f"{_safe(number)} {noun} ({', '.join(_SKIP_REASONS[reason] for reason in routine)}).",
+                          "muted"))
+    for reason, number in skipped.items():
+        if reason in _ROUTINE_SKIPS:
+            continue
         noun = "arquivo ignorado" if number == 1 else "arquivos ignorados"
-        why = _SKIP_WHY.get(reason, f"({_skip_label(reason)})")
+        why = _SKIP_WHY.get(reason, f"({_skip_label(reason)})" if reason in _SKIP_REASONS else "por outro motivo")
         paths = paths_by_reason.get(reason) or []
         notes.append(Note(f"{_safe(number)} {noun} {why}" + (f": {_listed(paths)}" if paths else "") + ".", "warn"))
     if result.get("selection_status") == "partial" and not notes:
@@ -959,23 +977,25 @@ class Session:
             return {}
         try:
             root = repository_root(self.repo)
-            index = inventory(self.repo, scope, permits=policy_for(self.data_dir, root).includes,
+            authorized = self.repo
+            if self.investigation_id:  # the same directory the CLI authorizes for a case
+                from .investigations import audit_context
+                case = audit_context(self.data_dir, self.repo, self.investigation_id)
+                authorized = root / case["authorized_directory"]
+            index = inventory(authorized, scope, permits=policy_for(self.data_dir, root).includes,
                               include_config=self.include_config)
             if index.commit != result.get("commit"):
                 return {}
             scanned = set(result["coverage"]["scanned"])
             files = read_inventory(index, [path for path in index.entries
                                            if path.casefold().endswith(".py") and path not in scanned]).files
-        except (ValueError, OSError):
-            return {}
+        except (LedgerError, ValueError, OSError):
+            return {}  # the counts are still shown
         found: dict[str, list[str]] = {}
         for path, source in files.items():
             if privacy_flags({path: source}):
                 found.setdefault("privacy", []).append(path)
-                continue
-            try:
-                parse_source(source)
-            except (SyntaxError, RecursionError, ValueError):
+            elif self.ast_cache.parse(index.entries[path].oid, source)[0] is None:  # the analysis already parsed it
                 found.setdefault("syntax_error", []).append(path)
         return found
 
@@ -1063,7 +1083,8 @@ class Session:
         if param.startswith("[AUDIT_ID") and not arg:
             arg = self.audit_id
             if not arg:
-                raise ValueError(f"Use {command} AUDIT_ID. Consulte os IDs em /historico.")
+                raise ValueError(f"Use {PORTUGUESE_NAMES.get(command, command)} ID_DA_ANÁLISE. "
+                                 "Consulte os IDs em /historico.")
         if command == "/sair":
             if _rich():
                 minutes = int((time.monotonic() - self.started) // 60)
@@ -1161,9 +1182,8 @@ class Session:
             else:
                 if not (root / scope).is_relative_to(self.repo.resolve()):
                     raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
-                if not exists_in_head(root, scope):
-                    kind = "O arquivo" if Path(scope).suffix else "A pasta"
-                    raise ValueError(f"{kind} {_path_label(scope)} não existe no último commit. "
+                if head_kind(root, scope) is None:  # absent paths have no type to name
+                    raise ValueError(f"O caminho {_path_label(scope)} não existe no último commit. "
                                      "Use /indexar para ver os arquivos.")
             if self.scope != scope or not self.use_sources:
                 self.chat.clear()
@@ -1330,7 +1350,7 @@ _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Dig
 
 def _error_blocks(exc) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
-    text = _safe(exc)
+    text = human_error(_safe(exc), console=True)
     if not _rich():
         return [Note(f"ANACONDA: {text}", "error")]
     unknown = _UNKNOWN.fullmatch(text)

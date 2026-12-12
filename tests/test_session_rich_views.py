@@ -179,7 +179,7 @@ def test_generic_fields_nest_align_and_mark_states(rich):
     assert lines[0].index("3.14") == lines[1].index("indisponível")
 
 
-def test_generic_fields_plain_is_unchanged(capsys):
+def test_generic_fields_plain_translates_known_keys_and_keeps_the_rest(capsys):
     terminal._fields({"python": "3.14", "codex_cli": None, "git_ok": True, "extras": [], "lista": ["x"]})
     assert capsys.readouterr().out == "Python: 3.14\ncodex cli: indisponível\ngit ok: True\nextras: —\nlista\n  • x\n"
 

@@ -22,7 +22,7 @@ from .validation import minimize, ochiai
 from .codex import review
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
-from .display import print_answer, safe_text
+from .display import human_error, print_answer, safe_text
 from .ledger import audit_attempt, load, recent_attempts, save
 from .locking import audit_lock
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor, package_version
@@ -578,7 +578,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             if args.provider == "claude-code" and not args.authorized:
                 raise ValueError("Para enviar uma pergunta ao Claude Code, informe --authorized.")
             if args.repo is not None and not args.authorized:
-                raise ValueError(_AUTHORIZE_ANALYSIS)
+                raise ValueError("Para incluir o código do repositório na pergunta, acrescente --authorized "
+                                 "(confirma que você pode ler esse código).")
             if args.repo is not None and not args.scope:
                 raise ValueError("Para incluir fontes na pergunta, informe também --scope.")
             if args.scope is not None and args.repo is None:
@@ -667,7 +668,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                 cli_views.print_json(result)
         return 0
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-        _fail(f"ANACONDA: {safe_text(exc)}")
+        text = safe_text(exc)
+        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False)}")
         return 1
     except KeyboardInterrupt:
         _fail("ANACONDA: revisão interrompida.")

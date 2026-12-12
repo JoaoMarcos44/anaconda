@@ -56,7 +56,7 @@ class TerminalLocalViewsTests(unittest.TestCase):
                                  call([*base, "--policy", *common])])
         for command in ("/indexar", "/privacidade", "/politica"):
             self.assertIn(command, output)
-        for value in ("abc123", "src/modulo/a.py", "abcdef", "37", "file_limit",
+        for value in ("abc123", "src/modulo/a.py", "abcdef", "37", "limite de arquivos: 1",
                       "secret_pattern", "7", "src/**", "src/private/**"):
             self.assertIn(value, output)
         self.assertIn("Arquivos elegíveis: 2", output)

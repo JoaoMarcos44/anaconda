@@ -16,6 +16,25 @@ def safe_text(value: object, *, keep_newlines: bool = False) -> str:
     return "".join(result)
 
 
+_GIT_ERRORS = {
+    "Git command failed": "O Git não conseguiu ler o repositório. Confira se a pasta é um repositório Git com pelo "
+                          "menos um commit (git log).",
+    "Git operation timed out": "O Git demorou demais para responder. Tente de novo.",
+}
+_HISTORY_HINT = {True: " Use /historico.", False: " Use anaconda historico --repo CAMINHO para ver os IDs."}
+
+
+def human_error(text: str, *, console: bool) -> str:
+    """Presentation of an error message: Portuguese for Git's, and the next step where it was typed.
+
+    The exception and its text stay as raised; only what people read changes.
+    """
+    text = _GIT_ERRORS.get(text, text)
+    if text.startswith("ID de análise não encontrado: ") and text.endswith(".") and "Use " not in text:
+        text += _HISTORY_HINT[console]
+    return text
+
+
 def activity(message: str) -> None:
     """Acknowledge slow commands on an interactive terminal without affecting JSON or pipes."""
     from . import motion  # lazy: motion imports theme, which imports this module

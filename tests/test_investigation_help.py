@@ -136,7 +136,8 @@ def test_welcome_exposes_the_case_help_journey(width, monkeypatch, capsys):
     # The welcome now points to /ajuda (simples e didático); its footer leads to /ajuda investigação.
     text = welcome("codex", width, monkeypatch, capsys)
     assert any(line.split()[:1] == ["/ajuda"] for line in text.splitlines())
-    assert "/ajuda investigação" in terminal._HELP_FOOTER
+    terminal.Session().execute("/ajuda")  # the screen the welcome points to leads to the case commands
+    assert "/ajuda investigação" in " ".join(capsys.readouterr().out.split())
 
 
 def test_provider_command_remains_a_local_selection(capsys):
