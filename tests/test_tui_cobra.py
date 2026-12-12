@@ -228,3 +228,19 @@ def test_ask_pauses_the_snake_while_confirming(monkeypatch):
     monkeypatch.setattr(session.chat, "ask", ask)
     session.ask("pergunta")
     assert events == [("start", "Consultando codex"), ("pause",), ("confirm",), ("resume",), ("stop",)]
+
+
+# ---------------------------------------------------------------- P0-3 erros
+
+
+def test_errors_plain_keep_the_prefix_and_rich_split_the_instruction(rich_tty):
+    blocks = terminal._error_blocks(ValueError("Feche as aspas do argumento e tente novamente. Use /ajuda ler."))
+    assert [type(b).__name__ for b in blocks] == ["Note", "Line"]
+    assert blocks[0].text == "Feche as aspas do argumento e tente novamente." and "ANACONDA" not in blocks[0].text
+    assert blocks[1].text == "  Use /ajuda ler." and blocks[1].style == "muted"
+    unknown = terminal._error_blocks(ValueError("Comando desconhecido. Você quis dizer /analisar? Digite /ajuda."))
+    assert unknown[0].text == "Comando desconhecido · quis dizer /analisar?"
+
+
+def test_errors_in_plain_are_unchanged():
+    assert terminal._error_blocks(ValueError("x. Use /y.")) == [terminal.Note("ANACONDA: x. Use /y.", "error")]

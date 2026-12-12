@@ -1137,6 +1137,24 @@ class Session:
         self.use_sources = True
 
 
+_INSTRUCTION = re.compile(r"(?<=[.?!])\s+(?=(?:Use|Digite|Consulte|Confira|Informe|Escolha|Selecione) )")
+_UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Digite /ajuda\.")
+
+
+def _error_blocks(exc) -> list:
+    """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
+    text = _safe(exc)
+    if not _rich():
+        return [Note(f"ANACONDA: {text}", "error")]
+    unknown = _UNKNOWN.fullmatch(text)
+    if unknown:
+        dot = theme.glyph("dot", theme.mode())
+        hint = f" {dot} quis dizer {unknown.group(1)}?" if unknown.group(1) else ""
+        return [Note("Comando desconhecido" + hint, "error"), Line("  Digite /ajuda para ver os comandos.", "muted")]
+    message, *rest = _INSTRUCTION.split(text, maxsplit=1)
+    return [Note(message, "error"), *([Line("  " + rest[0], "muted")] if rest else [])]
+
+
 def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
@@ -1191,7 +1209,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                 if state.execute(line) is False:
                     return 0
             except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-                emit(Note(f"ANACONDA: {_safe(exc)}", "error"))
+                emit(*_error_blocks(exc))
     except EOFError:
         emit(Line("\nSessão encerrada.", "muted"))
         return 0

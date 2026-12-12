@@ -258,7 +258,7 @@ def test_session_errors_and_exit_in_rich(rich, monkeypatch, tmp_path):
     assert terminal.session(data_dir=tmp_path / "dados") == 0
     _assert_safe(out)
     assert "✗ " in _styled(out, "error")
-    assert "ANACONDA: /escopo ../\\u001b[2J" in _text(out)
+    assert "/escopo ../\\u001b[2J" in _text(out) and "ANACONDA:" not in _text(out)  # P0-3: rich sem prefixo
     assert "Sessão encerrada." in _styled(out, "muted")
 
 
