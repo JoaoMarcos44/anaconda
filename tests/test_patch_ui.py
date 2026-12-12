@@ -112,3 +112,12 @@ def test_diff_com_cr_solto_nao_vira_linha_de_contexto(visual, request, capsys):
     saida = capsys.readouterr().out
     assert "\\u000d" in saida
     assert all(not linha.strip() or linha.lstrip().startswith(("+", "┆", ":")) for linha in saida.splitlines())
+
+
+@pytest.mark.parametrize("visual", [False, True])
+def test_diff_crlf_legitimo_nao_mostra_cr_no_fim(visual, request, capsys):
+    if visual:
+        request.getfixturevalue("rich_tty")
+    patch_ui._mostrar_diff("-x = 1\r\n+x = 2\r\n")
+    saida = capsys.readouterr().out
+    assert "\\u000d" not in saida and "+x = 2" in saida

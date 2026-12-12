@@ -351,10 +351,10 @@ def _como_conjunto(inventario) -> frozenset[str]:
     return frozenset(getattr(inventario, "entries", inventario))
 
 
-def _quebra_escondida(linha: str) -> bool:
-    """True when ``linha`` holds a character Python treats as a line break, besides one final CR (CRLF files)."""
+def _quebra_escondida(linha: str) -> str:
+    """The first character Python treats as a line break in ``linha``, besides one final CR (CRLF files); else ''."""
     corpo = linha[:-1] if linha.endswith("\r") else linha
-    return len(("x" + corpo + "x").splitlines()) > 1
+    return next((char for char in corpo if len(f"x{char}x".splitlines()) > 1), "")
 
 
 def validar_patch(diff: str, inventario, politica, limites: Limites = Limites()) -> Validacao:
@@ -364,9 +364,13 @@ def validar_patch(diff: str, inventario, politica, limites: Limites = Limites())
         return Validacao(False, ("diff vazio",), (), 0, 0, sha256)
     if any(linha.startswith(_CABECALHO_DIFF) and linha.endswith("\r") for linha in diff.split("\n")):
         return Validacao(False, ("diff com fim de linha CRLF recusado; envie com LF",), (), 0, 0, sha256)
-    if any(_quebra_escondida(linha) for linha in diff.split("\n")):
-        return Validacao(False, ("quebra de linha escondida no meio de uma linha do diff (CR solto, \\v, \\f, "
-                                 "\\x1c-\\x1e, \\x85, U+2028/U+2029)",), (), 0, 0, sha256)
+    escondida = next(((numero, char) for numero, linha in enumerate(diff.split("\n"), 1)
+                      if (char := _quebra_escondida(linha))), None)
+    if escondida:
+        numero, char = escondida
+        return Validacao(False, (f"quebra de linha escondida ({char!r} na linha {numero} do diff): o Python a lê "
+                                 "como linha nova, mas a revisão mostraria uma linha só; remova o caractere",),
+                         (), 0, 0, sha256)
     try:
         arquivos = _analisar(diff)
     except _DiffInvalido as exc:
