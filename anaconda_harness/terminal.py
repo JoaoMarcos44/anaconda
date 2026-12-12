@@ -1084,8 +1084,8 @@ class Session:
                 return
             findings, scanned = len(result["findings"]), len(result["coverage"]["scanned"])
             summary = (f"{_count(findings, 'achado', 'achados')} das regras locais em "
-                       f"{_count(scanned, 'arquivo Python', 'arquivos Python')}. ID da análise ")
-            blocks = [Spans((("title", summary), ("accent", self.audit_id)))]
+                       f"{_count(scanned, 'arquivo Python', 'arquivos Python')}.")
+            blocks = [Spans((("title", summary),)), Spans((("", "ID da análise: "), ("accent", self.audit_id)))]
             empty = _nothing_analyzed(result)
             blocks += ([empty] if empty is not None else []) + _skipped_notes(result, paths_by_reason, self.one_shot)
             if result.get("omitted_findings"):

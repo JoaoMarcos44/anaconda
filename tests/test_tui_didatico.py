@@ -207,7 +207,7 @@ def test_saved_views_use_portuguese_labels_and_empty_state(project, monkeypatch,
 def test_export_keeps_markdown_escapes(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
-    audit_id = out.split("ID da análise ")[1].split()[0]
+    audit_id = out.split("ID da análise: ")[1].split()[0]
     from anaconda_harness.inspection import audit_markdown, repository_report
     exported = audit_markdown(profile.absolute(), repository_report(profile.absolute(), repo, audit_id))
     assert "audit\\_" in exported

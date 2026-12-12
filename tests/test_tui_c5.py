@@ -367,3 +367,14 @@ def test_outside_msys_nothing_changes(monkeypatch):
     out = _Stream(False)
     launcher.utf8_for_msys(out)
     assert out.calls == []
+
+
+# ---------------------------------------------------------------- item 16: ID da análise em linha própria
+
+
+def test_analysis_id_has_its_own_line(project, monkeypatch, capsys):
+    repo, profile = project
+    out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
+    lines = out.splitlines()
+    assert any(line.startswith("ID da análise: audit_") for line in lines)
+    assert any(line.endswith("1 arquivo Python.") for line in lines)
