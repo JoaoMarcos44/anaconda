@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from . import classes, console_ui, investigations, lenses, theme
+from . import classes, console_ui, investigations, lenses, report_ui, theme
 from .display import Cancelado, safe_text as _safe
 from .inspection import require_finding_directory
 from .ledger import classificar_achado
@@ -188,7 +188,8 @@ def _auto_rico(selecao: dict) -> None:
         sinais = item["sinais"]
         nota = f"{_safe(item['lente'])} · {len(sinais)} {'sinal' if len(sinais) == 1 else 'sinais'}"
         blocks.append(Title(_safe(_titulo_lente(item["lente"])), note=nota, level=2))
-        grupos = list(_por_arquivo(sinais).items())
+        grupos = sorted(((caminho, (sorted(linhas), papeis)) for caminho, (linhas, papeis) in _por_arquivo(sinais).items()),
+                        key=lambda grupo: report_ui.natural(grupo[0]))
         for caminho, (linhas, papeis) in grupos[:_ARQUIVOS]:
             onde = (f"linha {linhas[0]}" if len(linhas) == 1 else "linhas " + ", ".join(map(str, linhas))) if linhas else ""
             blocks.append(Spans((("", "  "), ("muted", theme.glyph("bullet", theme.mode()) + " "),

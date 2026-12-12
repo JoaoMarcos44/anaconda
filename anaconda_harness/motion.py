@@ -78,7 +78,7 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
     if when:
         parts.append(("class:muted", f" {dot} {when}"))
     used = theme.cells("".join(text for _, text in parts))
-    if width >= 40 and used + 2 + len(HINT) <= width:
+    if width >= 40 and used + 2 + len(HINT) <= width and HINT not in label:  # the label may already say it
         parts += [("", " " * (width - used - len(HINT) - 1)), ("class:muted", HINT)]
     return _fit_fragments(parts, width - 1)
 

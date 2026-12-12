@@ -5,6 +5,7 @@ Só apresentação: o JSON, o Markdown exportado e o modo simples não passam po
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from . import theme
 from .display import safe_text as _safe
@@ -38,6 +39,31 @@ def severity(value) -> tuple[str, str]:
 
 def state(value) -> str:
     return STATES.get(value, _safe(value))
+
+
+def _plain_words(text: str) -> str:
+    """``Em revisão``, ``EM_REVISAO`` and ``em-revisao`` all become ``em revisao``."""
+    bare = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return " ".join(re.split(r"[\s_-]+", bare.casefold())).strip()
+
+
+_TYPED_STATES = {_plain_words(name): canonical for canonical, name in STATES.items()}
+_TYPED_STATES.update({_plain_words(canonical): canonical for canonical in STATES})
+
+
+def typed_state(text: str) -> str | None:
+    """The canonical state for what a person typed (Portuguese or canonical, any case, accents optional)."""
+    return _TYPED_STATES.get(_plain_words(text))
+
+
+def state_word(value) -> str:
+    """The Portuguese state as one word to type: ``em-revisao``."""
+    return _plain_words(state(value)).replace(" ", "-")
+
+
+def natural(path) -> tuple:
+    """Order paths as people do: ``m2`` before ``m10``."""
+    return _natural(path)
 
 
 def _natural(path) -> tuple:

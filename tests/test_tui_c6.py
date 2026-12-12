@@ -113,7 +113,7 @@ def test_state_accepts_a_short_id_with_or_without_prefix(many, monkeypatch, caps
     assert out.count(f"Achado {short}") == 2
     assert "ANA101" in out and "app/a2.py:1" in out and "hipótese" in out
     assert "HYPOTHESIS" not in out.replace(f"/decidir {short} UNDER_REVIEW", "")
-    assert f"Próximo: /decidir {short} UNDER_REVIEW NOTA" in out
+    assert f"Próximo: /decidir {short} em-revisao NOTA" in out  # E2E: forma em português
 
 
 def test_decide_accepts_a_short_id(many, monkeypatch, capsys, rich_tty, no_send):
@@ -122,7 +122,7 @@ def test_decide_accepts_a_short_id(many, monkeypatch, capsys, rich_tty, no_send)
     _, findings = _findings(repo, profile)
     short = findings[0]["finding_id"][len("finding_"):][:8]
     out = _console([f'/repo "{repo}"', f"/decidir {short} under_review revisar à tarde"], profile, monkeypatch, capsys)
-    assert "em revisão" in out and "revisar à tarde" in out and "SUPPORTED" in out
+    assert "em revisão" in out and "revisar à tarde" in out and "sustentado" in out
 
 
 def test_short_id_resolver_rejects_ambiguity_listing_candidates(monkeypatch, tmp_path):
@@ -504,3 +504,81 @@ def test_wcwidth_is_a_declared_dependency():
     from pathlib import Path
     text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     assert re.search(r'"wcwidth>=0\.1\.4', text)
+
+
+# ---------------------------------------------------------------- E2E do ciclo 6
+
+
+@pytest.mark.parametrize("typed", ["em-revisao", "Em revisão", "EM_REVISAO", "under_review"])
+def test_decide_accepts_portuguese_state_names(typed, many, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = many
+    _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
+    _, findings = _findings(repo, profile)
+    short = findings[0]["finding_id"][len("finding_"):][:8]
+    out = _console([f'/repo "{repo}"', f'/decidir {short} {typed} "nota"'], profile, monkeypatch, capsys)
+    assert re.search(r"Estado\s+em revisão", out) and "✗" not in out
+    assert f"Próximo: /decidir {short} rejeitado|sustentado NOTA" in out
+
+
+def test_decide_refuses_a_state_in_portuguese_listing_the_allowed_ones(many, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = many
+    _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
+    _, findings = _findings(repo, profile)
+    short = findings[0]["finding_id"][len("finding_"):][:8]
+    out = _console([f'/repo "{repo}"', f"/decidir {short} corrigido nota", f"/decidir {short} xyz nota",
+                    f"/estado {short}"], profile, monkeypatch, capsys)
+    assert "invalid target state" not in out and "not allowed" not in out
+    assert " ".join(out.split()).count("use: em-revisao (UNDER_REVIEW)") == 2
+    assert f"Próximo: /decidir {short} em-revisao NOTA" in out
+
+
+def test_machine_transition_is_unchanged(many, monkeypatch, capsys, no_send):
+    repo, profile = many
+    _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
+    _, findings = _findings(repo, profile)
+    code = cli.main(["--transition", findings[0]["finding_id"], "--to", "em-revisao", "--note", "n",
+                     "--ledger-dir", str(profile)])
+    assert code == 1 and "invalid target state" in capsys.readouterr().err
+
+
+def test_snake_shows_the_cancel_hint_once():
+    m = theme.Mode(rich=True, color=False, width=120)
+    text = "".join(t for _, t in motion.spinner_frame(0, 2.0, 120, m, "Analisando app · Ctrl+C cancela"))
+    assert text.count("Ctrl+C cancela") == 1
+
+
+def test_lenses_auto_sorts_lines_and_files_naturally(rich_tty, capsys):
+    selection = {"lentes": [{"lente": "injecao", "sinais": [
+        "app/m10.py:3 (sink)", "app/m1.py:160 (sink)", "app/m1.py:55 (sink)", "app/m1.py:119 (sink)",
+        "app/m2.py:7 (sink)"]}], "omitidas": [], "indice": False}
+    lens_ui._auto(_LensSession(selection))
+    out = capsys.readouterr().out
+    assert out.index("app/m1.py") < out.index("app/m2.py") < out.index("app/m10.py")
+    assert "linhas 55, 119, 160" in out
+
+
+def test_search_screen_sorts_paths_naturally(tmp_path, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = _repo(tmp_path, {"app/m10.py": "alvo = 1\n", "app/m2.py": "x = 0\nalvo = 2\n"})
+    out = _console([f'/repo "{repo}"', "/buscar alvo"], profile, monkeypatch, capsys)
+    assert out.index("app/m2.py:2") < out.index("app/m10.py:1")
+
+
+@pytest.mark.parametrize("command, message", [
+    ("/lentes auto", "Busca de sinais cancelada."), ("/buscar x", "Busca cancelada."),
+    ("/indexar", "Indexação cancelada."), ("/cobertura", "Conferência de cobertura cancelada.")])
+def test_local_work_cancel_messages(command, message, monkeypatch, capsys):
+    session = terminal.Session()
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(session, "execute_command", stop)
+    session.execute(command)
+    assert message in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["achados", "relatorio"])
+def test_one_shot_without_an_id_names_the_cli(name, clean, capsys, no_send):
+    repo, profile = clean
+    assert cli.main([name, "--repo", str(repo), "--ledger-dir", str(profile)]) == 1
+    err = capsys.readouterr().err
+    assert f"Use anaconda {name} ID_DA_ANÁLISE — veja anaconda historico" in err and "/historico" not in err

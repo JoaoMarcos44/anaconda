@@ -710,6 +710,12 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
     return blocks + ([] if one_shot else [Line(_OTHER_LANGUAGES, "muted")])
 
 
+def _by_path(hits) -> list:
+    """Screen order of /buscar: path in natural order, then line (the JSON keeps the search order)."""
+    return sorted(hits, key=lambda hit: (report_ui.natural(hit["path"]),
+                                         hit["start_line"] if isinstance(hit.get("start_line"), int) else 0))
+
+
 def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> list:
     """Rich /buscar: a summary on top, ``caminho:linha`` in accent, the code below, then relations."""
     m = theme.mode()
@@ -725,7 +731,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
                                                ("title", f'Busca "{_safe(query)}"'),
                                                ("warn" if partial else "muted", summary)), hang=2)], m)
     shown = 0
-    for hit in found["results"]:
+    for hit in _by_path(found["results"]):
         snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
         fragments += theme.render([Line(""), Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),))], m)
         fragments += code_fragments([(line, "") for line in snippet.split("\n")], indent=4)
@@ -788,7 +794,8 @@ def _client_present(provider: str) -> bool:
 client_present = _client_present  # the suite replaces this hook: CI machines have no Codex
 _NOTHING_SENT = "Cancelado. Nada foi enviado."
 _CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
-              "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado.",
+              "/analisar": "Análise cancelada.", "/lentes": "Busca de sinais cancelada.", "/buscar": "Busca cancelada.",
+              "/indexar": "Indexação cancelada.", "/cobertura": "Conferência de cobertura cancelada.", "/implementar": "Pedido de patch cancelado.",
               "/aplicar": "Interrompido. Confira git status e git diff: o patch pode ter sido aplicado em parte."}
 
 
@@ -1314,7 +1321,7 @@ class Session:
         root = repository_root(self.repo)
         if command in {"/estado", "/decidir"}:
             if command == "/decidir":
-                parts = arg.split(maxsplit=2)
+                parts = _decision_parts(arg)
                 if len(parts) != 3:
                     raise ValueError("Use /decidir ID_DO_ACHADO ESTADO NOTA.")
                 note = _argument(parts[2])
@@ -1322,7 +1329,8 @@ class Session:
                     raise ValueError("Informe uma justificativa para a decisão.")
                 finding_id = resolve_finding_id(self.data_dir, parts[0], repository=root)
                 require_finding_directory(self.data_dir, root, finding_id, directory=self.repo)
-                decision = transition(self.data_dir, finding_id, parts[1].upper(), note, repository=root)
+                target = self._target_state(finding_id, parts[1], root)
+                decision = transition(self.data_dir, finding_id, target, note, repository=root)
             else:
                 finding_id = resolve_finding_id(self.data_dir, arg, repository=root)
                 require_finding_directory(self.data_dir, root, finding_id, directory=self.repo)
@@ -1387,6 +1395,18 @@ class Session:
             blocks += report_ui.finding_list(findings, states=states, limit=None)  # every ID: /estado needs them
         return blocks
 
+    def _target_state(self, finding_id: str, typed: str, root) -> str:
+        """The canonical state for /decidir (Portuguese names too), refused in Portuguese when not allowed."""
+        target = report_ui.typed_state(typed)
+        current = status(self.data_dir, finding_id, repository=root)["state"]
+        allowed = next_states(current)
+        if target in allowed:
+            return target
+        options = ", ".join(f"{report_ui.state_word(name)} ({name})" for name in allowed)
+        what = (f"Estado desconhecido: {_safe(typed)}." if target is None
+                else f"De {report_ui.state(current)} não se passa a {report_ui.state(target)}.")
+        raise ValueError(f"{what} A partir de {report_ui.state(current)}, use: {options}.")
+
     def _state_blocks(self, decision: dict) -> list:
         """Rich /estado and /decidir: one aligned block, states in Portuguese, the next /decidir to type."""
         finding_id, current = decision["finding_id"], decision["state"]
@@ -1413,7 +1433,8 @@ class Session:
                                 f"{report_ui.state(event['to'])} · {_safe(event['note'])}"))
         targets = next_states(current)
         if targets:
-            blocks += [Line(""), Line(f"Próximo: /decidir {short} {'|'.join(targets)} NOTA", "muted")]
+            words = "|".join(report_ui.state_word(name) for name in targets)
+            blocks += [Line(""), Line(f"Próximo: /decidir {short} {words} NOTA", "muted")]
         return blocks
 
     def _history_blocks(self, rows: list) -> list:
@@ -1482,6 +1503,8 @@ class Session:
                 if self.scope != "." and not self.investigation_id:  # /escopo forgets another scope's analysis
                     raise ValueError(f"Ainda não há análise para o escopo {_path_label(self.scope)}. Rode /analisar "
                                      f"ou use {name} ID (veja /historico).")
+                if self.one_shot:
+                    raise ValueError(f"Use anaconda {name[1:]} ID_DA_ANÁLISE — veja anaconda historico.")
                 raise ValueError(f"Use {name} ID_DA_ANÁLISE. Consulte os IDs em /historico.")
         if command == "/sair":
             if _rich():
@@ -1598,7 +1621,7 @@ class Session:
                            f"arquivos pesquisados · {coverage['returned_results']}/{coverage['candidate_results']} "
                            "resultados", "muted")]
             shown = 0
-            for hit in found["results"]:
+            for hit in _by_path(found["results"]):
                 blocks.append(Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),
                                      ("", f"  {_safe(hit['snippet'])}")), hang=2))
                 for relation in hit["relations"][:2]:
@@ -1728,6 +1751,17 @@ class Session:
         elif not self.use_sources:
             self.chat.clear()
         self.use_sources = True
+
+
+def _decision_parts(arg: str) -> list[str]:
+    """``ID ESTADO NOTA`` where ESTADO may be several words (``em revisão``, ``verificado por humano``)."""
+    parts = arg.split(maxsplit=2)
+    if len(parts) == 3:
+        for size in (3, 2):
+            words = arg.split(maxsplit=size + 1)
+            if len(words) == size + 2 and report_ui.typed_state(" ".join(words[1:size + 1])):
+                return [words[0], " ".join(words[1:size + 1]), words[-1]]
+    return parts
 
 
 _INSTRUCTION = re.compile(r"(?<=[.?!])\s+(?=(?:Use|Digite|Consulte|Confira|Informe|Escolha|Selecione) )")
