@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import io
 import os
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -86,9 +87,28 @@ class ConsoleFactoryTests(unittest.TestCase):
         with patch.object(console_ui.sys, "stdin", FakeStream(True)), \
              patch.object(console_ui.sys, "stdout", FakeStream(True)), \
              patch.dict(os.environ, {"TERM": "xterm"}), \
+             patch.object(console_ui, "_console_input", return_value="entrada") as native, \
              patch.object(console_ui, "_ConsoleUI") as console:
             self.assertIs(console_ui.interactive_console(COMMANDS), console.return_value)
-        console.assert_called_once_with(COMMANDS)
+        native.assert_called_once_with()
+        console.assert_called_once_with(COMMANDS, input="entrada")
+
+    def test_non_windows_keeps_prompt_toolkit_default_input(self):
+        with patch.object(console_ui.sys, "platform", "linux"):
+            self.assertIsNone(console_ui._console_input())
+
+    @unittest.skipUnless(sys.platform == "win32", "leitor nativo do console só existe no Windows")
+    def test_windows_reads_native_key_records_not_vt_text(self):
+        # Windows Terminal/ConPTY may encode keys as win32-input-mode
+        # (CSI Vk;Sc;Uc;Kd;Cs;Rc _). prompt_toolkit's VT reader does not decode
+        # them, so "a" + Enter showed up as "[65;30;97;1;32;1_[13;28;13;1;32;1_".
+        from prompt_toolkit.input.win32 import ConsoleInputReader, Vt100ConsoleInputReader
+
+        with patch("prompt_toolkit.input.win32._is_win_vt100_input_enabled", return_value=True):
+            native = console_ui._console_input()
+        self.assertIsInstance(native.console_input_reader, ConsoleInputReader)
+        self.assertNotIsInstance(native.console_input_reader, Vt100ConsoleInputReader)
+        self.assertFalse(native._use_virtual_terminal_input)
 
 
 class CompletionTests(unittest.TestCase):
