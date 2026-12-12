@@ -518,34 +518,59 @@ def _reject_typo(args, question: str) -> None:
                            'Para perguntar ao modelo, use anaconda --prompt "..."')
 
 
-# Git Bash (MSYS) turns "/ajuda" into "<install dir>/ajuda" before Python sees it.
-_MSYS_PATH = re.compile(r"[A-Za-z]:/(?:[^/]+/)*?(?:Git|msys64|msys32|msys2)/([\w-]+)", re.IGNORECASE)
+# Git Bash (MSYS) turns "/ajuda" into "<install root>/ajuda" before Python sees it. Only the real
+# install root counts (from the MSYS environment), never a folder that merely happens to be called "git".
+_MSYS_ROOT_VARIABLES = ("EXEPATH", "MSYSTEM_PREFIX", "MINGW_PREFIX")
+_WINDOWS_ABSOLUTE = re.compile(r"[A-Za-z]:/")
+_MSYS_SUBDIRS = {"bin", "usr", "mingw32", "mingw64", "ucrt64", "clang32", "clang64", "clangarm64"}
+
+
+def _msys_roots() -> tuple[str, ...]:
+    """Install roots under MSYS: each variable and, for ``.../bin`` or ``.../mingw64``, its parent."""
+    if not os.environ.get("MSYSTEM"):
+        return ()
+    roots = []
+    for variable in _MSYS_ROOT_VARIABLES:
+        value = os.environ.get(variable, "").replace("\\", "/").rstrip("/")
+        if not _WINDOWS_ABSOLUTE.match(value):
+            continue
+        roots.append(value)
+        parent, _, last = value.rpartition("/")
+        if last.casefold() in _MSYS_SUBDIRS and len(parent) > 2:
+            roots.append(parent)
+    return tuple(dict.fromkeys(roots))
 
 
 def _msys_name(word: str) -> str | None:
-    """The name after the Git Bash prefix of a converted ``/name``, or None."""
+    """The name after the install root in a Git Bash conversion of ``/name``, or None."""
     word = word.replace("\\", "/")
-    root = os.environ.get("EXEPATH", "").replace("\\", "/").rstrip("/")
-    if root and word.casefold().startswith(root.casefold() + "/") and re.fullmatch(r"[\w-]+", word[len(root) + 1:]):
-        return word[len(root) + 1:]
-    match = _MSYS_PATH.fullmatch(word)
-    return match.group(1) if match else None
+    for root in _msys_roots():
+        rest = word[len(root) + 1:]
+        if word[:len(root) + 1].casefold() == root.casefold() + "/" and re.fullmatch(r"[\w-]+", rest):
+            return rest
+    return None
 
 
-def _undo_msys(argv: list[str]) -> list[str]:
-    """``C:/Program Files/Git/ajuda`` is ``/ajuda`` when ``ajuda`` is a command: nothing else changes."""
-    out = []
-    for word in argv:
-        name = _msys_name(word)
-        out.append("/" + name if name is not None and command_name(name) in COMMANDS else word)
-    return out
+def _undo_msys_words(words: list[str]) -> list[str]:
+    """The positional words with ``/command`` restored: the first word, and the topics of ``ajuda``.
 
-
-def _refuse_msys(words: list[str] | None) -> None:
-    """A converted path in place of a command is refused before anything could be sent."""
-    name = _msys_name(words[0]) if words else None
-    if name is not None:
+    Option values never reach here (argparse already separated them). A converted path that is not a
+    command is refused before anything could be sent.
+    """
+    if not words:
+        return words
+    name = _msys_name(words[0])
+    if name is None:
+        first = words[0]
+    elif command_name(name) in COMMANDS:
+        first = "/" + name
+    else:
         raise _CommandTypo(f"O Git Bash converteu /{name} em caminho. Use anaconda {name} (sem barra).")
+    rest = list(words[1:])
+    if command_name(first) == "/ajuda":
+        rest = [f"/{topic}" if (topic := _msys_name(word)) is not None and command_name(topic) in COMMANDS
+                else word for word in rest]
+    return [first, *rest]
 
 
 def _cli_alias(words: list[str] | None) -> list[str] | None:
@@ -568,7 +593,7 @@ def _command_help(argv: list[str]) -> list[str]:
     try:
         with contextlib.redirect_stderr(io.StringIO()):
             words = _build_parser().parse_known_intermixed_args(rest)[0].words
-        command = parse_command(" ".join(words)) if words else None
+        command = parse_command(" ".join(_undo_msys_words(words))) if words else None
     except (SystemExit, ValueError):
         return argv
     if command is None or argv.index(words[0]) > flags[-1]:
@@ -605,12 +630,11 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         from .rsi import main_cli
         return main_cli(argv[1:])
 
-    argv = _command_help(_undo_msys(list(argv)))
+    argv = _command_help(list(argv))
     parser = _build_parser()
     args = parser.parse_intermixed_args(argv)
     try:
-        _refuse_msys(args.words)
-        args.words = _cli_alias(args.words)
+        args.words = _cli_alias(_undo_msys_words(args.words))
         args.ast_cache = ast_cache
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
             raise ValueError("--rule, --review-bytes e --test-results exigem --analyze.")

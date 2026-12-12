@@ -47,31 +47,87 @@ def _console(lines, data_dir, monkeypatch, capsys, **kwargs):
 # ---------------------------------------------------------------- item 1: Git Bash converts /command into a path
 
 
-@pytest.mark.parametrize("word", ["C:/Program Files/Git/ajuda", "D:/Ferramentas/Git/ajuda", "C:/msys64/ajuda"])
-def test_git_bash_converted_help_runs_the_help(word, monkeypatch, capsys, no_send):
-    monkeypatch.setenv("MSYSTEM", "MINGW64")
-    assert cli.main([word]) == 0
+_MSYS_ENVS = {
+    "git-for-windows": ({"EXEPATH": "C:\\Program Files\\Git\\bin", "MSYSTEM_PREFIX": "C:/Program Files/Git/mingw64"},
+                        "C:/Program Files/Git"),
+    "portable": ({"EXEPATH": "E:\\Apps\\PortableGit\\bin"}, "E:/Apps/PortableGit"),
+    "scoop": ({"EXEPATH": "C:\\Users\\me\\scoop\\apps\\git\\current\\bin"},
+              "C:/Users/me/scoop/apps/git/current"),
+    "msys2": ({"MSYSTEM_PREFIX": "C:/msys64/ucrt64", "MINGW_PREFIX": "C:/msys64/ucrt64"}, "C:/msys64"),
+}
+
+
+@pytest.fixture
+def msys(monkeypatch):
+    """Git Bash as it really looks to a native Python: MSYSTEM plus the install root in the environment."""
+    def activate(kind="git-for-windows"):
+        for name in ("EXEPATH", "MSYSTEM_PREFIX", "MINGW_PREFIX"):
+            monkeypatch.delenv(name, raising=False)
+        environ, root = _MSYS_ENVS[kind]
+        monkeypatch.setenv("MSYSTEM", "MINGW64")
+        for name, value in environ.items():
+            monkeypatch.setenv(name, value)
+        return root
+    return activate
+
+
+@pytest.mark.parametrize("kind", sorted(_MSYS_ENVS))
+def test_git_bash_converted_help_runs_the_help(kind, msys, capsys, no_send):
+    root = msys(kind)
+    assert cli.main([f"{root}/ajuda"]) == 0
     assert "Comandos da sessão" in capsys.readouterr().out
 
 
-def test_git_bash_converted_command_keeps_its_arguments(monkeypatch, capsys, no_send):
-    monkeypatch.setenv("MSYSTEM", "MINGW64")
-    assert cli.main(["C:/Program Files/Git/ajuda", "ler"]) == 0
+def test_msys2_prefix_form_is_also_a_command(msys, capsys, no_send):
+    msys("msys2")
+    assert cli.main(["C:/msys64/ucrt64/ajuda"]) == 0
+    assert "Comandos da sessão" in capsys.readouterr().out
+
+
+def test_git_bash_converted_command_keeps_its_arguments(msys, capsys, no_send):
+    root = msys()
+    assert cli.main([f"{root}/ajuda", f"{root}/ler"]) == 0  # ajuda's topic too
     assert "/ler" in capsys.readouterr().out
 
 
-def test_git_bash_converted_command_uses_exepath(monkeypatch, capsys, no_send):
-    monkeypatch.setenv("MSYSTEM", "MINGW64")
-    monkeypatch.setenv("EXEPATH", "E:\\Apps\\PortableGit")
-    assert cli.main(["E:/Apps/PortableGit/ajuda", "ler"]) == 0
-    assert "/ler" in capsys.readouterr().out
+def test_git_bash_converted_command_help_flag(msys, capsys, no_send):
+    root = msys()
+    assert cli.main([f"{root}/ler", "--help"]) == 0
+    assert "/ler CAMINHO" in capsys.readouterr().out
 
 
-def test_git_bash_converted_unknown_name_is_refused_and_not_sent(monkeypatch, capsys, no_send):
-    monkeypatch.setenv("MSYSTEM", "MINGW64")
-    assert cli.main(["C:/Program Files/Git/qualquercoisa"]) == 2
+def test_git_bash_converted_unknown_name_is_refused_and_not_sent(msys, capsys, no_send):
+    root = msys()
+    assert cli.main([f"{root}/qualquercoisa"]) == 2
     err = capsys.readouterr().err
     assert "O Git Bash converteu /qualquercoisa em caminho. Use anaconda qualquercoisa (sem barra)." in err
+
+
+@pytest.mark.parametrize("with_msys", [True, False])
+def test_option_values_and_other_folders_named_git_are_never_rewritten(with_msys, msys, monkeypatch, tmp_path,
+                                                                     capsys, no_send):
+    if with_msys:
+        msys()
+    else:
+        monkeypatch.delenv("MSYSTEM", raising=False)
+    repo = tmp_path / "fx" / "Git" / "repo"
+    (repo / "app").mkdir(parents=True)
+    git(repo, "init", "-q")
+    (repo / "app" / "m.py").write_text("x = 1\n", encoding="utf-8")
+    commit(repo)
+    code = cli.main(["--privacy", "--repo", repo.as_posix(), "--scope", "app", "--authorized",
+                     "--ledger-dir", str(tmp_path / "perfil")])
+    assert code == 0 and '"allowed_to_send"' in capsys.readouterr().out
+    for argv in (["--repo", "C:/Users/me/git/repo", "--plan"], ["--scope", "D:/src/Git/config", "--plan"]):
+        assert cli._undo_msys_words(argv) == argv
+
+
+@pytest.mark.parametrize("word", ["C:/x/Git/foo", "C:/Users/me/git/ajuda", "D:/src/Git/config"])
+def test_paths_outside_the_real_install_are_plain_words(word, msys, monkeypatch):
+    msys()
+    assert cli._msys_name(word) is None
+    monkeypatch.delenv("MSYSTEM")
+    assert cli._msys_name("C:/Program Files/Git/ajuda") is None  # PowerShell, cmd: nothing is converted
 
 
 def test_portuguese_alias_with_id_in_the_cli_is_a_command(monkeypatch, capsys, no_send, project):
@@ -441,3 +497,11 @@ def test_history_plain_mode_has_no_trail_line(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
     assert "o rastro termina aqui" not in out
+
+
+def test_only_known_subfolders_lead_to_the_parent_root(msys, monkeypatch):
+    msys()
+    monkeypatch.setenv("EXEPATH", "E:\\Apps\\PortableGit")
+    monkeypatch.delenv("MSYSTEM_PREFIX")
+    assert cli._msys_name("E:/Apps/PortableGit/ajuda") == "ajuda"
+    assert cli._msys_name("E:/Apps/ajuda") is None
