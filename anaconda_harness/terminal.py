@@ -23,7 +23,7 @@ from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES
 from . import console_ui
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .display import Cancelado, activity, human_error, print_answer, safe_text as _safe
+from .display import Cancelado, activity, human_error, print_answer, repository_hint, safe_text as _safe
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
 from .locking import audit_lock
@@ -35,7 +35,7 @@ from .reader import read_source
 from .reporting import classes_section
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, provider_capabilities, validate_settings
 from .session_state import checkpoint, resume
-from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root
+from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root, repository_state
 from .static_rules import RULES
 from .theme import Commands, Field, Item, Line, Meter, Note, Spans, Title, emit
 from .workflow import next_states, prior_git_blobs, status, transition
@@ -1297,13 +1297,17 @@ class Session:
         elif command == "/repo":
             self.select_repository(Path(arg))
             emit(Note(f"Repositório selecionado: {_path_label(self.repo)}", "ok"))
+            if (hint := repository_hint(self.repo, console=True)) is not None:  # no commit yet: say how
+                emit(Note(hint, "warn"))
+            else:
+                emit(Line("  Próximo passo: /analisar, /escopo PASTA ou digite uma pergunta.", "muted"))
         elif command == "/escopo":
             scope = _scope(arg.replace("\\", "/"))
             try:
                 root = repository_root(self.repo)
             except ValueError:
-                if self.investigation_id:
-                    raise ValueError("Não foi possível abrir o repositório Git indicado.") from None
+                raise ValueError(repository_hint(self.repo, console=True)
+                                 or "Não foi possível abrir o repositório Git indicado.") from None
             else:
                 if not (root / scope).is_relative_to(self.repo.resolve()):
                     raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
@@ -1455,7 +1459,8 @@ class Session:
         try:
             root = repository_root(candidate)
         except ValueError as exc:
-            raise ValueError("Não foi possível abrir o repositório Git indicado.") from exc
+            raise ValueError(repository_hint(candidate, console=True)
+                             or "Não foi possível abrir o repositório Git indicado.") from exc
         subdir = candidate.relative_to(root).as_posix()
         target = scope if scope is not None else (self.scope if candidate == self.repo else subdir)
         if scope is None and target == ".":
@@ -1476,9 +1481,9 @@ _INSTRUCTION = re.compile(r"(?<=[.?!])\s+(?=(?:Use|Digite|Consulte|Confira|Infor
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Digite /ajuda\.")
 
 
-def _error_blocks(exc) -> list:
+def _error_blocks(exc, repo: Path | None = None) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
-    text = human_error(_safe(exc), console=True)
+    text = human_error(_safe(exc), console=True, repo=repo)
     if isinstance(exc, Cancelado):  # the person said no: information, not a failure
         return [Note(text, "info")]
     if not _rich():
@@ -1538,6 +1543,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         for name, purpose in first_steps(state.provider):
             print(f"  {name:<18} {purpose}")
         print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
+    if repository_state(state.repo) == "none":
+        emit(Note("Sem repositório Git nesta pasta — use /repo CAMINHO", "warn"))
     with console_ui.active(console):  # confirmations read through the console (Ctrl+C cancels them)
         try:
             while True:
@@ -1550,7 +1557,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                     if console:
                         console.mark_error(False)
                 except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-                    emit(*_error_blocks(exc))
+                    emit(*_error_blocks(exc, state.repo))
                     if console:
                         console.mark_error(not isinstance(exc, Cancelado))
         except EOFError:

@@ -470,6 +470,19 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
     return root, _head(root, env, deadline)
 
 
+def repository_state(path: Path) -> str | None:
+    """"repo", "empty" (no commit yet), "none" (not a Git folder) or None (Git itself failed): read only."""
+    try:
+        root = repository_root(Path(path))
+    except ValueError as exc:
+        return "none" if str(exc) == "Git command failed" else None
+    try:
+        _head(root, _environment(), time.monotonic() + TIMEOUT_SECONDS)
+    except ValueError as exc:
+        return "empty" if str(exc) == "Git command failed" else None
+    return "repo"
+
+
 class NoCommits(ValueError):
     """The repository exists but HEAD has no commit yet."""
 

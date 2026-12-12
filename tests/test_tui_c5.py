@@ -86,3 +86,89 @@ def test_cli_hints_use_the_form_without_slash():
     from anaconda_harness.display import human_error
     assert "anaconda /" not in " ".join(text for pair in cli_help.USAGE for text in pair)
     assert "anaconda achados ID_DA_ANÁLISE" in human_error("ID do achado não encontrado: x.", console=False)
+
+
+# ---------------------------------------------------------------- itens 2, 3 e 4: Git em português, pasta sem Git
+
+
+NOT_A_REPO = "Esta pasta não é um repositório Git. Use /repo CAMINHO ou rode git init."
+NO_COMMITS = "O repositório ainda não tem commits. Rode git add . e git commit -m inicial."
+
+
+@pytest.fixture
+def plain_dir(tmp_path):
+    folder = tmp_path / "solta"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def empty_repo(tmp_path):
+    repo = tmp_path / "vazio"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    return repo
+
+
+def test_repository_state_tells_folder_empty_and_ready(plain_dir, empty_repo, project):
+    from anaconda_harness.snapshot import repository_state
+    assert repository_state(plain_dir) == "none"
+    assert repository_state(empty_repo) == "empty"
+    assert repository_state(project[0]) == "repo"
+
+
+def test_repo_on_a_plain_folder_says_it_is_not_git(plain_dir, tmp_path, monkeypatch, capsys):
+    out = _console([f'/repo "{plain_dir}"'], tmp_path / "perfil", monkeypatch, capsys)
+    assert NOT_A_REPO in out
+
+
+def test_repo_without_commits_says_how_to_commit(empty_repo, tmp_path, monkeypatch, capsys):
+    out = _console([f'/repo "{empty_repo}"', "/escopo app"], tmp_path / "perfil", monkeypatch, capsys)
+    assert NO_COMMITS in out
+
+
+def test_repo_success_shows_the_next_step(project, monkeypatch, capsys):
+    repo, profile = project
+    out = _console([f'/repo "{repo}"'], profile, monkeypatch, capsys)
+    assert "Repositório selecionado" in out and "Próximo passo: /analisar" in out
+
+
+def test_scope_outside_a_repository_is_refused(plain_dir, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(plain_dir)
+    out = _console(["/escopo qualquer/coisa", "/contexto"], tmp_path / "perfil", monkeypatch, capsys)
+    assert NOT_A_REPO in out and "Escopo selecionado" not in out
+
+
+def test_welcome_warns_when_the_folder_is_not_git(plain_dir, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(plain_dir)
+    out = _console([], tmp_path / "perfil", monkeypatch, capsys)
+    assert "Sem repositório Git nesta pasta — use /repo CAMINHO" in out
+
+
+def test_welcome_is_quiet_inside_a_repository(project, monkeypatch, capsys):
+    repo, profile = project
+    monkeypatch.chdir(repo)
+    assert "Sem repositório Git" not in _console([], profile, monkeypatch, capsys)
+
+
+def test_generic_git_failure_names_the_cause_when_known(plain_dir, empty_repo):
+    from anaconda_harness.display import human_error
+    assert human_error("Git command failed", console=True, repo=plain_dir) == NOT_A_REPO
+    assert human_error("Git command failed", console=True, repo=empty_repo) == NO_COMMITS
+    assert human_error("Git command failed", console=False, repo=plain_dir) == (
+        "Esta pasta não é um repositório Git. Use --repo CAMINHO ou rode git init.")
+
+
+@pytest.mark.parametrize("raised, console, expected", [
+    ("Git tree exceeds entry limit", True, "O repositório tem arquivos demais para ler de uma vez (limite de 50000). "
+                                           "Use /escopo PASTA para focar uma parte."),
+    ("Git tree exceeds entry limit", False, "O repositório tem arquivos demais para ler de uma vez (limite de 50000). "
+                                            "Use --scope PASTA para focar uma parte."),
+    ("Git executable not found in absolute PATH entries", True,
+     "O Git não foi encontrado. Instale o Git e confira com git --version."),
+    ("Git tree command failed", True, "O Git não conseguiu listar os arquivos do commit."),
+    ("Git tree could not be read", False, "O Git não conseguiu listar os arquivos do commit."),
+])
+def test_more_git_errors_are_portuguese(raised, console, expected):
+    from anaconda_harness.display import human_error
+    assert human_error(raised, console=console) == expected

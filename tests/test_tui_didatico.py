@@ -166,7 +166,7 @@ def test_scope_in_a_repository_without_commits(tmp_path, monkeypatch, capsys):
     repo.mkdir()
     git(repo, "init", "-q")
     out = _console([f'/repo "{repo}"', "/escopo app"], tmp_path / "perfil", monkeypatch, capsys)
-    assert "O repositório ainda não tem commits; faça um commit antes de escolher a pasta." in out
+    assert "O repositório ainda não tem commits. Rode git add . e git commit -m inicial." in out
     assert "Git command failed" not in out and "último commit" not in out
 
 
