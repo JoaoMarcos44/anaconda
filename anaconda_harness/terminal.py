@@ -33,8 +33,8 @@ from .provider_usage import TOTAL_INPUT, token_counts
 from .ledger import classes_por_achado
 from .reader import read_source
 from .reporting import classes_section
-from .review import (AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, ProviderError, provider_capabilities,
-                     validate_settings)
+from .review import (AUDIT_PROVIDERS, DAYBREAK_DISABLED, DEFAULT_MODELS, DESTINATIONS, SKILLS, ProviderError,
+                     provider_capabilities, validate_settings)
 from .session_state import checkpoint, resume
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root, repository_state
 from .static_rules import RULES
@@ -805,8 +805,7 @@ _EMPTY = {  # rich only: what to do when a list is empty
 _SEND_PROMPT = "Digite sim para enviar (Enter cancela): "
 _CONFIG_NOTE = ("Com /config on, um .json, .toml ou .yaml do último commit entra quando o escopo é o próprio arquivo, "
                 "e os workflows quando o escopo é .github/workflows.")
-_DAYBREAK_NOTE = ("O Daybreak Blue exige inscrição aprovada na sua conta; sem ela o provedor recusa o pedido. "
-                  "/daybreak off desfaz.")
+_DAYBREAK_STATUS = "Daybreak: desativado no ANACONDA (exige inscrição aprovada)"
 _CLIENT_MISSING = "O Codex CLI não está instalado. Instale-o e confira com /diagnostico."
 
 
@@ -1277,12 +1276,9 @@ class Session:
             mode = (arg or "status").casefold()
             if mode not in {"on", "off", "status"}:
                 raise ValueError("Use /daybreak [on|off|status].")
-            if mode != "status":
-                validate_settings(self.provider, self.model, mode == "on", self.skill)
-                self.blue = mode == "on"
-            _show_program(self.blue)
-            if mode == "on" and _rich():
-                emit(Line(_DAYBREAK_NOTE, "muted"))
+            if mode == "on":
+                raise ValueError(DAYBREAK_DISABLED)
+            emit(Line(_DAYBREAK_STATUS))
         elif command == "/orcamento":
             if arg:
                 if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
@@ -1809,6 +1805,8 @@ class Session:
             self.scope, self.model, self.budget = saved["scope"], saved["model"], saved["budget_tokens"]
             self.audit_id = saved["audit_id"]
             self.provider, self.blue, self.skill = saved["provider"], saved["blue"], saved["skill"]
+            if saved.get("daybreak_ignored"):
+                emit(Note(_DAYBREAK_STATUS + ". O checkpoint pedia o Daybreak; a sessão segue sem ele.", "warn"))
             if self.provider == "claude":
                 emit(Note("O checkpoint guarda a antiga API. Escolha /provedor claude-code ou /provedor codex antes de "
                           "enviar.", "warn"))

@@ -194,8 +194,6 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
                "-c", "skills.include_instructions=false", "-c", "project_doc_max_bytes=0",
                "-c", 'service_tier="default"',
                "--json", "--model", model]
-    if blue:
-        options.extend(["--cyber-access-program", "daybreak_blue"])
     settings = {"protocol": "codex-exec-json-v1", "requested_options": options, "timeout": TIMEOUT_SECONDS}
     if schema is not None:
         settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()

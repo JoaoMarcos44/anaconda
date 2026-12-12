@@ -51,7 +51,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
         "assert 'forced_login_method=\"chatgpt\"' in args and 'model_provider=\"openai\"' in args\n"
         "assert not {'OPENAI_API_KEY','OPENAI_BASE_URL','CODEX_ACCESS_TOKEN','CODEX_REFRESH_TOKEN_URL_OVERRIDE'} & os.environ.keys()\n"
         "assert '--ephemeral' in args and args[args.index('--sandbox') + 1] == 'read-only'\n"
-        "assert args[args.index('--cyber-access-program') + 1] == 'daybreak_blue'\n"
+        "assert '--cyber-access-program' not in args\n"
         "assert not list(pathlib.Path.cwd().iterdir())\n"
         "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
         f"with pathlib.Path({str(log)!r}).open('a', encoding='utf-8') as f: print(json.dumps(prompt), file=f)\n"
@@ -68,6 +68,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
     printed = capsys.readouterr().out
     assert "Comando desconhecido" in printed and "Até logo." in printed and "/plano não recebe argumentos" in printed
     assert "Tokens lidos do cache na última resposta: 7" in printed
+    assert "desativado no ANACONDA" in printed
     assert "/sair\nresposta\\u001b[2J" in printed and "\x1b" not in printed
     prompts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert len(prompts) == 3

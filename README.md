@@ -32,7 +32,7 @@ anaconda update
 anaconda --version
 ```
 
-Os comandos da sessão também funcionam diretamente no shell. Use `anaconda ajuda ler` para ver a sintaxe de leitura e `anaconda ler src/main.py --repo .` para ler as linhas do commit. `anaconda daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console daybreak on`. No Git Bash, escreva o comando sem a barra (o Git Bash converte `/ajuda` em um caminho). Quando a saída do Git Bash não é um terminal (pipe ou arquivo), o texto sai em UTF-8 para preservar os acentos; JSON e SARIF não mudam, pois já são ASCII. Se você definiu `PYTHONIOENCODING`, ela prevalece. Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
+Os comandos da sessão também funcionam diretamente no shell. Use `anaconda ajuda ler` para ver a sintaxe de leitura e `anaconda ler src/main.py --repo .` para ler as linhas do commit. `anaconda daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console config on`. No Git Bash, escreva o comando sem a barra (o Git Bash converte `/ajuda` em um caminho). Quando a saída do Git Bash não é um terminal (pipe ou arquivo), o texto sai em UTF-8 para preservar os acentos; JSON e SARIF não mudam, pois já são ASCII. Se você definiu `PYTHONIOENCODING`, ela prevalece. Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
 
 Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos recentes. Comandos de leitura e análise, como `/analisar`, `/escopo`, `/ler` e `/investigar`, voltam com seus argumentos (até 120 caracteres); perguntas, `/buscar`, `/perguntar`, `/implementar`, `/decidir` e `/login` ficam fora dessa lista. Veja os atalhos com `/ajuda teclas`.
 
@@ -85,7 +85,11 @@ O Codex é o provedor padrão da conversa. A auditoria formal e o benchmark veri
 
 Para entrar com o ChatGPT, digite `/login entrar` no console ou `anaconda codex login` no shell. O Codex oficial abre o navegador quando precisa autenticar e reutiliza uma sessão já confirmada. `/login codex` e `anaconda codex login status` consultam a sessão. O comando `/login entrar` abre o login do Codex mesmo com o Claude Code selecionado. Para entrar com o Claude, use `claude auth login`.
 
-`/daybreak` registra o programa solicitado. A habilitação da conta depende de confirmação do provedor. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
+### Daybreak desativado
+
+O Daybreak está desativado no ANACONDA. O programa Daybreak Blue da OpenAI exige inscrição aprovada (com login por chave física FIDO2), e escolher o programa ou um modelo `gpt-daybreak*` não concede acesso. Como o ANACONDA não consegue verificar a inscrição, ele recusa `--blue`, `/daybreak on` e os modelos `gpt-daybreak*` antes de qualquer envio; um checkpoint antigo com o Daybreak volta desligado. [Política da OpenAI](https://help.openai.com/en/articles/20001734)
+
+Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
 
 Com um transporte de auditoria compatível, `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/achados` para copiar o ID de um achado, `/estado ID_DO_ACHADO` para consultar as decisões possíveis (basta o ID curto, os 8 primeiros caracteres hexadecimais exibidos em `/achados`, com ou sem `finding_`; no terminal, `anaconda estado PREFIXO` também funciona) e `/decidir ID_DO_ACHADO UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
 

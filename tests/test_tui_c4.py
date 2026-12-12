@@ -242,7 +242,7 @@ def test_daybreak_without_argument_only_shows_the_status(capsys):
     session = terminal.Session()
     session.execute("/daybreak")
     assert session.blue is False
-    assert "padrão" in capsys.readouterr().out
+    assert "Daybreak: desativado no ANACONDA" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- item 18: anaconda COMANDO --help

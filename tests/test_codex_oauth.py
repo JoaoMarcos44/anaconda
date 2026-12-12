@@ -126,7 +126,7 @@ def test_browser_exit_alone_never_confirms_login(monkeypatch, result, kind):
     assert caught.value.kind == kind
 
 
-def test_release_pin_matches_only_known_binary_and_explicit_pin_takes_precedence(tmp_path, monkeypatch):
+def test_release_pin_matches_only_known_binary_and_ignores_the_pin_variable(tmp_path, monkeypatch):
     binary = tmp_path / "codex"
     header = b"MZ00" if os.name == "nt" else b"\xcf\xfa\xed\xfe" if sys.platform == "darwin" else b"\x7fELF"
     binary.write_bytes(header + b"fixture")
@@ -134,10 +134,9 @@ def test_release_pin_matches_only_known_binary_and_explicit_pin_takes_precedence
     pin = "ANACONDA_CODEX_SHA256"
     monkeypatch.delenv(pin, raising=False)
     assert executables.verified(str(binary), pin, "codex", release_digests=(digest,)) == ([str(binary)], digest)
-    for explicit in ("", "invalid", "a" * 64):
+    for explicit in ("", "invalid", "a" * 64):  # published digests only: a local pin cannot widen or narrow them
         monkeypatch.setenv(pin, explicit)
-        with pytest.raises(ProviderError, match="checksum"):
-            executables.verified(str(binary), pin, "codex", release_digests=(digest,))
+        assert executables.verified(str(binary), pin, "codex", release_digests=(digest,)) == ([str(binary)], digest)
     monkeypatch.delenv(pin)
     binary.write_bytes(header + b"updated")
     with pytest.raises(ProviderError, match="checksum"):

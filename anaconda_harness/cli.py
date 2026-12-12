@@ -37,7 +37,7 @@ from .inspection import audit_markdown
 from .reporting import compare_evidence
 from .retrieval import search_index
 from .provenance import digest, finish, require_identity
-from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, TIMEOUT_SECONDS, ProviderError, render_prompt, unique_object, validate_settings
+from .review import AUDIT_PROVIDERS, DAYBREAK_DISABLED, DEFAULT_MODELS, DESTINATIONS, SKILLS, TIMEOUT_SECONDS, ProviderError, render_prompt, unique_object, validate_settings
 from .snapshot import _scope, inventory, read_inventory, repository_root
 from .workflow import prior_coverage, prior_git_blobs, status, transition
 
@@ -116,8 +116,7 @@ def _build_parser() -> Parser:
     provider.add_argument("--budget-bytes", "--budget-tokens", dest="budget_tokens", metavar="BYTES", type=int,
                           default=32_000, help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
     provider.add_argument("--blue", action="store_true",
-                          help="solicitar o programa oficial Daybreak Blue do Codex (acesso especial da conta; "
-                               "o provedor confirma a habilitação)")
+                          help="Daybreak Blue: desativado no ANACONDA (exige inscrição aprovada no programa da OpenAI)")
     provider.add_argument("--expect-selection", metavar="SHA256",
                           help="enviar somente o lote e destino identificados pela prévia --privacy")
 
@@ -654,6 +653,9 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     argv = _command_help(list(argv))
     parser = _build_parser()
     args = parser.parse_intermixed_args(argv)
+    if args.blue:
+        _fail(f"ANACONDA: {DAYBREAK_DISABLED}")
+        return 2  # refused before anything is read or sent
     try:
         args.words = _cli_alias(_undo_msys_words(args.words))
         args.ast_cache = ast_cache

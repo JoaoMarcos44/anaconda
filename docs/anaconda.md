@@ -43,9 +43,9 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
-No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
-Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
-o executável. Um checksum configurado explicitamente tem prioridade.
+No Windows, o ANACONDA aceita somente os checksums dos binários oficiais publicados do Codex
+(0.174.0 e 0.177.3) e ignora `ANACONDA_CODEX_SHA256`; se o Codex se atualizou, é preciso atualizar o ANACONDA.
+Em Linux e macOS, configure `ANACONDA_CODEX_SHA256` após verificar o executável.
 
 | Comando | Ação |
 | --- | --- |
@@ -60,10 +60,10 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
-| `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
+| `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
-| `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
-| `/daybreak` (ou `/daybreak status`) e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
+| `/daybreak on` | Recusado: o Daybreak está desativado no ANACONDA (veja Daybreak desativado). |
+| `/daybreak` (ou `/daybreak status`) e `/daybreak off` | Mostrar que o Daybreak está desativado no ANACONDA. |
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
 | `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado; mostrar até duas origens por destino, relações omitidas e chamadas sem resolução. |
@@ -84,6 +84,10 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/benchmark [CAMINHO_JSON]` | Mostrar os casos do corpus ou pontuar o arquivo de resultados informado. |
 | `/doctor` | Verificar o ambiente local e a disponibilidade dos executáveis. |
 | `/implementar TEXTO`, `/patches`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Pedir e validar estaticamente um patch sem executá-lo, listar os patches, revisar e testar um patch `VALIDADO` antes de aplicá-lo na árvore de trabalho com dupla confirmação e sem commit, ou descartá-lo. [Guia do auto-RSI](auto-rsi.md) |
+
+### Daybreak desativado
+
+O Daybreak está desativado no ANACONDA. O programa Daybreak Blue da OpenAI exige inscrição aprovada (com login por chave física FIDO2), e escolher o programa ou um modelo `gpt-daybreak*` não concede acesso. Como o ANACONDA não consegue verificar a inscrição, ele recusa `--blue`, `/daybreak on` e os modelos `gpt-daybreak*` antes de qualquer envio; um checkpoint antigo com o Daybreak volta desligado. [Política da OpenAI](https://help.openai.com/en/articles/20001734)
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
 
@@ -234,7 +238,7 @@ anaconda --repo C:\lab\meu-projeto --scope src --provider claude-code --model ID
 anaconda auditar --repo C:\lab\meu-projeto --scope src --provider claude-code --model ID_EXATO
 ```
 
-O Hermes só aceita um relatório quando o cliente informa a identidade do modelo. Para `codex exec --json`, o harness identifica a ausência desse campo antes de enviar a auditoria. A conversa com Codex continua disponível e mostra o estado de identidade da resposta. O modelo é escolhido pelo operador. Para solicitar o programa oficial em uma conta habilitada, acrescente `--blue` e informe o modelo autorizado. O adaptador traduz essa opção para `--cyber-access-program daybreak_blue`. A disponibilidade depende da conta e do servidor. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
+O Hermes só aceita um relatório quando o cliente informa a identidade do modelo. Para `codex exec --json`, o harness identifica a ausência desse campo antes de enviar a auditoria. A conversa com Codex continua disponível e mostra o estado de identidade da resposta. O modelo é escolhido pelo operador. A opção `--blue` sai com código 2 sem enviar nada: o Daybreak está desativado. O contrato de CLI foi conferido na versão 0.174.0. [Documentação oficial do Codex](https://developers.openai.com/codex/noninteractive)
 
 Antes de uma auditoria formal, consulte `anaconda login claude-code`. O cliente precisa confirmar a modalidade de autenticação compatível e o acesso ao modelo escolhido. Para consultar o login da conversa com Codex, use `codex login status`.
 

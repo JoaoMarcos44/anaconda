@@ -70,7 +70,7 @@ class AnacondaTests(unittest.TestCase):
     def test_audit_and_offline_recall(self):
         self.git_fixture()
         with patch.object(codex, "verified_binary", side_effect=AssertionError("preflight launched a client")):
-            code, output, error = self.run_cli(self.args + ["--blue"])
+            code, output, error = self.run_cli(self.args)
         self.assertEqual(code, 1)
         unknown, = self.attempts()
         self.assertEqual(unknown["provider_execution"]["evaluation_status"], "inconclusive")

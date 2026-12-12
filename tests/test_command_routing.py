@@ -22,7 +22,7 @@ def test_local_commands_share_routing_and_never_submit(monkeypatch, capsys):
     monkeypatch.setattr(codex, "complete", lambda *a, **kw: pytest.fail("local command sent to model"))
     for args in (["/daybreak", "status"], ["daybreak status"], ["daybreak", "status"]):
         assert cli.main(args) == 0
-        assert capsys.readouterr().out.strip() == "Programa solicitado: padrão"
+        assert capsys.readouterr().out.strip() == "Daybreak: desativado no ANACONDA (exige inscrição aprovada)"
     assert cli.main(["help", "ler"]) == 0
     assert "/ler CAMINHO" in capsys.readouterr().out
     for args in (["/ajuad"], ["/ler"], ["codex", "login", "--", "anything"], ["/ajuda", "--format=json"]):
