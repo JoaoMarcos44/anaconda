@@ -444,6 +444,9 @@ class _ConsoleUI:
             self._print(FormattedText(wordmark[:-2]), end="")  # everything but the rule and its newline
             self._play_intro(live)
             wordmark = wordmark[-1:]
+        elif motion.reduced_motion():  # the snake at rest: no animation, still a greeting
+            still = theme.glyph("diamond", mode) + motion.BODY_ASCII + " sem animação"
+            wordmark = wordmark + theme.render([theme.Line(still, "muted")], mode)
         self._print(FormattedText(wordmark + theme.render(blocks, mode)))
 
     def _play_intro(self, m: theme.Mode) -> None:

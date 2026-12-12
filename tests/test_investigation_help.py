@@ -13,7 +13,7 @@ from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.utils import get_cwidth
 
 from anaconda_harness import claude_code, cli, codex, console_ui, conversation, terminal
-from anaconda_harness.commands import COMMANDS, COMMAND_GROUPS, command_name
+from anaconda_harness.commands import COMMANDS, COMMAND_GROUPS, command_name, shown_description
 
 
 NEEDED = {"/casos", "/caso", "/caso-retomar", "/caso-exportar"}
@@ -64,11 +64,11 @@ def test_full_catalog_and_every_existing_command_topic_remain_available(capsys):
     session = terminal.Session()
     session.execute("/ajuda")
     assert commands_in(capsys.readouterr().out) == set(COMMANDS)
-    for name, (arguments, description) in COMMANDS.items():
+    for name in COMMANDS:
         for topic in (name, name.lstrip("/")):
             session.execute(f"/ajuda {topic}")
             console = capsys.readouterr().out
-            assert terminal._usage(name)[0] in console and description in console  # /achados names /findings
+            assert terminal._usage(name)[0] in console and shown_description(name) in console  # ciclo 5: texto exibido
             assert cli.main(["ajuda", topic]) == 0
             assert capsys.readouterr().out == console
 

@@ -402,3 +402,42 @@ def test_existing_gitignore_and_custom_folders_are_left_alone(tmp_path):
     with audit_lock(tmp_path / "perfil"):
         pass
     assert not (tmp_path / "perfil" / ".gitignore").exists()
+
+
+# ---------------------------------------------------------------- E1 e E2: encantamento estático
+
+
+class _Recording(_Output):
+    def __init__(self):
+        self.text = []
+
+    def write(self, data):
+        self.text.append(data)
+
+    write_raw = write
+
+
+@pytest.mark.parametrize("reduced", [True, False])
+def test_reduced_motion_opening_is_a_static_line(reduced, monkeypatch):
+    if reduced:
+        monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1")
+    else:
+        monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+        monkeypatch.delenv("ANACONDA_NO_ANIMATION", raising=False)
+    monkeypatch.setattr(console_ui.motion, "intro_allowed", lambda m: False)
+    with create_pipe_input() as pipe:
+        output = _Recording()
+        console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output).welcome("repo", ".", "m")
+    assert ("◆~-~-~- sem animação" in "".join(output.text)) is reduced
+
+
+def test_history_closes_with_the_trail_line_in_rich_mode(project, monkeypatch, capsys, rich_tty):
+    repo, profile = project
+    out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
+    assert "o rastro termina aqui — /analisar continua" in out
+
+
+def test_history_plain_mode_has_no_trail_line(project, monkeypatch, capsys):
+    repo, profile = project
+    out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
+    assert "o rastro termina aqui" not in out

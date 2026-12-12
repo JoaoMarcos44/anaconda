@@ -1164,6 +1164,8 @@ class Session:
                                      ("", f"{_path_label(row['scope'])}  {_safe(row['model'])}  "),
                                      ("warn" if row["selection_status"] == "partial" else "muted",
                                       f"seleção: {selection}")), hang=2))
+            if rows and _rich():
+                blocks.append(Line("o rastro termina aqui — /analisar continua", "muted"))
             emit(*blocks)
         elif command == "/exportar":
             # Validate the ID before using it in a filename.
