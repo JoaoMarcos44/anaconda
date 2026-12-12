@@ -958,9 +958,12 @@ class Session:
         """After /plano: name the planned files a possible secret would block (the local /privacidade check)."""
         try:
             preview = self.run_cli([*args, "--privacy"])
-        except (LedgerError, ValueError, OSError):
+        except (LedgerError, ValueError, OSError, RuntimeError):
             return  # the plan is already on screen; /privacidade reports the reason
-        paths = list(dict.fromkeys(_safe(flag["path"]) for flag in (preview or {}).get("flags", [])))
+        preview = preview or {}
+        selected = set(preview.get("selected", ()))  # not the synthetic focus text the preview also checks
+        paths = list(dict.fromkeys(_safe(flag["path"]) for flag in preview.get("flags", [])
+                                   if flag["path"] in selected))
         if paths:
             emit(Note(f"{_count(len(paths), 'arquivo', 'arquivos')} com possível segredo "
                       f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {', '.join(paths)}.", "warn"))

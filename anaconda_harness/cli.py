@@ -1,10 +1,12 @@
 """Command-line orchestration, evidence checks and report export."""
 from __future__ import annotations
 
+import contextlib
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from difflib import get_close_matches
 from functools import partial
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -472,17 +474,35 @@ TYPO_MAX_WORDS = 3
 _HELP_FLAGS = ("-h", "--help")
 
 
+# Never offered as the fix of a typo: they send, write or change state ("explicar" is not "aplicar").
+_NOT_SUGGESTED = {"perguntar", "aplicar", "descartar", "decidir", "classificar", "implementar", "update", "limpar",
+                  "exportar", "vincular", "checkpoint", "retomar", "sair", "login", "caso-criar", "caso-evento",
+                  "caso-retomar", "caso-vincular", "caso-exportar"}
+_ID = re.compile(r"(?:audit|finding|investigation|patch|attempt)_[0-9a-f]+|[0-9]+|[0-9a-f]*[0-9][0-9a-f]*",
+                 re.IGNORECASE)
+
+
+def _argument_like(word: str) -> bool:
+    """A path, an option or an ID: what follows a command, not the words of a question."""
+    return any(mark in word for mark in "/\\.") or word.startswith("-") or bool(_ID.fullmatch(word))
+
+
 def _command_typo(text: str) -> str | None:
-    """The CLI command a short line probably meant, so a typo is not sent to the model as a question."""
+    """The CLI command a short line probably meant, so a typo is not sent to the model as a question.
+
+    Only one word, or a word followed by arguments only (``analizar .``); any ``?`` makes it a question.
+    """
     words = text.split()
-    if not words or len(words) > TYPO_MAX_WORDS or words[0].startswith(("/", "-")):
+    if not words or len(words) > TYPO_MAX_WORDS or "?" in text or words[0].startswith(("/", "-")):
+        return None
+    if not all(_argument_like(word) for word in words[1:]):
         return None
     word = words[0].casefold()
     names = [name[1:] for name in (*COMMANDS, *PORTUGUESE_NAMES.values())]
-    if command_name(word)[1:] in names:  # a real name followed by words ("achados do app") stays a question
+    if command_name(word)[1:] in names:
         return None
-    # "pergunta livre" meant to ask: a near-miss of /perguntar stays a question.
-    close = get_close_matches(word, [name for name in names if name != "perguntar"], n=1, cutoff=TYPO_CUTOFF)
+    close = get_close_matches(word, [name for name in names if name not in _NOT_SUGGESTED], n=1,
+                              cutoff=TYPO_CUTOFF)
     return close[0] if close else None
 
 
@@ -498,14 +518,23 @@ def _reject_typo(args, question: str) -> None:
 
 
 def _command_help(argv: list[str]) -> list[str]:
-    """``anaconda COMANDO --help`` is ``anaconda ajuda COMANDO``: the command's help, not the global one."""
-    if not argv or argv[0].startswith("-") or not any(word in _HELP_FLAGS for word in argv[1:]):
+    """``anaconda [opções] COMANDO ... --help`` is ``anaconda ajuda COMANDO``: the command's help, not the global one.
+
+    The flag counts anywhere after the command; before any command it stays the global help.
+    """
+    flags = [index for index, word in enumerate(argv) if word in _HELP_FLAGS]
+    if not flags:
         return argv
+    rest = [word for word in argv if word not in _HELP_FLAGS]
     try:
-        command = parse_command(argv[0])
-    except ValueError:
+        with contextlib.redirect_stderr(io.StringIO()):
+            words = _build_parser().parse_known_intermixed_args(rest)[0].words
+        command = parse_command(" ".join(words)) if words else None
+    except (SystemExit, ValueError):
         return argv
-    return ["ajuda", argv[0]] if command is not None else argv
+    if command is None or argv.index(words[0]) > flags[-1]:
+        return argv
+    return ["ajuda", command[0]]
 
 
 def _patch_command(args, command):

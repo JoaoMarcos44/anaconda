@@ -60,6 +60,30 @@ def test_cli_command_typo_is_a_usage_error_and_nothing_is_sent(argv, word, sugge
             'Para perguntar ao modelo, use anaconda --prompt "..."') in err
 
 
+@pytest.mark.parametrize("line", [
+    "analizar .", "analisa .", "historio", "histórico", "historicos", "achado", "acahdos", "achdos", "lente",
+    "lentse", "investgar", "plnao", "privacidad", "audiatr", "auditr", "ajdua", "hitorico",
+    "analizar src/app.py", "lentse ./src", "acahdos audit_0123456789abcdef", "historio -", "plnao src\\app",
+])
+def test_cli_typos_alone_or_with_path_like_arguments_are_refused(line, monkeypatch, capsys):
+    monkeypatch.setattr(cli.Conversation, "ask", lambda *a, **k: pytest.fail("nada deve ir ao modelo"))
+    assert cli.main(line.split()) == 2
+    assert "Comando desconhecido: " + line.split()[0] in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line", [
+    "cache?", "lentes?", "privacidade?", "analise isso", "historia do projeto", "decida por mim", "explicar isso",
+    "modelos disponíveis", "provedores suportados", "skills existentes", "analizar isso?", "acahdos de hoje",
+    "explicar", "descarta", "aplica", "pergunta livre",
+])
+def test_cli_questions_that_resemble_commands_still_go_to_the_model(line, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(cli.Conversation, "ask", lambda self, question, *a, **k: asked.append(question) or {"answer": "ok"})
+    assert cli.main(line.split()) == 0
+    assert asked == [line]
+    assert "aplicar" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("argv", [["xyz"], ["como", "funciona", "o", "cache?"], ["achados", "do", "app"],
                                   ["pergunta", "livre"]])
 def test_cli_words_that_do_not_look_like_a_command_keep_the_question_flow(argv, monkeypatch, capsys):
@@ -183,9 +207,11 @@ def test_scope_errors_are_shown_in_portuguese(scope):
     from anaconda_harness.snapshot import _scope
     with pytest.raises(ValueError) as caught:
         _scope(scope)
-    shown = human_error(str(caught.value), console=True)
-    assert shown == ("Use um caminho dentro do repositório (ex.: src). "
-                     "Para outro repositório: anaconda analisar --repo CAMINHO --authorized.")
+    assert human_error(str(caught.value), console=False) == (
+        "Use um caminho dentro do repositório (ex.: src). "
+        "Para outro repositório: anaconda analisar --repo CAMINHO --authorized.")
+    assert human_error(str(caught.value), console=True) == (
+        "Use um caminho dentro do repositório (ex.: src). Para outro repositório: /repo CAMINHO.")
 
 
 # ---------------------------------------------------------------- itens 7, 12, 13, 17: console messages
@@ -222,6 +248,22 @@ def test_daybreak_without_argument_only_shows_the_status(capsys):
 # ---------------------------------------------------------------- item 18: anaconda COMANDO --help
 
 
+@pytest.mark.parametrize("argv, topic", [
+    (["--repo", ".", "lentes", "--help"], "lentes"), (["lentes", "auto", "-h"], "lentes"),
+    (["codex", "login", "--help"], "login"), (["--help", "analisar"], None),
+])
+def test_help_flag_anywhere_after_the_command_opens_its_help(argv, topic, capsys):
+    if topic is None:  # the flag before any command stays the global help
+        with pytest.raises(SystemExit):
+            cli.main(argv)
+        assert "Ações no repositório" in capsys.readouterr().out
+        return
+    assert cli.main(argv) == 0
+    flag = capsys.readouterr().out
+    assert cli.main(["ajuda", topic]) == 0
+    assert capsys.readouterr().out == flag
+
+
 @pytest.mark.parametrize("name", ["analisar", "lentes", "auditar", "historico", "ajuda"])
 def test_command_help_flag_equals_help_command_with_an_example(name, capsys):
     assert cli.main([name, "--help"]) == 0
@@ -251,6 +293,27 @@ def test_glossary_terms_in_help_and_provider_view(capsys):
     for old in ("Auditoria formal", "AUDIT_ID", "auditorias locais", "do perfil"):
         assert old not in out, old
     assert "ID_DA_ANÁLISE" in out and "revisão pelo modelo" in out.casefold()
+
+
+def test_plan_secret_note_skips_the_synthetic_focus_file_and_survives_errors(monkeypatch, capsys):
+    session = terminal.Session()
+    preview = {"selected": ["src/a.py"], "flags": [{"path": "investigation.txt", "line": 1, "rule": "x"},
+                                                   {"path": "src/a.py", "line": 2, "rule": "x"}]}
+    monkeypatch.setattr(session, "run_cli", lambda args: preview)
+    session._plan_secrets([])
+    out = capsys.readouterr().out
+    assert "1 arquivo com possível segredo bloqueia o envio: src/a.py." in out and "investigation.txt" not in out
+
+    def fail(args):
+        raise RuntimeError("falha")
+    monkeypatch.setattr(session, "run_cli", fail)
+    session._plan_secrets([])
+    assert capsys.readouterr().out == ""
+
+
+def test_docs_say_daybreak_without_argument_shows_the_status():
+    text = (__import__("pathlib").Path(__file__).parents[1] / "docs" / "anaconda.md").read_text(encoding="utf-8")
+    assert "`/daybreak` ou `/daybreak on`" not in text and "`/daybreak on`" in text
 
 
 def test_plan_names_the_model_service(project, monkeypatch, capsys):
