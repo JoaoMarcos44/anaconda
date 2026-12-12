@@ -5,20 +5,22 @@ from uuid import uuid4
 from review_ledger.models import LedgerError
 
 from . import console_ui, investigations
-from .display import Cancelado
+from .display import Cancelado, safe_text as _safe
+from .privacy import display_path
 from .inspection import audit_markdown, repository_report, write_markdown
 from .ledger import recent_attempts
 from .local_tools import _read_json
 from .reporting import investigation_sections
 from .snapshot import repository_root
 from . import theme
-from .theme import Line, Note, Title, emit
+from .theme import Field, Line, Note, Title, emit
 
 
 def _set_case(session, state):
     case_id = state["id"] if state is not None else None
     if session.investigation_id != case_id:
-        session.chat.clear()
+        from .terminal import restart_chat  # lazy: terminal imports this module on demand
+        restart_chat(session.chat)
         if session.investigation_id is not None and state is not None and session.audit_id and (
             session.audit_id not in state["unlinked_audits"]
             and not any(item["audit_id"] == session.audit_id for item in state["audits"])
@@ -32,9 +34,59 @@ def select_case(session, case_id, *, adopt_scope=False):
     if adopt_scope:
         session.select_repository(session.repo, state["scope"])
     if state["scope"] != session.scope:
-        raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
+        raise ValueError(_scope_mismatch(state, session))
     _set_case(session, state)
     return state
+
+
+def _scope_mismatch(state, session) -> str:
+    """Which scope the case uses, which one the session is on, and how to line them up."""
+    case_scope = _safe(display_path(state["scope"]))
+    return (f'Este caso usa o escopo {case_scope}; a sessão está em "{_safe(display_path(session.scope))}". '
+            f"Use /escopo {case_scope} e repita /caso {_safe(state['id'])}.")
+
+
+_STATUS = {"active": "ativo", "paused": "pausado", "completed": "concluído"}
+_NOT_RECORDED = "não registrada"
+_BUDGETS = {"prompt_bytes": "bytes de prompt", "source_bytes": "bytes de fonte", "analyzed_bytes": "bytes analisados",
+            "attempts": "tentativas", "provider_calls": "chamadas ao provedor", "elapsed_ms": "ms",
+            "input_tokens": "tokens de entrada", "output_tokens": "tokens de saída", "total_tokens": "tokens",
+            "cached_input_tokens": "tokens lidos do cache", "cache_creation_input_tokens": "tokens gravados no cache",
+            "cache_write_input_tokens": "tokens gravados no cache"}
+
+
+def status_label(status) -> str:
+    """``ativo``/``pausado``/``concluído`` (an unknown state is shown as recorded)."""
+    return _STATUS.get(status, _safe(status))
+
+
+def _limits(budgets) -> str:
+    limits = [f"{_BUDGETS.get(name, _safe(name))} {value}" for name, value in (budgets or {}).items()
+              if value is not None]
+    return " · ".join(limits) or "sem limite"
+
+
+def _summary(state) -> list:
+    """Rich /caso: the case at a glance; the full state stays in /caso-exportar and in plain mode."""
+    commit, current = state.get("commit") or "", state.get("current_commit") or ""
+    where = "atual" if commit == current else f"o HEAD agora é {_safe(current[:12])}"
+    status = status_label(state["status"]) + (" · desatualizado" if state.get("stale") else "")
+    pending = len(state.get("unlinked_audits") or [])
+    audits = f"{len(state['audits'])}" + (f" (+{pending} pendente{'s' if pending > 1 else ''})" if pending else "")
+    if state.get("stale"):
+        following = "confira commit e política antes de continuar (rebase com /caso-evento)"
+    elif state["status"] == "active":
+        following = "/auditar ou digite uma pergunta"
+    else:
+        following = f"/caso-retomar {_safe(state['id'])}"
+    return [Title(f"Caso {_safe(state['id'])}"), Field("Situação", status),
+            Field("Hipótese", _safe(state["hypothesis"])), Field("Objetivo", _safe(state["contract"])),
+            Field("Escopo", f"{_safe(display_path(state['scope']))} · commit {_safe(commit[:12])} ({where})"),
+            Field("Auditorias", audits), Field("Tentativas", len(state["attempts"])),
+            Field("Limites", _limits(state.get("budgets"))),
+            Field("Próxima ação", _safe(state.get("next_action") or _NOT_RECORDED),
+                  tone="" if state.get("next_action") else "muted"),
+            Line(f"Próximo: {following} · Tudo: /caso-exportar", "muted")]
 
 
 _CREATE_HINT = "Crie um com /investigar CLASSE criar ou /caso-criar ARQUIVO_JSON."
@@ -57,7 +109,7 @@ def _active(session, case_id=None, *, export=False):
     read_case = investigations.export_state if export else investigations.resume
     state = read_case(session.data_dir, session.repo, case_id)
     if state["scope"] != session.scope:
-        raise ValueError("O escopo do caso não corresponde ao escopo selecionado.")
+        raise ValueError(_scope_mismatch(state, session))
     return state
 
 
@@ -112,7 +164,8 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         for number, row in enumerate(rows):
             if rich and number:
                 emit(Line(""))
-            show({key: row[key] for key in ("id", "scope", "status", "next_action") if key in row})
+            show({"ID": row["id"], "Pasta ou arquivo em foco": row["scope"], "Situação": status_label(row["status"]),
+                  "Próxima ação": row.get("next_action") or _NOT_RECORDED})
         return
 
     if command == "/caso":
@@ -126,7 +179,11 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             if message.startswith("Nenhum caso"):  # an empty list is information, as in /casos (exit code unchanged)
                 raise Cancelado(message)
             raise ValueError(message)
-        show(select_case(session, case_id))
+        state = select_case(session, case_id)
+        if theme.mode().rich:
+            emit(*_summary(state))
+        else:
+            show(state)
         return
 
     if command == "/caso-criar":

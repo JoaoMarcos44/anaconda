@@ -26,7 +26,7 @@ from .validation import minimize, ochiai
 from .codex import review
 from .commands import COMMANDS, PORTUGUESE_NAMES, command_name, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
-from .display import human_error, print_answer, safe_text
+from .display import human_error, kilobytes, print_answer, safe_text
 from .ledger import audit_attempt, load, recent_attempts, save
 from .locking import audit_lock
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor, package_version
@@ -37,7 +37,7 @@ from .inspection import audit_markdown
 from .reporting import compare_evidence
 from .retrieval import search_index
 from .provenance import digest, finish, require_identity
-from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, SKILLS, TIMEOUT_SECONDS, ProviderError, render_prompt, unique_object, validate_settings
+from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, TIMEOUT_SECONDS, ProviderError, render_prompt, unique_object, validate_settings
 from .snapshot import _scope, inventory, read_inventory, repository_root
 from .workflow import prior_coverage, prior_git_blobs, status, transition
 
@@ -477,6 +477,17 @@ def _repository_action(args):
         return report
 
 
+def _sent_summary(result: dict, provider: str) -> str:
+    """``enviado ao Codex CLI: 2 arquivos · 4,2 KB · commit abc123def456`` (the prompt size, as sent)."""
+    count = len(result["selected"])
+    parts = [f"{count} {'arquivo' if count == 1 else 'arquivos'}"]
+    if isinstance(result.get("prompt_bytes"), int):
+        parts.append(kilobytes(result["prompt_bytes"]))
+    if result.get("commit"):
+        parts.append(f"commit {safe_text(result['commit'][:12])}")
+    return f"enviado ao {DESTINATIONS.get(provider, provider)}: " + " · ".join(parts)
+
+
 TYPO_CUTOFF = 0.75  # "analizar" -> "analisar"; "como funciona" stays a question
 TYPO_MAX_WORDS = 3
 _HELP_FLAGS = ("-h", "--help")
@@ -799,6 +810,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         elif args.format == "text":
             if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
                 print("ANACONDA: identidade do modelo inconclusiva nesta resposta de conversa.", file=sys.stderr)
+            if args.authorized and result.get("selected"):  # what left the machine, for people (stdout unchanged)
+                print("ANACONDA: " + _sent_summary(result, args.provider), file=sys.stderr)
             print_answer(result["answer"])
         elif args.format == "markdown":
             print(audit_markdown(args.ledger_dir, result))

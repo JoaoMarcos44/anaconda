@@ -227,7 +227,7 @@ def test_ask_pauses_the_snake_while_confirming(monkeypatch):
 
     monkeypatch.setattr(session.chat, "ask", ask)
     session.ask("pergunta")
-    assert events == [("start", "Consultando codex"), ("pause",), ("confirm",), ("resume",), ("stop",)]
+    assert events == [("start", "Consultando Codex CLI · Ctrl+C cancela"), ("pause",), ("confirm",), ("resume",), ("stop",)]
 
 
 # ---------------------------------------------------------------- P0-3 erros

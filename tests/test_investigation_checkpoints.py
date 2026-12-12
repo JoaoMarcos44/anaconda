@@ -281,7 +281,7 @@ def test_restored_console_displays_stale_case_without_rebasing_or_starting_revie
     restored.execute("/retomar")
     output = capsys.readouterr().out.casefold()
     assert restored.investigation_id == iid and restored.model == "fixture-model"
-    assert iid.casefold() in output and "paused" in output and "desatualizado" in output
+    assert iid.casefold() in output and "pausado" in output and "desatualizado" in output
     assert investigations.resume(profile, repo, iid)["stale"] is True
     assert investigations.get(profile, iid)["revisions"] == original["revisions"]
 

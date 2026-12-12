@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import sys
 
-from . import console_ui, implementation, theme
-from .display import Cancelado, safe_text as _safe
+from . import console_ui, implementation, motion, theme
+from .display import Cancelado, readable, safe_text as _safe
 from .ledger import patches
 from .privacy import display_path
 from .review import DESTINATIONS
@@ -92,7 +92,8 @@ def _resumo_diff(linhas: list[str]) -> str:
 
 
 def _linhas(diff: str) -> list[str]:
-    return [linha.removesuffix("\r") for linha in diff.removesuffix("\n").split("\n")]
+    """Lines of the diff (LF only), a CRLF's ``\\r`` dropped and tabs as spaces (readable, still escaped later)."""
+    return [readable(linha.removesuffix("\r")) for linha in diff.removesuffix("\n").split("\n")]
 
 
 def _mostrar_diff(diff: str) -> None:
@@ -119,6 +120,26 @@ def _titulo_patch(patch_id: str, estado: str) -> list:
             Field("ID", _safe(patch_id))]
 
 
+def _working(label: str):
+    """The snake while the provider or the tests run (rich terminal only)."""
+    return motion.Waiting(f"{label} · {motion.HINT}")
+
+
+def _mostrar_saida(testes: dict, rotulo: str) -> None:
+    """``Testes: código 1 em 1.5 s`` and the last characters of the output (escaped)."""
+    nota = _situacao(testes)
+    saida = readable(testes.get("saida") or "")[-_SAIDA:]
+    cortada = len(testes.get("saida") or "") > _SAIDA
+    emit(Note(f"{rotulo}: {nota.text}", nota.kind))
+    if _rich():
+        from .terminal import code_fragments
+        if cortada:
+            emit(Line(f"  (últimos {_SAIDA} caracteres)", "muted"))
+        theme.emit_fragments(code_fragments([(linha, "muted") for linha in saida.splitlines()], indent=2))
+    else:  # Line keeps the output's line breaks (safe_text with keep_newlines)
+        emit(*([Line(f"(últimos {_SAIDA} caracteres)", "muted")] if cortada else []), Line(saida, "muted"))
+
+
 def _mostrar_resultado(resultado) -> None:
     rich = _rich()
     if rich:
@@ -136,18 +157,11 @@ def _mostrar_resultado(resultado) -> None:
              else Line("Diff proposto:", "title"))
         _mostrar_diff(resultado.diff)
     if resultado.testes:
-        nota = _situacao(resultado.testes)
-        saida = resultado.testes["saida"][-_SAIDA:]
-        if rich:
-            from .terminal import code_fragments
-            emit(Note(f"Testes: {nota.text}", nota.kind))
-            if len(resultado.testes["saida"]) > _SAIDA:
-                emit(Line(f"  (últimos {_SAIDA} caracteres)", "muted"))
-            theme.emit_fragments(code_fragments([(linha, "muted") for linha in saida.splitlines()], indent=2))
-        else:  # Line keeps the output's line breaks (safe_text with keep_newlines)
-            emit(Note(f"Testes: {nota.text}", nota.kind), Line(saida, "muted"))
+        _mostrar_saida(resultado.testes, "Testes")
     if resultado.estado == "VALIDADO":
-        emit(Note("Nada foi aplicado ou executado. Revise o diff e use /aplicar ID ou /descartar ID.", "warn"))
+        curto = implementation.id_curto(resultado.patch_id)
+        emit(Note("Nada foi aplicado ou executado. Revise o diff acima.", "warn"),
+             Line(f"Próximo: /aplicar {curto} ou /descartar {curto}", "muted"))
 
 
 def _implementar(session, arg: str, authorized: bool) -> None:
@@ -158,8 +172,9 @@ def _implementar(session, arg: str, authorized: bool) -> None:
     if not authorized and console_ui.ask("Enviar este pedido de patch? Digite sim para enviar (Enter cancela): "
                                          ).strip().casefold() != "sim":
         raise Cancelado("Cancelado. Nada foi enviado.")
-    resultado = implementation.implementar(preparo, provider=session.provider, model=session.model,
-                                           blue=session.blue, data_dir=session.data_dir)
+    with _working(f"Pedindo o patch ao {DESTINATIONS[session.provider]}"):
+        resultado = implementation.implementar(preparo, provider=session.provider, model=session.model,
+                                               blue=session.blue, data_dir=session.data_dir)
     _mostrar_resultado(resultado)
 
 
@@ -203,14 +218,47 @@ def _aplicar(session, arg: str) -> None:
         emit(Line("  " + _resumo_diff(_linhas(diff)), "muted"))
     _mostrar_diff(diff)
     _confirmar_aplicacao(session, patch_id)
-    motivos, verificacao = implementation.verificar_apos_revisao(session.data_dir, session.repo, patch_id)
+    with _working("Rodando os testes revisados no worktree descartável"):
+        motivos, verificacao = implementation.verificar_apos_revisao(session.data_dir, session.repo, patch_id)
     if motivos:
-        raise ValueError("Patch REJEITADO após os testes revisados: " + "; ".join(motivos))
+        if verificacao.get("testes"):
+            _mostrar_saida(verificacao["testes"], "Testes após revisão")
+        elif verificacao.get("testes_base"):  # the new tests on the base commit (they must fail there)
+            _mostrar_saida(verificacao["testes_base"], "Testes novos na base")
+        raise ValueError("Patch REJEITADO após os testes revisados: " + "; ".join(motivos)
+                         + ". Próximo: /implementar de novo, ajustando o pedido ou --testes=CAMINHO.")
     if testes_revisados := verificacao.get("testes"):
         nota = _situacao(testes_revisados)
         emit(Note(f"Testes após revisão: {nota.text}", nota.kind))
     implementation.aplicar(session.data_dir, session.repo, patch_id, verificacao=verificacao)
     emit(Note(f"Patch {patch_id} APLICADO na árvore de trabalho. Nada foi commitado; revise com git diff.", "ok"))
+    emit(*_desfazer_blocos(*_arquivos_aplicados(diff)))
+
+
+def _arquivos_aplicados(diff: str) -> tuple[list[str], list[str]]:
+    """(changed, new) paths of the validated diff: a block whose old side is ``/dev/null`` creates its file."""
+    alterados, novos, atual = [], [], None
+    for linha in diff.splitlines():
+        if linha.startswith("diff --git a/"):
+            atual = linha.split(" b/", 1)[1] if " b/" in linha else None
+            if atual is not None:
+                alterados.append(atual)
+        elif linha == "--- /dev/null" and atual is not None and atual in alterados:
+            alterados.remove(atual)
+            novos.append(atual)
+    return alterados, novos
+
+
+def _desfazer_blocos(alterados: list[str], novos: list[str]) -> list:
+    """What changed and how to review or undo it, as text only: nothing here is run."""
+    blocks = [Field("Alterados", _safe(", ".join(alterados)))] if alterados else []
+    if novos:
+        blocks.append(Field("Novos", _safe(", ".join(novos))))
+    desfazer = [f"git restore {' '.join(alterados)}"] if alterados else []
+    if novos:
+        desfazer.append(f"apague {' '.join(novos)}")
+    blocks += [Line("Revisar: git diff", "muted"), Line(_safe("Desfazer: " + " ; ".join(desfazer)), "muted")]
+    return blocks
 
 
 def _cartao(r: dict) -> list:

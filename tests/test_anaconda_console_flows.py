@@ -103,7 +103,7 @@ class ConsoleFlowsTests(unittest.TestCase):
                              [(number, number) for number in range(start, finish + 1)])
         self.assertNotIn("R1_LINE_061", pages[2])
         self.assertNotIn("R1_LINE_121", pages[3])
-        self.assertIn(r"R1_LINE_001\u0009column\u202eend", pages[2])
+        self.assertIn(r"R1_LINE_001 column\u202eend", pages[2])  # ciclo 7: tab legível, controles escapados
         self.assertNotIn("\u202e", output)
         self.assertNotIn("uncommitted worktree", output)
         self.assertNotIn("R1_LINE_", pages[7])
