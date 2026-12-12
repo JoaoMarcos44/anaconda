@@ -78,6 +78,8 @@ _SHOWN_PARAMS = {"/investigar": "CLASSE [criar|detalhes]"}
 _SHOWN_DESCRIPTIONS = {
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho",
+    "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
+    "/decidir": "registrar uma decisão humana com justificativa (aceita o ID curto, 8+ caracteres)",
 }
 
 

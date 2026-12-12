@@ -140,7 +140,7 @@ def _status(conn, finding_id: str, through: int | None = None, *, repository: Pa
             "history": history}
 
 
-_SHORT_FINDING = re.compile(r"(?:finding_)?([0-9a-f]{8,63})")
+_SHORT_FINDING = re.compile(r"(?:finding_)?([0-9a-f]{8,64})", re.IGNORECASE)
 
 
 def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) -> list[str]:
@@ -175,14 +175,17 @@ def resolve_finding_id(data_dir: Path, text: str, *, repository: Path | None = N
     match = _SHORT_FINDING.fullmatch(text.strip()) if isinstance(text, str) else None
     if match is None:
         return text
-    candidates = _finding_candidates(data_dir, match.group(1), repository)
+    prefix = match.group(1).lower()
+    if len(prefix) == 64:  # a full ID: no lookup, so the usual errors (e.g. another repository) still apply
+        return "finding_" + prefix
+    candidates = _finding_candidates(data_dir, prefix, repository)
     if len(candidates) == 1:
         return candidates[0]
     if not candidates:
         raise ValueError(f"ID do achado não encontrado: {text.strip()}.")
     shown = ", ".join(candidate[len("finding_"):][:12] for candidate in candidates[:5])
     more = f" e mais {len(candidates) - 5}" if len(candidates) > 5 else ""
-    raise ValueError(f"ID curto ambíguo: {match.group(1)} corresponde a {len(candidates)} achados ({shown}{more}). "
+    raise ValueError(f"ID curto ambíguo: {prefix} corresponde a {len(candidates)} achados ({shown}{more}). "
                      "Use mais dígitos.")
 
 

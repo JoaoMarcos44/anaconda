@@ -416,10 +416,26 @@ def _method(row: dict) -> str:
     return f"{_MODEL_SERVICES.get(row.get('provider'), _safe(row.get('provider')))} · {_safe(row.get('model'))}"
 
 
-def _summary_rows(rows) -> list:
-    """Rich: aligned ``label  value`` lines whose values carry their own tones."""
+def _fit_tail(text: str, room: int) -> str:
+    """``…/fim/do/caminho`` in at most ``room`` cells (a path keeps its end, the part people recognise)."""
+    if theme.cells(text) <= room:
+        return text
+    ellipsis = theme.glyph("ellipsis", theme.mode())
+    tail = ""
+    for char in reversed(text):
+        if theme.cells(ellipsis + char + tail) > room:
+            break
+        tail = char + tail
+    return ellipsis + tail
+
+
+def _summary_rows(rows, fit: tuple[str, ...] = ()) -> list:
+    """Rich: aligned ``label  value`` lines whose values carry their own tones; ``fit`` labels never wrap."""
     width = max(theme.cells(label) for label, _ in rows)
-    return [Spans((("", "  "), ("label", label + " " * (width - theme.cells(label) + 2)), *parts), hang=width + 4)
+    room = max(theme.MIN_WIDTH, theme.mode().width - width - 4)
+    return [Spans((("", "  "), ("label", label + " " * (width - theme.cells(label) + 2)),
+                   *(((style, _fit_tail(text, room)) for style, text in parts) if label in fit else parts)),
+                  hang=width + 4)
             for label, parts in rows]
 
 
@@ -433,25 +449,12 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
     rows += [("Repositório", (("", _path_label(result.get("repository"))),)),
              ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
              ("Escopo", (("", _path_label(result.get("scope"))),)), ("Método", (("", _method(result)),))]
-    blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows)]
+    blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
     if not findings:
         return blocks + [Line(""), Note("Nenhuma observação registrada. A ausência de observações não comprova "
                                         "segurança.", "info")]
-    blocks.append(Title("Achados", level=2))
-    shown = report_ui.ordered(findings)[:report_ui.REPORTED]
-    sev_width, rule_width = report_ui._columns(shown)
-    for number, finding in enumerate(shown):
-        if number:
-            blocks.append(Line(""))
-        blocks.append(report_ui.row(finding, sev_width, rule_width))
-        if finding.get("quote"):
-            blocks.append(Spans((("", "      "), ("muted", _safe(str(finding["quote"]).strip()))), hang=6))
-        if finding.get("recommendation"):
-            blocks.append(Spans((("", "      "), ("", _safe(finding["recommendation"]))), hang=6))
-    if len(findings) > report_ui.REPORTED:
-        blocks += [Line(""), Line(_cli(f"  …e mais {len(findings) - report_ui.REPORTED} — /exportar "
-                                       f"{_safe(result['audit_id'])} para o relatório completo", one_shot), "muted")]
-    return blocks
+    where = _cli(f"/exportar {_safe(result['audit_id'])} para o relatório completo", one_shot)
+    return blocks + [Title("Achados", level=2), *report_ui.detailed_list(findings, where=where)]
 
 
 def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
@@ -698,7 +701,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
         blocks.append(Note(f"Achados omitidos pelo limite do relatório: {result['omitted_findings']}.", "warn"))
     if result["findings"]:
         blocks.append(Title("Achados", note=report_ui.counts(result["findings"]), level=2))
-        blocks += report_ui.finding_list(result["findings"], more=_cli("… e mais {n} achados — /achados", one_shot))
+        blocks += report_ui.finding_list(result["findings"], where=_cli("/achados mostra todos", one_shot))
         blocks += [Line(""), *_closing(result, one_shot)]
         return blocks
     number = len(result.get("rule_ids") or RULES)
@@ -714,8 +717,10 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     partial = (coverage["returned_results"] < coverage["candidate_results"]
                or coverage["searchable_files"] < coverage["eligible_files"])
     dot = theme.glyph("dot", m)
-    summary = (f"  {coverage['returned_results']} de {coverage['candidate_results']} resultados {dot} "
-               f"{coverage['searchable_files']} de {coverage['eligible_files']} arquivos" + (" (limite)" if partial else ""))
+    summary = (f"  {coverage['returned_results']} de "
+               f"{_count(coverage['candidate_results'], 'resultado', 'resultados')} {dot} "
+               f"{coverage['searchable_files']} de {_count(coverage['eligible_files'], 'arquivo', 'arquivos')}"
+               + (" (limite)" if partial else ""))
     fragments = theme.render([Line(""), Spans((("accent", theme.glyph("marker", m) + " "),
                                                ("title", f'Busca "{_safe(query)}"'),
                                                ("warn" if partial else "muted", summary)), hang=2)], m)
@@ -1174,13 +1179,20 @@ class Session:
                 self.chat.clear()
                 emit(Note("Fatiamento desativado.", "ok"))
                 return
-            path, line = _read_reference(arg)
-            if line is not None:  # /fatiar CAMINHO:LINHA = /escopo CAMINHO (inside the repository) + /fatiar LINHA
-                self.execute_command("/escopo", path)
-                arg = str(line)
+            usage = "Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo Python ou Java."
+            path, colon, line = arg.rpartition(":")
+            scope = self.scope
+            if colon and path:  # /fatiar CAMINHO:LINHA = /escopo CAMINHO + /fatiar LINHA, only if the slice works
+                if not path.casefold().endswith((".py", ".java")):
+                    raise ValueError(usage)
+                arg = line
             if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
-                raise ValueError("Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo Python ou Java.")
-            result = _run([*args, f"--scope={self.scope}", f"--slice={arg}"])
+                raise ValueError(usage)
+            if colon and path:
+                scope = self.checked_scope(path)
+            result = _run([*args, f"--scope={scope}", f"--slice={arg}"])
+            if colon and path and (scope != self.scope or not self.use_sources):  # the slice worked: now switch
+                self.apply_scope(scope)
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True
                 self.chat.clear()
@@ -1242,6 +1254,33 @@ class Session:
                        for finding in result["findings"]]
             blocks += _closing(result, self.one_shot)
             emit(*blocks)
+
+    def checked_scope(self, arg: str) -> str:
+        """The scope /escopo would select, validated without changing the session."""
+        scope = _scope(arg.replace("\\", "/"))
+        try:
+            root = repository_root(self.repo)
+        except ValueError:
+            raise ValueError(repository_hint(self.repo, console=True)
+                             or "Não foi possível abrir o repositório Git indicado.") from None
+        if not (root / scope).is_relative_to(self.repo.resolve()):
+            raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
+        if head_kind(root, scope) is None:  # absent paths have no type to name
+            raise ValueError(f"O caminho {_path_label(scope)} não existe no último commit. "
+                             "Use /indexar para ver os arquivos.")
+        return scope
+
+    def apply_scope(self, scope: str) -> None:
+        if self.scope != scope or not self.use_sources:
+            self.chat.clear()
+        if self.scope != scope:
+            self.investigation_id = None
+        self.scope = scope
+        if not self.investigation_id:
+            self.audit_id = None
+            self.clear_navigation()
+        self.use_sources = True
+        emit(Note(f"Escopo selecionado: {_path_label(self.scope)}", "ok"))
 
     def _skipped_paths(self, result: dict, scope: str) -> dict:
         """Name the files /analisar left out for a secret or a syntax error (the report keeps only counts)."""
@@ -1345,8 +1384,7 @@ class Session:
                   Field("Repositório", _path_label(report["repository"]))]
         if findings:
             blocks.append(Line(""))
-            blocks += report_ui.finding_list(findings, states=states,
-                                             more=_cli("…e mais {n} — /relatorio para tudo", self.one_shot))
+            blocks += report_ui.finding_list(findings, states=states, limit=None)  # every ID: /estado needs them
         return blocks
 
     def _state_blocks(self, decision: dict) -> list:
@@ -1537,28 +1575,7 @@ class Session:
             else:
                 emit(Line("  Próximo passo: /analisar, /escopo PASTA ou digite uma pergunta.", "muted"))
         elif command == "/escopo":
-            scope = _scope(arg.replace("\\", "/"))
-            try:
-                root = repository_root(self.repo)
-            except ValueError:
-                raise ValueError(repository_hint(self.repo, console=True)
-                                 or "Não foi possível abrir o repositório Git indicado.") from None
-            else:
-                if not (root / scope).is_relative_to(self.repo.resolve()):
-                    raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
-                if head_kind(root, scope) is None:  # absent paths have no type to name
-                    raise ValueError(f"O caminho {_path_label(scope)} não existe no último commit. "
-                                     "Use /indexar para ver os arquivos.")
-            if self.scope != scope or not self.use_sources:
-                self.chat.clear()
-            if self.scope != scope:
-                self.investigation_id = None
-            self.scope = scope
-            if not self.investigation_id:
-                self.audit_id = None
-                self.clear_navigation()
-            self.use_sources = True
-            emit(Note(f"Escopo selecionado: {_path_label(self.scope)}", "ok"))
+            self.apply_scope(self.checked_scope(arg))
         elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
             self.configure_review(command, arg)
         elif command == "/ler":

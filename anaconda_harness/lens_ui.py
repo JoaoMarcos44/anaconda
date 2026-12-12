@@ -19,6 +19,11 @@ def _ativas(session) -> str:
     return ", ".join(session.lentes) or "nenhuma"
 
 
+def _ativas_exibidas(session) -> str:
+    """Rich: the lens titles people read (the IDs stay in the plain text and in /lentes)."""
+    return ", ".join(_safe(_titulo_lente(ident)) for ident in session.lentes) or "nenhuma"
+
+
 def _rich() -> bool:
     return theme.mode().rich
 
@@ -164,13 +169,16 @@ def _auto(session) -> None:
             for sinal in item["sinais"][:20]:
                 print(f"    {_sinal(sinal)}")
             if len(item["sinais"]) > 20:
-                print(f"    … mais {len(item['sinais']) - 20} sinais")
+                print(f"    … e mais {len(item['sinais']) - 20} sinais")
     if selecao["indice"]:
         emit(Note("Nenhum sinal específico; a revisão usará o índice compacto das lentes.", "info"))
     if selecao["omitidas"]:
         emit(Note("Arquivos sem linguagem suportada: " + _omitidas(selecao["omitidas"]), "warn"))
     session.lentes = tuple(item["lente"] for item in selecao["lentes"])
-    emit(*([Line("")] if _rich() else []), Field("Lentes ativas", _ativas(session)))
+    if _rich():
+        emit(Line(""), Field("Lentes ativas", _ativas_exibidas(session)))
+    else:
+        emit(Field("Lentes ativas", _ativas(session)))
 
 
 def _auto_rico(selecao: dict) -> None:

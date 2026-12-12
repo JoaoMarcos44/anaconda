@@ -77,11 +77,11 @@ def test_findings_rich_is_a_sorted_compact_list(many, monkeypatch, capsys, rich_
     section = out[out.rindex("▸ Achados"):]
     assert section.startswith("▸ Achados  22 · 2 médios · 20 baixos")
     rows = re.findall(r"^  ([0-9a-f]{8})  (\S+)\s+(ANA\d+)\s+(\S+)  ", section, re.M)
-    assert len(rows) == 15
+    assert len(rows) == 22  # revisão: todos os IDs, sem corte
     assert [row[3] for row in rows[:3]] == ["app/a2.py:1", "app/a10.py:1", "app/a1.py:2"]
     assert rows[0][1] == "média" and rows[2][1] == "baixa"
     assert "Valor padrão mutável" in section
-    assert "…e mais 7 — /relatorio para tudo" in section
+    assert "e mais" not in section
     assert "hypothesis" not in section and "finding_" not in section
 
 
@@ -90,7 +90,7 @@ def test_findings_rich_at_60_columns_never_split_an_id(many, monkeypatch, capsys
     repo, profile = many
     out = _console([f'/repo "{repo}"', "/analisar", "/achados"], profile, monkeypatch, capsys)
     section = out[out.rindex("▸ Achados"):]
-    assert len(re.findall(r"^  [0-9a-f]{8}  ", section, re.M)) == 15
+    assert len(re.findall(r"^  [0-9a-f]{8}  ", section, re.M)) == 22
     assert all(len(line) <= 60 for line in section.splitlines())
 
 
@@ -147,7 +147,7 @@ def test_report_rich_is_a_summary_and_compact_findings(many, monkeypatch, capsys
     assert "### Observação" not in report and "- Fonte:" not in report and "Linha original" not in report
     assert "22 · 2 médios · 20 baixos" in report
     assert "média  ANA101  app/a2.py:1" in report
-    assert f"…e mais 12 — /exportar {audit_id} para o relatório completo" in " ".join(report.split())
+    assert f"… e mais 12 achados — /exportar {audit_id} para o relatório completo" in " ".join(report.split())
 
 
 def test_report_plain_is_still_the_markdown(many, monkeypatch, capsys, no_send):
@@ -391,3 +391,116 @@ def test_many_secret_files_use_the_plural():
     files = {f"k{n}.py": "-----BEGIN RSA PRIVATE KEY-----\n" for n in range(5)}
     with pytest.raises(ValueError, match="e mais 2 parecem conter"):
         _refuse_secrets(files)
+
+
+# ---------------------------------------------------------------- revisão do ciclo 6
+
+
+def _session(repo, profile):
+    session = terminal.Session(data_dir=profile)
+    session.select_repository(repo)
+    return session
+
+
+@pytest.mark.parametrize("reference", ["app/n.txt:1", "app/m.py:99999999999999", "app/m.py:999"])
+def test_slice_with_a_path_keeps_the_scope_when_it_fails(reference, tmp_path, capsys, no_send):
+    repo, profile = _repo(tmp_path, {"app/m.py": _LONG, "app/n.txt": "t\n"})
+    session = _session(repo, profile)
+    before = (session.scope, session.use_sources, session.slice_line)
+    with pytest.raises(ValueError):
+        session.execute_command("/fatiar", reference)
+    assert (session.scope, session.use_sources, session.slice_line) == before
+    assert "Escopo selecionado" not in capsys.readouterr().out
+
+
+def test_findings_rich_list_every_id(many, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = many
+    out = _console([f'/repo "{repo}"', "/analisar", "/achados"], profile, monkeypatch, capsys)
+    section = out[out.rindex("▸ Achados"):]
+    assert len(re.findall(r"^  [0-9a-f]{8}  ", section, re.M)) == 22
+    assert "e mais" not in section
+    analysis = out[:out.rindex("▸ Achados")]
+    assert "… e mais 7 achados — /achados mostra todos" in analysis
+
+
+def test_report_rich_cut_uses_the_same_wording(many, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = many
+    out = _console([f'/repo "{repo}"', "/analisar", "/relatorio"], profile, monkeypatch, capsys)
+    report = " ".join(out[out.rindex("▸ Relatório"):].split())
+    assert "… e mais 12 achados — /exportar" in report
+
+
+def test_state_accepts_uppercase_and_a_full_id_without_prefix(many, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = many
+    _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
+    _, findings = _findings(repo, profile)
+    full = findings[0]["finding_id"][len("finding_"):]
+    out = _console([f'/repo "{repo}"', f"/estado {full[:10].upper()}", f"/estado {full}"], profile, monkeypatch,
+                   capsys)
+    assert out.count(f"Achado {full[:8]}") == 2
+
+
+def test_short_id_resolver_with_a_real_ledger_filters_by_repository(many, monkeypatch, capsys, no_send):
+    from anaconda_harness import workflow
+    from anaconda_harness.ledger import _store
+    import json, os
+    repo, profile = many
+    _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
+    mine = json.dumps([os.path.normcase(str(repo.resolve())), "x"])
+    other = json.dumps([os.path.normcase(str((repo.parent / "outro").resolve())), "x"])
+    store = _store(profile)
+    with store.connect() as conn:
+        with store.transaction(conn):
+            for suffix, identity in (("1" * 56, mine), ("2" * 56, mine), ("3" * 56, other), ("4" * 56, other)):
+                conn.execute("INSERT INTO anaconda_findings VALUES (?, ?)", ("finding_abcdef01" + suffix, identity))
+            conn.execute("INSERT INTO anaconda_findings VALUES (?, ?)", ("finding_0123abcd" + "5" * 56, other))
+    with pytest.raises(ValueError, match=r"2 achados \(abcdef011111, abcdef012222\)"):
+        workflow.resolve_finding_id(profile, "abcdef01", repository=repo)
+    assert workflow.resolve_finding_id(profile, "ABCDEF012", repository=repo) == "finding_abcdef01" + "2" * 56
+    with pytest.raises(ValueError, match="não encontrado"):
+        workflow.resolve_finding_id(profile, "0123abcd", repository=repo)
+
+
+def test_headline_is_cut_by_cells():
+    from anaconda_harness import report_ui
+    title = report_ui.headline({"observation": "漢" * 50})
+    assert theme.cells(title) <= 60 and title.endswith("…")
+
+
+def test_search_summary_is_singular_for_one(rich_tty):
+    found = {"commit": "a" * 40, "results": [], "coverage": {
+        "searchable_files": 1, "eligible_files": 1, "returned_results": 1, "candidate_results": 1,
+        "relations": 0, "unresolved_calls": 0}}
+    text = "".join(t for _, t in terminal._search_fragments(found, "x"))
+    assert "1 de 1 resultado · 1 de 1 arquivo" in text and "resultados" not in text
+
+
+def test_active_lenses_show_the_display_name(rich_tty, capsys):
+    session = _LensSession({"lentes": [{"lente": "injecao", "sinais": ["app/db.py:4 (sink)"]}], "omitidas": [],
+                            "indice": False})
+    lens_ui._auto(session)
+    out = capsys.readouterr().out
+    line = next(l for l in out.splitlines() if l.startswith("Lentes ativas"))
+    assert "Injeção em comandos" in line and "injecao" not in line
+
+
+def test_report_repository_fits_one_line_at_60_columns(many, monkeypatch, capsys, rich_tty, no_send):
+    rich_tty(width=60)
+    repo, profile = many
+    out = _console([f'/repo "{repo}"', "/analisar", "/relatorio"], profile, monkeypatch, capsys)
+    lines = out[out.rindex("▸ Relatório"):].splitlines()
+    index = next(i for i, l in enumerate(lines) if l.strip().startswith("Repositório"))
+    assert lines[index].split("Repositório", 1)[1].strip() and lines[index + 1].strip().startswith("Commit")
+    assert len(lines[index]) <= 60
+
+
+def test_help_mentions_the_short_id(capsys):
+    terminal._help("estado")
+    terminal._help("decidir")
+    assert capsys.readouterr().out.count("ID curto") == 2
+
+
+def test_wcwidth_is_a_declared_dependency():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r'"wcwidth>=0\.1\.4', text)

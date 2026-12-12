@@ -12,6 +12,8 @@ from .privacy import display_path
 from .static_rules import BY_ID
 from .theme import Line, Spans, Title
 
+MORE = "… e mais {n} achados"  # the one wording of every cut list of findings
+
 LISTED = 15  # achados por lista (/achados, /analisar)
 REPORTED = 10  # achados detalhados no /relatorio rico
 _TITLE_CELLS = 60
@@ -90,7 +92,9 @@ def headline(finding) -> str:
     text = _safe(finding.get("observation", ""))
     if theme.cells(text) <= _TITLE_CELLS:
         return text
-    return text[:_TITLE_CELLS - 1].rstrip() + theme.glyph("ellipsis", theme.mode())
+    ellipsis = theme.glyph("ellipsis", theme.mode())
+    head, _ = theme._split_cells(text, _TITLE_CELLS - theme.cells(ellipsis))
+    return head.rstrip() + ellipsis
 
 
 def _columns(findings) -> tuple[int, int]:
@@ -118,14 +122,35 @@ def row(finding, sev_width: int, rule_width: int, *, with_id: bool = True, with_
     return Spans(tuple(parts), hang=12 if with_id else 4)
 
 
-def finding_list(findings, *, states: dict | None = None, limit: int = LISTED, more: str | None = None) -> list:
-    """Rows sorted and cut at ``limit``; ``more`` is the line after the cut (``{n}`` is the rest)."""
+def _more(findings, limit: int | None, where: str | None) -> list:
+    if limit is None or len(findings) <= limit or not where:
+        return []
+    return [Line("  " + MORE.format(n=len(findings) - limit) + " — " + where, "muted")]
+
+
+def finding_list(findings, *, states: dict | None = None, limit: int | None = LISTED, where: str | None = None) -> list:
+    """Rows sorted and cut at ``limit`` (None: every finding); ``where`` says where the rest is."""
     shown = ordered(findings)[:limit]
     sev_width, rule_width = _columns(shown)
     blocks = [row(finding, sev_width, rule_width, states=states) for finding in shown]
-    if len(findings) > limit and more:
-        blocks.append(Line("  " + more.format(n=len(findings) - limit), "muted"))
-    return blocks
+    return blocks + _more(findings, limit, where)
+
+
+def detailed_list(findings, *, limit: int = REPORTED, where: str | None = None) -> list:
+    """Rich /relatorio: each row, then its quote (muted) and recommendation, a blank line between."""
+    shown = ordered(findings)[:limit]
+    sev_width, rule_width = _columns(shown)
+    blocks = []
+    for number, finding in enumerate(shown):
+        if number:
+            blocks.append(Line(""))
+        blocks.append(row(finding, sev_width, rule_width))
+        if finding.get("quote"):
+            blocks.append(Spans((("", "      "), ("muted", _safe(str(finding["quote"]).strip()))), hang=6))
+        if finding.get("recommendation"):
+            blocks.append(Spans((("", "      "), ("", _safe(finding["recommendation"]))), hang=6))
+    more = _more(findings, limit, where)
+    return blocks + ([Line("")] + more if more else [])
 
 
 def findings_title(findings) -> Title:
