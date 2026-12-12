@@ -14,27 +14,18 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import History
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
-from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
+from . import theme
+from ._version import package_version
 from .display import safe_text as _safe
 from .commands import COMMANDS, HELP_GROUPS, command_name, start_actions
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
 
-_STYLE = Style.from_dict({
-    "brand": "bold #d7ffe2",
-    "context": "#a6b9aa",
-    "prompt": "bold #8de5a6",
-    "hint": "#7f9785",
-    "frame.border": "#48855d",
-    "bottom-toolbar": "#b4cdb9 bg:#1b2b20",
-    "completion-menu.completion": "#d8e9db bg:#1b2b20",
-    "completion-menu.completion.current": "#ffffff bg:#377a50",
-    "completion-menu.meta.completion": "#a5bdaa bg:#263b2b",
-    "completion-menu.meta.completion.current": "#ffffff bg:#377a50",
-})
+_RULE_CELLS = 64
+_SUBTITLE = "revisão defensiva de código"
 
 
 def _fit(text: str, width: int) -> str:
@@ -54,6 +45,65 @@ def _fit(text: str, width: int) -> str:
         result.append(char)
         used += cells
     return "".join(result) + "…"
+
+
+def _fit_fragments(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
+    """Fit one line of styled, already-safe fragments to ``width`` cells, ending in ``…``."""
+    if get_cwidth("".join(text for _, text in fragments)) <= width:
+        return list(fragments)
+    result, used = [], 0
+    for style, text in fragments:
+        cells = get_cwidth(text)
+        if used + cells <= width - 1:
+            result.append((style, text))
+            used += cells
+            continue
+        result.append((style, _fit(text + "…", width - used)))
+        break
+    return result
+
+
+def _fit_left(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
+    """Fit one line of styled, already-safe fragments, cutting from the left behind ``…``."""
+    if get_cwidth("".join(text for _, text in fragments)) <= width:
+        return list(fragments)
+    result, used = [], 1
+    for style, text in reversed(fragments):
+        kept = ""
+        for char in reversed(text):
+            if used + get_cwidth(char) > width:
+                break
+            kept, used = char + kept, used + get_cwidth(char)
+        if kept:
+            result.insert(0, (style, kept))
+        if kept != text:
+            break
+    return [("class:muted", "…"), *result]
+
+
+def _basename(path: str) -> str:
+    return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
+
+
+def _bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[tuple[str, str]]:
+    """Join toolbar segments ``(priority, fragments)``; drop the lowest priorities first to fit."""
+    segments = list(segments)
+
+    def join(items):
+        parts = [("", " ")]
+        for index, (priority, fragments) in enumerate(items):
+            if index:
+                gap = " · " if items[index - 1][0] == priority else "   "
+                parts.append(("class:bottom-toolbar.muted", gap))
+            parts += fragments
+        return parts + [("", " ")]
+
+    while len({priority for priority, _ in segments}) > 1:
+        if get_cwidth("".join(text for _, text in join(segments))) <= width:
+            break
+        lowest = min(priority for priority, _ in segments)
+        segments.pop(next(i for i, (priority, _) in enumerate(segments) if priority == lowest))
+    return _fit_fragments(join(segments), width)
 
 
 class _ConsoleCompleter(Completer):
@@ -177,10 +227,10 @@ class _ConsoleUI:
             completer=self._completer,
             complete_while_typing=False,
             history=_CommandHistory(),
-            style=_STYLE,
+            style=theme.STYLE,
             color_depth=self._color_depth,
             show_frame=True,
-            placeholder=[("class:hint", "Digite um comando ou uma pergunta")],
+            placeholder=[("class:muted", "Digite um comando ou uma pergunta")],
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
             input=input,
@@ -190,55 +240,77 @@ class _ConsoleUI:
     def _width(self) -> int:
         return max(1, self._output.get_size().columns)
 
+    def _mode(self) -> theme.Mode:
+        return theme.Mode(rich=True, width=max(1, min(self._width(), theme.MAX_WIDTH)))
+
     def _message(self):
+        """One context line above the prompt: ``repo · escopo · modelo``, cut from the left."""
         width = max(1, self._width() - 4)
-        repo, scope, model = self._context
-        lines = (f"Repositório: {_safe(repo)}", f"Escopo: {_safe(scope)}",
-                 f"Modelo: {_safe(model)}")
-        combined = "  |  ".join(lines)
-        if get_cwidth(combined) <= width:
-            lines = (combined,)
-        return [("class:context", _fit(line, width) + "\n") for line in lines] + [
-            ("class:prompt", "› ")
-        ]
+        repo, scope, model = (_safe(value) for value in self._context)
+        separator = ("class:muted", " · ")
+        line = [("", _basename(repo)), separator, ("", scope), separator, ("class:muted", model)]
+        return [*_fit_left(line, width), ("", "\n"), ("class:prompt", "› ")]
 
     def _toolbar(self):
-        hint = f" Fontes Git {'on' if self._sources else 'off'} · {self._destination}  |  Tab completar  ·  /ajuda "
+        on_off = "on" if self._sources else "off"
+        sep = ("class:bottom-toolbar.muted", " · ")
+        parts = _bar([(1, [("", "Fontes Git "), ("class:bottom-toolbar.value", on_off)]),
+                      (1, [("", "Destino "), ("class:bottom-toolbar.value", self._destination)]),
+                      (2, [("class:bottom-toolbar.key", "Tab"), ("", " completar")]),
+                      (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
         text = self._session.default_buffer.text[:128].lstrip()
         if text:
             name = command_name(text.split(maxsplit=1)[0])
             if name in COMMANDS:
                 param, description = COMMANDS[name]
-                hint = f" {name} {param}".rstrip() + f"  ·  {description}"
+                parts = [("", " "), ("class:bottom-toolbar.key", _safe(name))]
+                if param:
+                    parts.append(("", " " + _safe(param)))
+                parts += [sep, ("", _safe(description) + " ")]
             elif text.casefold().lstrip("/").split()[:2] == ["codex", "login"]:
-                hint = " codex login [status] · iniciar login ou consultar autenticação"
+                parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
+                         ("", "iniciar login ou consultar autenticação ")]
             elif text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
-                hint = (" Tab completar  ·  " + "  ".join(matches[:4]) if matches
-                        else " Comando local desconhecido · /ajuda")
+                if matches:
+                    parts = [("", " "), ("class:bottom-toolbar.key", "Tab"), ("", " completar"), sep,
+                             ("", _safe("  ".join(matches[:4])) + " ")]
+                else:
+                    parts = [("", " Comando local desconhecido"), sep,
+                             ("class:bottom-toolbar.key", "/ajuda"), ("", " ")]
             else:
-                hint = f" Pergunta para {self._destination} · Fontes Git {'on' if self._sources else 'off'}"
-        return [("class:hint", _fit(hint, self._width()))]
+                parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
+                         ("", "Fontes Git "), ("class:bottom-toolbar.value", on_off), ("", " ")]
+        return _fit_fragments(parts, self._width())
 
     def _print(self, text):
-        print_formatted_text(text, output=self._output, style=_STYLE,
+        print_formatted_text(text, output=self._output, style=theme.STYLE,
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
 
+    def _wordmark(self, width: int) -> list[tuple[str, str]]:
+        version = package_version()
+        tail = [("class:muted", _SUBTITLE)] + ([("class:muted", f"  v{_safe(version)}")] if version else [])
+        tail_text = "".join(text for _, text in tail)
+        if get_cwidth("ANACONDA  " + tail_text) <= width:
+            head = [("class:brand", "ANACONDA"), ("", "  "), *tail, ("", "\n")]
+        else:
+            head = [("class:brand", "ANACONDA"), ("", "\n")]
+            head += theme.render([theme.Line(tail_text, "muted")], self._mode())
+        rule = theme.glyph("rule", self._mode()) * min(width, _RULE_CELLS)
+        return head + [("class:muted", rule), ("", "\n")]
+
     def welcome(self, repo, scope, model, *, provider: str = "codex") -> None:
-        width = self._width()
-        actions = start_actions(provider)
-        column = max(18, max(get_cwidth(command) + 2 for command, _ in actions))
-        banner = [("class:brand", _fit("ANACONDA · Revisão defensiva", width) + "\n")]
-        for label, value in (("Repositório", display_path(str(repo))), ("Escopo", display_path(str(scope))), ("Modelo", model)):
-            banner.append(("class:context", _fit(f"{label}: {_safe(value)}", width) + "\n"))
-        for command, purpose in actions:
-            if width >= 54:
-                label = command + " " * (column - get_cwidth(command))
-                banner.extend([("class:prompt", label), ("class:hint", _fit(purpose, width - column) + "\n")])
-            else:
-                banner.append(("class:prompt", _fit(command, width) + "\n"))
-        self._print(FormattedText(banner))
+        mode = self._mode()
+        model_label = f"{_safe(model)} {theme.glyph('dot', mode)} {_safe(provider)}"
+        blocks = [
+            theme.Field("Repositório", display_path(str(repo)), indent="  "),
+            theme.Field("Escopo", display_path(str(scope)), indent="  "),
+            theme.Field("Modelo", model_label, indent="  "),
+            theme.Title("Para começar"),
+            theme.Commands(start_actions(provider), column=24),
+        ]
+        self._print(FormattedText(self._wordmark(mode.width) + theme.render(blocks, mode)))
 
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False) -> str:
