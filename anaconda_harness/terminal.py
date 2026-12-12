@@ -415,7 +415,8 @@ _EMPTY = {  # rich only: what to do when a list is empty
     "/tentativas": "  As tentativas aparecem aqui depois de /auditar ou de uma pergunta ao modelo.",
 }
 _CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
-              "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado."}
+              "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado.",
+              "/aplicar": "Interrompido. Confira git status e git diff: o patch pode ter sido aplicado em parte."}
 
 
 @dataclass

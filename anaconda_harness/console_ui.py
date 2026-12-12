@@ -29,6 +29,8 @@ from .review import DEFAULT_MODELS, SKILLS
 
 _RULE_CELLS = 64
 _SUBTITLE = "revisão defensiva de código"
+_PLACEHOLDER = "Digite um comando ou uma pergunta"
+_PLACEHOLDER_SHORT = "Comando ou pergunta"
 
 
 def _fit(text: str, width: int) -> str:
@@ -251,7 +253,7 @@ class _ConsoleUI:
             style=self._style,
             color_depth=self._color_depth,
             show_frame=True,
-            placeholder=[("class:muted", "Digite um comando ou uma pergunta")],
+            placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
             key_bindings=_ctrl_c_bindings(),
@@ -274,6 +276,11 @@ class _ConsoleUI:
         mark = [("class:accent", theme.glyph("diamond", self._mode()) + " ")]
         prompt = ("class:warn" if self._failed else "class:prompt", "› ")
         return [*mark, *_fit_left(line, max(1, width - 2)), ("", "\n"), prompt]
+
+    def _placeholder(self):
+        """The long hint when it fits inside the frame (borders and ``› ``), else a short one."""
+        text = _PLACEHOLDER if get_cwidth(_PLACEHOLDER) + 6 <= self._width() else _PLACEHOLDER_SHORT
+        return [("class:muted", text)]
 
     def mark_error(self, failed: bool = True) -> None:
         """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
