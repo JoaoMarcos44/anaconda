@@ -644,6 +644,15 @@ _EMPTY = {  # rich only: what to do when a list is empty
     "/tentativas": "  As tentativas aparecem aqui depois de /auditar ou de uma pergunta ao modelo.",
 }
 _SEND_PROMPT = "Digite sim para enviar (Enter cancela): "
+_CLIENT_MISSING = "O Codex CLI não está instalado. Instale-o e confira com /diagnostico."
+
+
+def _client_present(provider: str) -> bool:
+    """Presence only (PATH lookup): integrity is still checked by the provider before any call."""
+    return provider != "codex" or codex.installed_path() is not None
+
+
+client_present = _client_present  # the suite replaces this hook: CI machines have no Codex
 _NOTHING_SENT = "Cancelado. Nada foi enviado."
 _CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
               "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado.",
@@ -732,6 +741,8 @@ class Session:
         emit(*blocks)
 
     def ask(self, question: str, *, authorized: bool = False):
+        if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
+            raise ValueError(_CLIENT_MISSING)
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config) if self.use_sources else None
         confirm = (lambda _: True) if authorized else self.confirm_sources
         with motion.Waiting(f"Consultando {self.provider}") as waiting:

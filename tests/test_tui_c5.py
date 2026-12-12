@@ -172,3 +172,26 @@ def test_generic_git_failure_names_the_cause_when_known(plain_dir, empty_repo):
 def test_more_git_errors_are_portuguese(raised, console, expected):
     from anaconda_harness.display import human_error
     assert human_error(raised, console=console) == expected
+
+
+# ---------------------------------------------------------------- item 17: Codex ausente antes da confirmação
+
+
+def test_missing_codex_is_said_before_the_send_confirmation(project, monkeypatch, capsys):
+    from anaconda_harness import codex, console_ui
+    monkeypatch.setattr(terminal, "client_present", terminal._client_present)  # the real check (conftest fakes it)
+    monkeypatch.setattr(codex, "installed_path", lambda: None)
+    monkeypatch.setattr(console_ui, "ask", lambda *a, **k: pytest.fail("não deve pedir confirmação"))
+    monkeypatch.setattr(terminal.Conversation, "ask", lambda *a, **k: pytest.fail("nada deve ir ao modelo"))
+    repo, profile = project
+    out = _console([f'/repo "{repo}"', "/perguntar onde fica a busca?"], profile, monkeypatch, capsys)
+    assert "O Codex CLI não está instalado. Instale-o e confira com /diagnostico." in out
+
+
+def test_present_codex_keeps_the_flow(project, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(terminal.Conversation, "ask", lambda self, question, *a, **k: asked.append(question)
+                        or {"answer": "ok"})
+    repo, profile = project
+    _console([f'/repo "{repo}"', "/perguntar onde fica a busca?"], profile, monkeypatch, capsys)
+    assert asked == ["onde fica a busca?"]
