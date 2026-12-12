@@ -150,7 +150,7 @@ def test_denied_consent_under_pressure_does_not_evict_stored_history(submitted):
     settings = ChatSettings(provider="claude-code", model="fixture", budget=len(minimum.encode("utf-8")))
     chat = Conversation(history=history.copy(), binding=(settings, None))
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask(question, settings, confirm=confirm)
     assert chat.history == history and not chat.approved and chat.last_usage is None
     confirm.assert_called_once_with(None)

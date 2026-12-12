@@ -155,7 +155,7 @@ def test_java_slice_consent_budget_and_checkpoint(java_project, monkeypatch):
     sent, confirmed = [], []
     monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Feito.", None))
     scope = conversation.GitScope(repo, PATH, profile, 7)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         conversation.Conversation().ask("Explique esta linha.", conversation.ChatSettings(), scope,
                                         confirm=lambda _context: False)
     assert not sent

@@ -398,7 +398,7 @@ def test_cache_retains_last_response_when_rebinding_fails(project, monkeypatch, 
         session.execute("/provedor " + next_provider)
         assert not session.chat.approved
     question = "Explique src/ausente.py." if outcome == "missing" else "Explique src/price.py."
-    message = {"decline": "cancelado", "transport": "falha de transporte", "missing": "Arquivo citado"}[outcome]
+    message = {"decline": "(?i)cancelado", "transport": "falha de transporte", "missing": "Arquivo citado"}[outcome]
     with pytest.raises(ValueError, match=message):
         session.ask(question)
 

@@ -44,7 +44,7 @@ def test_large_python_blob_is_previewed_only_for_one_named_function(tmp_path, mo
         Conversation().ask(question, settings, scope, confirm=refuse)
     if accepted:
         context, = previewed
-        assert "cancelado" in str(failure.value)
+        assert "cancelado" in str(failure.value).casefold()
         assert context.paths == (path,) and context.revision.commit == commit
         assert context.lines == (1, 3, 4)
         rows = envelope.blocks(context.text, context.paths)[path].rows
@@ -73,7 +73,7 @@ def test_python_blob_at_the_ordinary_limit_sends_the_proven_excerpt(tmp_path, mo
     scope = GitScope(tmp_path / "repo", path, tmp_path / "profile")
     previewed = []
     monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask("Confira calcular().", ChatSettings(budget=160 * 1024), scope,
                            confirm=lambda preview: previewed.append(preview) or False)
     context, = previewed
@@ -730,7 +730,7 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
     monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
     settings = ChatSettings(budget=len(ChatSettings().instructions.encode("utf-8")) + 1000)
     captured = []
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask("Explique calcular() no arquivo src/contas.py.", settings,
                            GitScope(repo, "src", tmp_path / "profile"),
                            confirm=lambda context: captured.append(context) or False)

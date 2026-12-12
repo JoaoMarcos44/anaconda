@@ -194,7 +194,7 @@ def test_long_python_preview_warns_before_unicode_followup(long_contexts, monkey
     if approved:
         first = chat.ask(QUESTION, settings, scope, confirm=session.confirm_sources)
     else:
-        with pytest.raises(ValueError, match="cancelado"):
+        with pytest.raises(ValueError, match="(?i)cancelado"):
             chat.ask(QUESTION, settings, scope, confirm=session.confirm_sources)
     preview = capsys.readouterr().out
     assert "O orçamento pode limitar o envio a parte destas linhas." in preview
