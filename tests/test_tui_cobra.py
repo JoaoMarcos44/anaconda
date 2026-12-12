@@ -323,7 +323,7 @@ def test_intro_frames_end_on_the_static_rule(width):
     m = theme.Mode(rich=True, color=True)
     frames = [_text(frame) for frame in motion.intro_frames(width, m)]
     rule = "─" * min(width, 64)
-    assert len(frames) == 10 and frames[-1] == rule
+    assert len(frames) == 7 and frames[-1] == rule  # ciclo 6: seis quadros e a régua
     assert all(get_cwidth(frame) <= len(rule) for frame in frames)
     assert any("◆" in frame for frame in frames[:-1])
 

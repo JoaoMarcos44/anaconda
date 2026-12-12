@@ -216,7 +216,7 @@ class Waiting:
                 self._paused = False
 
 
-INTRO_FRAMES = 10
+INTRO_FRAMES = 7  # six frames of the snake, then the static rule
 INTRO_INTERVAL = 0.06
 RULE_CELLS = 64
 

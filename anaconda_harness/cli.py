@@ -15,7 +15,7 @@ import sys
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, cli_views, lenses, sarif, theme
+from . import claude_code, cli_views, sarif, theme
 from .claims import claim_graph
 from .cli_help import Parser
 from .integrity import verify_seal
@@ -250,6 +250,9 @@ def _select_review(repo, data_dir, index, targets, configs, budget, render):
 
 
 def _lens_ids(values) -> list[str]:
+    if not values:
+        return []
+    from . import lenses  # lazy: the lens catalog is large and most commands never read it
     try:
         return list(dict.fromkeys(lenses.lente(value).id for value in values or ()))
     except KeyError as exc:
@@ -258,6 +261,7 @@ def _lens_ids(values) -> list[str]:
 
 def _lens_selection(index) -> tuple[list[str], dict, bool]:
     """Run lens selection over the already authorized inventory, read locally from HEAD."""
+    from . import lenses
     escolha = lenses.selecionar(read_inventory(index, list(index.entries)).files)
     shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.caminho}:{s.linha} ({s.papel})"
                                                      for s in escolha.sinais_por_lente[item.id]]}
@@ -267,7 +271,10 @@ def _lens_selection(index) -> tuple[list[str], dict, bool]:
 
 
 def _prompt_focus(case_focus, lens_ids, use_index):
-    text = lenses.foco([lenses.lente(i) for i in lens_ids], indice=use_index)
+    text = ""
+    if lens_ids or use_index:
+        from . import lenses
+        text = lenses.foco([lenses.lente(i) for i in lens_ids], indice=use_index)
     focus = {**(case_focus or {}), **({"lentes": text} if text else {})}
     return focus or None
 

@@ -14,15 +14,13 @@ import time
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, cli, cli_views, codex, motion, theme
+from . import claude_code, cli, cli_views, codex, motion, report_ui, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
 from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP, KEYS_TOPIC,
                        PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
                        shown_param, unknown_command)
-from . import console_ui
-from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import Cancelado, activity, human_error, print_answer, repository_hint, safe_text as _safe
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
@@ -39,7 +37,7 @@ from .session_state import checkpoint, resume
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root, repository_state
 from .static_rules import RULES
 from .theme import Commands, Field, Item, Line, Meter, Note, Spans, Title, emit
-from .workflow import next_states, prior_git_blobs, status, transition
+from .workflow import finding_detail, next_states, prior_git_blobs, resolve_finding_id, status, transition
 
 
 def _path_label(path) -> str:
@@ -88,6 +86,22 @@ def _rich() -> bool:
     return theme.mode().rich
 
 
+def interactive_console(commands):
+    """The prompt_toolkit console, imported only when a session opens (help and one-shot commands stay light)."""
+    from .console_ui import interactive_console as start
+    return start(commands)
+
+
+def _ask(prompt: str) -> str:
+    from . import console_ui
+    return console_ui.ask(prompt)
+
+
+def _working(label: str):
+    """The snake while local work runs (rich terminal only; nothing in plain output or CI)."""
+    return motion.Waiting(f"{label} · {motion.HINT}")
+
+
 def _yes(flag) -> str:
     return "sim" if flag else "não"
 
@@ -111,6 +125,15 @@ def _size(number) -> str:
     if isinstance(number, int) and number >= 1000 and number % 1000 == 0:
         return f"{number // 1000} KB"
     return f"{number} bytes"
+
+
+def _amount(number) -> str:
+    """``228 bytes``, ``32 KB`` or ``6,8 KB`` (one decimal, Brazilian comma)."""
+    if not isinstance(number, int) or number < 1000:
+        return f"{_safe(number)} bytes"
+    if number % 1000 == 0:
+        return f"{number // 1000} KB"
+    return f"{number / 1000:.1f}".replace(".", ",") + " KB"
 
 
 def _when(value) -> str:
@@ -150,7 +173,7 @@ def _listed(paths) -> str:
     return shown + (f" e mais {len(paths) - _LISTED}" if len(paths) > _LISTED else "")
 
 
-_SESSION_HINT = re.compile(r"/(lentes auto|auditar|analisar)\b")
+_SESSION_HINT = re.compile(r"/(lentes auto|auditar|analisar|achados|relatorio|exportar)\b")
 
 
 def _cli(text: str, one_shot: bool) -> str:
@@ -194,6 +217,35 @@ def _skipped_notes(result: dict, paths_by_reason: dict, one_shot: bool = False) 
     return notes
 
 
+# Rich block "Fora da análise": what each reason means for a person (singular, plural).
+_OUT_REASONS = {
+    "extension": ("de tipo não analisado", "de tipo não analisado"), "hidden": ("oculto", "ocultos"),
+    "binary": ("binário", "binários"), "symlink": ("link simbólico", "links simbólicos"),
+    "submodule": ("submódulo Git", "submódulos Git"), "other": ("de tipo especial do Git", "de tipo especial do Git"),
+    "review_budget": ("pelo limite de leitura — use /analisar BYTES para ampliar",) * 2,
+    "file_size": ("grande demais", "grandes demais"), "privacy": ("com possível segredo",) * 2,
+    "secret": ("com nome de arquivo de segredo",) * 2, "syntax_error": ("com erro de sintaxe",) * 2,
+}
+
+
+def _skipped_block(result: dict, paths_by_reason: dict, one_shot: bool = False) -> list:
+    """Rich: one block ``Fora da análise  ! 74 arquivos`` with a ``•`` line per reason (no repeated counts)."""
+    skipped = {reason: number for reason, number in result["coverage"].get("skipped", {}).items() if number}
+    if not skipped:
+        if result.get("selection_status") == "partial":
+            return [Note("Seleção parcial. Consulte as omissões na cobertura do relatório.", "warn")]
+        return []
+    total = sum(skipped.values())
+    limiting = any(reason not in _ROUTINE_SKIPS for reason in skipped)
+    blocks = [Field("Fora da análise", _count(total, "arquivo", "arquivos"), tone="warn" if limiting else "muted")]
+    for reason, number in skipped.items():
+        one, many = _OUT_REASONS.get(reason, (f"por {_skip_label(reason)}",) * 2)
+        paths = paths_by_reason.get(reason) or []
+        blocks.append(Item(_cli(f"{_safe(number)} {one if number == 1 else many}", one_shot)
+                           + (f": {_listed(paths)}" if paths else "")))
+    return blocks
+
+
 def _rules_note(result: dict, one_shot: bool = False) -> Line:
     """What the local rules look for, and where security flaws are searched instead."""
     number = len(result.get("rule_ids") or RULES)
@@ -223,15 +275,21 @@ def code_fragments(lines, indent: int = 0) -> list:
     return out
 
 
-def _numbered_fragments(rows) -> list:
-    """Rich only: source lines with a muted number gutter; continuations get the ``┆`` marker."""
+def _numbered_fragments(rows, mark: int | None = None) -> list:
+    """Rich only: source lines with a muted number gutter; continuations get the ``┆`` marker.
+
+    The ``mark`` line gets ``▸`` in the gutter, in accent.
+    """
     m = theme.mode()
     bar, cont = ("│" if m.unicode else "|"), theme.glyph("cont", m)
     out = []
     for number, content in rows:
         for index, part in enumerate(theme.wrap(_safe(content), max(1, m.width - 8), hard=True)):
             gutter = f"{number:>5} {bar}" if index == 0 else f"{'':>5} {cont}"
-            out += [("class:muted", gutter + " "), ("", part)] if part else [("class:muted", gutter)]
+            style = "class:muted"
+            if index == 0 and number == mark:
+                gutter, style = theme.glyph("marker", m) + f"{number:>4} {bar}", "class:accent"
+            out += [(style, gutter + " "), ("", part)] if part else [(style, gutter)]
             out.append(("", "\n"))
     return out
 
@@ -345,7 +403,64 @@ def _screen_report(text: str) -> str:
     return "\n".join(lines)
 
 
-def _show_report(result: dict, data_dir: Path) -> None:
+def _short_audit(audit_id) -> str:
+    """``audit_1a2b3c4d…`` on screens; the full ID stays in exports and in /historico's JSON."""
+    text = _safe(audit_id)
+    return text[:14] + theme.glyph("ellipsis", theme.mode()) if len(text) > 14 else text
+
+
+def _method(row: dict) -> str:
+    if row.get("provider") == "local":
+        number = len(row.get("rule_ids") or RULES)
+        return f"local ({_count(number, 'regra', 'regras')})"
+    return f"{_MODEL_SERVICES.get(row.get('provider'), _safe(row.get('provider')))} · {_safe(row.get('model'))}"
+
+
+def _summary_rows(rows) -> list:
+    """Rich: aligned ``label  value`` lines whose values carry their own tones."""
+    width = max(theme.cells(label) for label, _ in rows)
+    return [Spans((("", "  "), ("label", label + " " * (width - theme.cells(label) + 2)), *parts), hang=width + 4)
+            for label, parts in rows]
+
+
+def _report_blocks(result: dict, one_shot: bool = False) -> list:
+    """Rich /relatorio: a summary on top, then compact findings (the full Markdown is for /exportar)."""
+    findings = result.get("findings") or []
+    coverage = result.get("coverage") if isinstance(result.get("coverage"), dict) else {}
+    rows = [("Achados", report_ui.count_spans(findings))]
+    if isinstance(coverage.get("scanned"), list):
+        rows.append(("Arquivos", (("", _count(len(coverage["scanned"]), "arquivo analisado", "arquivos analisados")),)))
+    rows += [("Repositório", (("", _path_label(result.get("repository"))),)),
+             ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
+             ("Escopo", (("", _path_label(result.get("scope"))),)), ("Método", (("", _method(result)),))]
+    blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows)]
+    if not findings:
+        return blocks + [Line(""), Note("Nenhuma observação registrada. A ausência de observações não comprova "
+                                        "segurança.", "info")]
+    blocks.append(Title("Achados", level=2))
+    shown = report_ui.ordered(findings)[:report_ui.REPORTED]
+    sev_width, rule_width = report_ui._columns(shown)
+    for number, finding in enumerate(shown):
+        if number:
+            blocks.append(Line(""))
+        blocks.append(report_ui.row(finding, sev_width, rule_width))
+        if finding.get("quote"):
+            blocks.append(Spans((("", "      "), ("muted", _safe(str(finding["quote"]).strip()))), hang=6))
+        if finding.get("recommendation"):
+            blocks.append(Spans((("", "      "), ("", _safe(finding["recommendation"]))), hang=6))
+    if len(findings) > report_ui.REPORTED:
+        blocks += [Line(""), Line(_cli(f"  …e mais {len(findings) - report_ui.REPORTED} — /exportar "
+                                       f"{_safe(result['audit_id'])} para o relatório completo", one_shot), "muted")]
+    return blocks
+
+
+def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
+    if _rich():
+        emit(*_report_blocks(result, one_shot))
+        labels = classes_por_achado(data_dir, [f["finding_id"] for f in result.get("findings", [])])
+        if labels:
+            print(_screen_markdown("\n".join(classes_section(result, labels))))
+        return
     emit(Title(f"Relatório da análise {_safe(result['audit_id'])}"))
     print(_screen_report(audit_markdown(data_dir, result)))
     labels = classes_por_achado(data_dir, [f["finding_id"] for f in result.get("findings", [])])
@@ -354,7 +469,7 @@ def _show_report(result: dict, data_dir: Path) -> None:
 
 
 def _show_index(result: dict) -> None:
-    blocks = [Title("Índice local"), Field("Commit", _safe(result["commit"])),
+    blocks = [Title("Índice local"), Field("Commit", _safe(result["commit"][:12])),
               Field("Escopo", _path_label(result["scope"])),
               Field("Arquivos elegíveis", _safe(result["eligible_count"]))]
     blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes)")
@@ -507,7 +622,7 @@ _LABELS = {
     "analyzed_python": "Python analisados", "syntax_errors": "Erro de sintaxe", "not_read_python": "Python não lidos",
     "non_python": "Outras linguagens", "unresolved_imports": "Imports não resolvidos",
     "ambiguous_imports": "Imports ambíguos",
-    "skipped": "Omitidos",
+    "skipped": "Omitidos", "hypothesis": "Hipótese",
 }
 
 
@@ -554,6 +669,7 @@ def _numbered(line, content) -> Spans:
     return Spans((("muted", f"{line:>5} │ "), ("", _safe(content))), hang=8)
 
 
+_CONTEXT_BEFORE = 3  # /ler CAMINHO:LINHA shows these lines above the target (rich)
 _OTHER_LANGUAGES = ("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com /escopo "
                     "e faça a pergunta com /perguntar.")
 
@@ -565,7 +681,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
     blocks = [Title("Análise local"), Field("Achados", len(result["findings"])),
               Field("Arquivos Python", len(result["coverage"]["scanned"])),
               Field("ID da análise", _safe(result["audit_id"])),
-              Field("Tamanho analisado", f"{_safe(spent)} bytes (limite {_size(budget)})")]
+              Field("Tamanho analisado", f"{_amount(spent)} de {_amount(budget)}")]
     empty = _nothing_analyzed(result)
     if empty is not None:  # a 0% bar would look like a failure
         blocks.append(empty)
@@ -577,23 +693,32 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
         blocks.append(Field("Complexidade", f"{_count(metrics['total'], 'função', 'funções')} · máxima "
                                             f"{peak['complexity']} em {_path_label(peak['path'])}:{peak['line']} "
                                             f"({_safe(peak['name'])})"))
-    blocks += _skipped_notes(result, paths_by_reason or {}, one_shot)
+    blocks += _skipped_block(result, paths_by_reason or {}, one_shot)
     if result.get("omitted_findings"):
         blocks.append(Note(f"Achados omitidos pelo limite do relatório: {result['omitted_findings']}.", "warn"))
     if result["findings"]:
-        blocks.append(Title("Achados", note=str(len(result["findings"])), level=2))
-        blocks += [Spans((("", "  "), ("warn", f"{_safe(finding['rule_id'])}  "),
-                          ("accent", f"{_path_label(finding['path'])}:{finding['line']}  "),
-                          ("", _safe(finding["observation"]))), hang=4) for finding in result["findings"]]
-    blocks += [Line(""), *_closing(result, one_shot)]
-    return blocks
+        blocks.append(Title("Achados", note=report_ui.counts(result["findings"]), level=2))
+        blocks += report_ui.finding_list(result["findings"], more=_cli("… e mais {n} achados — /achados", one_shot))
+        blocks += [Line(""), *_closing(result, one_shot)]
+        return blocks
+    number = len(result.get("rule_ids") or RULES)
+    blocks += [Line(""), Line(_cli(f"0 achados {'da regra local' if number == 1 else f'das {number} regras locais'} — "
+                                   "/lentes auto busca falhas de segurança", one_shot), "muted")]
+    return blocks + ([] if one_shot else [Line(_OTHER_LANGUAGES, "muted")])
 
 
-def _search_fragments(found: dict) -> list:
-    """Rich /buscar: ``caminho:linha`` in accent, the code below (dedented, broken by cell), then relations."""
+def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> list:
+    """Rich /buscar: a summary on top, ``caminho:linha`` in accent, the code below, then relations."""
     m = theme.mode()
     coverage, arrow = found["coverage"], theme.glyph("prompt", m)
-    fragments = theme.render([Title("Busca", note=_safe(found["commit"][:12]))], m)
+    partial = (coverage["returned_results"] < coverage["candidate_results"]
+               or coverage["searchable_files"] < coverage["eligible_files"])
+    dot = theme.glyph("dot", m)
+    summary = (f"  {coverage['returned_results']} de {coverage['candidate_results']} resultados {dot} "
+               f"{coverage['searchable_files']} de {coverage['eligible_files']} arquivos" + (" (limite)" if partial else ""))
+    fragments = theme.render([Line(""), Spans((("accent", theme.glyph("marker", m) + " "),
+                                               ("title", f'Busca "{_safe(query)}"'),
+                                               ("warn" if partial else "muted", summary)), hang=2)], m)
     shown = 0
     for hit in found["results"]:
         snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
@@ -607,12 +732,10 @@ def _search_fragments(found: dict) -> list:
         shown += len(relations)
         fragments += theme.render(relations, m)
     if not found["results"]:
-        fragments += theme.render([_none(), Line("  " + _HUNT, "muted")], m)
-    fragments += theme.render([Line(""),
-                               Field("Arquivos pesquisados", f"{coverage['searchable_files']} de {coverage['eligible_files']}"),
-                               Field("Resultados", f"{coverage['returned_results']} de {coverage['candidate_results']}"),
+        fragments += theme.render([_none(), Line("  " + _cli(_HUNT, one_shot), "muted")], m)
+    fragments += theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
                                Field("Relações confirmadas", coverage["relations"]),
-                               Field("Exibidas", shown), Field("Omitidas", coverage["relations"] - shown),
+                               Field("Chamadas exibidas", f"{shown} de {coverage['relations']}"),
                                Field("Chamadas sem resolução", coverage["unresolved_calls"])], m)
     return fragments
 
@@ -700,12 +823,12 @@ class Session:
         else:
             print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
         if context is None:
-            return console_ui.ask("Enviar esta pergunta e o histórico da conversa? " + _SEND_PROMPT).strip().casefold() in {
+            return _ask("Enviar esta pergunta e o histórico da conversa? " + _SEND_PROMPT).strip().casefold() in {
                 "enviar", "sim"}
         revision = context.revision
         if _rich():
             self._show_sources(context)
-            return console_ui.ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
+            return _ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
                 "enviar", "sim"}
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
@@ -722,7 +845,7 @@ class Session:
         if context.may_reduce:
             subset = "parte destas linhas" if excerpts else "parte do arquivo"
             print(f"O limite de tamanho pode reduzir o envio a {subset}.")
-        return console_ui.ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
+        return _ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
             "enviar", "sim"}
 
     def _show_sources(self, context: SourceContext) -> None:
@@ -871,11 +994,13 @@ class Session:
         else:
             path, requested_line = _read_reference(path)
             start = requested_line if requested_line is not None else 1
+            if requested_line is not None and _rich():  # a few lines before the target, which gets the mark
+                start = max(1, requested_line - _CONTEXT_BEFORE)
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config)
         if previous and previous["commit"] != result["commit"]:
             emit(Note("O commit mudou. Use /ler CAMINHO para recomeçar a leitura.", "warn"))
             return
-        if requested_line is not None and not result["withheld"] and start > result["total_lines"]:
+        if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
         rich = _rich()
         if rich:
@@ -888,7 +1013,7 @@ class Session:
             _fields(result["flags"])
             return
         if rich:
-            theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start)))
+            theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start), mark=requested_line))
         else:
             emit(*(_numbered(line, content) for line, content in enumerate(result["lines"], start)))
         if result["next_line"] is not None:
@@ -901,7 +1026,9 @@ class Session:
         options = [f"--repo={self.repo}", f"--scope={self.scope}"]
         if command == "/privacidade":
             options.extend(self.review_options())
-        result = self.run_cli([*options, flags[command], "--authorized"])
+        waiting = {"/indexar": "Indexando o commit local", "/cobertura": "Conferindo a cobertura de envio"}
+        with _working(waiting[command]) if command in waiting else nullcontext():
+            result = self.run_cli([*options, flags[command], "--authorized"])
         if result is None:
             if command in {"/indexar", "/cobertura"}:
                 self.paths = ()
@@ -962,13 +1089,13 @@ class Session:
             _show_privacy(preview)
             if not preview["allowed_to_send"]:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
-            if not authorized and console_ui.ask(_SEND_PROMPT).strip().casefold() not in {"enviar", "sim"}:
+            if not authorized and _ask(_SEND_PROMPT).strip().casefold() not in {"enviar", "sim"}:
                 raise Cancelado(_NOTHING_SENT)
             with motion.Waiting(f"Auditando com {self.provider}"):
                 result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
             if result is not None:
                 self.audit_id = result.get("audit_id")
-                _show_report(result, self.data_dir)
+                _show_report(result, self.data_dir, self.one_shot)
 
     def _plan_secrets(self, args: list[str]) -> None:
         """After /plano: name the planned files a possible secret would block (the local /privacidade check)."""
@@ -1047,15 +1174,23 @@ class Session:
                 self.chat.clear()
                 emit(Note("Fatiamento desativado.", "ok"))
                 return
+            path, line = _read_reference(arg)
+            if line is not None:  # /fatiar CAMINHO:LINHA = /escopo CAMINHO (inside the repository) + /fatiar LINHA
+                self.execute_command("/escopo", path)
+                arg = str(line)
             if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
-                raise ValueError("Use /fatiar LINHA ou /fatiar off em um arquivo Python ou Java.")
+                raise ValueError("Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo Python ou Java.")
             result = _run([*args, f"--scope={self.scope}", f"--slice={arg}"])
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True
                 self.chat.clear()
                 if _rich():
-                    emit(Title(_path_label(result["path"]), note=result["commit"][:12]))
-                    theme.emit_fragments(_numbered_fragments((row["line"], row["text"]) for row in result["lines"]))
+                    numbers = [row["line"] for row in result["lines"]]
+                    span = f" · linhas {min(numbers)}–{max(numbers)}" if numbers else ""
+                    emit(Title(f"Fatia da linha {int(arg)}{span}",
+                               note=f"{_path_label(result['path'])} · {result['commit'][:12]}"))
+                    theme.emit_fragments(_numbered_fragments(((row["line"], row["text"]) for row in result["lines"]),
+                                                             mark=int(arg)))
                 else:
                     emit(Spans((("accent", _path_label(result["path"])), ("muted", f" · {result['commit'][:12]}"))),
                          *(_numbered(row["line"], row["text"]) for row in result["lines"]))
@@ -1073,8 +1208,10 @@ class Session:
             scope = self.repo.resolve().relative_to(repository_root(self.repo)).as_posix()
         if self.investigation_id:
             args.append(f"--case-id={self.investigation_id}")
-        activity(f"Analisando {display_path(scope)} no commit local…")
-        result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
+        with _working(f"Analisando {display_path(scope)}") as waiting:
+            if not getattr(waiting, "active", False):  # the snake already says it
+                activity(f"Analisando {display_path(scope)} no commit local…")
+            result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
         if result is not None:
             self.audit_id = result["audit_id"]
             self.last_ast_usage = result["resource_usage"]
@@ -1144,18 +1281,26 @@ class Session:
                 note = _argument(parts[2])
                 if not note:
                     raise ValueError("Informe uma justificativa para a decisão.")
-                require_finding_directory(self.data_dir, root, parts[0], directory=self.repo)
-                decision = transition(self.data_dir, parts[0], parts[1].upper(), note, repository=root)
+                finding_id = resolve_finding_id(self.data_dir, parts[0], repository=root)
+                require_finding_directory(self.data_dir, root, finding_id, directory=self.repo)
+                decision = transition(self.data_dir, finding_id, parts[1].upper(), note, repository=root)
             else:
-                require_finding_directory(self.data_dir, root, arg, directory=self.repo)
-                decision = status(self.data_dir, arg, repository=root)
+                finding_id = resolve_finding_id(self.data_dir, arg, repository=root)
+                require_finding_directory(self.data_dir, root, finding_id, directory=self.repo)
+                decision = status(self.data_dir, finding_id, repository=root)
+            if _rich():
+                emit(*self._state_blocks(decision))
+                return
             _fields(decision)
             emit(Field("Próximos estados", ", ".join(next_states(decision["state"]))))
         elif command == "/historico":
             rows = history(self.data_dir, root, directory=self.repo, include_selection=True)
             if not rows:
                 emit(Note("Nenhuma auditoria encontrada para este repositório.", "info"),
-                     *([Line(_EMPTY["/historico"], "muted")] if _rich() else []))
+                     *([Line(_cli(_EMPTY["/historico"], self.one_shot), "muted")] if _rich() else []))
+            if rows and _rich():
+                emit(*self._history_blocks(rows))
+                return
             blocks = []
             for row in rows:
                 selection = {"partial": "parcial", "selected_scope": "escopo selecionado"}.get(
@@ -1164,8 +1309,6 @@ class Session:
                                      ("", f"{_path_label(row['scope'])}  {_safe(row['model'])}  "),
                                      ("warn" if row["selection_status"] == "partial" else "muted",
                                       f"seleção: {selection}")), hang=2))
-            if rows and _rich():
-                blocks.append(Line("o rastro termina aqui — /analisar continua", "muted"))
             emit(*blocks)
         elif command == "/exportar":
             # Validate the ID before using it in a filename.
@@ -1184,10 +1327,79 @@ class Session:
         else:
             report = inspect_report(self.data_dir, root, arg, command[1:], directory=self.repo)
             empty = command == "/findings" and not report.get("findings")
-            _fields({key: value for key, value in report.items() if key != "kind" and not (empty and key == "findings")})
+            if command == "/findings" and _rich():
+                emit(*self._findings_blocks(report, repository_report(self.data_dir, root, arg, directory=self.repo)))
+            else:
+                _fields({key: value for key, value in report.items()
+                         if key != "kind" and not (empty and key == "findings")})
             if empty:
-                emit(Note("Nenhum achado nesta análise.", "info"), *([Line("  " + _HUNT, "muted")] if _rich() else []))
+                emit(Note("Nenhum achado nesta análise.", "info"),
+                     *([Line("  " + _cli(_HUNT, self.one_shot), "muted")] if _rich() else []))
             self.audit_id = arg
+
+    def _findings_blocks(self, states_report: dict, report: dict) -> list:
+        """Rich /achados: title with counts, the analysis and repository, then one sorted line per finding."""
+        findings = report.get("findings") or []
+        states = {item["finding_id"]: item["state"] for item in states_report.get("findings") or []}
+        blocks = [report_ui.findings_title(findings), Field("Análise", _short_audit(report["audit_id"])),
+                  Field("Repositório", _path_label(report["repository"]))]
+        if findings:
+            blocks.append(Line(""))
+            blocks += report_ui.finding_list(findings, states=states,
+                                             more=_cli("…e mais {n} — /relatorio para tudo", self.one_shot))
+        return blocks
+
+    def _state_blocks(self, decision: dict) -> list:
+        """Rich /estado and /decidir: one aligned block, states in Portuguese, the next /decidir to type."""
+        finding_id, current = decision["finding_id"], decision["state"]
+        short = report_ui.short_id(finding_id)
+        blocks = [Title(f"Achado {short}")]
+        detail = finding_detail(self.data_dir, finding_id) or {}
+        label, tone = report_ui.severity(detail.get("severity"))
+        if detail.get("rule_id"):
+            blocks.append(Field("Regra", f"{_safe(detail['rule_id'])} · {label}"))
+        elif detail.get("severity"):
+            blocks.append(Field("Severidade", label))
+        if detail.get("path"):
+            blocks.append(Field("Local", report_ui.where(detail)))
+        if detail.get("observation"):
+            blocks.append(Field("Observação", _safe(detail["observation"])))
+        blocks.append(Field("Estado", report_ui.state(current)))
+        events = decision.get("history") or []
+        if not events:
+            blocks.append(Field("Histórico", "nenhuma decisão registrada", tone="muted"))
+        arrow = "→" if theme.mode().unicode else "->"
+        for number, event in enumerate(events):
+            blocks.append(Field("Histórico" if number == 0 else "",
+                                f"{_when(event['timestamp'])}  {report_ui.state(event['from'])} {arrow} "
+                                f"{report_ui.state(event['to'])} · {_safe(event['note'])}"))
+        targets = next_states(current)
+        if targets:
+            blocks += [Line(""), Line(f"Próximo: /decidir {short} {'|'.join(targets)} NOTA", "muted")]
+        return blocks
+
+    def _history_blocks(self, rows: list) -> list:
+        """Rich /historico: ``▸ Histórico  N análises`` and one compact line per analysis."""
+        blocks = [Title("Histórico", note=_count(len(rows), "análise", "análises"))]
+        for row in rows:
+            parts = [("", "  "), ("muted", f"{_when(row['started_at'])}  "), ("accent", f"{_short_audit(row['audit_id'])}  "),
+                     ("", f"{_method(row)}  "), ("muted", "escopo: "), ("", _path_label(row["scope"]))]
+            if row.get("selection_status") == "partial":
+                parts.append(("warn", "  seleção: parcial"))
+            blocks.append(Spans(tuple(parts), hang=4))
+        return blocks + [Line(_cli("o rastro termina aqui — /analisar continua", self.one_shot), "muted")]
+
+    def _latest_audit(self) -> str | None:
+        """The newest analysis of this repository for the selected scope (a new session has none in memory)."""
+        try:
+            rows = history(self.data_dir, repository_root(self.repo), limit=20, directory=self.repo)
+        except (LedgerError, ValueError, OSError):
+            return None
+        for row in rows:
+            scope = str(row.get("scope") or ".")
+            if self.scope == "." or scope == self.scope or scope.startswith(self.scope + "/"):
+                return row["audit_id"]
+        return None
 
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
@@ -1222,6 +1434,11 @@ class Session:
             raise ValueError(f"Use {command} {shown_param(command)}.")
         if param.startswith("[AUDIT_ID") and not arg:
             arg = self.audit_id
+            # A new console session reuses the last analysis; a one-shot command keeps its error (and exit code).
+            if not arg and command in {"/findings", "/relatorio"} and not self.investigation_id and not self.one_shot:
+                arg = self._latest_audit()
+                if arg:
+                    emit(Line(f"usando a última análise ({_short_audit(arg)})", "muted"))
             if not arg:
                 name = PORTUGUESE_NAMES.get(command, command)
                 if self.scope != "." and not self.investigation_id:  # /escopo forgets another scope's analysis
@@ -1354,9 +1571,10 @@ class Session:
         elif command in {"/indexar", "/privacidade", "/politica", "/cobertura"}:
             self.view(command)
         elif command == "/buscar":
-            found = self.run_cli([f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", f"--search={arg}"])
+            with _working("Buscando no commit local"):
+                found = self.run_cli([f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", f"--search={arg}"])
             if _rich():
-                theme.emit_fragments(_search_fragments(found))
+                theme.emit_fragments(_search_fragments(found, arg, self.one_shot))
                 return
             coverage = found["coverage"]
             blocks = [Line(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{coverage['eligible_files']} "
@@ -1465,7 +1683,7 @@ class Session:
             _fields(benchmark(Path(arg)) if arg else benchmark_cases())
         elif command == "/relatorio":
             report = repository_report(self.data_dir, repository_root(self.repo), arg, directory=self.repo)
-            _show_report(report, self.data_dir)
+            _show_report(report, self.data_dir, self.one_shot)
             self.audit_id = arg
         else:
             self.inspect_saved(command, arg)
@@ -1566,6 +1784,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         emit(Note("Sem repositório Git nesta pasta — use /repo CAMINHO", "warn"))
     elif welcome_state == "empty":
         emit(Note("O repositório ainda não tem commits — rode git add . e git commit -m inicial", "warn"))
+    from . import console_ui
     with console_ui.active(console):  # confirmations read through the console (Ctrl+C cancels them)
         try:
             while True:

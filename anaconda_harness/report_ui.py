@@ -1,0 +1,132 @@
+"""Achados e relatórios na tela rica: severidade em português, IDs curtos, listas compactas e ordenadas.
+
+Só apresentação: o JSON, o Markdown exportado e o modo simples não passam por aqui.
+"""
+from __future__ import annotations
+
+import re
+
+from . import theme
+from .display import safe_text as _safe
+from .privacy import display_path
+from .static_rules import BY_ID
+from .theme import Line, Spans, Title
+
+LISTED = 15  # achados por lista (/achados, /analisar)
+REPORTED = 10  # achados detalhados no /relatorio rico
+_TITLE_CELLS = 60
+_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+# severidade -> (rótulo do achado, contagem no singular, no plural, tom)
+_SEVERITY = {"CRITICAL": ("crítica", "crítico", "críticos", "error"), "HIGH": ("alta", "alto", "altos", "error"),
+             "MEDIUM": ("média", "médio", "médios", "warn"), "LOW": ("baixa", "baixo", "baixos", "muted")}
+STATES = {"HYPOTHESIS": "hipótese", "UNDER_REVIEW": "em revisão", "SUPPORTED": "sustentado",
+          "REJECTED": "rejeitado", "HUMAN_VERIFIED": "verificado por humano", "REPORTED": "reportado",
+          "PATCHED": "corrigido"}
+
+
+def _key(value) -> str:
+    return value.upper() if isinstance(value, str) else ""
+
+
+def severity(value) -> tuple[str, str]:
+    """``("média", "warn")``; ``("—", "muted")`` when the finding has none."""
+    entry = _SEVERITY.get(_key(value))
+    return (entry[0], entry[3]) if entry else ("—", "muted")
+
+
+def state(value) -> str:
+    return STATES.get(value, _safe(value))
+
+
+def _natural(path) -> tuple:
+    return tuple(int(part) if index % 2 else part.casefold()
+                 for index, part in enumerate(re.split(r"(\d+)", str(path))))
+
+
+def ordered(findings) -> list:
+    """By severity (highest first), then path in natural order (a2 before a10), then line."""
+    rank = {name: index for index, name in enumerate(_ORDER)}
+    return sorted(findings, key=lambda f: (rank.get(_key(f.get("severity")), len(_ORDER)), _natural(f.get("path", "")),
+                                           f.get("line") if isinstance(f.get("line"), int) else 0))
+
+
+def short_id(finding_id) -> str:
+    text = str(finding_id)
+    return text[len("finding_"):][:8] if text.startswith("finding_") else text[:8]
+
+
+def where(finding) -> str:
+    return f"{_safe(display_path(str(finding.get('path'))))}:{_safe(finding.get('line'))}"
+
+
+def counts(findings) -> str:
+    """``22 · 2 médios · 20 baixos`` (only the severities present)."""
+    parts = [str(len(findings))]
+    for name in _ORDER:
+        number = sum(1 for f in findings if _key(f.get("severity")) == name)
+        if number:
+            _, one, many, _ = _SEVERITY[name]
+            parts.append(f"{number} {one if number == 1 else many}")
+    return " · ".join(parts)
+
+
+def count_spans(findings) -> tuple:
+    """The same text as :func:`counts`, each severity in its tone."""
+    dot = theme.glyph("dot", theme.mode())
+    parts = [("", str(len(findings)))]
+    for name in _ORDER:
+        number = sum(1 for f in findings if _key(f.get("severity")) == name)
+        if number:
+            _, one, many, tone = _SEVERITY[name]
+            parts += [("muted", f" {dot} "), (tone, f"{number} {one if number == 1 else many}")]
+    return tuple(parts)
+
+
+def headline(finding) -> str:
+    """The rule name, else the observation cut to a short title."""
+    rule = BY_ID.get(finding.get("rule_id"))
+    if rule is not None:
+        return rule.name
+    text = _safe(finding.get("observation", ""))
+    if theme.cells(text) <= _TITLE_CELLS:
+        return text
+    return text[:_TITLE_CELLS - 1].rstrip() + theme.glyph("ellipsis", theme.mode())
+
+
+def _columns(findings) -> tuple[int, int]:
+    return (max((theme.cells(severity(f.get("severity"))[0]) for f in findings), default=0),
+            max((theme.cells(_safe(f.get("rule_id") or "")) for f in findings), default=0))
+
+
+def row(finding, sev_width: int, rule_width: int, *, with_id: bool = True, with_title: bool = True,
+        states: dict | None = None) -> Spans:
+    """``  a1b2c3d4  média  ANA101  app/a.py:4  Valor padrão mutável`` (the ID never splits: it is one word)."""
+    label, tone = severity(finding.get("severity"))
+    parts = [("", "  ")]
+    if with_id:
+        parts.append(("muted", short_id(finding.get("finding_id")) + "  "))
+    parts.append((tone, label + " " * (sev_width - theme.cells(label)) + "  "))
+    if rule_width:
+        rule = _safe(finding.get("rule_id") or "")
+        parts.append(("warn", rule + " " * (rule_width - theme.cells(rule)) + "  "))
+    parts.append(("accent", where(finding)))
+    if with_title:
+        parts.append(("", "  " + headline(finding)))
+    current = (states or {}).get(finding.get("finding_id"))
+    if current and current != "HYPOTHESIS":
+        parts.append(("muted", f" {theme.glyph('dot', theme.mode())} {state(current)}"))
+    return Spans(tuple(parts), hang=12 if with_id else 4)
+
+
+def finding_list(findings, *, states: dict | None = None, limit: int = LISTED, more: str | None = None) -> list:
+    """Rows sorted and cut at ``limit``; ``more`` is the line after the cut (``{n}`` is the rest)."""
+    shown = ordered(findings)[:limit]
+    sev_width, rule_width = _columns(shown)
+    blocks = [row(finding, sev_width, rule_width, states=states) for finding in shown]
+    if len(findings) > limit and more:
+        blocks.append(Line("  " + more.format(n=len(findings) - limit), "muted"))
+    return blocks
+
+
+def findings_title(findings) -> Title:
+    return Title("Achados", note=counts(findings))

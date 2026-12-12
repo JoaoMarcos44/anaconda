@@ -5,6 +5,7 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
+import re
 
 from review_ledger.storage import now
 
@@ -137,6 +138,74 @@ def _status(conn, finding_id: str, through: int | None = None, *, repository: Pa
             history.append({"from": row[0], "to": row[1], "note": row[2], "timestamp": row[3]})
     return {"finding_id": finding_id, "state": history[-1]["to"] if history else "HYPOTHESIS",
             "history": history}
+
+
+_SHORT_FINDING = re.compile(r"(?:finding_)?([0-9a-f]{8,63})")
+
+
+def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) -> list[str]:
+    """Full IDs starting with ``finding_<prefix>`` in this repository (hex only: safe in LIKE)."""
+    store = _store(data_dir)
+    if _missing(store):
+        return []
+    key = os.path.normcase(str(repository.resolve())) if repository is not None else None
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_findings"):
+                return []
+            rows = conn.execute("SELECT finding_id, identity_json FROM anaconda_findings WHERE finding_id LIKE ? "
+                                "ORDER BY finding_id", (f"finding_{prefix}%",)).fetchall()
+        finally:
+            conn.rollback()
+    found = []
+    for finding_id, identity in rows:
+        try:
+            owner = json.loads(identity)[0]
+        except (ValueError, TypeError, IndexError, KeyError):
+            continue
+        if key is None or owner == key:
+            found.append(finding_id)
+    return found
+
+
+def resolve_finding_id(data_dir: Path, text: str, *, repository: Path | None = None) -> str:
+    """A unique prefix of 8+ hex digits, with or without ``finding_``, becomes the full ID; anything else is returned."""
+    match = _SHORT_FINDING.fullmatch(text.strip()) if isinstance(text, str) else None
+    if match is None:
+        return text
+    candidates = _finding_candidates(data_dir, match.group(1), repository)
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise ValueError(f"ID do achado não encontrado: {text.strip()}.")
+    shown = ", ".join(candidate[len("finding_"):][:12] for candidate in candidates[:5])
+    more = f" e mais {len(candidates) - 5}" if len(candidates) > 5 else ""
+    raise ValueError(f"ID curto ambíguo: {match.group(1)} corresponde a {len(candidates)} achados ({shown}{more}). "
+                     "Use mais dígitos.")
+
+
+def finding_detail(data_dir: Path, finding_id: str) -> dict | None:
+    """The finding as last recorded in an audit (path, line, rule...), for display only."""
+    store = _store(data_dir)
+    if _missing(store):
+        return None
+    with store.connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            if not _has_table(conn, "anaconda_audit_findings"):
+                return None
+            row = conn.execute("SELECT finding_json FROM anaconda_audit_findings WHERE finding_id = ? "
+                               "ORDER BY rowid DESC LIMIT 1", (finding_id,)).fetchone()
+        finally:
+            conn.rollback()
+    try:
+        detail = json.loads(row[0]) if row else None
+    except (ValueError, TypeError):
+        return None
+    return detail if isinstance(detail, dict) else None
 
 
 def next_states(state: str) -> list[str]:
