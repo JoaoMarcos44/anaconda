@@ -73,8 +73,30 @@ def _estilo_diff(linha: str) -> str:
     return ""
 
 
+_SAIDA = 1500  # characters of test output shown
+_MOTIVO = 120  # characters of a reason in /patches
+
+
+def _corte(texto: str, limite: int) -> str:
+    return texto if len(texto) <= limite else texto[:limite - 1].rstrip() + "…"
+
+
+def _resumo_diff(linhas: list[str]) -> str:
+    """``2 arquivos · +12 −3`` (files from the ``+++`` headers)."""
+    arquivos = sum(1 for linha in linhas if linha.startswith("+++ "))
+    mais = sum(1 for linha in linhas if linha.startswith("+") and not linha.startswith("+++"))
+    menos = sum(1 for linha in linhas if linha.startswith("-") and not linha.startswith("---"))
+    m = theme.mode()
+    return (f"{arquivos} {'arquivo' if arquivos == 1 else 'arquivos'} {theme.glyph('dot', m)} "
+            f"+{mais} {'−' if m.unicode else '-'}{menos}")
+
+
+def _linhas(diff: str) -> list[str]:
+    return [linha.removesuffix("\r") for linha in diff.removesuffix("\n").split("\n")]
+
+
 def _mostrar_diff(diff: str) -> None:
-    linhas = [linha.removesuffix("\r") for linha in diff.removesuffix("\n").split("\n")]  # only LF splits: safe_text shows any other break as \u000d etc.
+    linhas = _linhas(diff)  # only LF splits: safe_text shows any other break as \u000d etc.
     if _rich():  # broken by cell, the line style kept, a continuation marker in the sign column
         from .terminal import code_fragments
         theme.emit_fragments(code_fragments([(linha, _estilo_diff(linha)) for linha in linhas], indent=2))
@@ -106,18 +128,21 @@ def _mostrar_resultado(resultado) -> None:
                         f"{resultado.estado}")]
     if resultado.resposta is not None:
         blocks.append(Field("Justificativa", _safe(resultado.resposta.justificativa)))
-        blocks += [Field("risco", _safe(risco), indent="  ", tone="warn") for risco in resultado.resposta.riscos]
-    blocks += [Field("motivo", _safe(motivo), indent="  ", tone="error") for motivo in resultado.motivos]
+        blocks += [Field("Risco", _safe(risco), indent="  ", tone="warn") for risco in resultado.resposta.riscos]
+    blocks += [Field("Motivo", _safe(motivo), indent="  ", tone="error") for motivo in resultado.motivos]
     emit(*blocks)
     if resultado.diff:
-        emit(Title("Diff proposto", level=2) if rich else Line("Diff proposto:", "title"))
+        emit(Title("Diff proposto", note=_resumo_diff(_linhas(resultado.diff)), level=2) if rich
+             else Line("Diff proposto:", "title"))
         _mostrar_diff(resultado.diff)
     if resultado.testes:
         nota = _situacao(resultado.testes)
-        saida = resultado.testes["saida"][-1500:]
+        saida = resultado.testes["saida"][-_SAIDA:]
         if rich:
             from .terminal import code_fragments
             emit(Note(f"Testes: {nota.text}", nota.kind))
+            if len(resultado.testes["saida"]) > _SAIDA:
+                emit(Line(f"  (últimos {_SAIDA} caracteres)", "muted"))
             theme.emit_fragments(code_fragments([(linha, "muted") for linha in saida.splitlines()], indent=2))
         else:  # Line keeps the output's line breaks (safe_text with keep_newlines)
             emit(Note(f"Testes: {nota.text}", nota.kind), Line(saida, "muted"))
@@ -174,6 +199,8 @@ def _aplicar(session, arg: str) -> None:
                                           f"{_safe(' '.join(testes.get('comando', [])[3:]))}"))
     else:
         emit(Note("Testes: aguardando revisão do diff; nenhum código candidato foi executado.", "info"))
+    if _rich():
+        emit(Line("  " + _resumo_diff(_linhas(diff)), "muted"))
     _mostrar_diff(diff)
     _confirmar_aplicacao(session, patch_id)
     motivos, verificacao = implementation.verificar_apos_revisao(session.data_dir, session.repo, patch_id)
@@ -193,7 +220,7 @@ def _cartao(r: dict) -> list:
                      ("", _safe(", ".join(r["arquivos"])))), hang=4),
               Line(f"  {_safe(r['id'])}", "muted")]
     if r["motivo"]:
-        blocks.append(Spans((("muted", f"  {_safe(r['motivo'][:120])}"),), hang=2))
+        blocks.append(Spans((("muted", f"  {_safe(_corte(r['motivo'], _MOTIVO))}"),), hang=2))
     return blocks
 
 
@@ -209,7 +236,7 @@ def _listar(session) -> None:
     emit(*(Spans((("accent", f"{implementation.id_curto(r['id'])}  "), ("muted", f"{r['id']}  "),
                   (_ESTADOS.get(r["estado"], ""), f"{r['estado']:<10} "), ("muted", f"{r['criado_em'][:19]}  "),
                   ("", _safe(", ".join(r["arquivos"]))),
-                  ("muted", f" · {_safe(r['motivo'][:120])}" if r["motivo"] else "")), hang=2)
+                  ("muted", f" · {_safe(_corte(r['motivo'], _MOTIVO))}" if r["motivo"] else "")), hang=2)
            for r in registros))
 
 

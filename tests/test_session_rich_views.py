@@ -353,7 +353,7 @@ def test_patch_result_title_has_short_id_state_tone_and_full_id(rich):
     assert "▸ Patch cccccccc  VALIDADO" in lines
     assert "VALIDADO" in _styled(out, "info")
     assert re.search(r"^ID +patch_c{32}$", _text(out), re.M)
-    assert "Diff proposto" in lines and "Diff proposto:" not in lines
+    assert "Diff proposto  0 arquivos · +1 −0" in lines and "Diff proposto:" not in lines  # ciclo 6: resumo no título
 
 
 def test_patch_list_is_a_two_line_card(rich, monkeypatch):
@@ -441,7 +441,7 @@ def test_analysis_summary_becomes_fields_and_a_meter(rich, monkeypatch, tmp_path
     session.local_analysis("/analisar", "1000")
     text = _text(out)
     for label, value in (("Achados", "1"), ("Arquivos Python", "1"), ("ID da análise", "audit_" + "d" * 32),
-                         (r"Tamanho analisado", r"900 bytes \(limite 1 KB\)")):
+                         (r"Tamanho analisado", r"900 bytes de 1 KB")):
         assert re.search(rf"^{label} +{value}$", text, re.M), label
     assert "Raiz Merkle" not in text  # the seal stays in /relatorio
     assert "90%" in _styled(out, "warn")  # meter warns from 80%

@@ -122,7 +122,10 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             return
         case_id = arg or session.investigation_id
         if not case_id:
-            raise ValueError(_no_case(session, "Selecione um caso com /caso ID ou consulte /casos."))
+            message = _no_case(session, "Selecione um caso com /caso ID ou consulte /casos.")
+            if message.startswith("Nenhum caso"):  # an empty list is information, as in /casos (exit code unchanged)
+                raise Cancelado(message)
+            raise ValueError(message)
         show(select_case(session, case_id))
         return
 

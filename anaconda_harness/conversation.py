@@ -68,8 +68,9 @@ def _refuse_secrets(files: dict[str, str]) -> None:
     if flags:
         paths = list(dict.fromkeys(str(flag.get("path")) for flag in flags))
         named = ", ".join(display_path(path) for path in paths[:3]) + (f" e mais {len(paths) - 3}" if len(paths) > 3 else "")
-        raise ValueError(f"Envio das fontes bloqueado pela verificação de privacidade: {named} parece conter um "
-                         "segredo. Escolha outra pasta ou arquivo com /escopo ou remova o segredo e faça um commit.")
+        raise ValueError(f"Envio das fontes bloqueado pela verificação de privacidade: {named} "
+                         f"{'parece' if len(paths) == 1 else 'parecem'} conter um segredo. Escolha outra pasta ou arquivo com "
+                         "/escopo ou remova o segredo e faça um commit.")
 
 
 def _json(value) -> str:

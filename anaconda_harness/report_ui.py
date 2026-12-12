@@ -1,0 +1,183 @@
+"""Achados e relatórios na tela rica: severidade em português, IDs curtos, listas compactas e ordenadas.
+
+Só apresentação: o JSON, o Markdown exportado e o modo simples não passam por aqui.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from . import theme
+from .display import safe_text as _safe
+from .privacy import display_path
+from .static_rules import BY_ID
+from .theme import Line, Spans, Title
+
+MORE = "… e mais {n} achados"  # the one wording of every cut list of findings
+
+LISTED = 15  # achados por lista (/achados, /analisar)
+REPORTED = 10  # achados detalhados no /relatorio rico
+_TITLE_CELLS = 60
+_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+# severidade -> (rótulo do achado, contagem no singular, no plural, tom)
+_SEVERITY = {"CRITICAL": ("crítica", "crítico", "críticos", "error"), "HIGH": ("alta", "alto", "altos", "error"),
+             "MEDIUM": ("média", "médio", "médios", "warn"), "LOW": ("baixa", "baixo", "baixos", "muted")}
+STATES = {"HYPOTHESIS": "hipótese", "UNDER_REVIEW": "em revisão", "SUPPORTED": "sustentado",
+          "REJECTED": "rejeitado", "HUMAN_VERIFIED": "verificado por humano", "REPORTED": "reportado",
+          "PATCHED": "corrigido"}
+
+
+def _key(value) -> str:
+    return value.upper() if isinstance(value, str) else ""
+
+
+def severity(value) -> tuple[str, str]:
+    """``("média", "warn")``; ``("—", "muted")`` when the finding has none."""
+    entry = _SEVERITY.get(_key(value))
+    return (entry[0], entry[3]) if entry else ("—", "muted")
+
+
+def state(value) -> str:
+    return STATES.get(value, _safe(value))
+
+
+def _plain_words(text: str) -> str:
+    """``Em revisão``, ``EM_REVISAO`` and ``em-revisao`` all become ``em revisao``."""
+    bare = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return " ".join(re.split(r"[\s_-]+", bare.casefold())).strip()
+
+
+_TYPED_STATES = {_plain_words(name): canonical for canonical, name in STATES.items()}
+_TYPED_STATES.update({_plain_words(canonical): canonical for canonical in STATES})
+
+
+def typed_state(text: str) -> str | None:
+    """The canonical state for what a person typed (Portuguese or canonical, any case, accents optional)."""
+    return _TYPED_STATES.get(_plain_words(text))
+
+
+def state_word(value) -> str:
+    """The Portuguese state as one word to type: ``em-revisao``."""
+    return _plain_words(state(value)).replace(" ", "-")
+
+
+def natural(path) -> tuple:
+    """Order paths as people do: ``m2`` before ``m10``."""
+    return _natural(path)
+
+
+def _natural(path) -> tuple:
+    return tuple(int(part) if index % 2 else part.casefold()
+                 for index, part in enumerate(re.split(r"(\d+)", str(path))))
+
+
+def ordered(findings) -> list:
+    """By severity (highest first), then path in natural order (a2 before a10), then line."""
+    rank = {name: index for index, name in enumerate(_ORDER)}
+    return sorted(findings, key=lambda f: (rank.get(_key(f.get("severity")), len(_ORDER)), _natural(f.get("path", "")),
+                                           f.get("line") if isinstance(f.get("line"), int) else 0))
+
+
+def short_id(finding_id) -> str:
+    text = str(finding_id)
+    return text[len("finding_"):][:8] if text.startswith("finding_") else text[:8]
+
+
+def where(finding) -> str:
+    return f"{_safe(display_path(str(finding.get('path'))))}:{_safe(finding.get('line'))}"
+
+
+def counts(findings) -> str:
+    """``22 · 2 médios · 20 baixos`` (only the severities present)."""
+    parts = [str(len(findings))]
+    for name in _ORDER:
+        number = sum(1 for f in findings if _key(f.get("severity")) == name)
+        if number:
+            _, one, many, _ = _SEVERITY[name]
+            parts.append(f"{number} {one if number == 1 else many}")
+    return " · ".join(parts)
+
+
+def count_spans(findings) -> tuple:
+    """The same text as :func:`counts`, each severity in its tone."""
+    dot = theme.glyph("dot", theme.mode())
+    parts = [("", str(len(findings)))]
+    for name in _ORDER:
+        number = sum(1 for f in findings if _key(f.get("severity")) == name)
+        if number:
+            _, one, many, tone = _SEVERITY[name]
+            parts += [("muted", f" {dot} "), (tone, f"{number} {one if number == 1 else many}")]
+    return tuple(parts)
+
+
+def headline(finding) -> str:
+    """The rule name, else the observation cut to a short title."""
+    rule = BY_ID.get(finding.get("rule_id"))
+    if rule is not None:
+        return rule.name
+    text = _safe(finding.get("observation", ""))
+    if theme.cells(text) <= _TITLE_CELLS:
+        return text
+    ellipsis = theme.glyph("ellipsis", theme.mode())
+    head, _ = theme._split_cells(text, _TITLE_CELLS - theme.cells(ellipsis))
+    return head.rstrip() + ellipsis
+
+
+def _columns(findings) -> tuple[int, int]:
+    return (max((theme.cells(severity(f.get("severity"))[0]) for f in findings), default=0),
+            max((theme.cells(_safe(f.get("rule_id") or "")) for f in findings), default=0))
+
+
+def row(finding, sev_width: int, rule_width: int, *, with_id: bool = True, with_title: bool = True,
+        states: dict | None = None) -> Spans:
+    """``  a1b2c3d4  média  ANA101  app/a.py:4  Valor padrão mutável`` (the ID never splits: it is one word)."""
+    label, tone = severity(finding.get("severity"))
+    parts = [("", "  ")]
+    if with_id:
+        parts.append(("muted", short_id(finding.get("finding_id")) + "  "))
+    parts.append((tone, label + " " * (sev_width - theme.cells(label)) + "  "))
+    if rule_width:
+        rule = _safe(finding.get("rule_id") or "")
+        parts.append(("warn", rule + " " * (rule_width - theme.cells(rule)) + "  "))
+    parts.append(("accent", where(finding)))
+    if with_title:
+        parts.append(("", "  " + headline(finding)))
+    current = (states or {}).get(finding.get("finding_id"))
+    if current and current != "HYPOTHESIS":
+        parts.append(("muted", f" {theme.glyph('dot', theme.mode())} {state(current)}"))
+    return Spans(tuple(parts), hang=12 if with_id else 4)
+
+
+def _more(findings, limit: int | None, where: str | None) -> list:
+    if limit is None or len(findings) <= limit or not where:
+        return []
+    return [Line("  " + MORE.format(n=len(findings) - limit) + " — " + where, "muted")]
+
+
+def finding_list(findings, *, states: dict | None = None, limit: int | None = LISTED, where: str | None = None) -> list:
+    """Rows sorted and cut at ``limit`` (None: every finding); ``where`` says where the rest is."""
+    shown = ordered(findings)[:limit]
+    sev_width, rule_width = _columns(shown)
+    blocks = [row(finding, sev_width, rule_width, states=states) for finding in shown]
+    return blocks + _more(findings, limit, where)
+
+
+def detailed_list(findings, *, limit: int = REPORTED, where: str | None = None) -> list:
+    """Rich /relatorio: each row, then its quote (muted) and recommendation, a blank line between."""
+    shown = ordered(findings)[:limit]
+    sev_width, rule_width = _columns(shown)
+    blocks = []
+    for number, finding in enumerate(shown):
+        if number:
+            blocks.append(Line(""))
+        blocks.append(row(finding, sev_width, rule_width))
+        if finding.get("quote"):
+            blocks.append(Spans((("", "      "), ("muted", _safe(str(finding["quote"]).strip()))), hang=6))
+        if finding.get("recommendation"):
+            blocks.append(Spans((("", "      "), ("", _safe(finding["recommendation"]))), hang=6))
+    more = _more(findings, limit, where)
+    return blocks + ([Line("")] + more if more else [])
+
+
+def findings_title(findings) -> Title:
+    return Title("Achados", note=counts(findings))

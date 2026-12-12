@@ -1,12 +1,14 @@
 """Console commands for fault-class lenses: list, select, investigate and label. Local only."""
 from __future__ import annotations
 
-from . import classes, console_ui, investigations, lenses, theme
+import re
+
+from . import classes, console_ui, investigations, lenses, report_ui, theme
 from .display import Cancelado, safe_text as _safe
 from .inspection import require_finding_directory
 from .ledger import classificar_achado
 from .snapshot import repository_root
-from .theme import Field, Item, Line, Note, Spans, Title, emit
+from .theme import Field, Line, Note, Spans, Title, emit
 
 _PERGUNTA_CASO = "Registrar este caso local? Digite sim para registrar (Enter cancela): "
 _CONTRATO = ("Somente leitura estática do escopo autorizado. A confirmação em execução fica com uma pessoa, "
@@ -15,6 +17,11 @@ _CONTRATO = ("Somente leitura estática do escopo autorizado. A confirmação em
 
 def _ativas(session) -> str:
     return ", ".join(session.lentes) or "nenhuma"
+
+
+def _ativas_exibidas(session) -> str:
+    """Rich: the lens titles people read (the IDs stay in the plain text and in /lentes)."""
+    return ", ".join(_safe(_titulo_lente(ident)) for ident in session.lentes) or "nenhuma"
 
 
 def _rich() -> bool:
@@ -101,10 +108,56 @@ def _cobertura() -> None:
     emit(*blocks)
 
 
+# Signal roles recorded by the lens selection (the JSON keeps the English keys; people read these).
+_PAPEIS = {"sink": "chamada perigosa", "wrapper": "função envolvente", "guard": "proteção", "source": "origem de dados"}
+_SINAL = re.compile(r"(?P<caminho>.+):(?P<linha>\d+) \((?P<papel>[^()]*)\)")
+_ARQUIVOS = 8  # files per lens in the rich view
+_OMITIDAS = 5  # unsupported files named before "e mais N"
+
+
+def _sinal(texto: str) -> str:
+    """``app/db.py:4 (sink)`` -> ``app/db.py:4 (chamada perigosa)``."""
+    achado = _SINAL.fullmatch(texto)
+    if achado is None:
+        return _safe(texto)
+    return f"{_safe(achado['caminho'])}:{achado['linha']} ({_PAPEIS.get(achado['papel'], _safe(achado['papel']))})"
+
+
+def _por_arquivo(sinais) -> dict[str, tuple[list[int], list[str]]]:
+    """Lines and roles of each file, in the order the selection listed them."""
+    grupos: dict[str, tuple[list[int], list[str]]] = {}
+    for texto in sinais:
+        achado = _SINAL.fullmatch(texto)
+        if achado is None:
+            grupos.setdefault(texto, ([], []))
+            continue
+        linhas, papeis = grupos.setdefault(achado["caminho"], ([], []))
+        if int(achado["linha"]) not in linhas:
+            linhas.append(int(achado["linha"]))
+        papel = _PAPEIS.get(achado["papel"], achado["papel"])
+        if papel not in papeis:
+            papeis.append(papel)
+    return grupos
+
+
+def _titulo_lente(ident: str) -> str:
+    try:
+        return lenses.lente(ident).titulo
+    except (KeyError, ValueError):
+        return ident
+
+
+def _omitidas(caminhos) -> str:
+    nomes = ", ".join(_safe(p) for p in caminhos[:_OMITIDAS])
+    return nomes + (f" … e mais {len(caminhos) - _OMITIDAS}" if len(caminhos) > _OMITIDAS else "")
+
+
 def _auto(session) -> None:
     options = [o for o in session.review_options() if not o.startswith("--lente=")]
-    result = session.run_cli([f"--repo={session.repo}", f"--scope={session.scope}", "--authorized",
-                              *options, "--plan", "--lentes-auto"])
+    from .terminal import _working
+    with _working("Procurando sinais das lentes"):
+        result = session.run_cli([f"--repo={session.repo}", f"--scope={session.scope}", "--authorized",
+                                  *options, "--plan", "--lentes-auto"])
     if result is None:
         return
     selecao = result["lens_selection"]
@@ -114,25 +167,37 @@ def _auto(session) -> None:
         for item in selecao["lentes"]:
             print(f"  {item['lente']}")
             for sinal in item["sinais"][:20]:
-                print(f"    {_safe(sinal)}")
+                print(f"    {_sinal(sinal)}")
             if len(item["sinais"]) > 20:
-                print(f"    … mais {len(item['sinais']) - 20} sinais")
+                print(f"    … e mais {len(item['sinais']) - 20} sinais")
     if selecao["indice"]:
         emit(Note("Nenhum sinal específico; a revisão usará o índice compacto das lentes.", "info"))
     if selecao["omitidas"]:
-        emit(Note("Arquivos sem linguagem suportada: " + ", ".join(_safe(p) for p in selecao["omitidas"]), "warn"))
+        emit(Note("Arquivos sem linguagem suportada: " + _omitidas(selecao["omitidas"]), "warn"))
     session.lentes = tuple(item["lente"] for item in selecao["lentes"])
-    emit(Field("Lentes ativas", _ativas(session)))
+    if _rich():
+        emit(Line(""), Field("Lentes ativas", _ativas_exibidas(session)))
+    else:
+        emit(Field("Lentes ativas", _ativas(session)))
 
 
 def _auto_rico(selecao: dict) -> None:
+    """One subtitle per lens (its Portuguese title), its signals grouped by file: ``• caminho  linhas 4, 5``."""
     blocks = [Title("Lentes sugeridas pelo escopo", note=str(len(selecao["lentes"])))]
     for item in selecao["lentes"]:
         sinais = item["sinais"]
-        blocks.append(Title(item["lente"], note=f"{len(sinais)} {'sinal' if len(sinais) == 1 else 'sinais'}", level=2))
-        blocks += [Item(_safe(sinal)) for sinal in sinais[:20]]
-        if len(sinais) > 20:
-            blocks.append(Line(f"  … mais {len(sinais) - 20} sinais", "muted"))
+        nota = f"{_safe(item['lente'])} · {len(sinais)} {'sinal' if len(sinais) == 1 else 'sinais'}"
+        blocks.append(Title(_safe(_titulo_lente(item["lente"])), note=nota, level=2))
+        grupos = sorted(((caminho, (sorted(linhas), papeis)) for caminho, (linhas, papeis) in _por_arquivo(sinais).items()),
+                        key=lambda grupo: report_ui.natural(grupo[0]))
+        for caminho, (linhas, papeis) in grupos[:_ARQUIVOS]:
+            onde = (f"linha {linhas[0]}" if len(linhas) == 1 else "linhas " + ", ".join(map(str, linhas))) if linhas else ""
+            blocks.append(Spans((("", "  "), ("muted", theme.glyph("bullet", theme.mode()) + " "),
+                                 ("accent", _safe(caminho)), ("", f"  {onde}" if onde else ""),
+                                 ("muted", f"  ({', '.join(papeis)})" if papeis else "")), hang=4))
+        if len(grupos) > _ARQUIVOS:
+            restantes = len(grupos) - _ARQUIVOS
+            blocks.append(Line(f"  … e mais {restantes} {'arquivo' if restantes == 1 else 'arquivos'}", "muted"))
     emit(*blocks)
 
 
@@ -151,12 +216,23 @@ def handle_lenses(session, arg: str | None) -> None:
         raise ValueError("Use /lentes, /lentes auto, /lentes off ou /lentes --cobertura.")
 
 
+# Catalog values on screen (the catalog and the JSON keep their keys).
+_FONTES = {"cwe": "CWE", "capec": "CAPEC", "vrt": "VRT"}
+_TIPOS = {"estatico": "estático", "dinamico": "dinâmico", "config": "configuração", "nao_aplicavel": "não aplicável",
+          "organizacional": "organizacional"}
+_FAMILIAS = {"concorrencia": "concorrência", "injecao": "injeção", "desserializacao": "desserialização",
+             "authn_sessao": "autenticação e sessão", "numerica_logica": "numérica e lógica",
+             "recursos_dos": "recursos e DoS", "config_deps": "configuração e dependências"}
+
+
 def _registro(entrada: dict) -> None:
     titulo = entrada.get("titulo_pt") or entrada["nome"]
     if _rich():
+        familia = entrada["familia"]
         emit(Title(_safe(entrada["id"]), note=_safe(titulo), lead=False),
-             Field("Fonte", _safe(entrada["fonte"]), indent="  "), Field("Bucket", _safe(entrada["bucket"]), indent="  "),
-             Field("Família", _safe(entrada["familia"] or "sem família"), indent="  "))
+             Field("Fonte", _FONTES.get(entrada["fonte"], _safe(entrada["fonte"])), indent="  "),
+             Field("Tipo", _TIPOS.get(entrada["bucket"], _safe(entrada["bucket"])), indent="  "),
+             Field("Família", _FAMILIAS.get(familia, _safe(familia)) if familia else "sem família", indent="  "))
         return
     emit(Spans((("accent", _safe(entrada["id"])), ("muted", " · "), ("title", _safe(titulo)))),
          Line(f"  Fonte: {entrada['fonte']} · bucket: {entrada['bucket']} · "

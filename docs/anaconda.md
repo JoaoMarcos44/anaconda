@@ -73,7 +73,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/tentativas [ID]` | Ver as últimas 100 tentativas de auditoria do perfil ou consultar um ID. Na CLI, use `--attempts [ID]`. |
 | `/cobertura` e `/historico` | Consultar envios anteriores, arquivos alterados e auditorias do repositório. |
 | `/findings AUDIT_ID` e `/evidencias AUDIT_ID` | Consultar achados, estados e citações de uma auditoria salva. |
-| `/estado FINDING_ID` | Ver o histórico do achado e os próximos estados permitidos. |
+| `/estado FINDING_ID` | Ver o histórico do achado e os próximos estados permitidos. Aceita o ID curto (8+ caracteres hexadecimais, com ou sem `finding_`), como `/decidir` e `anaconda estado PREFIXO`; um prefixo ambíguo lista os candidatos. |
 | `/decidir FINDING_ID ESTADO NOTA` | Registrar uma decisão e sua justificativa no repositório selecionado. |
 | `/critico AUDIT_ID` | Examinar dados e limitações registrados, com perguntas de revisão. Não chama outro modelo. |
 | `/tokens AUDIT_ID` | Mostrar os contadores registrados pelo provedor. Valores ausentes são indicados como indisponíveis. |

@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "prompt-toolkit>=3.0.48,<4",
+    "wcwidth>=0.1.4",  # theme.cells measures with it directly (already required by prompt-toolkit)
     "hermes-review-ledger @ git+https://github.com/JoaoMarcos44/hermes-review-ledger.git@ad1b1069508a13a63e68a4809215fe79ad024b9a",
 ]
 

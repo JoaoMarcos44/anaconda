@@ -304,10 +304,15 @@ _NL = ("", "\n")
 # ---------------------------------------------------------------- text helpers
 
 
+@lru_cache(maxsize=4096)
+def _char_cells(char: str) -> int:
+    from wcwidth import wcwidth  # prompt_toolkit's own measure, without importing prompt_toolkit
+    return max(0, wcwidth(char))  # control characters measure -1, as in prompt_toolkit.utils.get_cwidth
+
+
 def cells(text: str) -> int:
-    """Terminal cells taken by ``text``."""
-    from prompt_toolkit.utils import get_cwidth
-    return get_cwidth(text)
+    """Terminal cells taken by ``text`` (the same count as ``prompt_toolkit.utils.get_cwidth``)."""
+    return sum(_char_cells(char) for char in text)
 
 
 def _split_cells(text: str, limit: int) -> tuple[str, str]:
