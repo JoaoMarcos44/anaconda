@@ -378,3 +378,27 @@ def test_analysis_id_has_its_own_line(project, monkeypatch, capsys):
     lines = out.splitlines()
     assert any(line.startswith("ID da análise: audit_") for line in lines)
     assert any(line.endswith("1 arquivo Python.") for line in lines)
+
+
+# ---------------------------------------------------------------- item 18: .anaconda/.gitignore
+
+
+def test_first_local_write_ignores_the_profile_folder(tmp_path):
+    from anaconda_harness.locking import audit_lock
+    profile = tmp_path / ".anaconda"
+    with audit_lock(profile):
+        pass
+    assert (profile / ".gitignore").read_text(encoding="utf-8") == "*\n"
+
+
+def test_existing_gitignore_and_custom_folders_are_left_alone(tmp_path):
+    from anaconda_harness.locking import audit_lock
+    profile = tmp_path / ".anaconda"
+    profile.mkdir()
+    (profile / ".gitignore").write_text("meu\n", encoding="utf-8")
+    with audit_lock(profile):
+        pass
+    assert (profile / ".gitignore").read_text(encoding="utf-8") == "meu\n"
+    with audit_lock(tmp_path / "perfil"):
+        pass
+    assert not (tmp_path / "perfil" / ".gitignore").exists()

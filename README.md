@@ -1,6 +1,6 @@
 # ANACONDA
 
-O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite. O histórico da conversa fica em memória durante a sessão.
+O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite, na pasta `.anaconda/` do diretório atual (o ANACONDA cria nela um `.gitignore` para que o histórico local não entre no Git). O histórico da conversa fica em memória durante a sessão.
 
 A versão 1.4.0 está em piloto para revisão assistida de Python. O ensaio com Claude Code cobre um defeito de cálculo, a correção e um controle negativo. [Resultados do piloto](docs/experimentos.md#execução-real-na-fixture-de-desconto)
 
@@ -11,7 +11,7 @@ anaconda analisar .
 anaconda ajuda analisar
 ```
 
-O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da auditoria. `anaconda` abre o console interativo. A barra inicial é opcional para os mesmos comandos no console e no shell.
+O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da análise. `anaconda` abre o console interativo. A barra inicial é opcional no console; no shell, escreva o comando sem a barra.
 
 ## Começar no PowerShell
 
@@ -55,7 +55,7 @@ anaconda perguntar "Como uso o comando /ler?" --format json
 
 ## Investigar bugs com regras locais
 
-Escolha um repositório Git e o escopo Python. O motor percorre a AST do commit, planeja por cobertura dentro do orçamento e registra os achados no Hermes Review Ledger.
+Escolha um repositório Git e o escopo Python. O motor percorre a AST do commit, planeja por cobertura dentro do limite de tamanho e registra os achados no Hermes Review Ledger.
 
 ```text
 /repo C:\projetos\meu-projeto
@@ -87,7 +87,7 @@ Para entrar com o ChatGPT, digite `/login entrar` no console ou `anaconda codex 
 
 `/daybreak` registra o programa solicitado. A habilitação da conta depende de confirmação do provedor. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
 
-Com um transporte de auditoria compatível, `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/findings` para copiar o ID de um achado, `/estado FINDING_ID` para consultar as decisões possíveis e `/decidir FINDING_ID UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
+Com um transporte de auditoria compatível, `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/achados` para copiar o ID de um achado, `/estado ID_DO_ACHADO` para consultar as decisões possíveis e `/decidir ID_DO_ACHADO UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.
 
 Consulte `/tentativas` ou `anaconda --attempts` para identificar a seleção, o destino e o desfecho das últimas 100 tentativas de auditoria do perfil. Uma tentativa que ficou em `started` tem desfecho desconhecido. Cada relatório novo inclui uma raiz Merkle que você pode guardar em outro local para conferência.
 
