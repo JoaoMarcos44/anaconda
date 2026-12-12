@@ -565,7 +565,10 @@ def _undo_msys_words(words: list[str]) -> list[str]:
     elif command_name(name) in COMMANDS:
         first = "/" + name
     else:
-        raise _CommandTypo(f"O Git Bash converteu /{name} em caminho. Use anaconda {name} (sem barra).")
+        # Never "use anaconda NAME": an unknown NAME without slash would go to the model as a question.
+        typo = _command_typo(name)
+        hint = f" Você quis dizer anaconda {typo}?" if typo else ""
+        raise _CommandTypo(f"Comando desconhecido: /{name}.{hint} Use anaconda ajuda para ver os comandos.")
     rest = list(words[1:])
     if command_name(first) == "/ajuda":
         rest = [f"/{topic}" if (topic := _msys_name(word)) is not None and command_name(topic) in COMMANDS

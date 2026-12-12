@@ -1561,8 +1561,11 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         for name, purpose in first_steps(state.provider):
             print(f"  {name:<18} {purpose}")
         print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
-    if repository_state(state.repo) == "none":
+    welcome_state = repository_state(state.repo)
+    if welcome_state == "none":
         emit(Note("Sem repositório Git nesta pasta — use /repo CAMINHO", "warn"))
+    elif welcome_state == "empty":
+        emit(Note("O repositório ainda não tem commits — rode git add . e git commit -m inicial", "warn"))
     with console_ui.active(console):  # confirmations read through the console (Ctrl+C cancels them)
         try:
             while True:

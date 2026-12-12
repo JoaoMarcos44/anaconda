@@ -98,9 +98,17 @@ def test_git_bash_converted_command_help_flag(msys, capsys, no_send):
 
 def test_git_bash_converted_unknown_name_is_refused_and_not_sent(msys, capsys, no_send):
     root = msys()
-    assert cli.main([f"{root}/qualquercoisa"]) == 2
+    assert cli.main([f"{root}/xyzzy"]) == 2
     err = capsys.readouterr().err
-    assert "O Git Bash converteu /qualquercoisa em caminho. Use anaconda qualquercoisa (sem barra)." in err
+    assert "Comando desconhecido: /xyzzy. Use anaconda ajuda para ver os comandos." in err
+    assert "sem barra" not in err  # "anaconda xyzzy" would be sent as a question
+
+
+def test_git_bash_converted_typo_suggests_the_command(msys, capsys, no_send):
+    root = msys()
+    assert cli.main([f"{root}/analizar"]) == 2
+    err = capsys.readouterr().err
+    assert "Comando desconhecido: /analizar. Você quis dizer anaconda analisar?" in err
 
 
 @pytest.mark.parametrize("with_msys", [True, False])
@@ -522,3 +530,9 @@ def test_conversation_receipt_in_the_default_folder_also_ignores_it(tmp_path):
     with conversation_receipt(profile, provider="codex", model="m", commit=None, selection_id=None):
         pass
     assert (profile / ".gitignore").read_text(encoding="utf-8") == "*\n"
+
+
+def test_welcome_warns_when_the_repository_has_no_commits(empty_repo, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(empty_repo)
+    out = _console([], tmp_path / "perfil", monkeypatch, capsys)
+    assert "O repositório ainda não tem commits — rode git add . e git commit -m inicial" in out
