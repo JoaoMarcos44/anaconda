@@ -337,3 +337,33 @@ def test_unknown_command_in_the_console_keeps_console_syntax():
     from anaconda_harness.commands import unknown_command
     assert str(unknown_command("/analizar")) == "Comando desconhecido. Você quis dizer /analisar? Digite /ajuda."
     assert "Você quis" not in str(unknown_command("/teclas"))
+
+
+# ---------------------------------------------------------------- item 12: Git Bash/mintty sem TTY
+
+
+class _Stream:
+    def __init__(self, tty):
+        self.tty, self.calls = tty, []
+
+    def isatty(self):
+        return self.tty
+
+    def reconfigure(self, **kwargs):
+        self.calls.append(kwargs)
+
+
+def test_msys_without_tty_writes_utf8(monkeypatch):
+    from anaconda_harness import launcher
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    out, err = _Stream(False), _Stream(True)
+    launcher.utf8_for_msys(out, err)
+    assert out.calls == [{"encoding": "utf-8"}] and err.calls == []
+
+
+def test_outside_msys_nothing_changes(monkeypatch):
+    from anaconda_harness import launcher
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    out = _Stream(False)
+    launcher.utf8_for_msys(out)
+    assert out.calls == []

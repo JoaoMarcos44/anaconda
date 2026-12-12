@@ -593,7 +593,9 @@ def _patch_command(args, command):
 
 
 def main(argv=None, *, ast_cache=None, on_json=None) -> int:
-    if argv is None:
+    if argv is None:  # a real start (launcher, ``-m``, ``cli:main``): fix Git Bash pipes once, here
+        from .launcher import utf8_for_msys
+        utf8_for_msys()
         argv = sys.argv[1:]
     if not argv:
         from .terminal import session
