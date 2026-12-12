@@ -322,7 +322,7 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
     if not found:
         if missing_ok:
             return [], Counter({"scope_absent": 1})
-        raise ValueError("scope is absent from HEAD")
+        raise ValueError("A pasta ou arquivo do escopo não existe no último commit (HEAD).")
     return candidates, skipped
 
 
@@ -468,6 +468,25 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
         return revision
     _, root = _repository(location, env, deadline)
     return root, _head(root, env, deadline)
+
+
+class NoCommits(ValueError):
+    """The repository exists but HEAD has no commit yet."""
+
+
+def head_kind(root: Path, scope: str) -> str | None:
+    """Git object type of ``scope`` in HEAD ("tree", "blob", ...), None when absent; NoCommits without HEAD."""
+    env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
+    try:
+        _head(root, env, deadline)
+    except ValueError:
+        raise NoCommits("O repositório ainda não tem commits; faça um commit antes de escolher a pasta.") from None
+    if scope == ".":
+        return "tree"
+    try:
+        return _run(root, ["cat-file", "-t", f"HEAD:{scope}"], env, deadline).strip().decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        return None
 
 
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,

@@ -53,7 +53,7 @@ def _head(root: Path, scope: str, env: dict[str, str], deadline: float) -> str:
         try:
             snapshot._run(root, ["cat-file", "-e", f"{commit}:{scope}"], env, deadline)
         except ValueError as exc:
-            raise ValueError("scope is absent or unavailable in HEAD") from exc
+            raise ValueError("A pasta ou arquivo do escopo não existe ou está indisponível no último commit (HEAD).") from exc
     return commit
 
 

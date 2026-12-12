@@ -523,7 +523,7 @@ def load(data_dir: Path, audit_id: str) -> dict:
         raise ValueError("audit ID must be a nonempty string")
     store = _store(data_dir)
     if _missing(store):
-        raise ValueError(f"unknown audit ID: {audit_id}")
+        raise ValueError(f"ID de análise não encontrado: {audit_id}.")
     with store.connect() as conn:
         conn.execute("BEGIN")
         try:
@@ -533,7 +533,7 @@ def load(data_dir: Path, audit_id: str) -> dict:
                 "SELECT report_json FROM anaconda_audits WHERE audit_id = ?", (audit_id,)
             ).fetchone() if tables else None
             if row is None:
-                raise ValueError(f"unknown audit ID: {audit_id}")
+                raise ValueError(f"ID de análise não encontrado: {audit_id}.")
             return _verified_report(conn, audit_id, json.loads(row[0]))
         finally:
             conn.rollback()

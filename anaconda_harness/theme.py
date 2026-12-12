@@ -123,7 +123,19 @@ TOKENS: dict[str, str] = {
     "diff.add": "ansigreen",
     "diff.del": "ansired",
     "diff.hunk": "ansicyan",
+    # snake scales, tail to head; contrast >= 3:1 on #0c0c0c and #ffffff (see tests)
+    "scale.0": "#0e7a4b",
+    "scale.1": "#23985a",
+    "scale.2": "#4a9e4f",
+    "scale.3": "#8a9a2e",
+    "scale.4": "#a8862a",
 }
+SCALE_COUNT = 5
+
+
+def scales(n: int) -> list[str]:
+    """``n`` scale tokens spread from tail (``scale.0``) to head (``scale.4``)."""
+    return [f"scale.{i * SCALE_COUNT // max(n, 1)}" for i in range(n)]
 
 # Bars with their own background: hex fg+bg pairs, contrast >= 4.5:1 (see tests).
 BAR_STYLES: dict[str, str] = {
@@ -154,6 +166,20 @@ _STATES = ("ok", "warn", "error", "info")
 def _style():
     from prompt_toolkit.styles import Style
     return Style.from_dict({**TOKENS, **BAR_STYLES})
+
+
+@lru_cache(maxsize=1)
+def _mono_style():
+    """1-bit colour (NO_COLOR): the bars keep reverse video instead of their own background."""
+    from prompt_toolkit.styles import Style
+    mono = {key: "reverse bold" if key.endswith((".key", ".value")) else "reverse"
+            for key in BAR_STYLES if key.startswith("bottom-toolbar")}
+    return Style.from_dict({**TOKENS, **BAR_STYLES, **mono})
+
+
+def style_for(no_color: bool):
+    """The prompt style: ``STYLE``, or its reverse-video bar variant without colour."""
+    return _mono_style() if no_color else _style()
 
 
 def __getattr__(name: str):

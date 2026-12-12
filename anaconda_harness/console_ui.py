@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from collections import deque
+from contextlib import contextmanager
 from collections.abc import Iterable
 
 from prompt_toolkit import PromptSession
@@ -12,20 +13,25 @@ from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import History
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.utils import get_cwidth
 
-from . import theme
+import time
+
+from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
-from .commands import COMMANDS, HELP_GROUPS, command_name, start_actions
+from .commands import COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name, first_steps
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
 
 _RULE_CELLS = 64
 _SUBTITLE = "revisão defensiva de código"
+_PLACEHOLDER = "Digite um comando ou uma pergunta"
+_PLACEHOLDER_SHORT = "Comando ou pergunta"
 
 
 def _fit(text: str, width: int) -> str:
@@ -79,6 +85,19 @@ def _fit_left(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, s
         if kept != text:
             break
     return [("class:muted", "…"), *result]
+
+
+def _cut_right(text: str, room: int, *, left: bool = False) -> str:
+    """``text`` within ``room`` cells, cut at the end (or at the start with ``left``) behind ``…``."""
+    if get_cwidth(text) <= room:
+        return text
+    chars = reversed(text) if left else iter(text)
+    kept = ""
+    for char in chars:
+        if get_cwidth(kept + char) > room - 1:
+            break
+        kept = char + kept if left else kept + char
+    return "…" + kept if left else kept + "…"
 
 
 def _basename(path: str) -> str:
@@ -214,25 +233,44 @@ class _CommandHistory(History):
             yield command
 
 
+def _ctrl_c_bindings() -> KeyBindings:
+    """Ctrl+C clears typed text; on an empty prompt it interrupts (the caller ends the session)."""
+    bindings = KeyBindings()
+
+    @bindings.add("c-c")
+    def _(event):
+        buffer = event.app.current_buffer
+        if buffer.text:
+            buffer.reset()
+        else:
+            event.app.exit(exception=KeyboardInterrupt())
+
+    return bindings
+
+
 class _ConsoleUI:
     def __init__(self, commands: dict[str, str], *, input=None, output=None):
         self._output = output if output is not None else get_app_session().output
         self._color_depth = ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else None
+        self._style = theme.style_for(self._color_depth is not None)
         self._completer = _ConsoleCompleter(commands)
         self._context: tuple[object, object, object] = ("", "", "")
         self._destination = "codex"
         self._sources = False
+        self._failed = False
+        self._intro_played = False
         self._session = PromptSession(
             message=self._message,
             completer=self._completer,
             complete_while_typing=False,
             history=_CommandHistory(),
-            style=theme.STYLE,
+            style=self._style,
             color_depth=self._color_depth,
             show_frame=True,
-            placeholder=[("class:muted", "Digite um comando ou uma pergunta")],
+            placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
+            key_bindings=_ctrl_c_bindings(),
             input=input,
             output=self._output,
         )
@@ -241,21 +279,44 @@ class _ConsoleUI:
         return max(1, self._output.get_size().columns)
 
     def _mode(self) -> theme.Mode:
-        return theme.Mode(rich=True, width=max(1, min(self._width(), theme.MAX_WIDTH)))
+        return theme.Mode(rich=True, width=max(theme.MIN_WIDTH, min(self._width(), theme.MAX_WIDTH)))
 
     def _message(self):
-        """One context line above the prompt: ``repo · escopo · modelo``, cut from the left."""
+        """One context line above the prompt: ``repo · escopo · modelo``.
+
+        When it does not fit, the model is cut first, then the scope (from the left); the repository
+        name stays whole unless it alone is wider than the line.
+        """
         width = max(1, self._width() - 4)
-        repo, scope, model = (_safe(value) for value in self._context)
+        repo, scope, model = self._context
+        scope, model = _safe(scope), _safe(model)
         separator = ("class:muted", " · ")
-        line = [("", _basename(repo)), separator, ("", scope), separator, ("class:muted", model)]
-        return [*_fit_left(line, width), ("", "\n"), ("class:prompt", "› ")]
+        avail = max(1, width - 2)
+        name = _safe(_basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
+        room = avail - get_cwidth(name) - 3 - get_cwidth(scope) - 3
+        line = [("", name), separator, ("", _cut_right(scope, avail - get_cwidth(name) - 3, left=True))]
+        if room >= 2 or room >= get_cwidth(model):
+            line += [separator, ("class:muted", _cut_right(model, room))]
+        if avail - get_cwidth(name) - 3 < 2:
+            line = line[:1]
+        mark = [("class:accent", theme.glyph("diamond", self._mode()) + " ")]
+        prompt = ("class:warn" if self._failed else "class:prompt", "› ")
+        return [*mark, *_fit_left(line, max(1, width - 2)), ("", "\n"), prompt]
+
+    def _placeholder(self):
+        """The long hint when it fits inside the frame (borders and ``› ``), else a short one."""
+        text = _PLACEHOLDER if get_cwidth(_PLACEHOLDER) + 6 <= self._width() else _PLACEHOLDER_SHORT
+        return [("class:muted", text)]
+
+    def mark_error(self, failed: bool = True) -> None:
+        """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
+        self._failed = failed
 
     def _toolbar(self):
-        on_off = "on" if self._sources else "off"
         sep = ("class:bottom-toolbar.muted", " · ")
-        parts = _bar([(1, [("", "Fontes Git "), ("class:bottom-toolbar.value", on_off)]),
-                      (1, [("", "Destino "), ("class:bottom-toolbar.value", self._destination)]),
+        state = "ligadas" if self._sources else "desligadas"
+        parts = _bar([(1, [("class:bottom-toolbar.value", self._destination)]),
+                      (1, [("", "fontes Git " + state)]),
                       (2, [("class:bottom-toolbar.key", "Tab"), ("", " completar")]),
                       (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
         text = self._session.default_buffer.text[:128].lstrip()
@@ -263,7 +324,7 @@ class _ConsoleUI:
             name = command_name(text.split(maxsplit=1)[0])
             if name in COMMANDS:
                 param, description = COMMANDS[name]
-                parts = [("", " "), ("class:bottom-toolbar.key", _safe(name))]
+                parts = [("", " "), ("class:bottom-toolbar.key", _safe(PORTUGUESE_NAMES.get(name, name)))]
                 if param:
                     parts.append(("", " " + _safe(param)))
                 parts += [sep, ("", _safe(description) + " ")]
@@ -280,11 +341,11 @@ class _ConsoleUI:
                              ("class:bottom-toolbar.key", "/ajuda"), ("", " ")]
             else:
                 parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
-                         ("", "Fontes Git "), ("class:bottom-toolbar.value", on_off), ("", " ")]
+                         ("", "fontes Git " + state + " ")]
         return _fit_fragments(parts, self._width())
 
-    def _print(self, text):
-        print_formatted_text(text, output=self._output, style=theme.STYLE,
+    def _print(self, text, end="\n"):
+        print_formatted_text(text, end=end, output=self._output, style=self._style,
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
 
@@ -292,10 +353,11 @@ class _ConsoleUI:
         version = package_version()
         tail = [("class:muted", _SUBTITLE)] + ([("class:muted", f"  v{_safe(version)}")] if version else [])
         tail_text = "".join(text for _, text in tail)
+        brand = [(f"class:scale.{index * 4 // 7} bold", letter) for index, letter in enumerate("ANACONDA")]
         if get_cwidth("ANACONDA  " + tail_text) <= width:
-            head = [("class:brand", "ANACONDA"), ("", "  "), *tail, ("", "\n")]
+            head = [*brand, ("", "  "), *tail, ("", "\n")]
         else:
-            head = [("class:brand", "ANACONDA"), ("", "\n")]
+            head = [*brand, ("", "\n")]
             head += theme.render([theme.Line(tail_text, "muted")], self._mode())
         rule = theme.glyph("rule", self._mode()) * min(width, _RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
@@ -308,9 +370,32 @@ class _ConsoleUI:
             theme.Field("Escopo", display_path(str(scope)), indent="  "),
             theme.Field("Modelo", model_label, indent="  "),
             theme.Title("Para começar"),
-            theme.Commands(start_actions(provider), column=24),
+            theme.Commands(first_steps(provider), column=20),
         ]
-        self._print(FormattedText(self._wordmark(mode.width) + theme.render(blocks, mode)))
+        wordmark = self._wordmark(mode.width)
+        live = theme.mode()
+        if not self._intro_played and motion.intro_allowed(live):
+            self._intro_played = True
+            self._print(FormattedText(wordmark[:-2]), end="")  # everything but the rule and its newline
+            self._play_intro(live)
+            wordmark = wordmark[-1:]
+        self._print(FormattedText(wordmark + theme.render(blocks, mode)))
+
+    def _play_intro(self, m: theme.Mode) -> None:
+        """Draw the rule with the snake; Ctrl+C jumps to the final frame. Ends on the static rule."""
+        frames = motion.intro_frames(m.width, m)
+        try:
+            for frame in frames[:-1]:
+                self._output.write_raw("\r")
+                self._output.erase_end_of_line()
+                self._print(FormattedText(frame), end="")
+                time.sleep(motion.INTRO_INTERVAL)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._output.write_raw("\r")
+            self._output.erase_end_of_line()
+            self._print(FormattedText(frames[-1]), end="")
 
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False) -> str:
@@ -319,6 +404,26 @@ class _ConsoleUI:
         self._sources = sources
         self._completer.paths = tuple(paths)
         return self._session.prompt()
+
+    def confirm(self, prompt: str) -> str:
+        """A one-line answer read like the command prompt (native keys); Ctrl+C cancels with ``""``.
+
+        ``input()`` after a prompt_toolkit session could leave Ctrl+C as a literal ``^C`` in the
+        Windows console and keep collecting lines; this reader never does.
+        """
+        bindings = KeyBindings()
+
+        @bindings.add("c-c")
+        def _(event):
+            event.app.exit(exception=KeyboardInterrupt())
+
+        session = PromptSession(key_bindings=bindings, input=self._session.input, output=self._output,
+                                style=self._style, color_depth=self._color_depth)
+        try:
+            return session.prompt(_safe(prompt))
+        except KeyboardInterrupt:
+            self._print(FormattedText([("class:muted", "^C")]))
+            return ""
 
     def clear_history(self) -> None:
         self._session.history = _CommandHistory()
@@ -348,6 +453,27 @@ def _console_input():
             self.console_input_reader = ConsoleInputReader()
 
     return _NativeWin32Input()
+
+
+_ACTIVE: _ConsoleUI | None = None
+
+
+@contextmanager
+def active(console: _ConsoleUI | None):
+    """Route consent prompts (``ask``) through ``console`` while it runs the session."""
+    global _ACTIVE
+    previous, _ACTIVE = _ACTIVE, console
+    try:
+        yield console
+    finally:
+        _ACTIVE = previous
+
+
+def ask(prompt: str) -> str:
+    """Read a confirmation: through the running console, else ``input()`` (scripts, pipes, tests)."""
+    if _ACTIVE is not None:
+        return _ACTIVE.confirm(prompt)
+    return input(prompt)
 
 
 def interactive_console(commands: dict[str, str]) -> _ConsoleUI | None:

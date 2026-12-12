@@ -1,0 +1,457 @@
+"""TUI/CLI da cobra: cancelamento com Ctrl+C, espera animada, erros e textos didáticos."""
+from __future__ import annotations
+
+import io
+import sys
+
+import pytest
+from prompt_toolkit.input import create_pipe_input
+
+from anaconda_harness import console_ui, terminal
+from anaconda_harness.commands import COMMANDS
+
+
+def _console(pipe, columns=80):
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.output import DummyOutput
+
+    class Output(DummyOutput):
+        def get_size(self):
+            return Size(rows=24, columns=columns)
+
+    return console_ui._ConsoleUI({name: desc for name, (_, desc) in COMMANDS.items()}, input=pipe, output=Output())
+
+
+# ---------------------------------------------------------------- P0-1 Ctrl+C
+
+
+def test_ctrl_c_with_text_clears_the_buffer_and_keeps_the_prompt():
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+        pipe.send_text("abc\x03/sair\r")
+        assert console.read("repo", ".", "modelo") == "/sair"
+
+
+def test_ctrl_c_on_empty_prompt_still_interrupts():
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+        pipe.send_text("\x03")
+        with pytest.raises(KeyboardInterrupt):
+            console.read("repo", ".", "modelo")
+
+
+@pytest.mark.parametrize("line, note", [
+    ("uma pergunta livre", "Pergunta cancelada."),
+    ("/perguntar algo", "Pergunta cancelada."),
+    ("/analisar", "Análise cancelada."),
+    ("/auditar", "Auditoria cancelada."),
+    ("/login entrar", "Login cancelado."),
+])
+def test_ctrl_c_during_a_command_cancels_only_the_command(line, note, monkeypatch, capsys):
+    session = terminal.Session()
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(session, "ask", interrupt)
+    monkeypatch.setattr(session, "local_analysis", interrupt)
+    monkeypatch.setattr(session, "audit", interrupt)
+    monkeypatch.setattr(terminal.codex, "login_chatgpt", interrupt)
+    assert session.execute(line) is None
+    assert note in capsys.readouterr().out
+
+
+def test_session_loop_continues_after_a_cancelled_question(monkeypatch, capsys):
+    monkeypatch.setattr(terminal, "interactive_console", lambda commands: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("pergunta\n/sair\n"))
+
+    def interrupt(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(terminal.Conversation, "ask", interrupt)
+    assert terminal.session() == 0
+    out = capsys.readouterr().out
+    assert "Pergunta cancelada." in out and "Até logo." in out
+
+
+# ---------------------------------------------------------------- P0-2 / P1-1 cobra e paleta
+
+from prompt_toolkit.data_structures import Size  # noqa: E402
+from prompt_toolkit.output.vt100 import Vt100_Output  # noqa: E402
+from prompt_toolkit.utils import get_cwidth  # noqa: E402
+
+from anaconda_harness import motion, theme  # noqa: E402
+
+
+def _text(fragments):
+    return "".join(text for _, text in fragments)
+
+
+def test_body_frames_follow_the_spec():
+    assert [motion.body(t, 6) for t in range(3)] == ["⣀⠤⠒⠉⠒⠤", "⠤⣀⠤⠒⠉⠒", "⠒⠤⣀⠤⠒⠉"]
+    assert len({motion.body(t, 6) for t in range(12)}) == 6
+    assert all(get_cwidth(char) == 1 for char in motion.BODY + "◆")
+    assert "～" not in motion.BODY and "〜" not in motion.BODY
+    assert set(motion.body(3, 6, unicode=False)) <= set("~-")
+
+
+@pytest.mark.parametrize("color", [False, True])
+@pytest.mark.parametrize("unicode", [False, True])
+def test_spinner_frame_fits_every_width(color, unicode):
+    m = theme.Mode(rich=True, color=color, unicode=unicode)
+    for width in range(8, 101):
+        for t in range(6):
+            frame = motion.spinner_frame(t, 75, width, m, "Consultando codex")
+            text = _text(frame)
+            assert get_cwidth(text) <= width and "\x1b" not in text and "\n" not in text
+    wide = _text(motion.spinner_frame(2, 12, 80, theme.Mode(rich=True), "Consultando codex"))
+    assert wide.startswith("  ⠒⠤⣀⠤⠒⠉◆  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
+    assert "Ctrl+C" not in _text(motion.spinner_frame(0, 5, 39, theme.Mode(rich=True), "Consultando codex"))
+    assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("⣀⠤⠒◆")
+
+
+def test_elapsed_label():
+    assert [motion.elapsed_label(s) for s in (0.4, 12.9, 65)] == ["", "12 s", "1 min 05 s"]
+
+
+def _contrast(a, b):
+    def lum(h):
+        c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    low, high = sorted((lum(a), lum(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_scale_tokens_contrast_on_dark_and_light_backgrounds():
+    for index in range(theme.SCALE_COUNT):
+        colour = theme.TOKENS[f"scale.{index}"]
+        assert _contrast(colour, "#0c0c0c") >= 3 and _contrast(colour, "#ffffff") >= 3, colour
+    assert theme.scales(6)[0] == "scale.0" and theme.scales(6)[-1] == "scale.4"
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def _waiting(clock=None, color=False, **kw):
+    buffer = io.StringIO()
+    m = theme.Mode(rich=True, color=color, width=80)
+    output = Vt100_Output(buffer, lambda: Size(rows=24, columns=80))
+    return motion.Waiting("Consultando codex", output=output, m=m, clock=clock or _Clock(), **kw), buffer
+
+
+def test_quick_operation_draws_nothing(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    waiting, buffer = _waiting()
+    with waiting:
+        pass
+    assert "Consultando" not in buffer.getvalue()
+
+
+def test_frames_use_the_clock_and_ctrl_c_leaves_a_clean_line(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    monkeypatch.delenv("ANACONDA_NO_ANIMATION", raising=False)
+    clock = _Clock()
+    waiting, buffer = _waiting(clock, delay=60)
+    with pytest.raises(KeyboardInterrupt), waiting:
+        clock.now += 12
+        waiting.tick()
+        raise KeyboardInterrupt
+    raw = buffer.getvalue()
+    assert "Consultando codex · 12 s" in raw
+    assert raw.endswith("\x1b[?25h") and "\r\x1b[K" in raw[-20:]  # erased, cursor shown
+    assert "\x1b[3" not in raw  # no colour without color mode
+
+
+def test_reduced_motion_draws_one_static_line(monkeypatch):
+    monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1")
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        waiting.tick()
+        assert "◆  Consultando codex…" in buffer.getvalue()
+        assert "⣀" not in buffer.getvalue()
+
+
+def test_paused_erases_and_holds_the_line(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        waiting.tick()
+        with waiting.paused():
+            mark = len(buffer.getvalue())
+            waiting.tick()
+            assert buffer.getvalue()[mark:] == ""
+
+
+def test_plain_and_ci_never_animate(monkeypatch):
+    assert not motion.Waiting("x", stream=io.StringIO()).active
+    monkeypatch.setenv("CI", "true")
+    assert not motion.Waiting("x", m=theme.Mode(rich=True), stream=io.StringIO()).active
+
+
+def test_ask_pauses_the_snake_while_confirming(monkeypatch):
+    events = []
+
+    class Fake:
+        def __init__(self, label, **kw):
+            events.append(("start", label))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            events.append(("stop",))
+
+        def paused(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def held():
+                events.append(("pause",))
+                yield
+                events.append(("resume",))
+            return held()
+
+    monkeypatch.setattr(motion, "Waiting", Fake)
+    session = terminal.Session()
+    monkeypatch.setattr(session, "confirm_sources", lambda context: events.append(("confirm",)) or True)
+
+    def ask(question, settings, source, *, confirm, data_dir):
+        confirm(None)
+        return {"answer": "ok"}
+
+    monkeypatch.setattr(session.chat, "ask", ask)
+    session.ask("pergunta")
+    assert events == [("start", "Consultando codex"), ("pause",), ("confirm",), ("resume",), ("stop",)]
+
+
+# ---------------------------------------------------------------- P0-3 erros
+
+
+def test_errors_plain_keep_the_prefix_and_rich_split_the_instruction(rich_tty):
+    blocks = terminal._error_blocks(ValueError("Feche as aspas do argumento e tente novamente. Use /ajuda ler."))
+    assert [type(b).__name__ for b in blocks] == ["Note", "Line"]
+    assert blocks[0].text == "Feche as aspas do argumento e tente novamente." and "ANACONDA" not in blocks[0].text
+    assert blocks[1].text == "  Use /ajuda ler." and blocks[1].style == "muted"
+    unknown = terminal._error_blocks(ValueError("Comando desconhecido. Você quis dizer /analisar? Digite /ajuda."))
+    assert unknown[0].text == "Comando desconhecido · quis dizer /analisar?"
+
+
+def test_errors_in_plain_are_unchanged():
+    assert terminal._error_blocks(ValueError("x. Use /y.")) == [terminal.Note("ANACONDA: x. Use /y.", "error")]
+
+
+# ---------------------------------------------------------------- simples e didático
+
+from anaconda_harness.commands import COMMAND_GROUPS, first_steps  # noqa: E402
+
+
+def test_first_steps_are_ordered_and_free_of_jargon():
+    steps = first_steps()
+    assert [usage for usage, _ in steps][:3] == ["/login entrar", "/analisar", "/perguntar TEXTO"]
+    text = " ".join(description for _, description in steps).casefold()
+    assert not any(word in text for word in ("ledger", "lente", "envelope"))
+    assert first_steps("claude-code")[0][0] == "/login claude-code"
+
+
+def test_help_lists_every_command_once_and_no_other():
+    listed = [name for names in COMMAND_GROUPS.values() for name in names]
+    assert sorted(listed) == sorted(COMMANDS)
+
+
+def test_rich_help_starts_with_copyable_examples(rich_tty, capsys):
+    terminal._help()
+    out = capsys.readouterr().out
+    assert out.index("Exemplos para copiar") < out.index("/repo")
+    for name in COMMANDS:
+        assert name in out
+
+
+def test_next_step_hint_only_in_rich(rich_tty, monkeypatch, capsys, tmp_path):
+    session = terminal.Session(repo=tmp_path)
+    monkeypatch.setattr(session, "execute_command", lambda *args, **kw: None)
+    session.execute("/analisar")
+    assert "Próximo:" in capsys.readouterr().out
+    rich_tty  # noqa: B018
+    monkeypatch.setattr(terminal, "_rich", lambda: False)
+    session.execute("/analisar")
+    assert "Próximo:" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- lista do auditor (itens 2-4)
+
+
+def test_no_color_toolbar_keeps_reverse_video(monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+    attrs = console._session.style.get_attrs_for_style_str("class:bottom-toolbar")
+    assert attrs.reverse
+
+
+def test_color_toolbar_keeps_its_own_background(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+    assert not console._session.style.get_attrs_for_style_str("class:bottom-toolbar").reverse
+
+
+@pytest.mark.parametrize("width", [8, 20, 30, 39])
+def test_rich_cli_help_never_exceeds_the_width(width):
+    from anaconda_harness import cli
+    text = cli._build_parser().format_help(theme.Mode(True, False, True, width))
+    too_long = [line for line in text.splitlines() if get_cwidth(line) > width]
+    assert not too_long, too_long[:3]
+
+
+def test_welcome_fits_below_eight_columns():
+    with create_pipe_input() as pipe:
+        console = _console(pipe, columns=5)
+        assert console._mode().width == theme.MIN_WIDTH
+
+
+# ---------------------------------------------------------------- P1-2..P2-1
+
+
+@pytest.mark.parametrize("width", [40, 64, 100])
+def test_intro_frames_end_on_the_static_rule(width):
+    m = theme.Mode(rich=True, color=True)
+    frames = [_text(frame) for frame in motion.intro_frames(width, m)]
+    rule = "─" * min(width, 64)
+    assert len(frames) == 10 and frames[-1] == rule
+    assert all(get_cwidth(frame) <= len(rule) for frame in frames)
+    assert any("◆" in frame for frame in frames[:-1])
+
+
+def test_intro_never_plays_in_ci_or_with_reduced_motion(monkeypatch):
+    m = theme.Mode(rich=True, color=True, width=80)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setenv("CI", "1")
+    assert not motion.intro_allowed(m)
+    monkeypatch.delenv("CI")
+    monkeypatch.setenv("ANACONDA_NO_ANIMATION", "1")
+    assert not motion.intro_allowed(m)
+    monkeypatch.delenv("ANACONDA_NO_ANIMATION")
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    assert motion.intro_allowed(m) and not motion.intro_allowed(theme.Mode(rich=True, color=False, width=80))
+
+
+def test_wordmark_letters_use_the_scales():
+    with create_pipe_input() as pipe:
+        head = _console(pipe)._wordmark(80)
+    letters = [style for style, text in head[:8]]
+    assert "".join(text for _, text in head[:8]) == "ANACONDA"
+    assert letters[0] == "class:scale.0 bold" and letters[-1] == "class:scale.4 bold"
+
+
+def test_prompt_arrow_warns_after_a_failure_and_recovers():
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+        console.mark_error()
+        assert console._message()[-1] == ("class:warn", "› ")
+        console.mark_error(False)
+        assert console._message()[-1] == ("class:prompt", "› ")
+
+
+def test_farewell_rich_counts_and_plain_is_unchanged(rich_tty, capsys):
+    session = terminal.Session()
+    session.execute("/contexto")
+    session.execute("/sair")
+    out = capsys.readouterr().out
+    assert "⠉⠒⠤⣀◆  Até logo.  1 comando" in out and "min" not in out
+    assert _text(motion.farewell(theme.Mode(rich=True), 0, 0)) == "  ⠉⠒⠤⣀◆  Até logo.\n"
+    assert _text(motion.farewell(theme.Mode(rich=True, unicode=False), 3, 12)).startswith("  ~-~->  Até logo.  3 comandos | 12 min")
+
+
+def test_toolbar_puts_the_destination_first():
+    from prompt_toolkit.document import Document
+    with create_pipe_input() as pipe:
+        console = _console(pipe, columns=100)
+        console._session.default_buffer.reset(document=Document(""))
+        status = _text(console._toolbar()).strip()
+    assert status.startswith("codex · fontes Git desligadas") and status.endswith("Tab completar · /ajuda")
+
+
+# ---------------------------------------------------------------- revisão cética (M1-M3, B1-B3, E2E-1)
+
+
+def test_activity_during_the_snake_becomes_its_label_and_never_hits_stderr(monkeypatch):
+    from anaconda_harness import display
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    monkeypatch.delenv("ANACONDA_NO_ANIMATION", raising=False)
+    log = []
+
+    class Err(io.StringIO):
+        def isatty(self):
+            return True
+
+        def write(self, text):
+            log.append(("stderr", text))
+            return len(text)
+
+    monkeypatch.setattr(sys, "stderr", Err())
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        display.activity("Consultando Codex · gpt · Ctrl+C para cancelar")
+        waiting.tick()
+    assert log == []
+    assert "Consultando Codex · gpt" in buffer.getvalue() and "para cancelar" not in buffer.getvalue()
+    display.activity("Consultando Codex · gpt · Ctrl+C para cancelar")  # sem cobra: como antes
+    assert "".join(text for _, text in log) == "Consultando Codex · gpt · Ctrl+C para cancelar\n"
+
+
+def test_snake_reads_the_width_on_every_tick(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    columns = [80]
+    buffer = io.StringIO()
+    output = Vt100_Output(buffer, lambda: Size(rows=24, columns=columns[0]))
+    waiting = motion.Waiting("Consultando codex", output=output, m=theme.Mode(rich=True, width=80), delay=60)
+    with waiting:
+        waiting.tick()
+        assert "Ctrl+C cancela" in buffer.getvalue()
+        mark = len(buffer.getvalue())
+        columns[0] = 30
+        waiting.tick()
+        assert "Ctrl+C" not in buffer.getvalue()[mark:]
+
+
+def test_snake_thread_error_stops_drawing_without_traceback(monkeypatch):
+    import threading
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    hooked = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: hooked.append(args))
+    waiting, buffer = _waiting(delay=0, interval=0.01)
+    monkeypatch.setattr(waiting, "tick", lambda: (_ for _ in ()).throw(RuntimeError("falha")))
+    with waiting:
+        waiting._thread.join(timeout=2)
+    assert hooked == [] and buffer.getvalue().endswith("\x1b[?25h")
+
+
+def test_ctrl_c_in_apply_warns_about_a_partial_patch(monkeypatch, capsys):
+    from anaconda_harness import patch_ui
+    session = terminal.Session()
+    monkeypatch.setattr(patch_ui, "handle_patch", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert session.execute("/aplicar abc") is None
+    out = capsys.readouterr().out
+    assert "git status" in out and "em parte" in out
+
+
+def test_hidden_break_refusal_names_the_character_and_line():
+    from anaconda_harness.patching import validar_patch
+    from anaconda_harness.policy import ScopePolicy
+    diff = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\x0cy = 3\n")
+    motivo = " ".join(validar_patch(diff, {"a.py"}, ScopePolicy()).motivos)
+    assert "quebra de linha" in motivo and "\\x0c" in motivo and "linha 6" in motivo
+
+
+def test_short_placeholder_on_narrow_terminals():
+    with create_pipe_input() as pipe:
+        wide, narrow = _console(pipe, columns=80), _console(pipe, columns=30)
+    assert _text(wide._placeholder()) == "Digite um comando ou uma pergunta"
+    assert _text(narrow._placeholder()) == "Comando ou pergunta"

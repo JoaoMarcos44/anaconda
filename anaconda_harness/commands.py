@@ -95,33 +95,52 @@ HELP_GROUPS.update({
 })
 
 
-START_ACTIONS = (
-    ("/login entrar", "entrar no ChatGPT pelo Codex"),
-    ("/analisar", "examinar o escopo local"),
-    ("/perguntar TEXTO", "conversar com o modelo selecionado"),
-    ("/ajuda investigação", "casos; /ajuda mostra todos os comandos"),
+FIRST_STEPS = (
+    ("/login entrar", "1. entre com sua conta ChatGPT pelo Codex (só na primeira vez)"),
+    ("/analisar", "2. faça uma checagem rápida de erros comuns, sem enviar nada"),
+    ("/perguntar TEXTO", "3. ou simplesmente digite uma pergunta sobre o código"),
+    ("/ajuda", "ver todos os comandos, com exemplos"),
+)
+
+HELP_EXAMPLES = (
+    ("/analisar src", "examinar a pasta src localmente"),
+    ("/escopo src/app.py", "focar um arquivo; as perguntas passam a usá-lo"),
+    ("onde a senha é validada?", "uma pergunta em texto livre vai para o modelo"),
+    ("/auditar", "revisão completa pelo modelo, depois de você confirmar"),
 )
 
 
-def start_actions(provider: str = "codex") -> tuple[tuple[str, str], ...]:
+def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
+    """Welcome (rich and plain): the beginner path, in the order it is used."""
     if provider == "claude-code":
-        return (("/login claude-code", "consultar login do Claude Code"), *START_ACTIONS[1:])
-    return START_ACTIONS
+        return (("/login claude-code", "1. confira se o Claude Code já está conectado"), *FIRST_STEPS[1:])
+    return FIRST_STEPS
 
+
+# Portuguese names of English commands: help and completion show them first; both keep working.
+PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 
 _ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",
-            "/exit": "/sair", "--doctor": "/doctor"}
+            "/exit": "/sair", "--doctor": "/doctor", "/diagnóstico": "/doctor",
+            **{alias: name for name, alias in PORTUGUESE_NAMES.items()}}
 
 
 def command_name(word: str) -> str:
-    name = word.casefold()
+    name = unicodedata.normalize("NFC", word).casefold()
     if not name.startswith(("/", "-")):
         name = "/" + name
     return _ALIASES.get(name, name)
 
 
+_PORTUGUESE_ALIASES = {*PORTUGUESE_NAMES.values(), "/diagnóstico"}
+
+
+def _bare(word: str) -> str:
+    return "/" + unicodedata.normalize("NFC", word).casefold()
+
+
 def unknown_command(name: str) -> ValueError:
-    matches = get_close_matches(name[:64], COMMANDS, n=1, cutoff=0.65)
+    matches = get_close_matches(name[:64], [*COMMANDS, *PORTUGUESE_NAMES.values()], n=1, cutoff=0.65)
     hint = f" Você quis dizer {matches[0]}?" if matches else ""
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 
@@ -133,6 +152,8 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
+    if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
+        return None  # "achados importantes no app.py?" is a question; only "/achados ..." or "achados" alone run
     codex_args = value.casefold().split() if name == "/codex" else []
     if codex_args[:1] == ["logout"]:
         raise ValueError("Use codex login para entrar ou codex login status para consultar a sessão.")

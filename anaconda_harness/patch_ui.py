@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from . import implementation, theme
+from . import console_ui, implementation, theme
 from .display import safe_text as _safe
 from .ledger import patches
 from .privacy import display_path
@@ -74,11 +74,12 @@ def _estilo_diff(linha: str) -> str:
 
 
 def _mostrar_diff(diff: str) -> None:
+    linhas = [linha.removesuffix("\r") for linha in diff.removesuffix("\n").split("\n")]  # only LF splits: safe_text shows any other break as \u000d etc.
     if _rich():  # broken by cell, the line style kept, a continuation marker in the sign column
         from .terminal import code_fragments
-        theme.emit_fragments(code_fragments([(linha, _estilo_diff(linha)) for linha in diff.splitlines()], indent=2))
+        theme.emit_fragments(code_fragments([(linha, _estilo_diff(linha)) for linha in linhas], indent=2))
         return
-    emit(*(Spans((("", "  "), (_estilo_diff(linha), _safe(linha))), hang=4) for linha in diff.splitlines()))
+    emit(*(Spans((("", "  "), (_estilo_diff(linha), _safe(linha))), hang=4) for linha in linhas))
 
 
 def _situacao(testes: dict) -> Note:
@@ -129,7 +130,7 @@ def _implementar(session, arg: str, authorized: bool) -> None:
     preparo = implementation.preparar(session.repo, session.scope, session.data_dir, pedido, testes,
                                       include_config=session.include_config)
     _resumo(session, preparo)
-    if not authorized and input("Autoriza enviar este pedido de patch? Digite sim: ").strip().casefold() != "sim":
+    if not authorized and console_ui.ask("Autoriza enviar este pedido de patch? Digite sim: ").strip().casefold() != "sim":
         raise ValueError("Pedido de patch cancelado. Nada foi enviado.")
     resultado = implementation.implementar(preparo, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir)
@@ -147,9 +148,9 @@ def _confirmar_aplicacao(session, patch_id: str) -> None:
                          "Nada foi aplicado.")
     pergunta = ("Revise o diff acima. Executar os testes do candidato com sua autoridade local e, se aprovados, "
                 "aplicar o patch (sem commit)? Digite sim: ")
-    if input(pergunta).strip().casefold() != "sim":
+    if console_ui.ask(pergunta).strip().casefold() != "sim":
         raise ValueError("Aplicação cancelada.")
-    if input("Digite o ID curto do patch para confirmar: ").strip() != implementation.id_curto(patch_id):
+    if console_ui.ask("Digite o ID curto do patch para confirmar: ").strip() != implementation.id_curto(patch_id):
         raise ValueError("ID curto não confere. Aplicação cancelada.")
 
 

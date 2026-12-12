@@ -396,3 +396,19 @@ def test_aplicado_ignora_uso_preexistente_e_rejeita_arquivo_que_nao_parseia(tmp_
     assert any("não parseia" in m for m in patching.motivos_aplicado(tmp_path, diff))
 
 
+
+
+_ATAQUE_CR = "    return 2\r    __import__('os').system('calc')"
+
+
+@pytest.mark.parametrize("quebra", ["\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "])
+@pytest.mark.parametrize("lado", ["adicionada", "removida"])
+def test_quebra_de_linha_escondida_no_meio_da_linha_e_recusada(quebra, lado) -> None:
+    linha = _ATAQUE_CR.replace("\r", quebra)
+    diff = editar("pkg/modulo.py", adicionadas=(linha,)) if lado == "adicionada" else \
+        editar("pkg/modulo.py", removidas=(linha,))
+    recusado(diff, "quebra de linha")
+
+
+def test_cr_unico_no_fim_da_linha_de_repo_crlf_continua_aceito() -> None:
+    assert validar(editar("pkg/modulo.py", removidas=("x = 1\r",), adicionadas=("x = 2\r",))).aceito
