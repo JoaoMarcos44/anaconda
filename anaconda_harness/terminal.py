@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import textwrap
+import time
 
 from review_ledger.models import LedgerError
 
@@ -439,6 +440,8 @@ class Session:
     chat: Conversation = field(default_factory=Conversation)
     clear_input_history: Callable[[], None] | None = None
     revisado: str | None = None
+    commands_run: int = 0
+    started: float = field(default_factory=time.monotonic)
 
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
@@ -880,6 +883,8 @@ class Session:
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
         parsed = parse_command(line)
+        if line.strip() and (parsed is None or parsed[0] != "/sair"):
+            self.commands_run += 1
         try:
             if parsed is None:
                 if line.strip():
@@ -908,7 +913,11 @@ class Session:
             if not arg:
                 raise ValueError(f"Use {command} AUDIT_ID. Consulte os IDs em /historico.")
         if command == "/sair":
-            emit(Line("Até logo!", "muted"))
+            if _rich():
+                minutes = int((time.monotonic() - self.started) // 60)
+                theme.emit_fragments(motion.farewell(theme.mode(), self.commands_run, minutes))
+            else:
+                emit(Line("Até logo!", "muted"))
             return False
         if command == "/ajuda":
             _help(arg)
@@ -1227,8 +1236,12 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             try:
                 if state.execute(line) is False:
                     return 0
+                if console:
+                    console.mark_error(False)
             except (LedgerError, ValueError, OSError, RuntimeError) as exc:
                 emit(*_error_blocks(exc))
+                if console:
+                    console.mark_error()
     except EOFError:
         emit(Line("\nSessão encerrada.", "muted"))
         return 0

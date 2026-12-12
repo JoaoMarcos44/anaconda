@@ -17,7 +17,9 @@ from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.utils import get_cwidth
 
-from . import theme
+import time
+
+from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
 from .commands import COMMANDS, HELP_GROUPS, command_name, first_steps
@@ -239,6 +241,8 @@ class _ConsoleUI:
         self._context: tuple[object, object, object] = ("", "", "")
         self._destination = "codex"
         self._sources = False
+        self._failed = False
+        self._intro_played = False
         self._session = PromptSession(
             message=self._message,
             completer=self._completer,
@@ -267,13 +271,19 @@ class _ConsoleUI:
         repo, scope, model = (_safe(value) for value in self._context)
         separator = ("class:muted", " · ")
         line = [("", _basename(repo)), separator, ("", scope), separator, ("class:muted", model)]
-        return [*_fit_left(line, width), ("", "\n"), ("class:prompt", "› ")]
+        mark = [("class:accent", theme.glyph("diamond", self._mode()) + " ")]
+        prompt = ("class:warn" if self._failed else "class:prompt", "› ")
+        return [*mark, *_fit_left(line, max(1, width - 2)), ("", "\n"), prompt]
+
+    def mark_error(self, failed: bool = True) -> None:
+        """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
+        self._failed = failed
 
     def _toolbar(self):
-        on_off = "on" if self._sources else "off"
         sep = ("class:bottom-toolbar.muted", " · ")
-        parts = _bar([(1, [("", "Fontes Git "), ("class:bottom-toolbar.value", on_off)]),
-                      (1, [("", "Destino "), ("class:bottom-toolbar.value", self._destination)]),
+        state = "ligadas" if self._sources else "desligadas"
+        parts = _bar([(1, [("class:bottom-toolbar.value", self._destination)]),
+                      (1, [("", "fontes Git " + state)]),
                       (2, [("class:bottom-toolbar.key", "Tab"), ("", " completar")]),
                       (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
         text = self._session.default_buffer.text[:128].lstrip()
@@ -298,11 +308,11 @@ class _ConsoleUI:
                              ("class:bottom-toolbar.key", "/ajuda"), ("", " ")]
             else:
                 parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
-                         ("", "Fontes Git "), ("class:bottom-toolbar.value", on_off), ("", " ")]
+                         ("", "fontes Git " + state + " ")]
         return _fit_fragments(parts, self._width())
 
-    def _print(self, text):
-        print_formatted_text(text, output=self._output, style=self._style,
+    def _print(self, text, end="\n"):
+        print_formatted_text(text, end=end, output=self._output, style=self._style,
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
 
@@ -310,10 +320,11 @@ class _ConsoleUI:
         version = package_version()
         tail = [("class:muted", _SUBTITLE)] + ([("class:muted", f"  v{_safe(version)}")] if version else [])
         tail_text = "".join(text for _, text in tail)
+        brand = [(f"class:scale.{index * 4 // 7} bold", letter) for index, letter in enumerate("ANACONDA")]
         if get_cwidth("ANACONDA  " + tail_text) <= width:
-            head = [("class:brand", "ANACONDA"), ("", "  "), *tail, ("", "\n")]
+            head = [*brand, ("", "  "), *tail, ("", "\n")]
         else:
-            head = [("class:brand", "ANACONDA"), ("", "\n")]
+            head = [*brand, ("", "\n")]
             head += theme.render([theme.Line(tail_text, "muted")], self._mode())
         rule = theme.glyph("rule", self._mode()) * min(width, _RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
@@ -328,7 +339,30 @@ class _ConsoleUI:
             theme.Title("Para começar"),
             theme.Commands(first_steps(provider), column=20),
         ]
-        self._print(FormattedText(self._wordmark(mode.width) + theme.render(blocks, mode)))
+        wordmark = self._wordmark(mode.width)
+        live = theme.mode()
+        if not self._intro_played and motion.intro_allowed(live):
+            self._intro_played = True
+            self._print(FormattedText(wordmark[:-2]), end="")  # everything but the rule and its newline
+            self._play_intro(live)
+            wordmark = wordmark[-1:]
+        self._print(FormattedText(wordmark + theme.render(blocks, mode)))
+
+    def _play_intro(self, m: theme.Mode) -> None:
+        """Draw the rule with the snake; Ctrl+C jumps to the final frame. Ends on the static rule."""
+        frames = motion.intro_frames(m.width, m)
+        try:
+            for frame in frames[:-1]:
+                self._output.write_raw("\r")
+                self._output.erase_end_of_line()
+                self._print(FormattedText(frame), end="")
+                time.sleep(motion.INTRO_INTERVAL)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._output.write_raw("\r")
+            self._output.erase_end_of_line()
+            self._print(FormattedText(frames[-1]), end="")
 
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False) -> str:

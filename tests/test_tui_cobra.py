@@ -313,3 +313,66 @@ def test_welcome_fits_below_eight_columns():
     with create_pipe_input() as pipe:
         console = _console(pipe, columns=5)
         assert console._mode().width == theme.MIN_WIDTH
+
+
+# ---------------------------------------------------------------- P1-2..P2-1
+
+
+@pytest.mark.parametrize("width", [40, 64, 100])
+def test_intro_frames_end_on_the_static_rule(width):
+    m = theme.Mode(rich=True, color=True)
+    frames = [_text(frame) for frame in motion.intro_frames(width, m)]
+    rule = "─" * min(width, 64)
+    assert len(frames) == 10 and frames[-1] == rule
+    assert all(get_cwidth(frame) <= len(rule) for frame in frames)
+    assert any("◆" in frame for frame in frames[:-1])
+
+
+def test_intro_never_plays_in_ci_or_with_reduced_motion(monkeypatch):
+    m = theme.Mode(rich=True, color=True, width=80)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setenv("CI", "1")
+    assert not motion.intro_allowed(m)
+    monkeypatch.delenv("CI")
+    monkeypatch.setenv("ANACONDA_NO_ANIMATION", "1")
+    assert not motion.intro_allowed(m)
+    monkeypatch.delenv("ANACONDA_NO_ANIMATION")
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    assert motion.intro_allowed(m) and not motion.intro_allowed(theme.Mode(rich=True, color=False, width=80))
+
+
+def test_wordmark_letters_use_the_scales():
+    with create_pipe_input() as pipe:
+        head = _console(pipe)._wordmark(80)
+    letters = [style for style, text in head[:8]]
+    assert "".join(text for _, text in head[:8]) == "ANACONDA"
+    assert letters[0] == "class:scale.0 bold" and letters[-1] == "class:scale.4 bold"
+
+
+def test_prompt_arrow_warns_after_a_failure_and_recovers():
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+        console.mark_error()
+        assert console._message()[-1] == ("class:warn", "› ")
+        console.mark_error(False)
+        assert console._message()[-1] == ("class:prompt", "› ")
+
+
+def test_farewell_rich_counts_and_plain_is_unchanged(rich_tty, capsys):
+    session = terminal.Session()
+    session.execute("/contexto")
+    session.execute("/sair")
+    out = capsys.readouterr().out
+    assert "⠉⠒⠤⣀◆  Até logo.  1 comando" in out and "min" not in out
+    assert _text(motion.farewell(theme.Mode(rich=True), 0, 0)) == "  ⠉⠒⠤⣀◆  Até logo.\n"
+    assert _text(motion.farewell(theme.Mode(rich=True, unicode=False), 3, 12)).startswith("  ~-~->  Até logo.  3 comandos | 12 min")
+
+
+def test_toolbar_puts_the_destination_first():
+    from prompt_toolkit.document import Document
+    with create_pipe_input() as pipe:
+        console = _console(pipe, columns=100)
+        console._session.default_buffer.reset(document=Document(""))
+        status = _text(console._toolbar()).strip()
+    assert status.startswith("codex · fontes Git desligadas") and status.endswith("Tab completar · /ajuda")

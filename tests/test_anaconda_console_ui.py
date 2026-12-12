@@ -145,8 +145,8 @@ class ConsoleDisplayTests(unittest.TestCase):
             console.read("repo", ".", "modelo", provider="codex", sources=False, blue=True)
             console._session.default_buffer.reset(document=Document(""))
             status = "".join(text for _, text in console._toolbar())
-            self.assertIn("Fontes Git off", status)
-            self.assertIn("Destino codex · Daybreak Blue", status)
+            self.assertIn("fontes Git desligadas", status)  # P2-1: estado por extenso
+            self.assertIn("codex · Daybreak Blue", status)  # P2-1: destino primeiro, sem rótulo
             self.assertIn("Tab completar · /ajuda", status)
             self.assertLessEqual(get_cwidth(status), 90)
             console._session.default_buffer.reset(document=Document("/ler "))
@@ -178,13 +178,13 @@ class ConsoleDisplayTests(unittest.TestCase):
         with console_input(columns=100) as (console, _, _):
             console._context = ("C:/projetos/repo", "src", "modelo")
             message = "".join(text for _, text in console._message())
-        self.assertEqual(message, "repo · src · modelo\n› ")
+        self.assertEqual(message, "◆ repo · src · modelo\n› ")  # P1-3: marca ◆ fixa
 
     def test_context_is_cut_from_the_left_and_escapes_controls(self):
         with console_input(columns=24) as (console, _, _):
             console._context = ("C:/x/repo\x1b[2J", "pasta/muito/longa/do/escopo", "modelo-final")
             first = "".join(text for _, text in console._message()).splitlines()[0]
-        self.assertTrue(first.startswith("…"))
+        self.assertTrue(first.startswith("◆ …"))  # P1-3: a marca nunca é cortada
         self.assertTrue(first.endswith("modelo-final"))
         self.assertLessEqual(get_cwidth(first), 20)
         self.assertNotIn("\x1b", first)

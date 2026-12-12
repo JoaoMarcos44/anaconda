@@ -175,3 +175,41 @@ class Waiting:
         finally:
             with self._lock:
                 self._paused = False
+
+
+INTRO_FRAMES = 10
+INTRO_INTERVAL = 0.06
+RULE_CELLS = 64
+
+
+def intro_allowed(m: theme.Mode) -> bool:
+    """The opening plays only on an interactive colour terminal, 40+ columns, with motion allowed."""
+    try:
+        ttys = sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+    return ttys and m.rich and m.color and m.unicode and m.width >= 40 and not in_ci() and not reduced_motion()
+
+
+def intro_frames(width: int, m: theme.Mode) -> list[list[tuple[str, str]]]:
+    """The snake drawing the rule from left to right; the last frame is the static rule."""
+    rule = min(width, RULE_CELLS)
+    line, step = theme.glyph("rule", m), -(-rule // (INTRO_FRAMES - 1))
+    frames = []
+    for k in range(INTRO_FRAMES - 1):
+        head = min(rule - 1, k * step)
+        tail = max(0, head - 6)
+        frames.append([("class:muted", line * tail), *snake(k, head - tail, m)])
+    frames.append([("class:muted", line * rule)])
+    return frames
+
+
+def farewell(m: theme.Mode, commands: int, minutes: int) -> list[tuple[str, str]]:
+    """``  ⠉⠒⠤⣀◆  Até logo.  3 comandos · 12 min`` (counts omitted when zero)."""
+    tail = "⠉⠒⠤⣀" if m.unicode else "~-~-"
+    styles = theme.scales(len(tail))
+    counts = [f"{commands} comando{'s' if commands != 1 else ''}" if commands else "", f"{minutes} min" if minutes else ""]
+    counts = f" {theme.glyph('dot', m)} ".join(item for item in counts if item)
+    return [("", "  "), *((f"class:{style}", char) for style, char in zip(styles, tail)),
+            ("class:accent", theme.glyph("diamond", m)), ("", "  Até logo."),
+            *([("class:muted", "  " + counts)] if counts else []), ("", "\n")]
