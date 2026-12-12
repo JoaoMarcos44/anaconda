@@ -149,13 +149,15 @@ def test_missing_scope_is_refused_at_once(project, monkeypatch, capsys):
     assert "Escopo selecionado: naoexiste" not in out and "Escopo selecionado: app" in out
 
 
-def test_unknown_audit_id_is_portuguese_with_a_hint_for_where_it_was_typed(tmp_path, monkeypatch, capsys):
+def test_unknown_audit_id_is_portuguese_with_a_hint_for_where_it_was_typed(project, tmp_path, monkeypatch, capsys):
+    # The console reads the repository first: a committed fixture, never the directory pytest runs in (CI).
+    repo, _ = project
     with pytest.raises(ValueError, match=r"^ID de análise não encontrado: xyz\.$"):
         load(tmp_path / "perfil", "xyz")
     assert cli.main(["--report", "xyz", "--ledger-dir", str(tmp_path / "perfil")]) == 1
     assert capsys.readouterr().err == ("ANACONDA: ID de análise não encontrado: xyz. "
                                        "Use anaconda historico --repo CAMINHO para ver os IDs.\n")
-    out = _console(["/relatorio xyz"], tmp_path / "perfil", monkeypatch, capsys)
+    out = _console([f'/repo "{repo}"', "/relatorio xyz"], tmp_path / "perfil", monkeypatch, capsys)
     assert "ID de análise não encontrado: xyz. Use /historico." in out and "anaconda historico" not in out
 
 
