@@ -105,7 +105,7 @@ def test_preview_binds_scope_commit_destination_and_prompt(workspace):
         for change in (("--scope", "."), ("--provider", "codex"), ("--model", "other"),
                        ("--skill", "evidence-review")):
             assert "prévia" in run(*options, *change, *approval, ok=False)
-        assert "Codex" in run(*options, "--blue", ok=False)
+        assert "desativado no ANACONDA" in run(*options, "--blue", ok=False)
         assert run(*options, "--compare=", ok=False)
         provider.assert_not_called()
         report = run(*options, *approval)

@@ -225,15 +225,15 @@ def _read(data_dir: Path, root: Path) -> dict:
         raise ValueError("invalid checkpoint timestamp") from None
     if type(blue) is not int or blue not in (0, 1):
         raise ValueError("invalid checkpoint blue flag")
+    daybreak_ignored, blue = bool(blue), 0  # Daybreak is disabled: an old request loads as off
     if provider == "claude":
         # Preserve the stored destination for inspection without re-routing an old approval.
-        if blue:
-            raise ValueError("invalid checkpoint blue flag")
         validate_settings("codex", model, False, skill)
     else:
-        validate_settings(provider, model, bool(blue), skill)
+        validate_settings(provider, model, False, skill)
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
+            **({"daybreak_ignored": True} if daybreak_ignored else {}),
             **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources),
             **({"slice_line": slice_line} if slice_line is not None else {}),
             **({"investigation_id": investigation_id} if investigation_id is not None else {}),

@@ -64,11 +64,12 @@ def select(name: str, *, native_windows: bool = False, excluded_roots: tuple[Pat
 def verified(path: str | None, pin_name: str, label: str, *, release_digests: tuple[str, ...] = ()) -> tuple[list[str], str]:
     if not path:
         raise ProviderError("client_unavailable", f"Instale o binário nativo oficial de {label} e confira o PATH.")
-    expected = os.environ.get(pin_name)
-    if expected is not None and re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+    official = bool(release_digests)  # with published digests the local pin variable is ignored
+    if not official:
+        expected = os.environ.get(pin_name)
+        if expected is None or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+            raise ProviderError("binary_integrity", f"Configure {pin_name} com o checksum do binário da distribuição ou do manifesto oficial verificado.")
         release_digests = (expected.lower(),)
-    elif expected is not None or not release_digests:
-        raise ProviderError("binary_integrity", f"Configure {pin_name} com o checksum do binário da distribuição ou do manifesto oficial verificado.")
     with Path(path).open("rb") as stream:
         header = stream.read(4)
         if os.name == "nt":
@@ -82,5 +83,9 @@ def verified(path: str | None, pin_name: str, label: str, *, release_digests: tu
         stream.seek(0)
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if not any(hmac.compare_digest(actual, digest) for digest in release_digests):
+        if official:
+            raise ProviderError("binary_integrity", f"O executável de {label} difere do checksum esperado. Só são aceitos "
+                                f"os binários oficiais publicados de {label}; se o {label} se atualizou, é preciso "
+                                "atualizar o ANACONDA.")
         raise ProviderError("binary_integrity", f"O executável de {label} difere do checksum esperado. Confira {pin_name} na distribuição oficial.")
     return [path], actual

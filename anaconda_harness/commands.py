@@ -78,6 +78,7 @@ _SHOWN_PARAMS = {"/investigar": "CLASSE [criar|detalhes]"}
 _SHOWN_DESCRIPTIONS = {
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho",
+    "/daybreak": "consultar o Daybreak, desativado no ANACONDA (exige inscrição aprovada no programa da OpenAI)",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
     "/decidir": "registrar uma decisão humana com justificativa (aceita o ID curto, 8+ caracteres, e o estado "
                 "em português, ex.: em-revisao)",

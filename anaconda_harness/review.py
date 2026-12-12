@@ -88,6 +88,10 @@ is supported. Source files follow.
 """
 
 
+DAYBREAK_DISABLED = ("O Daybreak está desativado no ANACONDA: exige inscrição aprovada no programa da OpenAI "
+                     "(Daybreak Blue, com chave FIDO2). Escolher o programa ou o modelo não concede acesso.")
+
+
 def validate_settings(provider: str, model: str, blue: bool, skill: str | None) -> None:
     if provider == "claude":
         raise ValueError("O destino HTTP deste checkpoint foi retirado. Selecione explicitamente /provedor claude-code ou /provedor codex.")
@@ -96,12 +100,14 @@ def validate_settings(provider: str, model: str, blue: bool, skill: str | None) 
     if (not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model)
             or display_path(model) != model):
         raise ValueError("Identificador de modelo inválido.")
+    if model.casefold().startswith("gpt-daybreak"):
+        raise ValueError(DAYBREAK_DISABLED)
     if provider == "claude-code" and model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}:
         raise ValueError("Para o Claude Code, escolha o ID exato do modelo autorizado.")
     if type(blue) is not bool:
         raise ValueError("blue deve ser um booleano.")
-    if blue and provider != "codex":
-        raise ValueError("Daybreak Blue exige o provedor Codex.")
+    if blue:
+        raise ValueError(DAYBREAK_DISABLED)
     if skill is not None and (not isinstance(skill, str) or skill not in SKILLS):
         raise ValueError("Foco de revisão desconhecido. Consulte /skill.")
 

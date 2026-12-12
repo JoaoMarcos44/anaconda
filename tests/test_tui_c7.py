@@ -496,9 +496,9 @@ def test_config_and_daybreak_explain_themselves(capsys, rich_tty):
     session.execute("/config on")
     out = capsys.readouterr().out
     assert ".github/workflows" in out
-    session.execute("/daybreak on")
-    out = capsys.readouterr().out
-    assert "inscrição aprovada" in out and "/daybreak off desfaz." in out
+    with pytest.raises(ValueError, match="inscrição aprovada"):
+        session.execute("/daybreak on")
+    assert session.blue is False
 
 
 def test_plain_privacy_without_signals_says_none(capsys):

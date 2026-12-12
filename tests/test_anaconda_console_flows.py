@@ -138,7 +138,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         first = self.repository("checkpoint um", {"src/a.py": "value = 1\n", "other.py": "value = 2\n"})
         second = self.repository("checkpoint dois", {"src/b.py": "value = 3\n", "other.py": "value = 4\n"})
         save = [f'/repo "{first}"', "/escopo src", "/modelo saved-model", "/orcamento 8192",
-                "/daybreak on", "/checkpoint", f'/repo "{second}"', "/daybreak off", "/escopo .", "/modelo other-model",
+                "/checkpoint", f'/repo "{second}"', "/escopo .", "/modelo other-model",
                 "/orcamento 12288", "/checkpoint", "/sair"]
         code, _, error, _ = self.session(save)
         self.assertEqual(code, 0, error)
@@ -148,7 +148,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         code, _, error, pages = self.session(restore)
         self.assertEqual(code, 0, error)
         self.assertIn("saved-model", pages[2])
-        self.assertIn("Daybreak Blue", pages[2])
+        self.assertIn("padrão", pages[2].lower())
         self.assertIn("src/a.py", pages[2])
         self.assertNotIn("other.py", pages[2])
         self.assertIn("8192", pages[3])
@@ -173,13 +173,15 @@ class ConsoleFlowsTests(unittest.TestCase):
         code, _, error, pages = self.session(commands, review)
         self.assertEqual(code, 0, error)
         self.assertEqual(error, "")
+        self.assertIn("desativado no ANACONDA", pages[2])
         self.assertIn("/daybreak", pages[3])
-        self.assertNotEqual(pages[1], pages[5])
+        self.assertEqual(pages[1], pages[5])
         self.assertEqual(pages[1], pages[12])
-        for page in (pages[5], pages[6], pages[7], pages[9]):
-            self.assertIn("Daybreak Blue", page)
+        self.assertIn("Daybreak: desativado no ANACONDA", pages[1])
+        for page in (pages[6], pages[7], pages[9]):
+            self.assertNotIn("Daybreak Blue", page)
         self.assertIn("Cancelado. Nada foi enviado.", pages[8])
-        self.assertEqual(requests, [("fixture-model", True), ("fixture-model", False)])
+        self.assertEqual(requests, [("fixture-model", False), ("fixture-model", False)])
 
     def test_previous_coverage_does_not_cross_repositories_with_identical_blobs(self):
         files = {f"src/a{number:02d}.py": f"value = {number}\n" for number in range(33)}
@@ -218,7 +220,7 @@ class ConsoleFlowsTests(unittest.TestCase):
             ], args=args)
         self.assertEqual((code, error), (0, ""))
         provider.assert_called_once_with({"src/a.py": "valor = 1\n"}, "fixture", skill="evidence-review", authorized=True)
-        self.assertIn("Daybreak Blue exige o provedor Codex", output)
+        self.assertIn("desativado no ANACONDA", output)
         finding_id = re.search(r"finding_[0-9a-f]{64}", output).group()
         audit_id = re.search(r"audit_[0-9a-f]{32}", output).group()
         with patch.object(cli.claude_code, "review", side_effect=AssertionError("unexpected API call")):

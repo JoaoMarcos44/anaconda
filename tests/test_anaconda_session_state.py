@@ -44,11 +44,11 @@ def git_state(tmp_path: Path, monkeypatch):
 def test_checkpoint_roundtrip_is_local_and_uses_utc(git_state):
     repo, profile, head, commands = git_state
     stored = checkpoint(profile, repo / ".", "./src//", "fixture-model", 32000,
-                        audit_id="audit_example", blue=True, use_sources=False)
+                        audit_id="audit_example", use_sources=False)
     assert stored == {
         "commit": head["commit"], "scope": "src", "model": "fixture-model",
         "budget_tokens": 32000, "audit_id": "audit_example", "updated_at": stored["updated_at"],
-        "blue": True, "provider": "codex", "skill": None, "use_sources": False,
+        "blue": False, "provider": "codex", "skill": None, "use_sources": False,
     }
     stamp = datetime.fromisoformat(stored["updated_at"])
     assert stamp.utcoffset() == timedelta(0)
