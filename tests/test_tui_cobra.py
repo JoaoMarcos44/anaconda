@@ -281,3 +281,35 @@ def test_next_step_hint_only_in_rich(rich_tty, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(terminal, "_rich", lambda: False)
     session.execute("/analisar")
     assert "Próximo:" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- lista do auditor (itens 2-4)
+
+
+def test_no_color_toolbar_keeps_reverse_video(monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+    attrs = console._session.style.get_attrs_for_style_str("class:bottom-toolbar")
+    assert attrs.reverse
+
+
+def test_color_toolbar_keeps_its_own_background(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    with create_pipe_input() as pipe:
+        console = _console(pipe)
+    assert not console._session.style.get_attrs_for_style_str("class:bottom-toolbar").reverse
+
+
+@pytest.mark.parametrize("width", [8, 20, 30, 39])
+def test_rich_cli_help_never_exceeds_the_width(width):
+    from anaconda_harness import cli
+    text = cli._build_parser().format_help(theme.Mode(True, False, True, width))
+    too_long = [line for line in text.splitlines() if get_cwidth(line) > width]
+    assert not too_long, too_long[:3]
+
+
+def test_welcome_fits_below_eight_columns():
+    with create_pipe_input() as pipe:
+        console = _console(pipe, columns=5)
+        assert console._mode().width == theme.MIN_WIDTH

@@ -168,6 +168,20 @@ def _style():
     return Style.from_dict({**TOKENS, **BAR_STYLES})
 
 
+@lru_cache(maxsize=1)
+def _mono_style():
+    """1-bit colour (NO_COLOR): the bars keep reverse video instead of their own background."""
+    from prompt_toolkit.styles import Style
+    mono = {key: "reverse bold" if key.endswith((".key", ".value")) else "reverse"
+            for key in BAR_STYLES if key.startswith("bottom-toolbar")}
+    return Style.from_dict({**TOKENS, **BAR_STYLES, **mono})
+
+
+def style_for(no_color: bool):
+    """The prompt style: ``STYLE``, or its reverse-video bar variant without colour."""
+    return _mono_style() if no_color else _style()
+
+
 def __getattr__(name: str):
     if name == "STYLE":  # lazy: importing theme must not import prompt_toolkit
         return _style()

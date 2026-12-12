@@ -114,7 +114,8 @@ class Parser(argparse.ArgumentParser):
     # ------------------------------------------------------------ help
     def _help_width(self, m: theme.Mode) -> int:
         columns = m.width if m.rich else shutil.get_terminal_size().columns
-        return max(40, columns - 2)
+        width = max(40, columns - 2)
+        return min(width, columns) if m.rich else width  # rich: never wider than the terminal
 
     def format_usage(self) -> str:
         return _usage_text(self._help_width(theme.mode())) + "\n"
@@ -129,7 +130,10 @@ class Parser(argparse.ArgumentParser):
             formatter.add_arguments(group._group_actions)
             formatter.end_section()
         body = formatter.format_help()
-        return _usage_text(width) + "\n\n" + body + "\n" + _examples_text(width)
+        text = _usage_text(width) + "\n\n" + body + "\n" + _examples_text(width)
+        if m.rich and width < 40:  # argparse does not break long option names: break them by cell
+            text = "\n".join(part for line in text.split("\n") for part in theme.wrap(line, m.width, hard=True))
+        return text
 
     def print_help(self, file=None):
         file = sys.stdout if file is None else file

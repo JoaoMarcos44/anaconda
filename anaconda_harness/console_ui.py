@@ -234,6 +234,7 @@ class _ConsoleUI:
     def __init__(self, commands: dict[str, str], *, input=None, output=None):
         self._output = output if output is not None else get_app_session().output
         self._color_depth = ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else None
+        self._style = theme.style_for(self._color_depth is not None)
         self._completer = _ConsoleCompleter(commands)
         self._context: tuple[object, object, object] = ("", "", "")
         self._destination = "codex"
@@ -243,7 +244,7 @@ class _ConsoleUI:
             completer=self._completer,
             complete_while_typing=False,
             history=_CommandHistory(),
-            style=theme.STYLE,
+            style=self._style,
             color_depth=self._color_depth,
             show_frame=True,
             placeholder=[("class:muted", "Digite um comando ou uma pergunta")],
@@ -258,7 +259,7 @@ class _ConsoleUI:
         return max(1, self._output.get_size().columns)
 
     def _mode(self) -> theme.Mode:
-        return theme.Mode(rich=True, width=max(1, min(self._width(), theme.MAX_WIDTH)))
+        return theme.Mode(rich=True, width=max(theme.MIN_WIDTH, min(self._width(), theme.MAX_WIDTH)))
 
     def _message(self):
         """One context line above the prompt: ``repo · escopo · modelo``, cut from the left."""
@@ -301,7 +302,7 @@ class _ConsoleUI:
         return _fit_fragments(parts, self._width())
 
     def _print(self, text):
-        print_formatted_text(text, output=self._output, style=theme.STYLE,
+        print_formatted_text(text, output=self._output, style=self._style,
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
 
