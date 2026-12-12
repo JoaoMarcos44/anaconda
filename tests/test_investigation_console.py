@@ -331,7 +331,7 @@ def test_creation_requires_explicit_authorization(project, tmp_path, monkeypatch
     session = Session(repo=project, scope="src", data_dir=tmp_path / "profile")
     creation = write_json(tmp_path, "create.json", {"hypothesis": "Hipótese", "contract": "Contrato"})
     monkeypatch.setattr("builtins.input", lambda _: "não")
-    with pytest.raises(ValueError, match="cancelada"):
+    with pytest.raises(ValueError, match="Cancelado. Nada foi registrado."):
         session.execute_command("/caso-criar", creation)
     assert session.investigation_id is None
     assert not session.data_dir.exists()

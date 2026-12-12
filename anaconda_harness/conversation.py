@@ -15,7 +15,7 @@ import time
 
 from . import claude_code, codex, cross_file, envelope, question_focus
 from .commands import COMMANDS
-from .display import activity
+from .display import Cancelado, activity
 from .java_context import find_methods, is_java_identifier_part, is_java_identifier_start
 from .ledger import conversation_receipt
 from .locking import audit_lock
@@ -2039,7 +2039,7 @@ class Conversation:
         authorized = self.approved
         if (self.context or settings.provider == "claude-code") and not authorized:
             if confirm is None or not confirm(self.context):
-                raise ValueError("Envio da conversa cancelado.")
+                raise Cancelado("Cancelado. Nada foi enviado.")
             authorized = True
         with audit_lock(revision.profile) if revision else nullcontext():
             if source and source.revision() != revision:

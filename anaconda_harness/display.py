@@ -22,6 +22,17 @@ _GIT_ERRORS = {
     "Git operation timed out": "O Git demorou demais para responder. Tente de novo.",
 }
 _HISTORY_HINT = {True: " Use /historico.", False: " Use anaconda historico --repo CAMINHO para ver os IDs."}
+_FINDINGS_HINT = {True: " Use /achados para ver os IDs.",
+                  False: " Use anaconda /achados ID_DA_ANÁLISE --repo CAMINHO para ver os IDs."}
+_SCOPE_HINT = {True: "Use um caminho dentro do repositório (ex.: src). Para outro repositório: /repo CAMINHO.",
+               False: "Use um caminho dentro do repositório (ex.: src). "
+                      "Para outro repositório: anaconda analisar --repo CAMINHO --authorized."}
+# Validation texts of the snapshot (kept as raised; only people read these).
+_SCOPE_ERRORS = ("scope must be a relative POSIX path", "scope may not traverse parents")
+
+
+class Cancelado(ValueError):
+    """A confirmation the person declined: the console shows it as information, the exit code stays an error."""
 
 
 def human_error(text: str, *, console: bool) -> str:
@@ -29,9 +40,11 @@ def human_error(text: str, *, console: bool) -> str:
 
     The exception and its text stay as raised; only what people read changes.
     """
-    text = _GIT_ERRORS.get(text, text)
+    text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
     if text.startswith("ID de análise não encontrado: ") and text.endswith(".") and "Use " not in text:
         text += _HISTORY_HINT[console]
+    elif text.startswith("ID do achado não encontrado: ") and text.endswith(".") and "Use " not in text:
+        text += _FINDINGS_HINT[console]
     return text
 
 

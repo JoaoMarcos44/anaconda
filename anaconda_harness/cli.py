@@ -1,9 +1,12 @@
 """Command-line orchestration, evidence checks and report export."""
 from __future__ import annotations
 
+import contextlib
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from difflib import get_close_matches
 from functools import partial
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -20,7 +23,7 @@ from .static_rules import BY_ID, catalog
 from .triage import analyze
 from .validation import minimize, ochiai
 from .codex import review
-from .commands import parse_command
+from .commands import COMMANDS, PORTUGUESE_NAMES, command_name, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .display import human_error, print_answer, safe_text
 from .ledger import audit_attempt, load, recent_attempts, save
@@ -466,6 +469,74 @@ def _repository_action(args):
         return report
 
 
+TYPO_CUTOFF = 0.75  # "analizar" -> "analisar"; "como funciona" stays a question
+TYPO_MAX_WORDS = 3
+_HELP_FLAGS = ("-h", "--help")
+
+
+# Never offered as the fix of a typo: they send, write or change state ("explicar" is not "aplicar").
+_NOT_SUGGESTED = {"perguntar", "aplicar", "descartar", "decidir", "classificar", "implementar", "update", "limpar",
+                  "exportar", "vincular", "checkpoint", "retomar", "sair", "login", "caso-criar", "caso-evento",
+                  "caso-retomar", "caso-vincular", "caso-exportar"}
+_ID = re.compile(r"(?:audit|finding|investigation|patch|attempt)_[0-9a-f]+|[0-9]+|[0-9a-f]*[0-9][0-9a-f]*",
+                 re.IGNORECASE)
+
+
+def _argument_like(word: str) -> bool:
+    """A path, an option or an ID: what follows a command, not the words of a question."""
+    return any(mark in word for mark in "/\\.") or word.startswith("-") or bool(_ID.fullmatch(word))
+
+
+def _command_typo(text: str) -> str | None:
+    """The CLI command a short line probably meant, so a typo is not sent to the model as a question.
+
+    Only one word, or a word followed by arguments only (``analizar .``); any ``?`` makes it a question.
+    """
+    words = text.split()
+    if not words or len(words) > TYPO_MAX_WORDS or "?" in text or words[0].startswith(("/", "-")):
+        return None
+    if not all(_argument_like(word) for word in words[1:]):
+        return None
+    word = words[0].casefold()
+    names = [name[1:] for name in (*COMMANDS, *PORTUGUESE_NAMES.values())]
+    if command_name(word)[1:] in names:
+        return None
+    close = get_close_matches(word, [name for name in names if name not in _NOT_SUGGESTED], n=1,
+                              cutoff=TYPO_CUTOFF)
+    return close[0] if close else None
+
+
+class _CommandTypo(ValueError):
+    """A short positional line that looks like a mistyped command: nothing is sent."""
+
+
+def _reject_typo(args, question: str) -> None:
+    """Right before a positional line would go to the model: stop if it looks like a mistyped command."""
+    if args.prompt is None and (typo := _command_typo(question)):
+        raise _CommandTypo(f"Comando desconhecido: {question.split()[0]}. Você quis dizer anaconda {typo}? "
+                           'Para perguntar ao modelo, use anaconda --prompt "..."')
+
+
+def _command_help(argv: list[str]) -> list[str]:
+    """``anaconda [opções] COMANDO ... --help`` is ``anaconda ajuda COMANDO``: the command's help, not the global one.
+
+    The flag counts anywhere after the command; before any command it stays the global help.
+    """
+    flags = [index for index, word in enumerate(argv) if word in _HELP_FLAGS]
+    if not flags:
+        return argv
+    rest = [word for word in argv if word not in _HELP_FLAGS]
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            words = _build_parser().parse_known_intermixed_args(rest)[0].words
+        command = parse_command(" ".join(words)) if words else None
+    except (SystemExit, ValueError):
+        return argv
+    if command is None or argv.index(words[0]) > flags[-1]:
+        return argv
+    return ["ajuda", command[0]]
+
+
 def _patch_command(args, command):
     """Gates of the patch commands: nothing is sent without --authorized, apply never uses it."""
     name = command[0] if command else None
@@ -493,6 +564,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         from .rsi import main_cli
         return main_cli(argv[1:])
 
+    argv = _command_help(list(argv))
     parser = _build_parser()
     args = parser.parse_intermixed_args(argv)
     try:
@@ -563,6 +635,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                 if args.authorized and (args.repo is not None or args.scope is not None) and (
                         args.repo is None or not args.scope):
                     raise ValueError("Para autorizar a pergunta inicial com fontes, informe --repo e --scope.")
+                _reject_typo(args, question)
                 command = ("/perguntar", question)
             if command is not None and command[0] == "/auditar" and args.authorized and (args.repo is None or not (args.scope or args.case_id)):
                 raise ValueError("Para dispensar a confirmação de envio, informe --repo e --scope ou --case-id.")
@@ -608,6 +681,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             args.model = DEFAULT_MODELS[args.provider]
         validate_settings(args.provider, args.model, args.blue, args.skill)
         if question is not None:
+            _reject_typo(args, question)
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
             source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice, args.include_config) if args.repo is not None else None
             result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized, data_dir=args.ledger_dir)
@@ -667,6 +741,9 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             else:
                 cli_views.print_json(result)
         return 0
+    except _CommandTypo as exc:
+        _fail(f"ANACONDA: {safe_text(exc)}")
+        return 2  # a usage error, like argparse's
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         text = safe_text(exc)
         _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False)}")

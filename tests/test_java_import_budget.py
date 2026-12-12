@@ -91,7 +91,7 @@ def test_reduced_java_imports_preserve_references_wildcards_and_consent(tmp_path
     assert len(launches) == 2
 
     before = len(sent)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         ask(roomy.size_bytes - 1, consent=False)
     assert len(sent) == before and len(launches) == 3
 

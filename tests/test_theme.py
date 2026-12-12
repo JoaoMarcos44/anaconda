@@ -327,7 +327,7 @@ def _lines_of(blocks, width, **kwargs):
 class SubtitleAlignmentAndMeterTests(unittest.TestCase):
     def test_subtitle_plain_has_no_leading_newline(self):
         self.assertEqual(theme.render_text([theme.Title("Omitidos do contexto", note="2", level=2)], PLAIN),
-                         "Omitidos do contexto 2\n")
+                         "Omitidos do contexto · 2\n")
         self.assertEqual(theme.render_text([theme.Title("Arquivos", level=2, lead=True)], PLAIN), "Arquivos\n")
 
     def test_subtitle_rich_has_no_marker_and_muted_note(self):

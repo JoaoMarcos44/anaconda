@@ -138,7 +138,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         first = self.repository("checkpoint um", {"src/a.py": "value = 1\n", "other.py": "value = 2\n"})
         second = self.repository("checkpoint dois", {"src/b.py": "value = 3\n", "other.py": "value = 4\n"})
         save = [f'/repo "{first}"', "/escopo src", "/modelo saved-model", "/orcamento 8192",
-                "/daybreak", "/checkpoint", f'/repo "{second}"', "/daybreak off", "/escopo .", "/modelo other-model",
+                "/daybreak on", "/checkpoint", f'/repo "{second}"', "/daybreak off", "/escopo .", "/modelo other-model",
                 "/orcamento 12288", "/checkpoint", "/sair"]
         code, _, error, _ = self.session(save)
         self.assertEqual(code, 0, error)
@@ -167,7 +167,7 @@ class ConsoleFlowsTests(unittest.TestCase):
             requests.append((model, blue))
             return Reply(json.dumps({"summary": "synthetic review", "findings": [], "limitations": []}), None, {"reported_model": model})
 
-        commands = [f'/repo "{repo}"', "/daybreak status", "/daybreak", "/daybreak invalido",
+        commands = [f'/repo "{repo}"', "/daybreak status", "/daybreak on", "/daybreak invalido",
                     "/modelo fixture-model", "/daybreak status", "/plano", "/auditar", "não",
                     "/auditar", "sim", "/daybreak off", "/daybreak status", "/auditar", "sim", "/sair"]
         code, _, error, pages = self.session(commands, review)
@@ -178,7 +178,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         self.assertEqual(pages[1], pages[12])
         for page in (pages[5], pages[6], pages[7], pages[9]):
             self.assertIn("Daybreak Blue", page)
-        self.assertIn("cancelada", pages[8])
+        self.assertIn("Cancelado. Nada foi enviado.", pages[8])
         self.assertEqual(requests, [("fixture-model", True), ("fixture-model", False)])
 
     def test_previous_coverage_does_not_cross_repositories_with_identical_blobs(self):

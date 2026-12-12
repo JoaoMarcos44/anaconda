@@ -377,7 +377,7 @@ def test_conversation_confirms_only_qualified_java_lines_before_sending(java_cli
         confirmed.append((context.paths, context.lines))
         return False
 
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask(question, settings, source, confirm=deny)
     assert not sent and confirmed == [((OWNER_PATH,), (1, 2, 5, 6, 7))]
     assert chat.ask(question, settings, source, confirm=lambda _: True)["selected"] == [OWNER_PATH]
@@ -594,7 +594,7 @@ class Total {
         return True
 
     settings = conversation.ChatSettings(budget=3500)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask(question, settings, scope, confirm=lambda _: False)
     assert not sent
 
@@ -673,7 +673,7 @@ class Alvo {
             chat.ask("a " * 450, settings, scope, confirm=confirm)
         assert len(confirms) == 1 and len(sent) == 3
 
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask("Confira auxiliar() em Alvo.java.", settings, scope, confirm=lambda context: confirms.append(context.lines))
     assert confirms[-1] == (1, 2, 6, 7) and len(sent) == 3
     set_policy(profile, repo, ["src"], [], False)
@@ -890,7 +890,7 @@ def test_console_new_java_method_requires_confirmation(java_repo, monkeypatch, c
         f"/perguntar {question}\nnão\n/perguntar {question}\nsim\n/sair\n"))
     assert cli.main(["--console", "--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile)]) == 0
     output = capsys.readouterr().out
-    assert output.count("Usar estas fontes") == 2 and "cancelado" in output
+    assert output.count("Usar estas fontes") == 2 and "cancelado" in output.casefold()
     assert output.count(PATH) >= 2 and "Proposta Java." in output
     assert len(sent) == len(recent_attempts(profile)) == 1
 
@@ -1179,7 +1179,7 @@ def test_java_ambiguous_method_needs_a_file_and_preview_keeps_original_lines(tmp
         chat.ask("Confira calcular()", conversation.ChatSettings(), scope, confirm=lambda _: True)
     question = f"Confira o método `calcular` em {PATH}"
     settings = conversation.ChatSettings(budget=2600)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask(question, settings, scope, confirm=lambda _: False)
     assert not sent
     result = chat.ask(question, settings, scope, confirm=lambda _: True)

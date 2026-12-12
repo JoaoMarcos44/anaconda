@@ -78,7 +78,7 @@ def test_mixed_reference_decline_sends_nothing(mixed_repo):
     repo, profile, _commit, sent = mixed_repo
     chat = conversation.Conversation()
     previews = []
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask(QUESTION, conversation.ChatSettings(), conversation.GitScope(repo, "src", profile),
                  confirm=lambda context: previews.append(context) or False)
     assert previews[0].paths == (JAVA_PATH, PYTHON_PATH)

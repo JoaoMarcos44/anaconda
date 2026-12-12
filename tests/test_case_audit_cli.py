@@ -61,7 +61,7 @@ def test_transport_capabilities_are_visible_when_the_operator_selects_a_provider
     for provider in ("codex", "claude-code"):
         assert cli.main(["provedor", provider, "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
         message = capsys.readouterr().out.casefold()
-        assert "auditoria formal" in message and "conversa" in message
+        assert "revisão pelo modelo" in message and "conversa" in message
 
 
 def test_case_paths_keep_the_original_authorized_directory(project, capsys):

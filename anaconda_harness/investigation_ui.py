@@ -2,7 +2,10 @@
 from pathlib import Path
 from uuid import uuid4
 
+from review_ledger.models import LedgerError
+
 from . import console_ui, investigations
+from .display import Cancelado
 from .inspection import audit_markdown, repository_report, write_markdown
 from .ledger import recent_attempts
 from .local_tools import _read_json
@@ -34,10 +37,23 @@ def select_case(session, case_id, *, adopt_scope=False):
     return state
 
 
+_CREATE_HINT = "Crie um com /investigar CLASSE criar ou /caso-criar ARQUIVO_JSON."
+
+
+def _no_case(session, select: str) -> str:
+    """Selecting needs a case: with none in this repository, say how to create one instead of pointing to /casos."""
+    try:
+        if investigations.list_for_repo(session.data_dir, session.repo):
+            return select
+    except (LedgerError, ValueError, OSError):
+        return select
+    return f"Nenhum caso neste repositório. {_CREATE_HINT}"
+
+
 def _active(session, case_id=None, *, export=False):
     case_id = case_id or session.investigation_id
     if not case_id:
-        raise ValueError("Selecione primeiro um caso com /caso ID.")
+        raise ValueError(_no_case(session, "Selecione primeiro um caso com /caso ID."))
     read_case = investigations.export_state if export else investigations.resume
     state = read_case(session.data_dir, session.repo, case_id)
     if state["scope"] != session.scope:
@@ -89,7 +105,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
     if command == "/casos":
         rows = investigations.list_for_repo(session.data_dir, session.repo)
         if not rows:
-            emit(Note("Nenhum caso encontrado para este repositório.", "info"))
+            emit(Note(f"Nenhum caso encontrado para este repositório. {_CREATE_HINT}", "info"))
         rich = theme.mode().rich
         if rich and rows:
             emit(Title("Investigações", note=str(len(rows)), lead=False))
@@ -106,7 +122,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             return
         case_id = arg or session.investigation_id
         if not case_id:
-            raise ValueError("Selecione um caso com /caso ID ou consulte /casos.")
+            raise ValueError(_no_case(session, "Selecione um caso com /caso ID ou consulte /casos."))
         show(select_case(session, case_id))
         return
 
@@ -114,8 +130,9 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         data = _read_json(Path(arg))
         if not isinstance(data, dict) or not {"hypothesis", "contract"} <= data.keys() <= {"hypothesis", "contract", "budgets"}:
             raise ValueError("O JSON de criação exige hypothesis, contract e budgets opcional.")
-        if not authorized and console_ui.ask("Autoriza registrar este caso local? Digite sim: ").strip().casefold() != "sim":
-            raise ValueError("Criação do caso cancelada.")
+        if not authorized and console_ui.ask("Registrar este caso local? Digite sim para registrar (Enter cancela): "
+                                             ).strip().casefold() != "sim":
+            raise Cancelado("Cancelado. Nada foi registrado.")
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
         _set_case(session, state)

@@ -17,9 +17,9 @@ the exact text the legacy ``print()`` calls produced:
 =====================================  ==========================================
 block                                  plain output (one ``print`` each)
 =====================================  ==========================================
-``Title(text, note="", lead=True,      level 1: ``"\\n" + text`` (+ ``" " + note``),
+``Title(text, note="", lead=True,      level 1: ``"\\n" + text`` (+ ``" · " + note``),
 level=1)``                             no leading newline when ``lead=False``.
-                                       level 2: ``text`` (+ ``" " + note``), never
+                                       level 2: ``text`` (+ ``" · " + note``), never
                                        a leading newline, whatever ``lead`` says
 ``Field(label, value, indent="",       ``f"{indent}{label}: {value}"`` (tone: "",
 tone="")``                             ok, warn, error, info, muted; rich only)
@@ -435,7 +435,7 @@ def _hang(prefix: Fragments, prefix_cells: int, text: str, style: str, width: in
 def _plain(block: Block) -> list[str]:
     s = safe_text
     if isinstance(block, Title):
-        text = s(block.text) + (f" {s(block.note)}" if block.note else "")
+        text = s(block.text) + (f" · {s(block.note)}" if block.note else "")
         return ["", text] if block.lead and block.level < 2 else [text]
     if isinstance(block, Field):
         return [f"{block.indent}{s(block.label)}: {s(block.value)}"]
