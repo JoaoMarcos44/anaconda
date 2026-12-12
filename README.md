@@ -1,6 +1,6 @@
 # ANACONDA
 
-O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite, na pasta `.anaconda/` do diretório atual (o ANACONDA cria nela um `.gitignore` para que o histórico local não entre no Git). O histórico da conversa fica em memória durante a sessão.
+O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite, na pasta `.anaconda/` do diretório atual (na primeira gravação nessa pasta, o ANACONDA cria nela um `.gitignore` para que o histórico local não entre no Git; um `.gitignore` existente é mantido). O histórico da conversa fica em memória durante a sessão.
 
 A versão 1.4.0 está em piloto para revisão assistida de Python. O ensaio com Claude Code cobre um defeito de cálculo, a correção e um controle negativo. [Resultados do piloto](docs/experimentos.md#execução-real-na-fixture-de-desconto)
 
@@ -32,9 +32,9 @@ anaconda update
 anaconda --version
 ```
 
-Os comandos da sessão também funcionam diretamente no shell. Use `anaconda ajuda ler` para ver a sintaxe de leitura e `anaconda ler src/main.py --repo .` para ler as linhas do commit. `anaconda daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console daybreak on`. No Git Bash, escreva o comando sem a barra (o Git Bash converte `/ajuda` em um caminho). Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
+Os comandos da sessão também funcionam diretamente no shell. Use `anaconda ajuda ler` para ver a sintaxe de leitura e `anaconda ler src/main.py --repo .` para ler as linhas do commit. `anaconda daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console daybreak on`. No Git Bash, escreva o comando sem a barra (o Git Bash converte `/ajuda` em um caminho). Quando a saída do Git Bash não é um terminal (pipe ou arquivo), o texto sai em UTF-8 para preservar os acentos; JSON e SARIF não mudam, pois já são ASCII. Se você definiu `PYTHONIOENCODING`, ela prevalece. Em scripts, cada invocação avulsa devolve seu próprio código de saída. As opções como `anaconda --doctor` continuam fornecendo JSON.
 
-Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos recentes. Comandos de leitura e análise, como `/analisar`, `/escopo`, `/ler`, `/buscar` e `/investigar`, voltam com seus argumentos (até 120 caracteres); perguntas, `/perguntar`, `/implementar`, `/decidir` e `/login` ficam fora dessa lista. Veja os atalhos com `/ajuda teclas`.
+Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos recentes. Comandos de leitura e análise, como `/analisar`, `/escopo`, `/ler` e `/investigar`, voltam com seus argumentos (até 120 caracteres); perguntas, `/buscar`, `/perguntar`, `/implementar`, `/decidir` e `/login` ficam fora dessa lista. Veja os atalhos com `/ajuda teclas`.
 
 ## Fazer uma pergunta
 

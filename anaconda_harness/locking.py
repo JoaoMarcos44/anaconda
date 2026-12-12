@@ -33,7 +33,7 @@ def _open_lock(path: Path) -> int:
     return os.open(path, flags)
 
 
-def _ignore_default_profile(data_dir: Path) -> None:
+def ignore_default_profile(data_dir: Path) -> None:
     """The default ``.anaconda/`` folder holds local history: keep it out of Git (never overwrite a file)."""
     if data_dir.name != ".anaconda":
         return
@@ -50,7 +50,7 @@ def audit_lock(data_dir: Path):
     if data_dir.is_symlink() or data_dir.is_junction():
         raise ValueError("O diretório do Ledger não pode ser um link simbólico ou uma junção.")
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _ignore_default_profile(data_dir)
+    ignore_default_profile(data_dir)
     path = data_dir / ".anaconda.lock"
     with os.fdopen(_open_lock(path), "r+b") as handle:
         opened = os.fstat(handle.fileno())

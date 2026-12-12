@@ -211,10 +211,10 @@ class _ConsoleCompleter(Completer):
 
 
 # Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
-# Never questions, patches, decisions, login or anything else that may carry text or a secret.
+# Never questions, searches, patches, decisions, login or anything else that may carry text or a secret.
 _HISTORY_WITH_ARGUMENTS = frozenset({
     "/analisar", "/escopo", "/ler", "/lentes", "/investigar", "/ajuda", "/repo", "/relatorio", "/findings",
-    "/fatiar", "/buscar", "/indexar", "/plano", "/privacidade", "/arquitetura", "/historico"})
+    "/fatiar", "/indexar", "/plano", "/privacidade", "/arquitetura", "/historico"})
 _HISTORY_MAX_CHARS = 120
 
 
@@ -260,7 +260,7 @@ class _CommandHistory(History):
 
 
 CTRL_C_WINDOW = 2.0  # seconds between two Ctrl+C on an empty prompt that end the session
-_CTRL_C_HINT = "Ctrl+C de novo (ou Ctrl+D) encerra a sessão."
+_CTRL_C_HINT = "Ctrl+C de novo em seguida, ou Ctrl+D, encerra a sessão."  # no deadline promised
 
 
 class _CtrlC:

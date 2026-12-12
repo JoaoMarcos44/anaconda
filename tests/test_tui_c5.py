@@ -299,7 +299,7 @@ def test_first_ctrl_c_on_empty_prompt_only_warns():
 def test_ctrl_c_warning_is_shown_in_the_empty_prompt():
     with _ui(clock=iter([0.0]).__next__) as (ui, _):
         ui._ctrl_c.press(has_text=False)
-        assert ui._placeholder() == [("class:muted", "Ctrl+C de novo (ou Ctrl+D) encerra a sessão.")]
+        assert ui._placeholder() == [("class:muted", "Ctrl+C de novo em seguida, ou Ctrl+D, encerra a sessão.")]
 
 
 def test_ctrl_c_with_text_clears_and_ctrl_d_still_exits():
@@ -340,12 +340,12 @@ def test_help_keys_topic_and_footer(capsys):
 def test_history_keeps_safe_commands_with_arguments_only():
     history = console_ui._CommandHistory()
     lines = ["/analisar src", "escopo app/db.py", "/ler app/db.py:10", "/lentes auto", "/investigar CWE-89",
-             "/buscar busca", "/repo C:/projetos/x", "/achados", "/perguntar minha senha é 123",
+             "/repo C:/projetos/x", "/achados", "/buscar senha=123", "/perguntar minha senha é 123",
              "/implementar algo", "/decidir f_1 aceito nota", "/login entrar", "uma pergunta livre",
              "achados importantes no app.py?", "/ler " + "x" * 130]
     for line in lines:
         history.append_string(line)
-    assert history.get_strings() == lines[:8]
+    assert history.get_strings() == lines[:7]
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -415,6 +415,15 @@ def test_msys_without_tty_writes_utf8(monkeypatch):
     out, err = _Stream(False), _Stream(True)
     launcher.utf8_for_msys(out, err)
     assert out.calls == [{"encoding": "utf-8"}] and err.calls == []
+
+
+def test_msys_respects_pythonioencoding(monkeypatch):
+    from anaconda_harness import launcher
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    out = _Stream(False)
+    launcher.utf8_for_msys(out)
+    assert out.calls == []
 
 
 def test_outside_msys_nothing_changes(monkeypatch):
@@ -505,3 +514,11 @@ def test_only_known_subfolders_lead_to_the_parent_root(msys, monkeypatch):
     monkeypatch.delenv("MSYSTEM_PREFIX")
     assert cli._msys_name("E:/Apps/PortableGit/ajuda") == "ajuda"
     assert cli._msys_name("E:/Apps/ajuda") is None
+
+
+def test_conversation_receipt_in_the_default_folder_also_ignores_it(tmp_path):
+    from anaconda_harness.ledger import conversation_receipt
+    profile = tmp_path / ".anaconda"
+    with conversation_receipt(profile, provider="codex", model="m", commit=None, selection_id=None):
+        pass
+    assert (profile / ".gitignore").read_text(encoding="utf-8") == "*\n"
