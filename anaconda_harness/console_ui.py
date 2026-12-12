@@ -12,6 +12,7 @@ from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import History
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.utils import get_cwidth
@@ -214,6 +215,21 @@ class _CommandHistory(History):
             yield command
 
 
+def _ctrl_c_bindings() -> KeyBindings:
+    """Ctrl+C clears typed text; on an empty prompt it interrupts (the caller ends the session)."""
+    bindings = KeyBindings()
+
+    @bindings.add("c-c")
+    def _(event):
+        buffer = event.app.current_buffer
+        if buffer.text:
+            buffer.reset()
+        else:
+            event.app.exit(exception=KeyboardInterrupt())
+
+    return bindings
+
+
 class _ConsoleUI:
     def __init__(self, commands: dict[str, str], *, input=None, output=None):
         self._output = output if output is not None else get_app_session().output
@@ -233,6 +249,7 @@ class _ConsoleUI:
             placeholder=[("class:muted", "Digite um comando ou uma pergunta")],
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
+            key_bindings=_ctrl_c_bindings(),
             input=input,
             output=self._output,
         )

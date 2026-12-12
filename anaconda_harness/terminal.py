@@ -399,6 +399,10 @@ def _show_architecture(graph: dict) -> None:
     _fields(graph["topology"]["cycles"], "  ")
 
 
+_CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
+              "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado."}
+
+
 @dataclass
 class Session:
     repo: Path = field(default_factory=Path.cwd)
@@ -854,17 +858,17 @@ class Session:
             self.audit_id = arg
 
     def execute(self, line: str):
+        """Run one line. Ctrl+C cancels the running command, never the session."""
         parsed = parse_command(line)
-        if parsed is None:
-            if line.strip():
-                self.ask(line.strip())
-            return
         try:
+            if parsed is None:
+                if line.strip():
+                    self.ask(line.strip())
+                return None
             return self.execute_command(*parsed)
         except KeyboardInterrupt:
-            if parsed[0] != "/login":
-                raise
-            emit(Note("Login cancelado.", "warn"))
+            emit(Note(_CANCELLED.get(parsed[0] if parsed else "/perguntar", "Comando cancelado."), "warn"))
+            return None
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         param, _ = COMMANDS[command]
