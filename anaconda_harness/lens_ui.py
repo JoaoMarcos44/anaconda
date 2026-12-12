@@ -149,6 +149,17 @@ def _registro(entrada: dict) -> None:
               f"família: {entrada['familia'] or 'sem família'}", "muted"))
 
 
+def _resumo(resolucao) -> None:
+    """The lens in one human sentence; the text sent to the model stays behind ``detalhes``."""
+    lente, entrada = resolucao.lente, resolucao.entrada
+    alvo = _safe(entrada["id"] if entrada else resolucao.alvo)
+    titulo = _safe((entrada.get("titulo_pt") or entrada["nome"]) if entrada else lente.titulo)
+    emit(Spans((("accent", alvo), ("muted", " · "), ("title", titulo))),
+         Line(f"Lente {lente.id}: {_safe(lente.resumo)}"),
+         Note("Lente ativada; /auditar vai usá-la.", "ok"),
+         Line(f"Para ver o texto completo da lente, use /investigar {alvo} detalhes.", "muted"))
+
+
 def _criar_hipotese(session, entrada: dict, *, authorized: bool) -> None:
     from .investigation_ui import _set_case
     if not authorized and input("Autoriza registrar este caso local? Digite sim: ").strip().casefold() != "sim":
@@ -167,18 +178,26 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
         session.lentes = ()
         emit(Field("Lentes ativas", _ativas(session)))
         return
-    if not partes or len(partes) > 2 or (len(partes) == 2 and partes[1].casefold() != "criar"):
-        raise ValueError("Use /investigar CWE-n|CAPEC-n|VRT|FAMÍLIA [criar] ou /investigar off.")
+    if not partes or len(partes) > 2 or (len(partes) == 2 and partes[1].casefold() not in {"criar", "detalhes"}):
+        raise ValueError("Use /investigar CWE-n|CAPEC-n|VRT|FAMÍLIA [criar|detalhes] ou /investigar off.")
+    detalhes = len(partes) == 2 and partes[1].casefold() == "detalhes"
     resolucao = classes.resolver(partes[0])
-    if resolucao.entrada is not None:
-        _registro(resolucao.entrada)
     if resolucao.lente is not None:
-        if len(partes) == 2:
+        if len(partes) == 2 and not detalhes:
             raise ValueError("Esta classe tem lente; use /investigar CLASSE sem criar para ativá-la.")
         session.lentes = tuple(dict.fromkeys([*session.lentes, resolucao.lente.id]))
-        print(lenses.foco([resolucao.lente]))
-        emit(Note(f"Lentes ativas: {_ativas(session)}. /plano e /auditar usam este foco após a confirmação.", "ok"))
+        if detalhes:
+            if resolucao.entrada is not None:
+                _registro(resolucao.entrada)
+            print(lenses.foco([resolucao.lente]))
+            emit(Note(f"Lentes ativas: {_ativas(session)}. /plano e /auditar usam este foco após a confirmação.", "ok"))
+        else:
+            _resumo(resolucao)
         return
+    if detalhes:
+        raise ValueError("Esta classe não tem lente nesta versão; use /investigar CLASSE sem detalhes.")
+    if resolucao.entrada is not None:
+        _registro(resolucao.entrada)
     emit(Note(f"{_safe(resolucao.alvo)}: sem lente nesta versão.", "warn"))
     if resolucao.humana:
         emit(Note("Esta classe depende de execução ou de contexto externo: vira hipótese para verificação humana. "
