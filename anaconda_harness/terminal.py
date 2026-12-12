@@ -12,7 +12,7 @@ import textwrap
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, cli, codex, theme
+from . import claude_code, cli, codex, motion, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
@@ -483,7 +483,11 @@ class Session:
     def ask(self, question: str, *, authorized: bool = False):
         source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config) if self.use_sources else None
         confirm = (lambda _: True) if authorized else self.confirm_sources
-        result = self.chat.ask(question, self.chat_settings(), source, confirm=confirm, data_dir=self.data_dir)
+        with motion.Waiting(f"Consultando {self.provider}") as waiting:
+            def confirm_paused(context):
+                with waiting.paused():
+                    return confirm(context)
+            result = self.chat.ask(question, self.chat_settings(), source, confirm=confirm_paused, data_dir=self.data_dir)
         if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
             emit(Note("Identidade do modelo inconclusiva nesta resposta de conversa.", "warn"))
         print_answer(result["answer"])
@@ -685,7 +689,8 @@ class Session:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
             if not authorized and input("Autoriza este envio? Digite ENVIAR ou sim: ").strip().casefold() not in {"enviar", "sim"}:
                 raise ValueError("Auditoria cancelada.")
-            result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
+            with motion.Waiting(f"Auditando com {self.provider}"):
+                result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
             if result is not None:
                 self.audit_id = result.get("audit_id")
                 _show_report(result, self.data_dir)

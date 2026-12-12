@@ -72,3 +72,159 @@ def test_session_loop_continues_after_a_cancelled_question(monkeypatch, capsys):
     assert terminal.session() == 0
     out = capsys.readouterr().out
     assert "Pergunta cancelada." in out and "Até logo!" in out
+
+
+# ---------------------------------------------------------------- P0-2 / P1-1 cobra e paleta
+
+from prompt_toolkit.data_structures import Size  # noqa: E402
+from prompt_toolkit.output.vt100 import Vt100_Output  # noqa: E402
+from prompt_toolkit.utils import get_cwidth  # noqa: E402
+
+from anaconda_harness import motion, theme  # noqa: E402
+
+
+def _text(fragments):
+    return "".join(text for _, text in fragments)
+
+
+def test_body_frames_follow_the_spec():
+    assert [motion.body(t, 6) for t in range(3)] == ["⣀⠤⠒⠉⠒⠤", "⠤⣀⠤⠒⠉⠒", "⠒⠤⣀⠤⠒⠉"]
+    assert len({motion.body(t, 6) for t in range(12)}) == 6
+    assert all(get_cwidth(char) == 1 for char in motion.BODY + "◆")
+    assert "～" not in motion.BODY and "〜" not in motion.BODY
+    assert set(motion.body(3, 6, unicode=False)) <= set("~-")
+
+
+@pytest.mark.parametrize("color", [False, True])
+@pytest.mark.parametrize("unicode", [False, True])
+def test_spinner_frame_fits_every_width(color, unicode):
+    m = theme.Mode(rich=True, color=color, unicode=unicode)
+    for width in range(8, 101):
+        for t in range(6):
+            frame = motion.spinner_frame(t, 75, width, m, "Consultando codex")
+            text = _text(frame)
+            assert get_cwidth(text) <= width and "\x1b" not in text and "\n" not in text
+    wide = _text(motion.spinner_frame(2, 12, 80, theme.Mode(rich=True), "Consultando codex"))
+    assert wide.startswith("  ⠒⠤⣀⠤⠒⠉◆  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
+    assert "Ctrl+C" not in _text(motion.spinner_frame(0, 5, 39, theme.Mode(rich=True), "Consultando codex"))
+    assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("⣀⠤⠒◆")
+
+
+def test_elapsed_label():
+    assert [motion.elapsed_label(s) for s in (0.4, 12.9, 65)] == ["", "12 s", "1 min 05 s"]
+
+
+def _contrast(a, b):
+    def lum(h):
+        c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    low, high = sorted((lum(a), lum(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_scale_tokens_contrast_on_dark_and_light_backgrounds():
+    for index in range(theme.SCALE_COUNT):
+        colour = theme.TOKENS[f"scale.{index}"]
+        assert _contrast(colour, "#0c0c0c") >= 3 and _contrast(colour, "#ffffff") >= 3, colour
+    assert theme.scales(6)[0] == "scale.0" and theme.scales(6)[-1] == "scale.4"
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def _waiting(clock=None, color=False, **kw):
+    buffer = io.StringIO()
+    m = theme.Mode(rich=True, color=color, width=80)
+    output = Vt100_Output(buffer, lambda: Size(rows=24, columns=80))
+    return motion.Waiting("Consultando codex", output=output, m=m, clock=clock or _Clock(), **kw), buffer
+
+
+def test_quick_operation_draws_nothing(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    waiting, buffer = _waiting()
+    with waiting:
+        pass
+    assert "Consultando" not in buffer.getvalue()
+
+
+def test_frames_use_the_clock_and_ctrl_c_leaves_a_clean_line(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    monkeypatch.delenv("ANACONDA_NO_ANIMATION", raising=False)
+    clock = _Clock()
+    waiting, buffer = _waiting(clock, delay=60)
+    with pytest.raises(KeyboardInterrupt), waiting:
+        clock.now += 12
+        waiting.tick()
+        raise KeyboardInterrupt
+    raw = buffer.getvalue()
+    assert "Consultando codex · 12 s" in raw
+    assert raw.endswith("\x1b[?25h") and "\r\x1b[K" in raw[-20:]  # erased, cursor shown
+    assert "\x1b[3" not in raw  # no colour without color mode
+
+
+def test_reduced_motion_draws_one_static_line(monkeypatch):
+    monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1")
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        waiting.tick()
+        assert "◆  Consultando codex…" in buffer.getvalue()
+        assert "⣀" not in buffer.getvalue()
+
+
+def test_paused_erases_and_holds_the_line(monkeypatch):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        waiting.tick()
+        with waiting.paused():
+            mark = len(buffer.getvalue())
+            waiting.tick()
+            assert buffer.getvalue()[mark:] == ""
+
+
+def test_plain_and_ci_never_animate(monkeypatch):
+    assert not motion.Waiting("x", stream=io.StringIO()).active
+    monkeypatch.setenv("CI", "true")
+    assert not motion.Waiting("x", m=theme.Mode(rich=True), stream=io.StringIO()).active
+
+
+def test_ask_pauses_the_snake_while_confirming(monkeypatch):
+    events = []
+
+    class Fake:
+        def __init__(self, label, **kw):
+            events.append(("start", label))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            events.append(("stop",))
+
+        def paused(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def held():
+                events.append(("pause",))
+                yield
+                events.append(("resume",))
+            return held()
+
+    monkeypatch.setattr(motion, "Waiting", Fake)
+    session = terminal.Session()
+    monkeypatch.setattr(session, "confirm_sources", lambda context: events.append(("confirm",)) or True)
+
+    def ask(question, settings, source, *, confirm, data_dir):
+        confirm(None)
+        return {"answer": "ok"}
+
+    monkeypatch.setattr(session.chat, "ask", ask)
+    session.ask("pergunta")
+    assert events == [("start", "Consultando codex"), ("pause",), ("confirm",), ("resume",), ("stop",)]

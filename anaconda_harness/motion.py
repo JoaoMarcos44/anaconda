@@ -1,0 +1,177 @@
+"""The snake: a waiting line for slow operations and the opening of the console.
+
+Motion happens only on a real terminal (rich mode) and never with ``CI``,
+``ANACONDA_REDUCED_MOTION`` or ``ANACONDA_NO_ANIMATION`` set: reduced motion shows one
+static line, plain output shows nothing. Every frame is one line, at most ``width``
+cells, drawn only with prompt_toolkit ``Output`` methods; the final state is always
+the static layout (or an erased line).
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import os
+import sys
+import threading
+import time
+
+from . import theme
+
+BODY = "⣀⠤⠒⠉⠒⠤"
+BODY_ASCII = "~-~-~-"
+DELAY = 0.3  # a quick operation draws nothing
+INTERVAL = 0.1  # 10 fps
+HINT = "Ctrl+C cancela"
+_MOTION_ENV = ("ANACONDA_REDUCED_MOTION", "ANACONDA_NO_ANIMATION")
+
+
+def reduced_motion() -> bool:
+    return any(os.environ.get(name, "").strip() for name in _MOTION_ENV)
+
+
+def in_ci() -> bool:
+    return bool(os.environ.get("CI", "").strip())
+
+
+def body(t: int, cells: int, unicode: bool = True) -> str:
+    """Snake body of ``cells`` cells at frame ``t``: cell i is ``W[(i - t) mod 6]``."""
+    pattern = BODY if unicode else BODY_ASCII
+    return "".join(pattern[(i - t) % len(pattern)] for i in range(cells))
+
+
+def snake(t: int, cells: int, m: theme.Mode) -> list[tuple[str, str]]:
+    """Body with a scale gradient from tail to head, then the head in accent."""
+    styles = theme.scales(cells)
+    return [*((f"class:{style}", char) for style, char in zip(styles, body(t, cells, m.unicode))),
+            ("class:accent", theme.glyph("diamond", m))]
+
+
+def elapsed_label(seconds: float) -> str:
+    """Nothing below 1 s, ``12 s`` below a minute, then ``1 min 05 s``."""
+    if seconds < 1:
+        return ""
+    whole = int(seconds)
+    if whole < 60:
+        return f"{whole} s"
+    return f"{whole // 60} min {whole % 60:02d} s"
+
+
+def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str = "Aguardando") -> list[tuple[str, str]]:
+    """One frame of the waiting line, at most ``width`` cells (no newline)."""
+    from .console_ui import _fit_fragments
+    when = elapsed_label(elapsed)
+    if width < 24:
+        parts = [("", " "), *snake(t, 3, m)] + ([("class:muted", " " + when)] if when else [])
+        return _fit_fragments(parts, width)
+    dot = theme.glyph("dot", m)
+    parts = [("", "  "), *snake(t, 6, m), ("", "  " + label)]
+    if when:
+        parts.append(("class:muted", f" {dot} {when}"))
+    used = theme.cells("".join(text for _, text in parts))
+    if width >= 40 and used + 2 + len(HINT) <= width:
+        parts += [("", " " * (width - used - len(HINT) - 1)), ("class:muted", HINT)]
+    return _fit_fragments(parts, width - 1)
+
+
+class Waiting:
+    """Context manager that draws the snake while the main thread waits.
+
+    ``with Waiting("Consultando codex"):`` — after ``delay`` a daemon thread redraws the
+    line at 10 fps; on exit (also on Ctrl+C) the line is erased and the cursor shown.
+    ``paused()`` erases it and holds the drawing while the main thread prompts.
+    """
+
+    def __init__(self, label: str, *, stream=None, output=None, m: theme.Mode | None = None,
+                 clock=time.monotonic, wait=None, delay: float = DELAY, interval: float = INTERVAL):
+        self.label, self.clock, self.delay, self.interval = label, clock, delay, interval
+        stream = sys.stdout if stream is None else stream
+        self.m = theme.mode(stream) if m is None else m
+        self.output = output
+        if output is None and self.m.rich and not in_ci():
+            self.output = theme._color_output(stream, self.m)
+        self.static = reduced_motion()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._wait = wait or self._stop.wait
+        self._drawn = self._paused = False
+        self._thread: threading.Thread | None = None
+        self._start = 0.0
+        self._t = 0
+
+    @property
+    def active(self) -> bool:
+        return self.output is not None
+
+    def __enter__(self):
+        if self.active:
+            self._start = self.clock()
+            self._thread = threading.Thread(target=self._loop, name="anaconda-snake", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1)
+        with self._lock:
+            if self.active:
+                try:
+                    self._erase()
+                finally:
+                    self.output.show_cursor()
+                    self.output.flush()
+
+    def _loop(self) -> None:
+        if self._wait(self.delay):
+            return
+        while not self._stop.is_set():
+            self.tick()
+            if self.static or self._wait(self.interval):
+                return
+
+    def tick(self) -> None:
+        """Draw the current frame (the static line under reduced motion)."""
+        with self._lock:
+            if not self.active or self._paused or self._stop.is_set() and self._thread is not None:
+                return
+            if self.static:
+                fragments = [("class:accent", theme.glyph("diamond", self.m)),
+                             ("", f"  {self.label}{theme.glyph('ellipsis', self.m)}")]
+            else:
+                fragments = spinner_frame(self._t, self.clock() - self._start, self.m.width, self.m, self.label)
+                self._t += 1
+            self._erase()
+            self.output.hide_cursor()
+            self._write(fragments)
+            self._drawn = True
+
+    def _write(self, fragments) -> None:
+        if self.m.color:
+            from prompt_toolkit.formatted_text import FormattedText
+            from prompt_toolkit.shortcuts import print_formatted_text
+            print_formatted_text(FormattedText(fragments), end="", output=self.output, style=theme.STYLE,
+                                 include_default_pygments_style=False)
+        else:
+            self.output.write("".join(text for _, text in fragments))
+        self.output.flush()
+
+    def _erase(self) -> None:
+        if self._drawn:
+            self.output.write_raw("\r")
+            self.output.erase_end_of_line()
+            self.output.flush()
+            self._drawn = False
+
+    @contextmanager
+    def paused(self):
+        """Erase the line and hold the drawing (e.g. while ``input()`` asks for confirmation)."""
+        with self._lock:
+            self._paused = True
+            if self.active:
+                self._erase()
+                self.output.show_cursor()
+                self.output.flush()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._paused = False
