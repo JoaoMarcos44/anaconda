@@ -21,7 +21,7 @@ from .ledger import conversation_receipt
 from .locking import audit_lock
 from .planning import inventory_order, plan
 from .policy import ScopePolicy, policy_for
-from .privacy import privacy_flags
+from .privacy import display_path, privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES, SKILLS, ProviderError, validate_settings
 from .slicing import _conversation_source_variants, committed_slice, parse_source, physical_lines
@@ -60,6 +60,16 @@ _DEPENDENCY_FLOOR = 8000
 # Desligado: no conjunto de desenvolvimento subiu a precisão de 0,51 para 0,58 mas derrubou casos completos de 25 para 21.
 FOCO_PERGUNTA = False
 _TARGET_ROLE = "alvo"
+
+
+def _refuse_secrets(files: dict[str, str]) -> None:
+    """Refuse sources with a possible secret, naming the file and what to do next."""
+    flags = privacy_flags(files)
+    if flags:
+        paths = list(dict.fromkeys(str(flag.get("path")) for flag in flags))
+        named = ", ".join(display_path(path) for path in paths[:3]) + (f" e mais {len(paths) - 3}" if len(paths) > 3 else "")
+        raise ValueError(f"Envio das fontes bloqueado pela verificação de privacidade: {named} parece conter um "
+                         "segredo. Escolha outra pasta ou arquivo com /escopo ou remova o segredo e faça um commit.")
 
 
 def _json(value) -> str:
@@ -1388,8 +1398,7 @@ def _cited_data_files(revision, names):
             missing.append(str(name))
             continue
         files[found[0]] = found[1]
-    if privacy_flags(files):
-        raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    _refuse_secrets(files)
     return files, missing
 
 
@@ -1707,8 +1716,7 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
     if scoped_java and functions and java_methods is None:
         raise ValueError("O JDK 17 ou superior é necessário para localizar os métodos Java existentes.")
     files = {p: snapshot.files[p] for p in sorted(requested)}
-    if privacy_flags(files):
-        raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    _refuse_secrets(files)
     if (java_methods and not mixed and len(files) == len(functions) == 1
             and next(iter(files)).casefold().endswith(".java")
             and len(java_methods) > 1):
@@ -1836,8 +1844,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     selected, _ = plan(snapshot.files, budget, {}, render, scope=index.scope)
     if not selected:
         raise ValueError("Nenhum arquivo elegível cabe no contexto. Ajuste /escopo ou /orcamento.")
-    if privacy_flags(selected):
-        raise ValueError("Envio das fontes bloqueado pela verificação de privacidade.")
+    _refuse_secrets(selected)
     return SourceContext(revision, tuple(selected), render(selected))
 
 

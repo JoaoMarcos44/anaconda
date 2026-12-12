@@ -1,7 +1,7 @@
 """Console commands for fault-class lenses: list, select, investigate and label. Local only."""
 from __future__ import annotations
 
-from . import classes, investigations, lenses, theme
+from . import classes, console_ui, investigations, lenses, theme
 from .display import safe_text as _safe
 from .inspection import require_finding_directory
 from .ledger import classificar_achado
@@ -115,7 +115,7 @@ def _auto_rico(selecao: dict) -> None:
     blocks = [Title("Lentes sugeridas pelo escopo", note=str(len(selecao["lentes"])))]
     for item in selecao["lentes"]:
         sinais = item["sinais"]
-        blocks.append(Title(item["lente"], note=f"{len(sinais)} sinais", level=2))
+        blocks.append(Title(item["lente"], note=f"{len(sinais)} {'sinal' if len(sinais) == 1 else 'sinais'}", level=2))
         blocks += [Item(_safe(sinal)) for sinal in sinais[:20]]
         if len(sinais) > 20:
             blocks.append(Line(f"  … mais {len(sinais) - 20} sinais", "muted"))
@@ -162,7 +162,7 @@ def _resumo(resolucao) -> None:
 
 def _criar_hipotese(session, entrada: dict, *, authorized: bool) -> None:
     from .investigation_ui import _set_case
-    if not authorized and input("Autoriza registrar este caso local? Digite sim: ").strip().casefold() != "sim":
+    if not authorized and console_ui.ask("Autoriza registrar este caso local? Digite sim: ").strip().casefold() != "sim":
         raise ValueError("Criação do caso cancelada.")
     hipotese = (f"Classe {entrada['id']} ({entrada['nome']}), bucket {entrada['bucket']}: hipótese para "
                 "verificação humana; a revisão estática não a confirma.")

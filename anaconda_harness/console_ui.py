@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from collections import deque
+from contextlib import contextmanager
 from collections.abc import Iterable
 
 from prompt_toolkit import PromptSession
@@ -84,6 +85,19 @@ def _fit_left(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, s
         if kept != text:
             break
     return [("class:muted", "…"), *result]
+
+
+def _cut_right(text: str, room: int, *, left: bool = False) -> str:
+    """``text`` within ``room`` cells, cut at the end (or at the start with ``left``) behind ``…``."""
+    if get_cwidth(text) <= room:
+        return text
+    chars = reversed(text) if left else iter(text)
+    kept = ""
+    for char in chars:
+        if get_cwidth(kept + char) > room - 1:
+            break
+        kept = char + kept if left else kept + char
+    return "…" + kept if left else kept + "…"
 
 
 def _basename(path: str) -> str:
@@ -268,11 +282,23 @@ class _ConsoleUI:
         return theme.Mode(rich=True, width=max(theme.MIN_WIDTH, min(self._width(), theme.MAX_WIDTH)))
 
     def _message(self):
-        """One context line above the prompt: ``repo · escopo · modelo``, cut from the left."""
+        """One context line above the prompt: ``repo · escopo · modelo``.
+
+        When it does not fit, the model is cut first, then the scope (from the left); the repository
+        name stays whole unless it alone is wider than the line.
+        """
         width = max(1, self._width() - 4)
-        repo, scope, model = (_safe(value) for value in self._context)
+        repo, scope, model = self._context
+        scope, model = _safe(scope), _safe(model)
         separator = ("class:muted", " · ")
-        line = [("", _basename(repo)), separator, ("", scope), separator, ("class:muted", model)]
+        avail = max(1, width - 2)
+        name = _safe(_basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
+        room = avail - get_cwidth(name) - 3 - get_cwidth(scope) - 3
+        line = [("", name), separator, ("", _cut_right(scope, avail - get_cwidth(name) - 3, left=True))]
+        if room >= 2 or room >= get_cwidth(model):
+            line += [separator, ("class:muted", _cut_right(model, room))]
+        if avail - get_cwidth(name) - 3 < 2:
+            line = line[:1]
         mark = [("class:accent", theme.glyph("diamond", self._mode()) + " ")]
         prompt = ("class:warn" if self._failed else "class:prompt", "› ")
         return [*mark, *_fit_left(line, max(1, width - 2)), ("", "\n"), prompt]
@@ -379,6 +405,26 @@ class _ConsoleUI:
         self._completer.paths = tuple(paths)
         return self._session.prompt()
 
+    def confirm(self, prompt: str) -> str:
+        """A one-line answer read like the command prompt (native keys); Ctrl+C cancels with ``""``.
+
+        ``input()`` after a prompt_toolkit session could leave Ctrl+C as a literal ``^C`` in the
+        Windows console and keep collecting lines; this reader never does.
+        """
+        bindings = KeyBindings()
+
+        @bindings.add("c-c")
+        def _(event):
+            event.app.exit(exception=KeyboardInterrupt())
+
+        session = PromptSession(key_bindings=bindings, input=self._session.input, output=self._output,
+                                style=self._style, color_depth=self._color_depth)
+        try:
+            return session.prompt(_safe(prompt))
+        except KeyboardInterrupt:
+            self._print(FormattedText([("class:muted", "^C")]))
+            return ""
+
     def clear_history(self) -> None:
         self._session.history = _CommandHistory()
         self._session.default_buffer.history = self._session.history
@@ -407,6 +453,27 @@ def _console_input():
             self.console_input_reader = ConsoleInputReader()
 
     return _NativeWin32Input()
+
+
+_ACTIVE: _ConsoleUI | None = None
+
+
+@contextmanager
+def active(console: _ConsoleUI | None):
+    """Route consent prompts (``ask``) through ``console`` while it runs the session."""
+    global _ACTIVE
+    previous, _ACTIVE = _ACTIVE, console
+    try:
+        yield console
+    finally:
+        _ACTIVE = previous
+
+
+def ask(prompt: str) -> str:
+    """Read a confirmation: through the running console, else ``input()`` (scripts, pipes, tests)."""
+    if _ACTIVE is not None:
+        return _ACTIVE.confirm(prompt)
+    return input(prompt)
 
 
 def interactive_console(commands: dict[str, str]) -> _ConsoleUI | None:

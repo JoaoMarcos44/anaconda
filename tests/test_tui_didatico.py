@@ -322,3 +322,173 @@ def test_unrelated_option_gets_no_suggestion():
     assert cli_help._suggestion("unrecognized arguments: --foo", options) == ""
     assert cli_help._suggestion("unrecognized arguments: --auth", options) == "--authorized"
     assert cli_help._suggestion("unrecognized arguments: --rep", options) == "--repo"
+
+
+# ---------------------------------------------------------------- E2E em console real (rodada 3)
+
+
+def _pipe_console(columns=80):
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.output import DummyOutput
+    from anaconda_harness import console_ui
+
+    class Output(DummyOutput):
+        def get_size(self):
+            return Size(rows=24, columns=columns)
+
+    return console_ui, lambda pipe: console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=Output())
+
+
+def test_confirmation_in_the_console_takes_ctrl_c_as_cancel_and_keeps_the_next_line():
+    from prompt_toolkit.input import create_pipe_input
+    console_ui, make = _pipe_console()
+    with create_pipe_input() as pipe:
+        console = make(pipe)
+        pipe.send_text("abc\x03/sair\r")
+        with console_ui.active(console):
+            assert console_ui.ask("Usar estas fontes? Digite ENVIAR ou sim: ") == ""
+            assert console.read("repo", ".", "modelo") == "/sair"
+    assert console_ui._ACTIVE is None
+
+
+def test_confirmation_in_the_console_still_requires_enviar_or_sim():
+    from prompt_toolkit.input import create_pipe_input
+    console_ui, make = _pipe_console()
+    with create_pipe_input() as pipe:
+        console = make(pipe)
+        pipe.send_text("ENVIAR\r")
+        with console_ui.active(console):
+            assert console_ui.ask("Autoriza? ") == "ENVIAR"
+
+
+def test_prompt_toolkit_leaves_the_sigint_handler_alone():
+    import signal
+    from prompt_toolkit.input import create_pipe_input
+    _, make = _pipe_console()
+    before = signal.getsignal(signal.SIGINT)
+    with create_pipe_input() as pipe:
+        console = make(pipe)
+        pipe.send_text("/sair\r")
+        console.read("repo", ".", "modelo")
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_without_a_console_the_confirmation_is_plain_input(monkeypatch):
+    from anaconda_harness import console_ui
+    monkeypatch.setattr("builtins.input", lambda prompt: "sim")
+    assert console_ui.ask("Autoriza? ") == "sim"
+
+
+def test_every_consent_prompt_goes_through_the_console_reader():
+    import inspect
+    from anaconda_harness import investigation_ui, lens_ui, patch_ui
+    for module in (terminal.Session, investigation_ui, lens_ui, patch_ui):
+        assert " input(" not in inspect.getsource(module), module
+
+
+def test_session_activates_its_console_for_confirmations(monkeypatch, tmp_path):
+    from anaconda_harness import console_ui
+    seen = []
+
+    class Fake:
+        clear_history = staticmethod(lambda: None)
+
+        def welcome(self, *args, **kwargs):
+            pass
+
+        def read(self, *args, **kwargs):
+            seen.append(console_ui._ACTIVE)
+            return "/sair"
+
+        def mark_error(self, failed=True):
+            pass
+
+    fake = Fake()
+    monkeypatch.setattr(terminal, "interactive_console", lambda commands: fake)
+    assert terminal.session(data_dir=tmp_path / "perfil") == 0
+    assert seen == [fake] and console_ui._ACTIVE is None
+
+
+def test_lens_signal_counts_use_the_singular(rich_tty, capsys):
+    from anaconda_harness import lens_ui
+    lens_ui._auto_rico({"lentes": [{"lente": "injecao", "sinais": ["a.py:1 (sink)"]}]})
+    out = capsys.readouterr().out
+    assert "1 sinal" in out and "1 sinais" not in out
+
+
+def test_findings_without_an_analysis_of_the_selected_scope_explains_why(tmp_path):
+    session = terminal.Session(repo=tmp_path, scope="app")
+    with pytest.raises(ValueError, match=r"^Ainda não há análise para o escopo app\. Rode /analisar ou use "
+                                         r"/achados ID \(veja /historico\)\.$"):
+        session.execute_command("/findings", "")
+
+
+def test_blocked_sources_name_the_file_and_the_next_step(project, monkeypatch, capsys):
+    repo, profile = project
+    out = _console([f'/repo "{repo}"', "/escopo app/server.py", "o que faz?"], profile, monkeypatch, capsys)
+    line = next(line for line in out.splitlines() if "privacidade" in line)
+    assert "app/server.py" in line and "/escopo" in line and "segredo" in line
+
+
+def test_report_on_screen_translates_omissions_integrity_and_coverage_labels():
+    text = terminal._screen_report("Omissões registradas:\n- extension: 3\n- privacy: 1\n- motivo\\_novo: 2\n"
+                                   "- Integridade local do relatório: verified\n- Arquivos lidos no lote: 1\n"
+                                   "Arquivos analisados localmente:\n- Nenhum arquivo registrado.")
+    assert "- tipo de arquivo não analisado: 3" in text and "- possível segredo: 1" in text
+    assert "- outro motivo: 2" in text and "motivo_novo" not in text
+    assert "Integridade local do relatório: verificada" in text
+    assert "Arquivos lidos (antes das omissões): 1" in text
+    assert "Nenhum arquivo analisado; veja as omissões." in text
+
+
+def test_report_on_screen_of_a_real_analysis(project, monkeypatch, capsys):
+    repo, profile = project
+    out = _console([f'/repo "{repo}"', "/analisar", "/relatorio"], profile, monkeypatch, capsys)
+    report = out.split("Relatório da análise")[1]
+    assert "- possível segredo: 1" in report and "- privacy:" not in report and ": verified" not in report
+
+
+def test_doctor_values_are_portuguese_on_screen(monkeypatch, capsys):
+    report = {"providers": {"codex": {"capabilities": {"formal_audit": {"identity_check": "unavailable"},
+                                                       "conversation": {"identity_check": "preflight"},
+                                                       "outra": {"identity_check": "response"}}}}}
+    monkeypatch.setattr(terminal, "doctor", lambda: report)
+    terminal.Session().execute("/diagnostico")
+    out = capsys.readouterr().out
+    assert "indisponível" in out and "conferida antes do envio" in out and "conferida na resposta" in out
+    assert "unavailable" not in out and "preflight" not in out
+    assert report["providers"]["codex"]["capabilities"]["formal_audit"]["identity_check"] == "unavailable"
+
+
+def test_analysis_with_no_python_file_left_says_why(project, monkeypatch, capsys):
+    repo, profile = project
+    out = _console([f'/repo "{repo}"', "/analisar app/server.py"], profile, monkeypatch, capsys)
+    assert "Nenhum arquivo Python analisado: o único foi ignorado por conter possível segredo." in out
+
+
+def test_rich_analysis_with_no_python_file_left_has_no_empty_meter(rich_tty, monkeypatch, capsys, tmp_path):
+    result = {"audit_id": "audit_" + "d" * 32, "findings": [], "coverage": {"scanned": [], "skipped": {"privacy": 1}},
+              "planning": {"spent_bytes": 0, "budget_bytes": 32000}, "cyclomatic_complexity": {"total": 0, "functions": []},
+              "resource_usage": {"ast_parses": 0, "ast_cache_hits": 0}, "selection_status": "partial"}
+    blocks = terminal._analysis_blocks(result, {"privacy": ["app/server.py"]})
+    assert not any(isinstance(block, terminal.Meter) for block in blocks)
+    assert any("Nenhum arquivo Python analisado: o único foi ignorado por conter possível segredo."
+               in str(getattr(block, "text", "")) for block in blocks)
+
+
+def test_narrow_context_line_keeps_the_repository_name_and_cuts_the_model():
+    from prompt_toolkit.input import create_pipe_input
+    _, make = _pipe_console(columns=34)
+    with create_pipe_input() as pipe:
+        console = make(pipe)
+        console._context = ("C:/x/meu-repositorio", ".", "gpt-6.2-astra-modelo-longo")
+        text = "".join(fragment[1] for fragment in console._message())
+    assert "meu-repositorio" in text and "gpt-6.2-astra-modelo-longo" not in text and "…" in text
+
+
+def test_one_shot_analysis_hints_use_the_command_line(project, capsys):
+    repo, profile = project
+    assert terminal.session(data_dir=profile, repo=repo, command=("/analisar", "")) == 0
+    out = capsys.readouterr().out
+    assert "anaconda lentes auto (sem enviar) ou anaconda auditar" in out
+    assert "/lentes" not in out and "/indexar" not in out and "/auditar" not in out

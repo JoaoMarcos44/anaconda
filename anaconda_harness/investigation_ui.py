@@ -2,7 +2,7 @@
 from pathlib import Path
 from uuid import uuid4
 
-from . import investigations
+from . import console_ui, investigations
 from .inspection import audit_markdown, repository_report, write_markdown
 from .ledger import recent_attempts
 from .local_tools import _read_json
@@ -114,7 +114,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         data = _read_json(Path(arg))
         if not isinstance(data, dict) or not {"hypothesis", "contract"} <= data.keys() <= {"hypothesis", "contract", "budgets"}:
             raise ValueError("O JSON de criação exige hypothesis, contract e budgets opcional.")
-        if not authorized and input("Autoriza registrar este caso local? Digite sim: ").strip().casefold() != "sim":
+        if not authorized and console_ui.ask("Autoriza registrar este caso local? Digite sim: ").strip().casefold() != "sim":
             raise ValueError("Criação do caso cancelada.")
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
