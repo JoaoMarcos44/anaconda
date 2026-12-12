@@ -126,10 +126,17 @@ _ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sa
 
 
 def command_name(word: str) -> str:
-    name = word.casefold()
+    name = unicodedata.normalize("NFC", word).casefold()
     if not name.startswith(("/", "-")):
         name = "/" + name
     return _ALIASES.get(name, name)
+
+
+_PORTUGUESE_ALIASES = {*PORTUGUESE_NAMES.values(), "/diagnóstico"}
+
+
+def _bare(word: str) -> str:
+    return "/" + unicodedata.normalize("NFC", word).casefold()
 
 
 def unknown_command(name: str) -> ValueError:
@@ -145,6 +152,8 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
+    if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
+        return None  # "achados importantes no app.py?" is a question; only "/achados ..." or "achados" alone run
     codex_args = value.casefold().split() if name == "/codex" else []
     if codex_args[:1] == ["logout"]:
         raise ValueError("Use codex login para entrar ou codex login status para consultar a sessão.")

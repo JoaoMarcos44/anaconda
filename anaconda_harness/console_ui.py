@@ -22,7 +22,7 @@ import time
 from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
-from .commands import COMMANDS, HELP_GROUPS, command_name, first_steps
+from .commands import COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name, first_steps
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -298,7 +298,7 @@ class _ConsoleUI:
             name = command_name(text.split(maxsplit=1)[0])
             if name in COMMANDS:
                 param, description = COMMANDS[name]
-                parts = [("", " "), ("class:bottom-toolbar.key", _safe(name))]
+                parts = [("", " "), ("class:bottom-toolbar.key", _safe(PORTUGUESE_NAMES.get(name, name)))]
                 if param:
                     parts.append(("", " " + _safe(param)))
                 parts += [sep, ("", _safe(description) + " ")]
