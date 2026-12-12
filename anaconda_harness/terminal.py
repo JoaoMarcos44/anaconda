@@ -16,7 +16,7 @@ from . import claude_code, cli, codex, motion, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import COMMAND_GROUPS, COMMANDS, HELP_GROUPS, command_name, parse_command, start_actions, unknown_command
+from .commands import COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, command_name, parse_command, start_actions, unknown_command
 from .console_ui import interactive_console
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import activity, print_answer, safe_text as _safe
@@ -281,6 +281,8 @@ def _help(topic: str | None = None) -> None:
         return
     rich = _rich()
     blocks = [Title("Comandos da sessão")]
+    if rich:
+        blocks += [Title("Exemplos para copiar", level=2), Commands(HELP_EXAMPLES, column=29, fixed=True)]
     for group, commands in COMMAND_GROUPS.items():
         blocks += [Title(group, level=2)] if rich else [Line(""), Line(group)]
         # rich: one fixed column for every group; a longer usage prints alone with its description below
@@ -399,6 +401,18 @@ def _show_architecture(graph: dict) -> None:
     _fields(graph["topology"]["cycles"], "  ")
 
 
+_NEXT = {  # rich only: the likely next step after an important command
+    "/analisar": "Próximo: pergunte sobre um arquivo em texto livre ou use /auditar para a revisão pelo modelo.",
+    "/escopo": "Próximo: digite uma pergunta sobre este trecho ou use /analisar.",
+    "/repo": "Próximo: /analisar para examinar o código ou /escopo para focar uma pasta.",
+    "/auditar": "Próximo: /findings para ver as hipóteses ou /exportar para salvar o relatório.",
+    "/indexar": "Próximo: /ler CAMINHO para abrir um arquivo (Tab completa o caminho).",
+    "/plano": "Próximo: /privacidade para conferir o lote e /auditar para enviar.",
+}
+_EMPTY = {  # rich only: what to do when a list is empty
+    "/historico": "  Use /analisar para uma análise local ou /auditar para uma revisão pelo modelo.",
+    "/tentativas": "  As tentativas aparecem aqui depois de /auditar ou de uma pergunta ao modelo.",
+}
 _CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
               "/analisar": "Análise cancelada.", "/implementar": "Pedido de patch cancelado."}
 
@@ -834,7 +848,8 @@ class Session:
         elif command == "/historico":
             rows = history(self.data_dir, root, directory=self.repo, include_selection=True)
             if not rows:
-                emit(Note("Nenhuma auditoria encontrada para este repositório.", "info"))
+                emit(Note("Nenhuma auditoria encontrada para este repositório.", "info"),
+                     *([Line(_EMPTY["/historico"], "muted")] if _rich() else []))
             blocks = []
             for row in rows:
                 selection = {"partial": "parcial", "selected_scope": "escopo selecionado"}.get(
@@ -870,7 +885,10 @@ class Session:
                 if line.strip():
                     self.ask(line.strip())
                 return None
-            return self.execute_command(*parsed)
+            result = self.execute_command(*parsed)
+            if result is not False and _rich() and parsed[0] in _NEXT:
+                emit(Line(_NEXT[parsed[0]], "muted"))
+            return result
         except KeyboardInterrupt:
             emit(Note(_CANCELLED.get(parsed[0] if parsed else "/perguntar", "Comando cancelado."), "warn"))
             return None
@@ -923,7 +941,8 @@ class Session:
                 if result["attempts"]:
                     _fields(result["attempts"])
                 else:
-                    emit(Note("Nenhuma tentativa encontrada neste perfil.", "info"))
+                    emit(Note("Nenhuma tentativa encontrada neste perfil.", "info"),
+                         *([Line(_EMPTY["/tentativas"], "muted")] if _rich() else []))
         elif command in {"/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"}:
             from .investigation_ui import handle_case
             mutating = command in {"/caso-evento", "/caso-retomar", "/caso-vincular"}

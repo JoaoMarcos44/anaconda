@@ -103,6 +103,28 @@ START_ACTIONS = (
 )
 
 
+FIRST_STEPS = (
+    ("/login entrar", "1. entre com sua conta ChatGPT pelo Codex (só na primeira vez)"),
+    ("/analisar", "2. procure problemas no código, sem enviar nada para fora"),
+    ("/perguntar TEXTO", "3. ou simplesmente digite uma pergunta sobre o código"),
+    ("/ajuda investigação", "casos; /ajuda mostra todos os comandos, com exemplos"),
+)
+
+HELP_EXAMPLES = (
+    ("/analisar src", "examinar a pasta src localmente"),
+    ("/escopo src/app.py", "focar um arquivo; as perguntas passam a usá-lo"),
+    ("onde a senha é validada?", "uma pergunta em texto livre vai para o modelo"),
+    ("/auditar", "revisão completa pelo modelo, depois de você confirmar"),
+)
+
+
+def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
+    """Rich welcome: the beginner path, in the order it is used."""
+    if provider == "claude-code":
+        return (("/login claude-code", "1. confira se o Claude Code já está conectado"), *FIRST_STEPS[1:])
+    return FIRST_STEPS
+
+
 def start_actions(provider: str = "codex") -> tuple[tuple[str, str], ...]:
     if provider == "claude-code":
         return (("/login claude-code", "consultar login do Claude Code"), *START_ACTIONS[1:])

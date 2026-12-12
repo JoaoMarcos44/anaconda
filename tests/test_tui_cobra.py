@@ -244,3 +244,40 @@ def test_errors_plain_keep_the_prefix_and_rich_split_the_instruction(rich_tty):
 
 def test_errors_in_plain_are_unchanged():
     assert terminal._error_blocks(ValueError("x. Use /y.")) == [terminal.Note("ANACONDA: x. Use /y.", "error")]
+
+
+# ---------------------------------------------------------------- simples e didático
+
+from anaconda_harness.commands import COMMAND_GROUPS, first_steps  # noqa: E402
+
+
+def test_first_steps_are_ordered_and_free_of_jargon():
+    steps = first_steps()
+    assert [usage for usage, _ in steps][:3] == ["/login entrar", "/analisar", "/perguntar TEXTO"]
+    text = " ".join(description for _, description in steps).casefold()
+    assert not any(word in text for word in ("ledger", "lente", "envelope"))
+    assert first_steps("claude-code")[0][0] == "/login claude-code"
+
+
+def test_help_lists_every_command_once_and_no_other():
+    listed = [name for names in COMMAND_GROUPS.values() for name in names]
+    assert sorted(listed) == sorted(COMMANDS)
+
+
+def test_rich_help_starts_with_copyable_examples(rich_tty, capsys):
+    terminal._help()
+    out = capsys.readouterr().out
+    assert out.index("Exemplos para copiar") < out.index("/repo")
+    for name in COMMANDS:
+        assert name in out
+
+
+def test_next_step_hint_only_in_rich(rich_tty, monkeypatch, capsys, tmp_path):
+    session = terminal.Session(repo=tmp_path)
+    monkeypatch.setattr(session, "execute_command", lambda *args, **kw: None)
+    session.execute("/analisar")
+    assert "Próximo:" in capsys.readouterr().out
+    rich_tty  # noqa: B018
+    monkeypatch.setattr(terminal, "_rich", lambda: False)
+    session.execute("/analisar")
+    assert "Próximo:" not in capsys.readouterr().out

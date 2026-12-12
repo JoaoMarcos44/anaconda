@@ -20,7 +20,7 @@ from prompt_toolkit.utils import get_cwidth
 from . import theme
 from ._version import package_version
 from .display import safe_text as _safe
-from .commands import COMMANDS, HELP_GROUPS, command_name, start_actions
+from .commands import COMMANDS, HELP_GROUPS, command_name, first_steps
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -325,7 +325,7 @@ class _ConsoleUI:
             theme.Field("Escopo", display_path(str(scope)), indent="  "),
             theme.Field("Modelo", model_label, indent="  "),
             theme.Title("Para começar"),
-            theme.Commands(start_actions(provider), column=24),
+            theme.Commands(first_steps(provider), column=20),
         ]
         self._print(FormattedText(self._wordmark(mode.width) + theme.render(blocks, mode)))
 
