@@ -1460,8 +1460,10 @@ def _with_referenced_data(context, revision, budget):
         reference = match[1].removeprefix("./")
         if reference not in references and ".." not in reference.split("/"):
             references.append(reference)
+            if len(references) == _MAX_REFERENCED_DATA:
+                break
     files = {}
-    for reference in references[:_MAX_REFERENCED_DATA]:
+    for reference in references:
         directories = [str(PurePosixPath(p).parent) for p in context.paths]
         candidates = [reference, *(f"{d}/{reference}" for d in directories if d != "."),
                       *([f"{revision.scope}/{reference}"] if revision.scope != "." else [])]
