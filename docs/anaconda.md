@@ -40,6 +40,9 @@ completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índi
 percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
 entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
 
+Depois de `/indexar`, Tab também sugere pastas em `/escopo`. A lista é derivada dos
+arquivos elegíveis do índice do commit.
+
 As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.

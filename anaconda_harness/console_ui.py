@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import PurePosixPath
 import re
 import sys
 from collections import deque
 from contextlib import contextmanager
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
@@ -204,17 +205,31 @@ class _ConsoleCompleter(Completer):
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").casefold()
-        count = 0
-        for path in self.paths:
-            if command == "fatiar" and not path.casefold().endswith((".py", ".java")):
-                continue
-            if display_path(path) != path or _safe(path) != path or not path.replace("\\", "/").casefold().startswith(prefix):
-                continue
+        for count, (path, kind) in enumerate(self._path_candidates(command, prefix), 1):
             candidate = f"{quote}{path}{quote}{suffix}"
-            yield Completion(candidate, start_position=-len(argument), display=_safe(candidate))
-            count += 1
+            yield Completion(candidate, start_position=-len(argument), display=_safe(candidate),
+                             display_meta=kind)
             if count == 100:
                 break
+
+    def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
+        seen_folders = set()
+        for path in self.paths:
+            if not path.replace("\\", "/").casefold().startswith(prefix):
+                continue
+            if command == "fatiar" and not path.casefold().endswith((".py", ".java")):
+                continue
+            if display_path(path) != path or _safe(path) != path:
+                continue
+            if command == "escopo":
+                for parent in reversed(PurePosixPath(path).parents[:-1]):
+                    folder = str(parent)
+                    if not folder.casefold().startswith(prefix) or folder in seen_folders:
+                        continue
+                    if display_path(folder) == folder and _safe(folder) == folder:
+                        seen_folders.add(folder)
+                        yield folder, "pasta"
+            yield path, ""
 
 
 # Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.

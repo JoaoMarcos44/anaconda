@@ -126,10 +126,20 @@ class CompletionTests(unittest.TestCase):
             self.assertEqual(completion_texts(completer, "/escopo src/"), ["src/main.py"])
             self.assertEqual(completion_texts(completer, "/ler docs/"), ["docs/guia.md"])
             self.assertEqual(completion_texts(completer, 'escopo "src p'),
-                             ['"src pasta/modulo.py"'])
+                             ['"src pasta"', '"src pasta/modulo.py"'])
             self.assertEqual(completion_texts(completer, "/escopo privado/"), [])
             self.assertEqual(completion_texts(completer, "/repo src/"), [])
             self.assertEqual(completion_texts(completer, "/ajuda src"), [])
+
+    def test_scope_offers_each_folder_from_safe_indexed_paths_once(self):
+        completer = console_ui._ConsoleCompleter(COMMANDS)
+        completer.paths = ("src/api/x.py", "src/api/y.py", "src/api/z.py", "src/privado/\x1b[2J.py")
+
+        self.assertEqual(completion_texts(completer, "/escopo src/"),
+                         ["src/api", "src/api/x.py", "src/api/y.py", "src/api/z.py"])
+        self.assertEqual(completion_texts(completer, "/escopo src/privado"), [])
+        self.assertEqual(completion_texts(completer, "/ler src/"),
+                         ["src/api/x.py", "src/api/y.py", "src/api/z.py"])
 
     def test_path_with_terminal_controls_is_not_suggested(self):
         completer = console_ui._ConsoleCompleter(COMMANDS)
