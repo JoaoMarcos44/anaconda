@@ -85,6 +85,8 @@ O Codex é o provedor padrão da conversa. A auditoria formal e o benchmark veri
 
 Para entrar com o ChatGPT, digite `/login entrar` no console ou `anaconda codex login` no shell. O Codex oficial abre o navegador quando precisa autenticar e reutiliza uma sessão já confirmada. `/login codex` e `anaconda codex login status` consultam a sessão. O comando `/login entrar` abre o login do Codex mesmo com o Claude Code selecionado. Para entrar com o Claude, use `claude auth login`.
 
+Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo` e informe no navegador o código mostrado pelo Codex. [Login por dispositivo e regras de OAuth](docs/identidade.md#oauth-do-chatgpt-no-anaconda)
+
 `/daybreak` registra o programa solicitado. A habilitação da conta depende de confirmação do provedor. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.
 
 Com um transporte de auditoria compatível, `/auditar` mostra o destino, o commit e os caminhos antes de pedir confirmação. Ao receber o relatório, use `/achados` para copiar o ID de um achado, `/estado ID_DO_ACHADO` para consultar as decisões possíveis (basta o ID curto, os 8 primeiros caracteres hexadecimais exibidos em `/achados`, com ou sem `finding_`; no terminal, `anaconda estado PREFIXO` também funciona) e `/decidir ID_DO_ACHADO UNDER_REVIEW sua justificativa` para registrar a análise. `/exportar` salva o Markdown e `/checkpoint` guarda o contexto para a próxima sessão.

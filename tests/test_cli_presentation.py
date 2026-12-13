@@ -254,7 +254,8 @@ def test_narrow_help_fragments_keep_text_and_colour_descriptions_by_default():
 def test_rich_help_fits_terminal_and_preserves_aliases(width):
     text = cli._build_parser().format_help(theme.Mode(True, False, True, width))
     assert all(theme.cells(line) <= width for line in text.splitlines())
-    assert "--budget-bytes BYTES" in text and "--budget-tokens BYTES" in text
+    # Argparse can print a shared metavar or repeat it after every alias.
+    assert re.search(r"--budget-bytes(?: BYTES)?,\s+--budget-tokens BYTES", text)
 
 
 # ---------------------------------------------------------------- argparse errors

@@ -57,3 +57,13 @@ entre os aliases da opção. Os controles conferiram CLI e TUI em todas as
 O diagnóstico de um perfil Codex sem sessão passou a indicar os dois caminhos
 de autenticação na sintaxe do ambiente em que foi consultado. Os testes
 conferem a mensagem e verificam que consultar o estado não inicia o login.
+
+Os testes de largura passaram em Python 3.12, 3.13 e 3.14. As versões do
+`argparse` podem repetir o argumento `BYTES` em cada alias ou exibi-lo uma vez.
+O controle aceita as duas grafias e exige que os nomes e o argumento apareçam
+completos na largura disponível.
+
+Dois testes de roteamento reproduziram a queda de `rsi status` e `rsi ciclo` no
+fluxo de conversa quando as opções vinham antes de `rsi`. O mesmo texto no
+console agora aponta para a sintaxe da CLI. O controle substitui a conversa
+por uma função que falha se for chamada.
