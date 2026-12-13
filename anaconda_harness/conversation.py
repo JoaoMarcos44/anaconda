@@ -1088,15 +1088,21 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
         return [*omitted, *(cross_file.Omission(n, kind, cross_file.BUDGET)
                             for item in dependencies if item not in selected for n, kind in item.names)]
 
+    def render(selected, base):
+        return _with_dependencies(context, path, selected, left_out(selected), base, source)
+
+    return _fit_dependencies(context, dependencies, limit, render)
+
+
+def _fit_dependencies(context, dependencies, limit, render):
+    """Each accepted trial is itself the next link in the fallback chain."""
     selected = []
     for item in dependencies:
-        trial = [*selected, item]
-        if _with_dependencies(context, path, trial, left_out(trial), None, source).size_bytes <= limit:
-            selected = trial
-    chained = context
-    for count in range(1, len(selected) + 1):
-        chained = _with_dependencies(context, path, selected[:count], left_out(selected[:count]), chained, source)
-    return chained
+        trial = render([*selected, item], context)
+        if trial.size_bytes <= limit:
+            selected.append(item)
+            context = trial
+    return context
 
 
 @dataclass(frozen=True)
@@ -1345,17 +1351,11 @@ def _whole_files_context(index, revision, files, raw_text, budget, question=""):
     if lean.size_bytes > budget:
         return raw
     limit = min(budget, max(int(raw.size_bytes * _DEPENDENCY_SLACK), raw.size_bytes + _DEPENDENCY_FLOOR))
-    selected = []
-    for item in dependencies:
-        if render([*selected, item], None).size_bytes <= limit:
-            selected.append(item)
+    fitted = _fit_dependencies(lean, dependencies, limit, render)
     # Only a dependency that actually fits can justify a larger numbered representation.
-    if not selected and lean.size_bytes >= raw.size_bytes:
+    if fitted is lean and lean.size_bytes >= raw.size_bytes:
         return raw
-    chained = lean
-    for count in range(1, len(selected) + 1):
-        chained = render(selected[:count], chained)
-    return chained
+    return fitted
 
 
 def _is_data(path):
