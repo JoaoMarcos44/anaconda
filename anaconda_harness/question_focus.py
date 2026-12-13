@@ -987,13 +987,21 @@ def _candidates(owner, leaf, found, fuzzy):
 def named_definitions(question, found, suffixes=frozenset(), limit=3):
     """Definitions the question names, in mention order; () when a name is ambiguous or too many are named."""
     named = []
+    seen = set()
     for _, owner, leaf, fuzzy in _mentions(question, suffixes):
+        # A later quoted mention can allow a near match that a bare word did not.
+        key = (owner, leaf, fuzzy)
+        if key in seen:
+            continue
+        seen.add(key)
         matches = _candidates(owner, leaf, found, False) or (_candidates(owner, leaf, found, True) if fuzzy else [])
         if len({(d.path, d.name, d.first) for d in matches}) > 1:
             return ()
         if matches and matches[0] not in named:
             named.append(matches[0])
-    return tuple(named) if len(named) <= limit else ()
+            if len(named) > limit:
+                return ()
+    return tuple(named)
 
 
 def call_rows(source, caller, callee_leaf, after=5):
