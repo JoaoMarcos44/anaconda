@@ -72,6 +72,7 @@ COMMANDS = {
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/checkpoint": "[objetivo TEXTO|sem-objetivo]",
     "/limpar": "[manter N]",
     "/investigar": "CLASSE [criar|detalhes]",
     "/fatiar": "[CAMINHO:]LINHA|off",
@@ -83,7 +84,7 @@ _SHOWN_PARAMS = {
 _SHOWN_DESCRIPTIONS = {
     "/limpar": "limpar a conversa ou usar /limpar manter N para conservar os N turnos mais recentes e o contexto",
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
-    "/checkpoint": "salvar escopo, modelo e limite de tamanho",
+    "/checkpoint": "salvar escopo, modelo e limite de tamanho, com objetivo local opcional para /retomar",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
     "/fatiar": "ver a fatia de uma linha em um arquivo Python ou Java e usá-la na conversa",
     "/login": "consultar a sessão ou entrar com ChatGPT pelo Codex no navegador ou com código de dispositivo",

@@ -1646,6 +1646,8 @@ class Session:
             del history[:-int(match[1])]
             emit(Note(f"Turnos mantidos: {len(history)} de {before}. Contexto preservado.", "ok"))
             return
+        if command == "/checkpoint":
+            param = shown_param(command)
         if value and not param:
             raise ValueError(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
         if command == "/perguntar" and value:
@@ -1851,11 +1853,22 @@ class Session:
             limitations = [_safe(text).replace("constam em skipped", "constam em Omitidos") for text in graph["limitations"]]
             _fields({"coverage": coverage, "limitations": limitations})
         elif command == "/checkpoint":
+            objective = None
+            if arg:
+                if arg.casefold() == "sem-objetivo":
+                    objective = ""
+                else:
+                    action, *rest = arg.split(maxsplit=1)
+                    if action.casefold() != "objetivo" or not rest:
+                        raise ValueError(f"Use /checkpoint {shown_param(command)}.")
+                    objective = rest[0]
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
                                 slice_line=self.slice_line, use_sources=self.use_sources, include_config=self.include_config,
-                                investigation_id=self.investigation_id, page=self.page)
+                                investigation_id=self.investigation_id, page=self.page, objective=objective)
             emit(Note(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}", "ok"))
+            if objective is not None:
+                emit(Note("Objetivo salvo apenas neste perfil local." if objective else "Objetivo local removido.", "ok"))
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
             self.investigation_id = saved.get("investigation_id")
@@ -1873,6 +1886,8 @@ class Session:
             restart_chat(self.chat)
             emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · limite de tamanho {self.budget} "
                       "bytes UTF-8", "ok"))
+            if saved.get("objective"):
+                emit(Field("Objetivo local", _safe(saved["objective"])))
             if self.page:
                 emit(Line(f"Use /mais para continuar na linha {self.page['next_line']}.", "muted"))
             if self.investigation_id:
