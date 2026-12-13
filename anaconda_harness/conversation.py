@@ -782,22 +782,25 @@ def _target_context_variants(revision, path, source, expansions, budget):
     return None
 
 
-def _defined_in(source, rows):
-    """Names whose definition line (def, class or module assignment) is among the sent Python rows."""
+def _definition_lines(source, names):
+    """Index only names needed by the external-name labels across all prompt variants."""
+    lines = {name: set() for name in names}
+    if not lines:
+        return lines
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return set()
-    names = set()
+        return lines
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.lineno in rows:
-            names.add(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in lines:
+            lines[node.name].add(node.lineno)
     for node in tree.body:
         targets = (node.targets if isinstance(node, ast.Assign)
                    else [node.target] if isinstance(node, ast.AnnAssign) else [])
-        if targets and node.lineno in rows:
-            names.update(target.id for target in targets if isinstance(target, ast.Name))
-    return names
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in lines:
+                lines[target.id].add(node.lineno)
+    return lines
 
 
 def _python_target_context(revision, path, source, name, budget):
@@ -806,10 +809,12 @@ def _python_target_context(revision, path, source, name, budget):
         return None
     rows, with_module, with_helper, with_mapping = (cross_file.lean_rows(path, source, lines) for lines in variants)
 
+    definitions = _definition_lines(source, external)
+
     def render(lines):
-        sent = _defined_in(source, lines)
+        missing = [name for name in external if not any(n in lines for n in definitions[name])]
         return _numbered_source(_TARGET_ROLE, {"path": path, "lines": list(lines.items()),
-                                               "external_names": [name for name in external if name not in sent]})
+                                               "external_names": missing})
 
     base = SourceContext(revision, (path,), render(rows), tuple(rows))
     if rows == with_helper and rows == with_mapping:
