@@ -1014,9 +1014,10 @@ def changed_mentions(question, previous, suffixes):
 
 
 def _candidates(owner, leaf, found, fuzzy):
-    leaf_key, owner_key = _key(leaf), _key(owner)
+    leaf_key = _key(leaf)
     same = _near if fuzzy else eq
     if owner:
+        owner_key = _key(owner)
         return [d for d in found if d.owner and same(_key(d.owner), owner_key) and same(_key(d.leaf), leaf_key)]
     return [d for d in found if same(_key(d.leaf), leaf_key)]
 
