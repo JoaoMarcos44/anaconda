@@ -1901,8 +1901,10 @@ def _unnamed_context(revision, budget, frames, question):
 def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
     messages = []
     for user, assistant in history:
-        messages.extend([{"role": "user", "content": user}, {"role": "assistant", "content": assistant}])
-    return [*messages, {"role": "user", "content": question}]
+        messages.append({"role": "user", "content": user})
+        messages.append({"role": "assistant", "content": assistant})
+    messages.append({"role": "user", "content": question})
+    return messages
 
 
 def _confirmed_rows(lines: tuple[int, ...], restorable: tuple[int, ...] | None) -> set[int]:
