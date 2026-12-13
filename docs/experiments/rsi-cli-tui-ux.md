@@ -83,3 +83,12 @@ arquivo apagava a página que estava aberta. O controle abre a primeira página,
 provoca o erro e pede `/mais`. O candidato continua na linha 61 do arquivo
 anterior. Os 134 testes de leitura, console e investigação passaram, incluindo
 as recusas de privacidade e a validação de commit.
+
+A barra do console agora identifica `rsi status` e `rsi ciclo` como comandos
+do shell antes do Enter. O controle reproduziu a antiga indicação de pergunta
+ao modelo e a rodada de 114 testes focados passou.
+
+O wheel da revisão `33384d4` passou em pseudoterminais reais de 42, 50, 80 e
+120 colunas. A sonda confirmou Tab, leitura, continuidade após uma referência
+inválida e orientação local ao digitar `rsi status` na TUI. A revisão de código
+`6129d7f` passou com 6.786 testes na suíte local.
