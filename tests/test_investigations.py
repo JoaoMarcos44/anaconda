@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 import subprocess
 
@@ -141,6 +142,27 @@ def test_narrowed_repository_does_not_expose_outside_paths(project):
     assert investigations.list_for_repo(profile, repo / "src") == []
     with pytest.raises(ValueError, match="authorized"):
         investigations.resume(profile, repo / "src", iid)
+
+
+def test_case_list_limits_visible_results_after_directory_filter(project):
+    repo, profile = project
+    folder = repo / "src"
+    older = investigations.create(profile, folder, "src", authorized=True, hypothesis="first", contract="c")
+    newer = investigations.create(profile, folder, "src", authorized=True, hypothesis="second", contract="c")
+    # Root-authorized cases have the same scope but cannot be resumed from the subdirectory.
+    root_case = start(project)
+    store = _store(profile)
+    with store.connect() as conn, store.transaction(conn):
+        template = json.loads(conn.execute(
+            "SELECT state_json FROM anaconda_investigations WHERE investigation_id=?", (root_case["id"],)
+        ).fetchone()[0])
+        ids = [f"investigation_{i:032x}" for i in range(1000)]
+        conn.executemany("INSERT INTO anaconda_investigations VALUES (?, ?, ?)",
+                         ((iid, template["repository"], json.dumps({**template, "id": iid})) for iid in ids))
+
+    assert [row["id"] for row in investigations.list_for_repo(profile, repo, limit=1)] == [ids[-1]]
+    assert [row["id"] for row in investigations.list_for_repo(profile, folder, limit=1)] == [newer["id"]]
+    assert [row["id"] for row in investigations.list_for_repo(profile, folder)] == [newer["id"], older["id"]]
 
 
 def test_schema_version_and_policy_drift_fail_closed(project):

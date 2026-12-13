@@ -453,8 +453,9 @@ def list_for_repo(data_dir, repo, limit=50):
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_investigations"):
                 return []
-            rows = conn.execute("SELECT state_json FROM anaconda_investigations WHERE repository=? ORDER BY rowid DESC LIMIT 1000",
-                                (policy._repository(root),)).fetchall()
+            # Stream newest first. Cases outside this directory must not consume the result limit.
+            rows = conn.execute("SELECT state_json FROM anaconda_investigations WHERE repository=? ORDER BY rowid DESC",
+                                (policy._repository(root),))
             result = []
             for row in rows:
                 state = json.loads(row[0])
