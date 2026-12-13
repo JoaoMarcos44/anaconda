@@ -55,7 +55,7 @@ def test_shell_only_rsi_commands_never_fall_through_to_conversation(subcommand, 
     profile = tmp_path / "profile"
     assert cli.main(["--ledger-dir", str(profile), "rsi", subcommand]) == 1
     assert f"anaconda rsi {subcommand}" in capsys.readouterr().err
-    for command in (f"rsi {subcommand}", f"/rsi {subcommand}"):
+    for command in (f"rsi {subcommand}", f"/rsi {subcommand}", f"anaconda rsi {subcommand}"):
         with pytest.raises(ValueError, match=f"anaconda rsi {subcommand}"):
             terminal.Session(data_dir=profile).execute(command)
     assert not profile.exists()

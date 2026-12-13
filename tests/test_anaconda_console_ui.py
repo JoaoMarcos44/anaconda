@@ -151,10 +151,14 @@ class CompletionTests(unittest.TestCase):
 class ConsoleDisplayTests(unittest.TestCase):
     def test_toolbar_points_to_the_shell_for_rsi(self):
         with console_input(columns=80) as (console, _, _):
-            for command in ("rsi status", "/rsi ciclo"):
+            for command, expected in (
+                ("rsi status", "anaconda rsi status"),
+                ("/rsi ciclo", "anaconda rsi ciclo"),
+                ("anaconda rsi status", "anaconda rsi status"),
+            ):
                 console._session.default_buffer.reset(document=Document(command))
                 toolbar = "".join(text for _, text in console._toolbar())
-                self.assertIn("anaconda " + command.lstrip("/"), toolbar)
+                self.assertIn(expected, toolbar)
                 self.assertIn("terminal", toolbar)
                 self.assertNotIn("Pergunta para", toolbar)
 

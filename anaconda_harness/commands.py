@@ -202,10 +202,15 @@ def unknown_command(name: str) -> ValueError:
 
 
 def rsi_shell_action(name: str, value: str) -> str | None:
-    if name == "/rsi" and value:
-        action = value.split(maxsplit=1)[0].casefold()
-        if action in {"status", "ciclo"}:
-            return action
+    if name not in {"/rsi", "/anaconda"}:
+        return None
+    words = value.casefold().split(maxsplit=2)
+    if name == "/anaconda":
+        if not words or words[0] != "rsi":
+            return None
+        words = words[1:]
+    if words and words[0] in {"status", "ciclo"}:
+        return words[0]
     return None
 
 
