@@ -962,10 +962,16 @@ def _mentions(question, suffixes):
             continue
         found.append((match.start(), match.group(1), match.group(2), True))
         taken.append(match.span())
+    # Both scans run left to right. A finished qualified span cannot contain a later word.
+    pos = 0
     for match in _PLAIN_MENTION.finditer(question):
+        while pos < len(taken) and taken[pos][1] <= match.start():
+            pos += 1
+        if pos < len(taken) and taken[pos][0] <= match.start():
+            continue
         word = match.group(1)
         quoted = match.group(0).startswith("`") and match.group(0).endswith("`")
-        if any(a <= match.start() < b for a, b in taken) or not _code_like(word, quoted) or len(word) < 3:
+        if not _code_like(word, quoted) or len(word) < 3:
             continue
         found.append((match.start(), "", word, quoted))
     return sorted(found)
