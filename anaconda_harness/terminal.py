@@ -68,7 +68,10 @@ def _read_reference(value: str) -> tuple[str, int | None]:
     if separator and len(path) > 1 and line.isascii() and line.isdecimal():
         if len(line) > len(str(sys.maxsize)) or int(line) > sys.maxsize:
             raise ValueError("Número de linha inválido.")
-        return path, int(line)
+        number = int(line)
+        if number == 0:
+            raise ValueError("Paginação inválida. A numeração começa em 1.")
+        return path, number
     return value, None
 
 
@@ -1119,7 +1122,7 @@ class Session:
         else:
             path, requested_line = _read_reference(path)
             start = requested_line if requested_line is not None else 1
-            if requested_line is not None and _rich():  # a few lines before the target, which gets the mark
+            if requested_line is not None and not self.one_shot and _rich():
                 start = max(1, requested_line - _CONTEXT_BEFORE)
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config,
                              tabs=_TAB)
@@ -1144,7 +1147,14 @@ class Session:
             emit(*(_numbered(line, content) for line, content in enumerate(result["lines"], start)))
         if result["next_line"] is not None:
             self.page = result
-            emit(Line(f"/mais continua na linha {result['next_line']}.", "muted"))
+            next_line = result["next_line"]
+            if self.one_shot:
+                # A copyable literal for ordinary paths in Bash, PowerShell and cmd.
+                copyable = re.fullmatch(r"[\w./ -]+", path) and not path.startswith("-")
+                reference = f'"{path}:{next_line}"' if copyable else f"CAMINHO:{next_line}"
+                emit(Line(f"Continue com anaconda ler {reference} e as mesmas opções.", "muted"))
+            else:
+                emit(Line(f"/mais continua na linha {next_line}.", "muted"))
 
     def view(self, command):
         flags = {"/indexar": "--index", "/cobertura": "--index",
@@ -1605,7 +1615,7 @@ class Session:
         if command == "/perguntar" and value:
             self.ask(value, authorized=authorized)
             return
-        arg = _argument(value, with_line=command == "/ler")
+        arg = _argument(value, with_line=command in {"/ler", "/fatiar"})
         if not arg and param and (value or not param.startswith("[")):
             if command == "/estado":
                 raise ValueError("Use /estado ID_DO_ACHADO (veja /achados).")
@@ -1640,12 +1650,15 @@ class Session:
             return False
         elif command == "/login":
             login_args = arg.casefold().split() if arg else []
-            if login_args in (["entrar"], ["codex", "entrar"]):
+            if login_args in (["dispositivo"], ["codex", "dispositivo"]):
+                codex.login_chatgpt(device=True)
+                emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"))
+            elif login_args in (["entrar"], ["codex", "entrar"]):
                 emit(Note("Iniciando autenticação do Codex pelo cliente oficial.", "info"))
                 codex.login_chatgpt()
                 emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"))
             elif login_args not in ([], ["codex"], ["claude-code"]):
-                raise ValueError("Use /login [codex|claude-code], /login entrar ou /login codex entrar.")
+                raise ValueError(f"Use {'anaconda login' if self.one_shot else '/login'} {shown_param('/login')}.")
             elif (login_args[0] if login_args else self.provider) == "claude-code":
                 emit(Title("Claude Code", note="claude auth status", lead=False) if _rich()
                      else Line("Claude Code · claude auth status"))

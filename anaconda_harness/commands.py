@@ -71,7 +71,11 @@ COMMANDS = {
 
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
-_SHOWN_PARAMS = {"/investigar": "CLASSE [criar|detalhes]"}
+_SHOWN_PARAMS = {
+    "/investigar": "CLASSE [criar|detalhes]",
+    "/fatiar": "[CAMINHO:]LINHA|off",
+    "/login": "[entrar|dispositivo|codex [entrar|dispositivo]|claude-code]",
+}
 
 
 # What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
@@ -79,6 +83,8 @@ _SHOWN_DESCRIPTIONS = {
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
+    "/fatiar": "ver a fatia de uma linha em um arquivo Python ou Java e usá-la na conversa",
+    "/login": "consultar a sessão ou entrar com ChatGPT pelo Codex no navegador ou com código de dispositivo",
     "/decidir": "registrar uma decisão humana com justificativa (aceita o ID curto, 8+ caracteres, e o estado "
                 "em português, ex.: em-revisao)",
 }
@@ -103,6 +109,7 @@ COMMAND_EXAMPLES = {
     "/privacidade": ("/privacidade", "anaconda privacidade --repo . --scope src"),
     "/auditar": ("/auditar", "anaconda auditar --repo . --scope src --provider claude-code"),
     "/historico": ("/historico", "anaconda historico --repo ."),
+    "/login": ("/login dispositivo", "anaconda login dispositivo"),
     "/ajuda": ("/ajuda lentes", "anaconda ajuda lentes"),
 }
 

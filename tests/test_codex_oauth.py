@@ -63,6 +63,32 @@ def test_active_chatgpt_session_is_reused_without_restarting_login(monkeypatch):
     codex.login_chatgpt()
 
 
+@pytest.mark.parametrize("tty", [False, True])
+def test_device_login_delegates_only_with_visible_terminal(monkeypatch, tty):
+    monkeypatch.setattr(codex, "executable", lambda: ["verified-codex"])
+    status = Mock(side_effect=[False, True])
+    monkeypatch.setattr(codex, "_login_status", status)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
+
+    @contextmanager
+    def run(*args, **kwargs):
+        yield Mock(wait=Mock(return_value=0))
+
+    process = Mock(side_effect=run)
+    monkeypatch.setattr(codex, "interactive_process", process)
+    if not tty:
+        with pytest.raises(ProviderError, match="saída visível"):
+            codex.login_chatgpt(device=True)
+        process.assert_not_called()
+        assert status.call_count == 1
+        return
+
+    codex.login_chatgpt(device=True)
+    assert process.call_args.args[0] == ["verified-codex", *codex._CHATGPT_CONFIG, "login", "--device-auth"]
+    assert process.call_args.kwargs["stdout"] is None
+    assert status.call_count == 2
+
+
 def test_unknown_status_does_not_restart_native_login(tmp_path, monkeypatch):
     marker = tmp_path / "browser_started"
     program = ("import sys\nfrom pathlib import Path\n"

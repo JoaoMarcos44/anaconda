@@ -33,6 +33,7 @@ _RULE_CELLS = 64
 _SUBTITLE = "revisão defensiva de código"
 _PLACEHOLDER = "Digite um comando ou uma pergunta"
 _PLACEHOLDER_SHORT = "Comando ou pergunta"
+_PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler", "/fatiar"})
 
 
 def _fit(text: str, width: int) -> str:
@@ -176,7 +177,7 @@ class _ConsoleCompleter(Completer):
         if command == "login":
             codex_arg = re.fullmatch(r"codex\s+(\S*)", argument, flags=re.IGNORECASE)
             prefix = codex_arg.group(1) if codex_arg else argument
-            options = ("entrar",) if codex_arg else ("entrar", "codex", "claude-code")
+            options = ("entrar", "dispositivo") if codex_arg else ("entrar", "dispositivo", "codex", "claude-code")
             for option in options:
                 if option.startswith(prefix.casefold()):
                     yield Completion(option, start_position=-len(prefix))
@@ -191,19 +192,27 @@ class _ConsoleCompleter(Completer):
             for option in choices[command]:
                 if option.startswith(argument.casefold()):
                     yield Completion(option, start_position=-len(argument))
+        if "/" + command not in _PATH_COMMANDS:
             return
-        if command not in {"analisar", "escopo", "ler"}:
-            return
-        quote = argument[0] if argument.startswith(('"', "'")) else ""
-        prefix = argument[1:] if quote else argument
+        suffix = ""
+        if command in {"ler", "fatiar"} and (reference := re.fullmatch(r"(.+)(:[0-9]*)", argument)):
+            argument_path, suffix = reference.groups()
+        else:
+            argument_path = argument
+            if command == "fatiar":
+                suffix = ":"
+        quote = argument_path[0] if argument_path.startswith(('"', "'")) else ""
+        prefix = argument_path[1:] if quote else argument_path
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").casefold()
         count = 0
         for path in self.paths:
+            if command == "fatiar" and not path.casefold().endswith((".py", ".java")):
+                continue
             if display_path(path) != path or _safe(path) != path or not path.replace("\\", "/").casefold().startswith(prefix):
                 continue
-            candidate = f"{quote}{path}{quote}"
+            candidate = f"{quote}{path}{quote}{suffix}"
             yield Completion(candidate, start_position=-len(argument), display=_safe(candidate))
             count += 1
             if count == 100:
@@ -300,9 +309,6 @@ def _ctrl_c_bindings(ctrl_c: _CtrlC) -> KeyBindings:
             event.app.invalidate()  # the empty prompt shows the hint
 
     return bindings
-
-
-_PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler"})
 
 
 class _ConsoleUI:

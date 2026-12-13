@@ -63,6 +63,19 @@ def test_one_shot_explicit_login_routes_to_codex(args, clients, capsys):
     assert "codex" in capsys.readouterr().out.casefold()
 
 
+def test_device_login_routes_locally_from_shell_and_console(clients):
+    login, codex_status, claude_status, ask = clients
+
+    assert cli.main(["--provider", "claude-code", "login", "dispositivo"]) == 0
+    login.assert_called_once_with(device=True)
+    login.reset_mock()
+    terminal.Session(provider="claude-code").execute("/login codex dispositivo")
+    login.assert_called_once_with(device=True)
+    codex_status.assert_not_called()
+    claude_status.assert_not_called()
+    ask.assert_not_called()
+
+
 @pytest.mark.parametrize(("provider", "command", "expected"), [
     ("codex", "/login", "codex"),
     ("claude-code", "/login", "claude-code"),

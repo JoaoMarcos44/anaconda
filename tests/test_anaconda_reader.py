@@ -313,6 +313,21 @@ def test_quoted_read_references_keep_existing_forms_and_reject_invalid_lines(rep
         session.execute('/escopo "src":61')
 
 
+def test_one_shot_reader_offers_a_continuation_in_the_shell(repo, tmp_path, capsys):
+    path = "src/total mensal.py"
+    write(repo, path, "".join(f"parcela{i:03} = {i}\n" for i in range(1, 131)))
+    commit(repo)
+    options = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile")]
+
+    assert cli.main(["ler", path, *options]) == 0
+    page = capsys.readouterr().out
+    assert '/mais' not in page
+    assert 'anaconda ler "src/total mensal.py:61"' in page and "mesmas opções" in page
+    assert cli.main(["ler", path + ":61", *options]) == 0
+    next_page = capsys.readouterr().out
+    assert "parcela060" not in next_page and "parcela061" in next_page
+
+
 def test_literal_posix_colons_in_git_paths_survive_line_references(repo, tmp_path, capsys):
     write(repo, "src/ordinary.py", "value = 1\n")
     commit(repo)

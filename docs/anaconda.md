@@ -43,6 +43,13 @@ entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simp
 As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
+
+Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
+Habilite o login por código nas configurações de segurança do ChatGPT ou nas
+permissões do workspace. Abra em outro dispositivo o endereço exibido pelo
+cliente oficial, entre na sua conta e digite o código. Mantenha a saída do
+terminal visível para receber o código. [Autenticação do Codex em terminais sem navegador](https://developers.openai.com/codex/auth/#login-on-headless-devices)
+
 No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
 Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
 o executável. Um checksum configurado explicitamente tem prioridade.
@@ -59,6 +66,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
+| `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |

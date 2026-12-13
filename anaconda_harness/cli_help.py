@@ -36,6 +36,7 @@ EXAMPLES = (
     ("anaconda update", "atualizar a instalação do ANACONDA"),
     ("anaconda analisar .", "analisar o código Python do diretório atual"),
     ("anaconda ajuda analisar", "ver a ajuda de um comando da sessão"),
+    ("anaconda rsi status", "conferir o diário local de autoaprimoramento"),
     ('anaconda --console "Como funciona o cache?"', "abrir o console com uma pergunta inicial"),
 )
 

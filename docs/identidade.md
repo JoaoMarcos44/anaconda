@@ -27,6 +27,24 @@ Cada diário é exclusivo de uma execução. O modo `live` identifica o caminho 
 
 ## Uso pessoal e distribuição
 
+### OAuth do ChatGPT no ANACONDA
+
+No uso local, o titular entra pelo cliente oficial com `anaconda codex login`
+ou `anaconda login dispositivo`. O Codex gerencia a autorização OAuth e o perfil.
+O ANACONDA consulta o estado pelo comando oficial e usa esse perfil para a
+conversa local. Para rotinas programáticas como CI, a OpenAI orienta usar
+autenticação por chave de API. [Autenticação do Codex](https://developers.openai.com/codex/auth/)
+
+A OpenAI também documenta **Sign in with ChatGPT** para que projetos de código
+aberto e apps pessoais executados localmente obtenham seu próprio consentimento
+OAuth para chamadas elegíveis da Responses API. O acesso depende do plano, do
+workspace e das permissões concedidas pelo usuário. Para oferecer esse uso do
+plano em um produto pago ou hospedado remotamente, a OpenAI orienta solicitar
+acesso. A autenticação do Codex App Server tem regras próprias para aplicações
+locais ou de código aberto e a OpenAI recomenda migrar essas integrações.
+Documentação conferida em 13 de dezembro de 2026.
+[Quickstart oficial](https://developers.openai.com/siwc/quickstart) · [OAuth para código aberto](https://developers.openai.com/siwc/token-sharing-open-source) · [Regras do Codex App Server](https://developers.openai.com/codex/app-server/#auth-endpoints)
+
 O operador local autentica-se em sua própria conta e usa os recursos habilitados para o seu plano. Para o Codex, a licença do software cliente é Apache-2.0. Os termos do serviço continuam aplicáveis ao acesso a modelos. Os termos pessoais da OpenAI vedam compartilhar credenciais ou disponibilizar a conta para terceiros. Organizações devem observar o contrato de serviços aplicável e as condições de uso das contas de seus usuários. O projeto distribui apenas o adaptador. Instalar o ANACONDA não distribui uma assinatura nem concede a terceiros acesso aos modelos. [Licença do cliente Codex](https://github.com/openai/codex/blob/main/LICENSE) · [Termos de uso da OpenAI](https://openai.com/policies/terms-of-use/) · [Contrato de serviços da OpenAI](https://openai.com/policies/services-agreement/)
 
 No Claude Code, o titular pode entrar no binário oficial não modificado. Um serviço que o hospede deve preservar as opções nativas de autenticação e observar os termos comerciais aplicáveis. A Anthropic proíbe intermediar credenciais ou revender o uso das contas dos usuários. Para produtos que oferecem capacidades de Claude a terceiros por meio de uma interface própria, consulte as disposições comerciais para API ou nuvem suportada. A distribuição deste adaptador local não cria esse serviço. [Conformidade do Claude Code](https://code.claude.com/docs/en/legal-and-compliance) · [Termos de consumidor da Anthropic](https://www.anthropic.com/legal/consumer-terms) · [Termos comerciais](https://www.anthropic.com/legal/commercial-terms)
