@@ -1718,13 +1718,16 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
             java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested)
         except ValueError as error:
             if adjacent:
-                # A name merely written beside the file may not be a method: answer as if only the file was cited.
-                return _targeted_context(index, revision, budget, (filenames, ()), exact_java=exact_java)
-            # An unproven plain name in one cited Python file keeps the general whole-file answer.
-            if (qualified or scoped_java or not filenames or len(requested) != 1 or len(functions) != 1
-                    or not next(iter(requested)).casefold().endswith(".py")):
+                # Fall back to the cited file alone, reusing its snapshot and the file-only routing rules.
+                functions = ()
+                qualified = mixed = False
+                question = ""
+            elif (qualified or scoped_java or not filenames or len(requested) != 1 or len(functions) != 1
+                  or not next(iter(requested)).casefold().endswith(".py")):
                 raise
-            unresolved = error
+            else:
+                # An unproven plain name in one cited Python file keeps the general whole-file answer.
+                unresolved = error
     if scoped_java and functions and java_methods is None:
         raise ValueError("O JDK 17 ou superior é necessário para localizar os métodos Java existentes.")
     files = {p: snapshot.files[p] for p in sorted(requested)}
