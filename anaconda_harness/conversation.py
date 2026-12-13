@@ -1367,11 +1367,16 @@ def _data_file(revision, candidates, *, cited):
     secret-labelled); otherwise only the /config opt-in admits it. Policy, secret-name and size filters stay.
     """
     found = {}
-    for candidate in dict.fromkeys(candidates):
+    seen = set()
+    for candidate in candidates:
         try:
             path = _scope(candidate)
         except ValueError:
             continue
+        # A root-relative and a scope-relative spelling can name the same Git path.
+        if path in seen:
+            continue
+        seen.add(path)
         if revision.scope != "." and path != revision.scope and not path.startswith(revision.scope + "/"):
             continue
         index = inventory(revision.location, path, missing_ok=True, permits=revision.policy.includes,
@@ -1769,24 +1774,22 @@ def _with_cited_data(revision, budget, target, data_names, **options):
     """Cited data files follow the context the rest of the question selects, numbered and within the budget."""
     filenames, functions = target
     data_files, missing = _cited_data_files(revision, data_names)
-    if missing:
-        target = (tuple(name for name in filenames if name not in missing), functions)
-        rest = [name for name in data_names if name not in missing]
-        # A cited data file absent from the scope is dropped: the question routes as if it had not been cited.
-        context = (_with_cited_data(revision, budget, target, rest, **options) if rest
-                   else _build_context(revision, budget, target, **options))
+    code = tuple(name for name in filenames if not _is_data(name))
+    if not data_files:
+        # Preserve the route of a question without data when no cited file was found.
+        context = _build_context(revision, budget, (code, functions), **options)
         return _with_missing_note(context, missing)
     # The legend is reserved too: the code context may come back as whole-file JSON, without one.
     reserve = _sized("\n".join(_data_block(path, text)[1] for path, text in data_files.items())) + 1
     if reserve > budget:
         raise ValueError("O arquivo de dados citado excede o orçamento. Ajuste /orcamento.")
-    code = tuple(name for name in filenames if not _is_data(name))
     if not code and isinstance(functions, _AdjacentNames):
         functions = ()  # A name beside a data file is a key in it, not a function.
     if not code and not functions:
-        return _with_data(SourceContext(revision, (), ""), data_files, budget, required=True)
-    context = _build_context(revision, budget - reserve, (code, functions), **options)
-    return _with_data(context, data_files, budget, required=True)
+        context = SourceContext(revision, (), "")
+    else:
+        context = _build_context(revision, budget - reserve, (code, functions), **options)
+    return _with_missing_note(_with_data(context, data_files, budget, required=True), missing)
 
 
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
