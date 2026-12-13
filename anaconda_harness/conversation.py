@@ -1554,9 +1554,12 @@ def _frame_target(index, question, deadline):
     is someone else's file, not this repository's.
     """
     located, sources, definitions = [], {}, {}
+    matches = {}
     for frame in _question_frames(question):
         _check_deadline(deadline)
-        path, depth = _frame_match(frame.path, index.entries)
+        if frame.path not in matches:
+            matches[frame.path] = _frame_match(frame.path, index.entries)
+        path, depth = matches[frame.path]
         if path is None or not path.casefold().endswith(_INFERENCE_SUFFIXES):
             continue
         if frame.path.startswith("/") and depth < 2:
