@@ -382,7 +382,8 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix="", n
                         if file_suffix == ".java" else set())
     trace_lines = _trace_line_spans(question)
     for call in re.finditer(r"\(\)", question):
-        if any(first <= call.start() < last for first, last in trace_lines):
+        previous = bisect_right(trace_lines, call.start(), key=lambda span: span[0]) - 1
+        if previous >= 0 and call.start() < trace_lines[previous][1]:
             continue
         start = end = call.start()
         while start:
@@ -560,10 +561,11 @@ def _trace_line_spans(question):
     for line in question.splitlines(keepends=True):
         lines.append((offset, offset + len(line), line))
         offset += len(line)
-    starts = [start for start, _ in _located_frames(question)]
     spans = set()
-    for number, (first, last, line) in enumerate(lines):
-        if not any(first <= start < last and len(question[first:start].split()) <= 1 for start in starts):
+    for start, _ in _located_frames(question):
+        number = bisect_right(lines, start, key=lambda row: row[0]) - 1
+        first, last, _ = lines[number]
+        if len(question[first:start].split()) > 1:
             continue
         spans.add((first, last))
         if number + 1 < len(lines) and lines[number + 1][2][:1].isspace() and lines[number + 1][2].strip():
