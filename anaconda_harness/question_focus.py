@@ -5,6 +5,7 @@ import ast
 from dataclasses import dataclass
 from functools import lru_cache
 import io
+from operator import eq
 from pathlib import PurePosixPath
 import re
 import tokenize
@@ -998,7 +999,7 @@ def mentions_code(question, suffixes=frozenset()):
 
 def _candidates(owner, leaf, found, fuzzy):
     leaf_key, owner_key = _key(leaf), _key(owner)
-    same = (lambda a, b: _near(a, b)) if fuzzy else (lambda a, b: a == b)
+    same = _near if fuzzy else eq
     if owner:
         return [d for d in found if d.owner and same(_key(d.owner), owner_key) and same(_key(d.leaf), leaf_key)]
     return [d for d in found if same(_key(d.leaf), leaf_key)]
