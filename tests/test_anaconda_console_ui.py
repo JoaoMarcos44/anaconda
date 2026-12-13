@@ -149,6 +149,15 @@ class CompletionTests(unittest.TestCase):
 
 
 class ConsoleDisplayTests(unittest.TestCase):
+    def test_toolbar_points_to_the_shell_for_rsi(self):
+        with console_input(columns=80) as (console, _, _):
+            for command in ("rsi status", "/rsi ciclo"):
+                console._session.default_buffer.reset(document=Document(command))
+                toolbar = "".join(text for _, text in console._toolbar())
+                self.assertIn("anaconda " + command.lstrip("/"), toolbar)
+                self.assertIn("terminal", toolbar)
+                self.assertNotIn("Pergunta para", toolbar)
+
     def test_toolbar_shows_source_consent_destination_and_command_usage(self):
         with console_input(columns=90) as (console, pipe, _):
             pipe.send_text("/ajuda\r")

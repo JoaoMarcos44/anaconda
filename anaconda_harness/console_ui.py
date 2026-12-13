@@ -25,7 +25,7 @@ from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
 from .commands import (COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name, first_steps, parse_command,
-                       shown_description, shown_param)
+                       rsi_shell_action, shown_description, shown_param)
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -402,7 +402,8 @@ class _ConsoleUI:
                       (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
         text = self._session.default_buffer.text[:128].lstrip()
         if text:
-            name = command_name(text.split(maxsplit=1)[0])
+            words = text.split(maxsplit=1)
+            name = command_name(words[0])
             if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
                 parts = [("", " "), ("class:bottom-toolbar.key", _safe(name)), ("", " " + _safe(shown_param(name))),
                          sep, ("", "Tab completa caminhos depois de /indexar ")]
@@ -415,6 +416,9 @@ class _ConsoleUI:
             elif text.casefold().lstrip("/").split()[:2] == ["codex", "login"]:
                 parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
                          ("", "iniciar login ou consultar autenticação ")]
+            elif action := rsi_shell_action(name, words[1] if len(words) == 2 else ""):
+                parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
+                         ("", "execute no terminal ")]
             elif text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
                 if matches:
