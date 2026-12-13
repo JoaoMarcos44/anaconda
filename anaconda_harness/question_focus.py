@@ -979,7 +979,11 @@ def _mentions(question, suffixes):
         taken.append(match.span())
     # Both scans run left to right. A finished qualified span cannot contain a later word.
     pos = 0
-    for match in _PLAIN_MENTION.finditer(question):
+    # A sentence-final period is punctuation. Internal dots still separate paths and qualified names.
+    end = len(question.rstrip())
+    if question.endswith(".", 0, end):
+        end -= 1
+    for match in _PLAIN_MENTION.finditer(question, 0, end):
         while pos < len(taken) and taken[pos][1] <= match.start():
             pos += 1
         if pos < len(taken) and taken[pos][0] <= match.start():
