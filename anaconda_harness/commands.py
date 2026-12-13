@@ -210,6 +210,10 @@ def parse_command(line: str) -> tuple[str, str] | None:
     value = parts[1] if len(parts) == 2 else ""
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
         return None  # "achados importantes no app.py?" is a question; only "/achados ..." or "achados" alone run
+    if name == "/rsi" and value:
+        action = value.split(maxsplit=1)[0].casefold()
+        if action in {"status", "ciclo"}:
+            raise ValueError(f"Use anaconda rsi {action} no terminal. Coloque as opções depois da ação.")
     codex_args = value.casefold().split() if name == "/codex" else []
     if codex_args[:1] == ["logout"]:
         raise ValueError("Use codex login para entrar ou codex login status para consultar a sessão.")
