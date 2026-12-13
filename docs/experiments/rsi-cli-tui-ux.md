@@ -47,3 +47,13 @@ em `/escopo`. O candidato deriva as pastas dos caminhos elegíveis que já estã
 no índice, sem consultar o sistema de arquivos. A rodada focada passou com
 129 testes e um ignorado. A rodada de controle de layout e rotas passou com
 411 testes.
+
+A revisão `214b6fe`, com conclusão de pastas, passou a suíte local completa
+com 6.778 testes. Uma varredura posterior encontrou linhas de 45 colunas na
+ajuda do CLI quando o terminal tinha de 40 a 44. O candidato quebra a linha
+entre os aliases da opção. Os controles conferiram CLI e TUI em todas as
+93 larguras de 8 a 100 colunas.
+
+O diagnóstico de um perfil Codex sem sessão passou a indicar os dois caminhos
+de autenticação na sintaxe do ambiente em que foi consultado. Os testes
+conferem a mensagem e verificam que consultar o estado não inicia o login.
