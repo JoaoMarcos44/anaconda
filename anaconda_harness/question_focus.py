@@ -959,7 +959,7 @@ def _near(left, right):
 
 _QUALIFIED_MENTION = re.compile(r"(?<![\w$.:/\\])([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
                                 r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
-_PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]*)`?(?![\w$.:/\\])")
+_PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]{2,})`?(?![\w$.:/\\])")
 _CAMEL_TRANSITION = re.compile(r"[a-z][A-Z]")
 
 
@@ -991,7 +991,7 @@ def _mentions(question, suffixes):
             continue
         word = match.group(1)
         quoted = match.group(0).startswith("`") and match.group(0).endswith("`")
-        if not _code_like(word, quoted) or len(word) < 3:
+        if not _code_like(word, quoted):
             continue
         found.append((match.start(), "", word, quoted))
     return sorted(found)
