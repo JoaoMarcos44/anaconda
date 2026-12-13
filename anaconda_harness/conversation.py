@@ -2061,10 +2061,11 @@ class Conversation:
         last_question = self.history[-1][0] if self.history else ""
         if context is None or (revision.line is None and not any(target)
                                and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES)):
-            # Reserve half the remaining bytes for the question and conversation.
-            available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             if any(target):
                 available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
+            else:
+                # Reserve half the remaining bytes for the question and conversation.
+                available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
                                      previous=self.context)
         if self.context is not None and context.text != self.context.text:
