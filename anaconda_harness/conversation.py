@@ -1905,14 +1905,22 @@ def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
     return [*messages, {"role": "user", "content": question}]
 
 
+def _confirmed_rows(lines: tuple[int, ...], restorable: tuple[int, ...] | None) -> set[int]:
+    allowed = set(lines)
+    return allowed | set(restorable) if restorable else allowed
+
+
 def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
     """A fallback may only send files and lines the confirmed selection already covered (None = whole file)."""
     lines, restorable = dict(confirmed.lines_by_path), dict(confirmed.restorable)
-    return all(
-        path in lines and (lines[path] is None or (
-            rows is not None and set(rows) <= set(lines[path]) | set(restorable.get(path, ()))))
-        for path, rows in base.lines_by_path
-    )
+    for path, rows in base.lines_by_path:
+        if path not in lines:
+            return False
+        if lines[path] is None:
+            continue
+        if rows is None or not _confirmed_rows(lines[path], restorable.get(path)).issuperset(rows):
+            return False
+    return True
 
 
 @dataclass
