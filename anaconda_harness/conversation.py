@@ -1549,7 +1549,7 @@ def _frame_target(index, question, deadline):
     Python prints the innermost frame last, other runtimes first. An absolute path matching only a bare file name
     is someone else's file, not this repository's.
     """
-    located, sources = [], {}
+    located, sources, definitions = [], {}, {}
     for frame in _question_frames(question):
         _check_deadline(deadline)
         path, depth = _frame_match(frame.path, index.entries)
@@ -1558,9 +1558,10 @@ def _frame_target(index, question, deadline):
         if frame.path.startswith("/") and depth < 2:
             continue
         if path not in sources:
-            sources[path] = read_inventory(index, [path]).files.get(path)
-        definition = (question_focus.enclosing(question_focus.definitions(path, sources[path]), frame.line)
-                      if sources[path] is not None else None)
+            source = read_inventory(index, [path]).files.get(path)
+            sources[path] = source
+            definitions[path] = question_focus.definitions(path, source) if source is not None else ()
+        definition = question_focus.enclosing(definitions[path], frame.line)
         if definition is not None and definition not in (d for d, _, _ in located):
             located.append((definition, frame.line, frame.python))
     ordered = [item for item in located if not item[2]] + [item for item in located if item[2]][::-1]
