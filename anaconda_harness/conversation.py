@@ -1933,48 +1933,46 @@ class Prompt:
 
     @cached_property
     def text(self) -> str:
+        return self._render(_json(msg) for msg in self.messages)
+
+    def _render(self, lines) -> str:
         parts = [self.system]
         if self.sources:
             parts.append(self.sources.text)
-        return "\n".join([*parts, *(_json(msg) for msg in self.messages)])
+        return "\n".join([*parts, *lines])
 
     def size(self) -> int:
         return len(self.text.encode("utf-8"))
 
     def fit_history(self, history: list[tuple[str, str]], budget: int) -> int:
-        size = self.size()
-        if size <= budget:
-            return size
-        if not history and (self.sources is None or self.sources.fallback_context is None):
-            return size  # Nothing can be dropped. The caller reports the budget error.
-        # JSON escapes embedded newlines, so each serialized message occupies one line.
-        prefix, *lines = self.text.rsplit("\n", len(self.messages))
-        removed_sizes = []
-        for start in range(0, 2 * len(history), 2):
-            if size <= budget:
-                break
-            pair_size = sum(len(line.encode("utf-8")) + 1 for line in lines[start:start + 2])
-            removed_sizes.append(pair_size)
-            size -= pair_size
-        dropped = len(removed_sizes)
-        changed_source = False
-        while size > budget and self.sources and (base := self.sources.fallback_context):
-            if not _within_confirmed(base, self.sources):
-                break
-            size += base.size_bytes - self.sources.size_bytes
-            self.sources = base
-            changed_source = True
-        if changed_source:
-            prefix = "\n".join((self.system, self.sources.text))
-            # The smaller source can leave room for the newest discarded pairs.
-            for pair_size in reversed(removed_sizes):
-                if size + pair_size > budget:
+        """Fit the required question and source first, then the newest whole turns."""
+        if not history and not self.sources:
+            return self.size()
+        lines = list(map(_json, self.messages))
+        start = 2 * len(history)
+        size = len(self.system.encode("utf-8"))
+        for line in lines[start:]:
+            size += 1 + len(line.encode("utf-8"))
+        if self.sources:
+            size += self.sources.size_bytes + 1
+            while size > budget and (base := self.sources.fallback_context):
+                if not _within_confirmed(base, self.sources):
                     break
-                dropped -= 1
-                size += pair_size
-        del history[:dropped]
-        self.messages = self.messages[2 * dropped:]
-        self.text = "\n".join([prefix, *lines[2 * dropped:]])
+                size += base.size_bytes - self.sources.size_bytes
+                self.sources = base
+
+        # Each JSON message includes a leading newline in the final wire text.
+        while start and size < budget:
+            pair_size = len(lines[start - 2].encode("utf-8")) + len(lines[start - 1].encode("utf-8")) + 2
+            if size + pair_size > budget:
+                break
+            size += pair_size
+            start -= 2
+        if start:
+            del history[:start // 2]
+            self.messages = self.messages[start:]
+            del lines[:start]
+        self.text = self._render(lines)
         return size
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
