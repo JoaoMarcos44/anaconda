@@ -67,3 +67,9 @@ Dois testes de roteamento reproduziram a queda de `rsi status` e `rsi ciclo` no
 fluxo de conversa quando as opções vinham antes de `rsi`. O mesmo texto no
 console agora aponta para a sintaxe da CLI. O controle substitui a conversa
 por uma função que falha se for chamada.
+
+Uma tentativa de abrir um arquivo inexistente ou ir além do fim de outro
+arquivo apagava a página que estava aberta. O controle abre a primeira página,
+provoca o erro e pede `/mais`. O candidato continua na linha 61 do arquivo
+anterior. Os 134 testes de leitura, console e investigação passaram, incluindo
+as recusas de privacidade e a validação de commit.
