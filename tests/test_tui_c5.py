@@ -375,6 +375,7 @@ def test_tab_completes_subarguments(text, expected):
 @pytest.mark.parametrize(("text", "expected"), [
     ("/ler src/tot:12", "src/total mensal.py:12"),
     ('/ler "src/tot":12', '"src/total mensal.py":12'),
+    ('/ler "src/tot:12"', '"src/total mensal.py":12'),
     ('/fatiar "src/tot":12', '"src/total mensal.py":12'),
 ])
 def test_tab_completes_a_source_reference_without_losing_its_line(text, expected):

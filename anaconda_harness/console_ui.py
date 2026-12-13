@@ -194,14 +194,12 @@ class _ConsoleCompleter(Completer):
                     yield Completion(option, start_position=-len(argument))
         if "/" + command not in _PATH_COMMANDS:
             return
-        suffix = ""
-        if command in {"ler", "fatiar"} and (reference := re.fullmatch(r"(.+)(:[0-9]*)", argument)):
-            argument_path, suffix = reference.groups()
-        else:
-            argument_path = argument
-            if command == "fatiar":
-                suffix = ":"
-        quote = argument_path[0] if argument_path.startswith(('"', "'")) else ""
+        quote = argument[0] if argument.startswith(('"', "'")) else ""
+        argument_path, suffix = argument, ":" if command == "fatiar" else ""
+        if command in {"ler", "fatiar"}:
+            reference_text = argument[:-1] if quote and argument.endswith(quote) else argument
+            if reference := re.fullmatch(r"(.+)(:[0-9]*)", reference_text):
+                argument_path, suffix = reference.groups()
         prefix = argument_path[1:] if quote else argument_path
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]

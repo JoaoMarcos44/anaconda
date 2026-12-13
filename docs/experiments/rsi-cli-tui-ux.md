@@ -1,0 +1,30 @@
+# Ciclos de RSI do CLI e da TUI
+
+A base é `7aa826d9e76b4bcbed7d0763d9ca3a4ee8d76d39`. Os ciclos usam repositórios Git sintéticos, comparam comportamentos antes e depois e mantêm a suíte de regressão como critério de aceitação. O login é exercitado com um processo substituto. A avaliação estática e os fluxos de interface rodam localmente.
+
+## Leitura, fatiamento e login
+
+| Jornada | Base | Candidato |
+| --- | --- | --- |
+| Continuar `anaconda ler` em outro processo | A dica apontava para `/mais`, que precisa do estado da sessão. | A dica indica a linha seguinte com `anaconda ler`. Em modo rico, o comando avulso começa na linha solicitada. |
+| Completar um caminho com linha | Tab deixava de sugerir arquivos ao encontrar o sufixo da linha. | Tab preserva a linha digitada e completa o caminho do índice. |
+| Fatiar arquivo com espaço no nome | Tab sugeria apenas `off`. A referência com as aspas fechadas antes do sufixo era recusada. | Tab oferece arquivos Python e Java. O comando de fatiamento aceita a mesma posição das aspas que o de leitura. |
+| Entrar em terminal sem navegador local | O ANACONDA oferecia o fluxo de navegador do Codex. | `login dispositivo` chama `codex login --device-auth` e confirma a sessão pelo cliente oficial. |
+
+A primeira rodada comparativa reproduziu cinco falhas de interface. Uma rodada adicional reproduziu uma falha de Tab com a referência inteira entre aspas. A suíte completa também encontrou duas expectativas de texto da ajuda que precisaram ser atualizadas para refletir a sintaxe do novo login. Os testes continuam conferindo o alinhamento nos modos rico e simples.
+
+## Diário do RSI
+
+A CLI lia o diário para verificar a cadeia e abria o arquivo uma segunda vez para montar o resumo. O teste com um diário sintético confirmou as duas aberturas. O candidato verifica e retém as últimas dez entradas em uma passagem. O modo texto preserva a saída observada e o modo JSON fornece o resumo e o hash da última entrada.
+
+Com o mesmo diário sintético de 20.000 entradas válidas, a saída em texto foi igual. Após importar a CLI e antes de chamar `rsi status`, foi ativado `tracemalloc` em cada checkout. O pico de memória Python caiu de 12.245.631 para 2.266.533 bytes, uma diferença de 81,5%. A medição cobre as alocações rastreadas pelo Python e pertence a essa fixture.
+
+Para repetir os testes focados, use o ambiente de testes do projeto.
+
+```sh
+python -m pytest -q -p no:cacheprovider tests/test_anaconda_reader.py tests/test_tui_c5.py tests/test_tui_c6.py tests/test_session_rich_views.py tests/test_codex_oauth.py tests/test_codex_login_routing.py tests/test_rsi.py tests/test_docs_auto_rsi.py
+```
+
+## Verificação de OAuth
+
+O fluxo delegado foi conferido nas diretrizes do Codex e no quickstart de Sign in with ChatGPT. O teste local cobre seleção do modo, saída visível do terminal e reconfirmação de sessão com o cliente simulado. A elegibilidade e a autorização efetiva de uma conta específica dependem da sessão do titular e do plano ou workspace. [Regras de autenticação e referência oficial](../identidade.md#oauth-do-chatgpt-no-anaconda)
