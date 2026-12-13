@@ -1024,6 +1024,12 @@ class Session:
         if privacy_flags({"answer": result["answer"]}):  # the conversation keeps no turn with a possible secret
             emit(Note(_NOT_KEPT, "info"))
 
+    def _history_usage(self):
+        yield "Turnos em memória", f"{len(self.chat.history)}/{MAX_PAIRS}"
+        if self.chat.last_history_window is not None:
+            sent, available = self.chat.last_history_window
+            yield "Turnos anteriores no último prompt respondido", f"{sent} de {available}"
+
     def show_cache(self):
         if _rich():
             emit(*self._cache_blocks())
@@ -1037,6 +1043,8 @@ class Session:
             base_bytes = base_context.size_bytes
             print(f"Recorte-base Git em memória: {base_bytes} bytes UTF-8 (separado do contexto máximo preparado)")
         print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
+        for label, value in self._history_usage():
+            print(f"{label}: {value}")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
         print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
         if self.last_ast_usage:
@@ -1079,7 +1087,9 @@ class Session:
         if base_context is not None:
             blocks.append(Field("Recorte-base Git", f"{base_context.size_bytes}{utf8} (fora do contexto máximo)"))
         history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
-        blocks += [Field("Histórico", f"{history_bytes}{utf8}"), Field("Contextos preparados", self.chat.builds),
+        blocks.append(Field("Histórico", f"{history_bytes}{utf8}"))
+        blocks.extend(Field(label, value) for label, value in self._history_usage())
+        blocks += [Field("Contextos preparados", self.chat.builds),
                    Field("Reutilizações", self.chat.hits),
                    Field("Cache de AST", f"{len(self.ast_cache.entries)}/{self.ast_cache.capacity} entradas")]
         if self.last_ast_usage:

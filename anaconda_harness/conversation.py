@@ -2014,6 +2014,7 @@ class Conversation:
     last_usage_source: str | None = None
     last_provider: str | None = None
     last_elapsed_ms: int | None = None
+    last_history_window: tuple[int, int] | None = None  # prior turns sent, prior turns available
 
     def clear(self, *, preserve_last_response: bool = False) -> None:
         self.binding = None
@@ -2025,6 +2026,7 @@ class Conversation:
             self.last_usage_source = None
             self.last_provider = None
             self.last_elapsed_ms = None
+            self.last_history_window = None
         self.history.clear()
         self.approved = False
 
@@ -2111,6 +2113,7 @@ class Conversation:
         if not answer.strip() or len(answer.encode("utf-8")) > MAX_REPLY_BYTES:
             raise ValueError("O provedor devolveu uma resposta vazia ou grande demais.")
         self.approved = self.context is not None
+        self.last_history_window = (len(history), len(self.history))
         # Keep the newest whole turns under both bounds, including multibyte text.
         recent = []
         remaining = MAX_HISTORY_BYTES
