@@ -935,9 +935,19 @@ def _near(left, right):
     if min(len(left), len(right)) < 6 or abs(len(left) - len(right)) > 1:
         return False
     if len(left) == len(right):
-        diff = [i for i, (a, b) in enumerate(zip(left, right)) if a != b]
-        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
-                                  and left[diff[0]] == right[diff[1]] and left[diff[1]] == right[diff[0]])
+        pairs = zip(left, right)
+        edited = False
+        for a, b in pairs:
+            if a == b:
+                continue
+            if edited:
+                return False
+            edited = True
+            # After a substitution the next pair agrees, or it completes a swap.
+            c, d = next(pairs, (None, None))
+            if c != d and (a != d or b != c):
+                return False
+        return True
     short, longer = (left, right) if len(left) < len(right) else (right, left)
     # At the first mismatch only the longer key can skip a character.
     for i, char in enumerate(short):
