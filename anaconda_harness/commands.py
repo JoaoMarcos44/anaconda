@@ -72,6 +72,7 @@ COMMANDS = {
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/limpar": "[manter N]",
     "/investigar": "CLASSE [criar|detalhes]",
     "/fatiar": "[CAMINHO:]LINHA|off",
     "/login": "[entrar|dispositivo|codex [entrar|dispositivo]|claude-code]",
@@ -80,6 +81,7 @@ _SHOWN_PARAMS = {
 
 # What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
 _SHOWN_DESCRIPTIONS = {
+    "/limpar": "limpar a conversa ou usar /limpar manter N para conservar os N turnos mais recentes e o contexto",
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",

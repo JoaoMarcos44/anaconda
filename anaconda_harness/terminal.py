@@ -21,7 +21,7 @@ from .triage import AstCache
 from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP, KEYS_TOPIC,
                        PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
                        shown_param, unknown_command)
-from .conversation import ChatSettings, Conversation, GitScope, SourceContext
+from .conversation import MAX_PAIRS, ChatSettings, Conversation, GitScope, SourceContext
 from .display import (Cancelado, ErrorContext, activity, human_error, kilobytes, print_answer, readable, repository_hint,
                       safe_text as _safe)
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
@@ -1625,6 +1625,17 @@ class Session:
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         param, _ = COMMANDS[command]
+        if command == "/limpar" and value:
+            if self.one_shot:
+                raise ValueError("Use /limpar manter N dentro da sessão interativa.")
+            match = re.fullmatch(r"manter\s+([1-9][0-9]*)", value.strip(), re.I)
+            if not match or len(match[1]) > len(str(MAX_PAIRS)) or int(match[1]) > MAX_PAIRS:
+                raise ValueError(f"Use /limpar manter N com N de 1 a {MAX_PAIRS}.")
+            history = self.chat.history
+            before = len(history)
+            del history[:-int(match[1])]
+            emit(Note(f"Turnos mantidos: {len(history)} de {before}. Contexto preservado.", "ok"))
+            return
         if value and not param:
             raise ValueError(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
         if command == "/perguntar" and value:
