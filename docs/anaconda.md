@@ -40,6 +40,16 @@ completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índi
 percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
 entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
 
+Depois de `/indexar`, Tab também sugere pastas em `/escopo`. A lista é derivada dos
+arquivos elegíveis do índice do commit.
+
+Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
+Habilite o login por código nas configurações de segurança do ChatGPT ou nas
+permissões do workspace. Abra em outro dispositivo o endereço exibido pelo
+cliente oficial, entre na sua conta e digite o código. Mantenha a saída do
+terminal visível para receber o código. Se redirecionar a saída padrão,
+mantenha a saída de erros no terminal. [Autenticação do Codex em terminais sem navegador](https://developers.openai.com/codex/auth/#login-on-headless-devices)
+
 As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
@@ -59,6 +69,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
+| `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
@@ -100,6 +111,18 @@ A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
 mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
 O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` ou pela CLI. Cada tentativa registra um ID, seleção por SHA-256, commit, provedor, modelo, horário e estado. Uma auditoria concluída referencia o relatório na mesma transação. Uma recusa aparece como `refused`, um cancelamento como `interrupted` e outra falha como `failed`. Se o processo terminar sem registrar o resultado, a linha fica em `started`. O recebimento do prompt e a cobrança dependem dos registros do provedor. Perguntas de conversa continuam em memória.
+
+Ao buscar uma palavra, como em `/buscar saldo` ou `anaconda buscar saldo`,
+as linhas com a palavra inteira vêm antes de nomes como `saldo_mensal`.
+A comparação ignora maiúsculas e minúsculas. Dentro de cada grupo, a tela
+ordena por caminho e linha. O JSON de `--search` indica o grupo em
+`exact_match` e ordena por pontuação decrescente dentro dele. Uma ocorrência
+pode estar em um comentário, em uma definição ou em outro uso da palavra.
+
+Em linhas longas, o trecho de até 240 caracteres se desloca para mostrar
+a ocorrência. A coluna informada em `snippet_start_column` começa em 1 e
+conta caracteres da linha original antes de escapar os controles.
+A tela identifica o recorte e mostra como abrir a linha inteira.
 
 A leitura respeita a política e o escopo ativos. Arquivos com sinais de privacidade
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam

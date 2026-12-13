@@ -90,28 +90,48 @@ def logged_in() -> bool:
     return _login_status(executable(), _oauth_environment())
 
 
-def login_chatgpt() -> None:
+def login_chatgpt(*, device: bool = False) -> None:
     """Delegate sign-in to the verified CLI and confirm the resulting ChatGPT session."""
     argv, env = executable(), _oauth_environment()
     if _login_status(argv, env):
         return
-    print("Conclua o login no navegador aberto pelo Codex. Ctrl+C para cancelar.", flush=True)
+    stdout_tty, stderr_tty = sys.stdout.isatty(), sys.stderr.isatty()
+    native_stdout = None if stdout_tty else subprocess.DEVNULL
+    if device:
+        if not (stdout_tty or stderr_tty):
+            raise ProviderError("terminal_required", "Use um terminal com a saída visível para receber o código do Codex.")
+        terminal = sys.stdout if stdout_tty else sys.stderr
+        if not stdout_tty:
+            native_stdout = terminal
+        print("Abra no navegador o endereço exibido pelo Codex e informe o código. Ctrl+C para cancelar.",
+              file=terminal, flush=True)
+    else:
+        print("Conclua o login no navegador aberto pelo Codex. Ctrl+C para cancelar.", flush=True)
+    args = [*argv, *_CHATGPT_CONFIG, "login"]
+    if device:
+        args.append("--device-auth")
     with temporary_workdir(prefix="anaconda-codex-login-") as cwd:
         try:
             # Let the CLI show its fallback link directly on a terminal. Keep OAuth
             # URLs out of redirected output, conversation history and the Ledger.
-            with interactive_process([*argv, *_CHATGPT_CONFIG, "login"], cwd=cwd, env=env,
+            with interactive_process(args, cwd=cwd, env=env,
                                      stdin=None if sys.stdin.isatty() else subprocess.DEVNULL,
-                                     stdout=None if sys.stdout.isatty() else subprocess.DEVNULL,
-                                     stderr=None if sys.stderr.isatty() else subprocess.DEVNULL) as process:
+                                     stdout=native_stdout,
+                                     stderr=None if stderr_tty else subprocess.DEVNULL) as process:
                 result = process.wait(timeout=300)
         except subprocess.TimeoutExpired:
+            if device:
+                raise ProviderError("timeout", "O login por código expirou. Inicie um novo login por dispositivo.") from None
             raise ProviderError("timeout", "O login no navegador expirou. Use /login entrar para tentar novamente.") from None
         except OSError:
             raise ProviderError("transport_error", "Não foi possível iniciar o login pelo cliente oficial Codex.") from None
     if os.name != "nt" and result in (-2, 130):
         raise KeyboardInterrupt
     if result or not _login_status(argv, env):
+        if device:
+            raise ProviderError("authentication_rejected",
+                                "O Codex não confirmou o login por código. Confira se o login por código de "
+                                "dispositivo está habilitado na conta ou no workspace do ChatGPT.")
         raise ProviderError("authentication_rejected", "O Codex não confirmou o login pelo ChatGPT. Use /login entrar para tentar novamente.")
 
 

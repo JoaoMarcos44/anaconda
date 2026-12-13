@@ -21,7 +21,7 @@ from .triage import AstCache
 from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP, KEYS_TOPIC,
                        PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
                        shown_param, unknown_command)
-from .conversation import ChatSettings, Conversation, GitScope, SourceContext
+from .conversation import MAX_PAIRS, ChatSettings, Conversation, GitScope, SourceContext
 from .display import (Cancelado, ErrorContext, activity, human_error, kilobytes, print_answer, readable, repository_hint,
                       safe_text as _safe)
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
@@ -68,7 +68,10 @@ def _read_reference(value: str) -> tuple[str, int | None]:
     if separator and len(path) > 1 and line.isascii() and line.isdecimal():
         if len(line) > len(str(sys.maxsize)) or int(line) > sys.maxsize:
             raise ValueError("Número de linha inválido.")
-        return path, int(line)
+        number = int(line)
+        if number == 0:
+            raise ValueError("Paginação inválida. A numeração começa em 1.")
+        return path, number
     return value, None
 
 
@@ -731,9 +734,21 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
 
 
 def _by_path(hits) -> list:
-    """Screen order of /buscar: path in natural order, then line (the JSON keeps the search order)."""
-    return sorted(hits, key=lambda hit: (report_ui.natural(hit["path"]),
+    """Show whole names first, retaining natural path and line order in each group."""
+    return sorted(hits, key=lambda hit: (not hit.get("exact_match"), report_ui.natural(hit["path"]),
                                          hit["start_line"] if isinstance(hit.get("start_line"), int) else 0))
+
+
+def _search_location(hit: dict) -> str:
+    location = f"{_path_label(hit['path'])}:{hit['start_line']}"
+    if hit.get("snippet_truncated"):
+        location += f"  (trecho, col. {hit['snippet_start_column']})"
+    return location
+
+
+def _search_hint(one_shot: bool) -> Line:
+    action = "anaconda ler CAMINHO:LINHA com as mesmas opções" if one_shot else "/ler CAMINHO:LINHA"
+    return Line(f"Para ler a linha completa, use {action}.", "muted")
 
 
 def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> list:
@@ -753,7 +768,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     shown = 0
     for hit in _by_path(found["results"]):
         snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
-        fragments += theme.render([Line(""), Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),))], m)
+        fragments += theme.render([Line(""), Spans((("accent", _search_location(hit)),))], m)
         fragments += code_fragments([(line, "") for line in snippet.split("\n")], indent=4)
         relations = [Spans((("muted", "    chamada "),
                             ("", f"{_path_label(relation['source_path'])}:{relation['source_line']}"),
@@ -762,6 +777,8 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
                      for relation in hit["relations"][:2]]
         shown += len(relations)
         fragments += theme.render(relations, m)
+    if any(hit.get("snippet_truncated") for hit in found["results"]):
+        fragments += theme.render([_search_hint(one_shot)], m)
     if not found["results"]:
         fragments += theme.render([_none(), Line("  " + _cli(_HUNT, one_shot), "muted")], m)
     fragments += theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
@@ -1007,6 +1024,12 @@ class Session:
         if privacy_flags({"answer": result["answer"]}):  # the conversation keeps no turn with a possible secret
             emit(Note(_NOT_KEPT, "info"))
 
+    def _history_usage(self):
+        yield "Turnos em memória", f"{len(self.chat.history)}/{MAX_PAIRS}"
+        if self.chat.last_history_window is not None:
+            sent, available = self.chat.last_history_window
+            yield "Turnos anteriores no último prompt respondido", f"{sent} de {available}"
+
     def show_cache(self):
         if _rich():
             emit(*self._cache_blocks())
@@ -1020,6 +1043,8 @@ class Session:
             base_bytes = base_context.size_bytes
             print(f"Recorte-base Git em memória: {base_bytes} bytes UTF-8 (separado do contexto máximo preparado)")
         print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
+        for label, value in self._history_usage():
+            print(f"{label}: {value}")
         print(f"Contextos Git preparados: {self.chat.builds} · Reutilizações: {self.chat.hits}")
         print(f"Entradas no cache de AST da sessão: {len(self.ast_cache.entries)}/{self.ast_cache.capacity}")
         if self.last_ast_usage:
@@ -1062,7 +1087,9 @@ class Session:
         if base_context is not None:
             blocks.append(Field("Recorte-base Git", f"{base_context.size_bytes}{utf8} (fora do contexto máximo)"))
         history_bytes = sum(len(text.encode("utf-8")) for pair in self.chat.history for text in pair)
-        blocks += [Field("Histórico", f"{history_bytes}{utf8}"), Field("Contextos preparados", self.chat.builds),
+        blocks.append(Field("Histórico", f"{history_bytes}{utf8}"))
+        blocks.extend(Field(label, value) for label, value in self._history_usage())
+        blocks += [Field("Contextos preparados", self.chat.builds),
                    Field("Reutilizações", self.chat.hits),
                    Field("Cache de AST", f"{len(self.ast_cache.entries)}/{self.ast_cache.capacity} entradas")]
         if self.last_ast_usage:
@@ -1112,14 +1139,14 @@ class Session:
         self.ast_cache = AstCache()
 
     def read_page(self, path: str, previous=None):
-        self.page = None
         requested_line = None
         if previous:
+            self.page = None
             start = previous["next_line"]
         else:
             path, requested_line = _read_reference(path)
             start = requested_line if requested_line is not None else 1
-            if requested_line is not None and _rich():  # a few lines before the target, which gets the mark
+            if requested_line is not None and not self.one_shot and _rich():
                 start = max(1, requested_line - _CONTEXT_BEFORE)
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config,
                              tabs=_TAB)
@@ -1128,6 +1155,7 @@ class Session:
             return
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
+        self.page = None
         rich = _rich()
         if rich:
             emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {result['total_lines']} linhas"))
@@ -1144,7 +1172,14 @@ class Session:
             emit(*(_numbered(line, content) for line, content in enumerate(result["lines"], start)))
         if result["next_line"] is not None:
             self.page = result
-            emit(Line(f"/mais continua na linha {result['next_line']}.", "muted"))
+            next_line = result["next_line"]
+            if self.one_shot:
+                # A copyable literal for ordinary paths in Bash, PowerShell and cmd.
+                copyable = re.fullmatch(r"[\w./ -]+", path) and not path.startswith("-")
+                reference = f'"{path}:{next_line}"' if copyable else f"CAMINHO:{next_line}"
+                emit(Line(f"Continue com anaconda ler {reference} e as mesmas opções.", "muted"))
+            else:
+                emit(Line(f"/mais continua na linha {next_line}.", "muted"))
 
     def view(self, command):
         flags = {"/indexar": "--index", "/cobertura": "--index",
@@ -1600,12 +1635,25 @@ class Session:
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         param, _ = COMMANDS[command]
+        if command == "/limpar" and value:
+            if self.one_shot:
+                raise ValueError("Use /limpar manter N dentro da sessão interativa.")
+            match = re.fullmatch(r"manter\s+([1-9][0-9]*)", value.strip(), re.I)
+            if not match or len(match[1]) > len(str(MAX_PAIRS)) or int(match[1]) > MAX_PAIRS:
+                raise ValueError(f"Use /limpar manter N com N de 1 a {MAX_PAIRS}.")
+            history = self.chat.history
+            before = len(history)
+            del history[:-int(match[1])]
+            emit(Note(f"Turnos mantidos: {len(history)} de {before}. Contexto preservado.", "ok"))
+            return
+        if command == "/checkpoint":
+            param = shown_param(command)
         if value and not param:
             raise ValueError(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
         if command == "/perguntar" and value:
             self.ask(value, authorized=authorized)
             return
-        arg = _argument(value, with_line=command == "/ler")
+        arg = _argument(value, with_line=command in {"/ler", "/fatiar"})
         if not arg and param and (value or not param.startswith("[")):
             if command == "/estado":
                 raise ValueError("Use /estado ID_DO_ACHADO (veja /achados).")
@@ -1640,12 +1688,15 @@ class Session:
             return False
         elif command == "/login":
             login_args = arg.casefold().split() if arg else []
-            if login_args in (["entrar"], ["codex", "entrar"]):
-                emit(Note("Iniciando autenticação do Codex pelo cliente oficial.", "info"))
-                codex.login_chatgpt()
+            if login_args in (["entrar"], ["codex", "entrar"], ["dispositivo"], ["codex", "dispositivo"]):
+                if login_args[-1] == "dispositivo":
+                    codex.login_chatgpt(device=True)
+                else:
+                    emit(Note("Iniciando autenticação do Codex pelo cliente oficial.", "info"))
+                    codex.login_chatgpt()
                 emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"))
             elif login_args not in ([], ["codex"], ["claude-code"]):
-                raise ValueError("Use /login [codex|claude-code], /login entrar ou /login codex entrar.")
+                raise ValueError(f"Use {'anaconda login' if self.one_shot else '/login'} {shown_param('/login')}.")
             elif (login_args[0] if login_args else self.provider) == "claude-code":
                 emit(Title("Claude Code", note="claude auth status", lead=False) if _rich()
                      else Line("Claude Code · claude auth status"))
@@ -1655,8 +1706,10 @@ class Session:
                 emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"),
                      Line("Para iniciar o login, use /login entrar ou anaconda codex login.", "muted"))
             else:
+                browser = "anaconda codex login" if self.one_shot else "/login entrar"
+                device = "anaconda login dispositivo" if self.one_shot else "/login dispositivo"
                 raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. "
-                                 "Use /login entrar ou anaconda codex login para entrar.")
+                                 f"Use {browser} para entrar pelo navegador. Em um terminal remoto, use {device}.")
         elif command == "/tentativas":
             result = self.run_cli([f"--attempts={arg}"] if arg else ["--attempts"])
             if result is not None:
@@ -1746,12 +1799,14 @@ class Session:
                            "resultados", "muted")]
             shown = 0
             for hit in _by_path(found["results"]):
-                blocks.append(Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),
+                blocks.append(Spans((("accent", _search_location(hit)),
                                      ("", f"  {_safe(hit['snippet'])}")), hang=2))
                 for relation in hit["relations"][:2]:
                     blocks.append(Line(f"  chamada {_path_label(relation['source_path'])}:{relation['source_line']} -> "
                                        f"{_path_label(relation['target_path'])}:{relation['target_line']}", "muted"))
                     shown += 1
+            if any(hit.get("snippet_truncated") for hit in found["results"]):
+                blocks.append(_search_hint(self.one_shot))
             blocks.append(Line(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
                                f"Omitidas: {coverage['relations'] - shown} · "
                                f"Chamadas sem resolução: {coverage['unresolved_calls']}", "muted"))
@@ -1798,11 +1853,22 @@ class Session:
             limitations = [_safe(text).replace("constam em skipped", "constam em Omitidos") for text in graph["limitations"]]
             _fields({"coverage": coverage, "limitations": limitations})
         elif command == "/checkpoint":
+            objective = None
+            if arg:
+                if arg.casefold() == "sem-objetivo":
+                    objective = ""
+                else:
+                    action, *rest = arg.split(maxsplit=1)
+                    if action.casefold() != "objetivo" or not rest:
+                        raise ValueError(f"Use /checkpoint {shown_param(command)}.")
+                    objective = rest[0]
             stored = checkpoint(self.data_dir, self.repo, self.scope, self.model, self.budget,
                                 audit_id=self.audit_id, blue=self.blue, provider=self.provider, skill=self.skill,
                                 slice_line=self.slice_line, use_sources=self.use_sources, include_config=self.include_config,
-                                investigation_id=self.investigation_id, page=self.page)
+                                investigation_id=self.investigation_id, page=self.page, objective=objective)
             emit(Note(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}", "ok"))
+            if objective is not None:
+                emit(Note("Objetivo salvo apenas neste perfil local." if objective else "Objetivo local removido.", "ok"))
         elif command == "/retomar":
             saved = resume(self.data_dir, self.repo)
             self.investigation_id = saved.get("investigation_id")
@@ -1820,6 +1886,8 @@ class Session:
             restart_chat(self.chat)
             emit(Note(f"Sessão retomada · {_path_label(self.scope)} · {_safe(self.model)} · limite de tamanho {self.budget} "
                       "bytes UTF-8", "ok"))
+            if saved.get("objective"):
+                emit(Field("Objetivo local", _safe(saved["objective"])))
             if self.page:
                 emit(Line(f"Use /mais para continuar na linha {self.page['next_line']}.", "muted"))
             if self.investigation_id:

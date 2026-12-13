@@ -89,9 +89,9 @@ def test_help_long_usage_moves_description_to_next_line(rich):
     out = rich(100)
     terminal._help()
     lines = _text(out).splitlines()
-    index = lines.index("  /login [entrar|codex [entrar]|claude-code]")
+    index = lines.index("  /login [entrar|dispositivo|codex [entrar|dispositivo]|claude-code]")
     same_group = next(line for line in lines if line.startswith("  /modelo "))
-    assert lines[index + 1].strip().startswith("consultar autenticação")
+    assert lines[index + 1].strip().startswith("consultar a sessão")
     assert lines[index + 1].index("consultar") == same_group.index("selecionar")  # group's description column
 
 
@@ -111,7 +111,8 @@ def test_help_plain_keeps_legacy_text_and_unglues_long_usages(capsys):
     assert "\n  /ajuda [COMANDO|GRUPO]        mostrar os comandos disponíveis" in out
     assert "\n  /analisar [CAMINHO ou BYTES]  analisar o código Python" in out
     pad = " " * 32
-    assert "\n  /login [entrar|codex [entrar]|claude-code]\n" + pad + "consultar autenticação" in out
+    assert ("\n  /login [entrar|dispositivo|codex [entrar|dispositivo]|claude-code]\n"
+            + pad + "consultar a sessão" in out)
     assert "\n  /decidir ID_DO_ACHADO ESTADO NOTA\n" + pad + "registrar uma decisão humana" in out
     assert "\x1b" not in out
     terminal._help("investigação")

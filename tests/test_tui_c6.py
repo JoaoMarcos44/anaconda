@@ -294,11 +294,23 @@ def test_read_with_a_line_shows_context_and_marks_it(tmp_path, monkeypatch, caps
     assert re.search(r"^▸\s*12 │ {5}b = a$", out, re.M)
 
 
-def test_slice_accepts_path_and_line(tmp_path, monkeypatch, capsys, rich_tty, no_send):
-    repo, profile = _repo(tmp_path, {"app/m.py": _LONG})
-    out = _console([f'/repo "{repo}"', "/fatiar app/m.py:12"], profile, monkeypatch, capsys)
+@pytest.mark.parametrize(("filename", "reference"), [
+    ("app/m.py", "app/m.py:12"),
+    ("app/meu modulo.py", '"app/meu modulo.py":12'),
+])
+def test_slice_accepts_path_and_line(filename, reference, tmp_path, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = _repo(tmp_path, {filename: _LONG})
+    out = _console([f'/repo "{repo}"', f"/fatiar {reference}"], profile, monkeypatch, capsys)
     assert re.search(r"Fatia da linha 12 · linhas 11–12", out)
     assert re.search(r"^▸\s*12 │", out, re.M)
+
+
+def test_cli_read_with_a_line_starts_there_in_a_terminal(tmp_path, capsys, rich_tty, no_send):
+    repo, profile = _repo(tmp_path, {"app/m.py": _LONG})
+    assert cli.main(["ler", "app/m.py:12", "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
+    out = capsys.readouterr().out
+    assert "x9 = 9" not in out
+    assert re.search(r"^▸\s*12 │ {5}b = a$", out, re.M)
 
 
 def test_slice_path_outside_the_repo_is_refused(tmp_path, monkeypatch, capsys, no_send):

@@ -71,14 +71,23 @@ COMMANDS = {
 
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
-_SHOWN_PARAMS = {"/investigar": "CLASSE [criar|detalhes]"}
+_SHOWN_PARAMS = {
+    "/checkpoint": "[objetivo TEXTO|sem-objetivo]",
+    "/limpar": "[manter N]",
+    "/investigar": "CLASSE [criar|detalhes]",
+    "/fatiar": "[CAMINHO:]LINHA|off",
+    "/login": "[entrar|dispositivo|codex [entrar|dispositivo]|claude-code]",
+}
 
 
 # What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
 _SHOWN_DESCRIPTIONS = {
+    "/limpar": "limpar a conversa ou usar /limpar manter N para conservar os N turnos mais recentes e o contexto",
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
-    "/checkpoint": "salvar escopo, modelo e limite de tamanho",
+    "/checkpoint": "salvar escopo, modelo e limite de tamanho, com objetivo local opcional para /retomar",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
+    "/fatiar": "ver a fatia de uma linha em um arquivo Python ou Java e usá-la na conversa",
+    "/login": "consultar a sessão ou entrar com ChatGPT pelo Codex no navegador ou com código de dispositivo",
     "/decidir": "registrar uma decisão humana com justificativa (aceita o ID curto, 8+ caracteres, e o estado "
                 "em português, ex.: em-revisao)",
 }
@@ -103,6 +112,7 @@ COMMAND_EXAMPLES = {
     "/privacidade": ("/privacidade", "anaconda privacidade --repo . --scope src"),
     "/auditar": ("/auditar", "anaconda auditar --repo . --scope src --provider claude-code"),
     "/historico": ("/historico", "anaconda historico --repo ."),
+    "/login": ("/login dispositivo", "anaconda login dispositivo"),
     "/ajuda": ("/ajuda lentes", "anaconda ajuda lentes"),
 }
 
@@ -194,6 +204,19 @@ def unknown_command(name: str) -> ValueError:
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 
 
+def rsi_shell_action(name: str, value: str) -> str | None:
+    if name not in {"/rsi", "/anaconda"}:
+        return None
+    words = value.casefold().split(maxsplit=2)
+    if name == "/anaconda":
+        if not words or words[0] != "rsi":
+            return None
+        words = words[1:]
+    if words and words[0] in {"status", "ciclo"}:
+        return words[0]
+    return None
+
+
 def parse_command(line: str) -> tuple[str, str] | None:
     """Reserve command syntax locally. Free text can still be sent with /perguntar."""
     parts = line.strip().split(maxsplit=1)
@@ -203,6 +226,8 @@ def parse_command(line: str) -> tuple[str, str] | None:
     value = parts[1] if len(parts) == 2 else ""
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
         return None  # "achados importantes no app.py?" is a question; only "/achados ..." or "achados" alone run
+    if action := rsi_shell_action(name, value):
+        raise ValueError(f"Use anaconda rsi {action} no terminal. Coloque as opções depois da ação.")
     codex_args = value.casefold().split() if name == "/codex" else []
     if codex_args[:1] == ["logout"]:
         raise ValueError("Use codex login para entrar ou codex login status para consultar a sessão.")

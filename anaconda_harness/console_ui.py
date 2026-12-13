@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import PurePosixPath
 import re
 import sys
 from collections import deque
 from contextlib import contextmanager
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
@@ -24,7 +25,7 @@ from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
 from .commands import (COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name, first_steps, parse_command,
-                       shown_description, shown_param)
+                       rsi_shell_action, shown_description, shown_param)
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -33,6 +34,7 @@ _RULE_CELLS = 64
 _SUBTITLE = "revisão defensiva de código"
 _PLACEHOLDER = "Digite um comando ou uma pergunta"
 _PLACEHOLDER_SHORT = "Comando ou pergunta"
+_PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler", "/fatiar"})
 
 
 def _fit(text: str, width: int) -> str:
@@ -176,7 +178,7 @@ class _ConsoleCompleter(Completer):
         if command == "login":
             codex_arg = re.fullmatch(r"codex\s+(\S*)", argument, flags=re.IGNORECASE)
             prefix = codex_arg.group(1) if codex_arg else argument
-            options = ("entrar",) if codex_arg else ("entrar", "codex", "claude-code")
+            options = ("entrar", "dispositivo") if codex_arg else ("entrar", "dispositivo", "codex", "claude-code")
             for option in options:
                 if option.startswith(prefix.casefold()):
                     yield Completion(option, start_position=-len(prefix))
@@ -191,23 +193,43 @@ class _ConsoleCompleter(Completer):
             for option in choices[command]:
                 if option.startswith(argument.casefold()):
                     yield Completion(option, start_position=-len(argument))
-            return
-        if command not in {"analisar", "escopo", "ler"}:
+        if "/" + command not in _PATH_COMMANDS:
             return
         quote = argument[0] if argument.startswith(('"', "'")) else ""
-        prefix = argument[1:] if quote else argument
+        argument_path, suffix = argument, ":" if command == "fatiar" else ""
+        if command in {"ler", "fatiar"}:
+            reference_text = argument[:-1] if quote and argument.endswith(quote) else argument
+            if reference := re.fullmatch(r"(.+)(:[0-9]*)", reference_text):
+                argument_path, suffix = reference.groups()
+        prefix = argument_path[1:] if quote else argument_path
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").casefold()
-        count = 0
-        for path in self.paths:
-            if display_path(path) != path or _safe(path) != path or not path.replace("\\", "/").casefold().startswith(prefix):
-                continue
-            candidate = f"{quote}{path}{quote}"
-            yield Completion(candidate, start_position=-len(argument), display=_safe(candidate))
-            count += 1
+        for count, (path, kind) in enumerate(self._path_candidates(command, prefix), 1):
+            candidate = f"{quote}{path}{quote}{suffix}"
+            yield Completion(candidate, start_position=-len(argument), display=_safe(candidate),
+                             display_meta=kind)
             if count == 100:
                 break
+
+    def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
+        seen_folders = set()
+        for path in self.paths:
+            if not path.replace("\\", "/").casefold().startswith(prefix):
+                continue
+            if command == "fatiar" and not path.casefold().endswith((".py", ".java")):
+                continue
+            if display_path(path) != path or _safe(path) != path:
+                continue
+            if command == "escopo":
+                for parent in reversed(PurePosixPath(path).parents[:-1]):
+                    folder = str(parent)
+                    if not folder.casefold().startswith(prefix) or folder in seen_folders:
+                        continue
+                    if display_path(folder) == folder and _safe(folder) == folder:
+                        seen_folders.add(folder)
+                        yield folder, "pasta"
+            yield path, ""
 
 
 # Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
@@ -302,9 +324,6 @@ def _ctrl_c_bindings(ctrl_c: _CtrlC) -> KeyBindings:
     return bindings
 
 
-_PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler"})
-
-
 class _ConsoleUI:
     def __init__(self, commands: dict[str, str], *, input=None, output=None, clock=time.monotonic):
         self._output = output if output is not None else get_app_session().output
@@ -383,7 +402,8 @@ class _ConsoleUI:
                       (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
         text = self._session.default_buffer.text[:128].lstrip()
         if text:
-            name = command_name(text.split(maxsplit=1)[0])
+            words = text.split(maxsplit=1)
+            name = command_name(words[0])
             if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
                 parts = [("", " "), ("class:bottom-toolbar.key", _safe(name)), ("", " " + _safe(shown_param(name))),
                          sep, ("", "Tab completa caminhos depois de /indexar ")]
@@ -396,6 +416,9 @@ class _ConsoleUI:
             elif text.casefold().lstrip("/").split()[:2] == ["codex", "login"]:
                 parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
                          ("", "iniciar login ou consultar autenticação ")]
+            elif action := rsi_shell_action(name, words[1] if len(words) == 2 else ""):
+                parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
+                         ("", "execute no terminal ")]
             elif text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
                 if matches:

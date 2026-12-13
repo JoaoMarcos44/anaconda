@@ -83,6 +83,8 @@ No console, substitua o caminho pelo repositório que você quer revisar. O esco
 
 O Codex é o provedor padrão da conversa. A auditoria formal e o benchmark verificam primeiro se o transporte pode informar o modelo efetivo. O formato atual de `codex exec --json` encerra essa verificação antes de consumir uma chamada. O Claude Code admite auditoria formal quando a identidade observada e as citações conferem. O ANACONDA verifica o cliente nativo oficial antes de executá-lo. No console, selecione `/provedor codex` ou `/provedor claude-code` e `/modelo ID`. Uma avaliação sem confirmação do modelo efetivo fica inconclusiva. [Identidade, recibos e instalação dos clientes](docs/identidade.md) · [Claude Code](docs/claude-code.md)
 
+Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo` e informe no navegador o código mostrado pelo Codex. [Login por dispositivo e regras de OAuth](docs/identidade.md#oauth-do-chatgpt-no-anaconda)
+
 Para entrar com o ChatGPT, digite `/login entrar` no console ou `anaconda codex login` no shell. O Codex oficial abre o navegador quando precisa autenticar e reutiliza uma sessão já confirmada. `/login codex` e `anaconda codex login status` consultam a sessão. O comando `/login entrar` abre o login do Codex mesmo com o Claude Code selecionado. Para entrar com o Claude, use `claude auth login`.
 
 `/daybreak` registra o programa solicitado. A habilitação da conta depende de confirmação do provedor. Para enviar literalmente uma mensagem que começa com um comando, use `anaconda --prompt "/ajuda"`.

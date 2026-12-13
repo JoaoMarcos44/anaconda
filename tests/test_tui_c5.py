@@ -372,6 +372,22 @@ def test_tab_completes_subarguments(text, expected):
     assert found == expected
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("/ler src/tot:12", "src/total mensal.py:12"),
+    ('/ler "src/tot":12', '"src/total mensal.py":12'),
+    ('/ler "src/tot:12"', '"src/total mensal.py":12'),
+    ('/fatiar "src/tot":12', '"src/total mensal.py":12'),
+])
+def test_tab_completes_a_source_reference_without_losing_its_line(text, expected):
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    completer.paths = ("src/total mensal.py", "src/total mensal.txt")
+    completions = list(completer.get_completions(Document(text), CompleteEvent(completion_requested=True)))
+    assert completions[0].text == expected
+    assert completions[0].start_position == -len(text.split(maxsplit=1)[1])
+    if text.startswith("/fatiar"):
+        assert len(completions) == 1
+
+
 @pytest.mark.parametrize("typed", ["/analisar ", "/escopo ", "/ler "])
 def test_toolbar_says_paths_come_after_indexing(typed):
     with _ui() as (ui, _):

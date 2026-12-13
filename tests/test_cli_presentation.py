@@ -250,6 +250,14 @@ def test_narrow_help_fragments_keep_text_and_colour_descriptions_by_default():
     assert ("class:accent", "cache?\"") in fragments
 
 
+@pytest.mark.parametrize("width", [40, 42, 44, 56])
+def test_rich_help_fits_terminal_and_preserves_aliases(width):
+    text = cli._build_parser().format_help(theme.Mode(True, False, True, width))
+    assert all(theme.cells(line) <= width for line in text.splitlines())
+    # Argparse can print a shared metavar or repeat it after every alias.
+    assert re.search(r"--budget-bytes(?: BYTES)?,\s+--budget-tokens BYTES", text)
+
+
 # ---------------------------------------------------------------- argparse errors
 
 @pytest.mark.parametrize("args, message", [

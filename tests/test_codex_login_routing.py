@@ -63,6 +63,19 @@ def test_one_shot_explicit_login_routes_to_codex(args, clients, capsys):
     assert "codex" in capsys.readouterr().out.casefold()
 
 
+def test_device_login_routes_locally_from_shell_and_console(clients):
+    login, codex_status, claude_status, ask = clients
+
+    assert cli.main(["--provider", "claude-code", "login", "dispositivo"]) == 0
+    login.assert_called_once_with(device=True)
+    login.reset_mock()
+    terminal.Session(provider="claude-code").execute("/login codex dispositivo")
+    login.assert_called_once_with(device=True)
+    codex_status.assert_not_called()
+    claude_status.assert_not_called()
+    ask.assert_not_called()
+
+
 @pytest.mark.parametrize(("provider", "command", "expected"), [
     ("codex", "/login", "codex"),
     ("claude-code", "/login", "claude-code"),
@@ -88,12 +101,17 @@ def test_diagnostics_do_not_start_login_and_offer_next_step(provider, command, e
         assert "claude auth login" in output
 
 
-def test_failed_codex_diagnostic_offers_explicit_login(clients):
+def test_failed_codex_diagnostic_offers_explicit_login(clients, capsys):
     login, codex_status, claude_status, ask = clients
     codex_status.return_value = False
 
-    with pytest.raises(ValueError, match=r"/login entrar|anaconda codex login"):
+    with pytest.raises(ValueError, match=r"/login entrar") as error:
         terminal.Session(provider="codex").execute("/login")
+    assert "/login dispositivo" in str(error.value)
+
+    assert cli.main(["codex", "login", "status"]) == 1
+    message = capsys.readouterr().err
+    assert "anaconda codex login" in message and "anaconda login dispositivo" in message
 
     login.assert_not_called()
     claude_status.assert_not_called()
@@ -236,5 +254,6 @@ def test_login_help_and_completions_explain_explicit_action(capsys):
 
     assert {"entrar", "codex", "claude-code"} <= set(completions("/login "))
     assert "entrar" in completions("/login codex ")
+    assert "dispositivo" in completions("/login codex ")
     assert "login" in completions("codex ")
     assert "status" in completions("codex login ")

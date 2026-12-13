@@ -5,6 +5,7 @@ import ast
 from dataclasses import dataclass
 from functools import lru_cache
 import io
+from operator import eq
 from pathlib import PurePosixPath
 import re
 import tokenize
@@ -935,20 +936,35 @@ def _near(left, right):
     if min(len(left), len(right)) < 6 or abs(len(left) - len(right)) > 1:
         return False
     if len(left) == len(right):
-        diff = [i for i, (a, b) in enumerate(zip(left, right)) if a != b]
-        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
-                                  and left[diff[0]] == right[diff[1]] and left[diff[1]] == right[diff[0]])
-    short, long_ = sorted((left, right), key=len)
-    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+        pairs = zip(left, right)
+        edited = False
+        for a, b in pairs:
+            if a == b:
+                continue
+            if edited:
+                return False
+            edited = True
+            # After a substitution the next pair agrees, or it completes a swap.
+            c, d = next(pairs, (None, None))
+            if c != d and (a != d or b != c):
+                return False
+        return True
+    short, longer = (left, right) if len(left) < len(right) else (right, left)
+    # At the first mismatch only the longer key can skip a character.
+    for i, char in enumerate(short):
+        if char != longer[i]:
+            return short[i:] == longer[i + 1:]
+    return True  # The extra character is at the end.
 
 
 _QUALIFIED_MENTION = re.compile(r"(?<![\w$.:/\\])([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
                                 r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
-_PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]*)`?(?![\w$.:/\\])")
+_PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]{2,})`?(?![\w$.:/\\])")
+_CAMEL_TRANSITION = re.compile(r"[a-z][A-Z]")
 
 
 def _code_like(word, quoted):
-    return quoted or ("_" in word.strip("_") or re.search(r"[a-z][A-Z]", word) is not None)
+    return quoted or ("_" in word.strip("_") or _CAMEL_TRANSITION.search(word) is not None)
 
 
 def _mentions(question, suffixes):
@@ -956,16 +972,26 @@ def _mentions(question, suffixes):
 
     Only qualified or backquoted mentions may match a near spelling; a bare word must match exactly.
     """
-    found, taken = [], []
+    found, qualified_ends = [], []
     for match in _QUALIFIED_MENTION.finditer(question):
         if "." + match.group(2).casefold() in suffixes:
             continue
         found.append((match.start(), match.group(1), match.group(2), True))
-        taken.append(match.span())
-    for match in _PLAIN_MENTION.finditer(question):
+        qualified_ends.append(match.end())
+    # Until sorting, the first entries in found hold the starts of the qualified spans.
+    pos = 0
+    # A sentence-final period is punctuation. Internal dots still separate paths and qualified names.
+    end = len(question.rstrip())
+    if question.endswith(".", 0, end):
+        end -= 1
+    for match in _PLAIN_MENTION.finditer(question, 0, end):
+        while pos < len(qualified_ends) and qualified_ends[pos] <= match.start():
+            pos += 1
+        if pos < len(qualified_ends) and found[pos][0] <= match.start():
+            continue
         word = match.group(1)
         quoted = match.group(0).startswith("`") and match.group(0).endswith("`")
-        if any(a <= match.start() < b for a, b in taken) or not _code_like(word, quoted) or len(word) < 3:
+        if not _code_like(word, quoted):
             continue
         found.append((match.start(), "", word, quoted))
     return sorted(found)
@@ -976,10 +1002,22 @@ def mentions_code(question, suffixes=frozenset()):
     return bool(_mentions(question, suffixes))
 
 
+def changed_mentions(question, previous, suffixes):
+    """A follow-up names code differently. Positions may change without changing the requested names."""
+    if question == previous:
+        return False
+    current = _mentions(question, suffixes)
+    if not current:
+        return False
+    prior = _mentions(previous, suffixes)
+    return len(current) != len(prior) or any(a[1:] != b[1:] for a, b in zip(current, prior))
+
+
 def _candidates(owner, leaf, found, fuzzy):
-    leaf_key, owner_key = _key(leaf), _key(owner)
-    same = (lambda a, b: _near(a, b)) if fuzzy else (lambda a, b: a == b)
+    leaf_key = _key(leaf)
+    same = _near if fuzzy else eq
     if owner:
+        owner_key = _key(owner)
         return [d for d in found if d.owner and same(_key(d.owner), owner_key) and same(_key(d.leaf), leaf_key)]
     return [d for d in found if same(_key(d.leaf), leaf_key)]
 
@@ -987,13 +1025,36 @@ def _candidates(owner, leaf, found, fuzzy):
 def named_definitions(question, found, suffixes=frozenset(), limit=3):
     """Definitions the question names, in mention order; () when a name is ambiguous or too many are named."""
     named = []
+    seen = set()
     for _, owner, leaf, fuzzy in _mentions(question, suffixes):
+        # A later quoted mention can allow a near match that a bare word did not.
+        key = (owner, leaf, fuzzy)
+        if key in seen:
+            continue
+        seen.add(key)
         matches = _candidates(owner, leaf, found, False) or (_candidates(owner, leaf, found, True) if fuzzy else [])
-        if len({(d.path, d.name, d.first) for d in matches}) > 1:
+        if not matches:
+            continue
+        # A literal spelling outranks normalized matches, even if several appeared first.
+        best = None
+        exact = ambiguous = False
+        for d in matches:
+            literal = d.leaf == leaf and (not owner or d.owner == owner)
+            if best is None or (literal and not exact):
+                best, exact, ambiguous = d, literal, False
+            elif not ambiguous and literal == exact and (
+                d.path != best.path or d.name != best.name or d.first != best.first
+            ):
+                if exact:
+                    return ()
+                ambiguous = True
+        if ambiguous:
             return ()
-        if matches and matches[0] not in named:
-            named.append(matches[0])
-    return tuple(named) if len(named) <= limit else ()
+        if best not in named:
+            named.append(best)
+            if len(named) > limit:
+                return ()
+    return tuple(named)
 
 
 def call_rows(source, caller, callee_leaf, after=5):
