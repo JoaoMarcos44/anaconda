@@ -138,8 +138,8 @@ class Parser(argparse.ArgumentParser):
         body = formatter.format_help()
         start = "\n".join(_wrap(START, width))
         text = _usage_text(width) + "\n\n" + start + "\n\n" + body + "\n" + _examples_text(width)
-        if m.rich and width < 40:  # argparse does not break long option names: break them by cell
-            text = "\n".join(part for line in text.split("\n") for part in theme.wrap(line, m.width, hard=True))
+        if m.rich:
+            text = "\n".join(part for line in text.split("\n") for part in _fit_rich_help_line(line, width))
         return text
 
     def print_help(self, file=None):
@@ -163,6 +163,15 @@ class Parser(argparse.ArgumentParser):
             print(f"{self.prog}: erro: {translate(message)}", file=sys.stderr)
             print("".join(text for _, text in hint), file=sys.stderr)
         self.exit(2)
+
+
+def _fit_rich_help_line(line: str, width: int) -> list[str]:
+    if theme.cells(line) <= width:
+        return [line]
+    # Argparse keeps option aliases on one line. Break between aliases first.
+    if line.startswith("  -"):
+        line = line.replace(", -", ",\n  -")
+    return theme.wrap(line, width, hard=True)
 
 
 def _wrap(text: str, width: int) -> list[str]:
