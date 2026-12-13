@@ -106,3 +106,30 @@ def test_java_same_name_keeps_import_precedence_stages():
     (item,) = found
     assert item.options == (("src/br/loja/Item.java", "Item"), ("src/br/outro/Item.java", "Item"))
     assert item.stages == (1, 2)
+
+
+def test_relative_import_from_parent_does_not_probe_another_source_root():
+    entries = {"loja/api/pedido.py", "loja/taxa.py", "src/loja/taxa.py"}
+    found, omitted = _resolve("loja/api/pedido.py", "", [("taxa.TAXA", "constante", "..")], entries)
+    assert found == [("taxa.TAXA", (("loja/taxa.py", "TAXA"),))]
+    assert not omitted
+
+
+def test_python_module_index_is_shared_by_names_but_not_by_inventories(monkeypatch):
+    aliases = cross_file._aliases
+    scanned = []
+
+    def track(module, scope):
+        scanned.append(module)
+        return aliases(module, scope)
+
+    monkeypatch.setattr(cross_file, "_aliases", track)
+    names = [("TAXA", "constante", ".taxa"), ("calcular", "chamada", "loja.taxa")]
+    entries = {"loja/pedido.py", "src/loja/taxa.py"}
+    found, omitted = _resolve("loja/pedido.py", "", names, entries)
+    assert len(scanned) <= len(entries)
+    assert found == [("calcular", (("src/loja/taxa.py", "calcular"),))]
+    assert omitted == {"TAXA": cross_file.OUTSIDE}
+    found, omitted = _resolve("loja/pedido.py", "", names, {"loja/pedido.py", "loja/taxa.py"})
+    assert not omitted
+    assert found == [("TAXA", (("loja/taxa.py", "TAXA"),)), ("calcular", (("loja/taxa.py", "calcular"),))]

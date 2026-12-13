@@ -306,3 +306,19 @@ def test_external_parameter_types_have_no_producer_search(tmp_path):
     revision = _revision(tmp_path, files)
     dependencies, omitted = _collect(revision, "m/alvo.py", "usar")
     assert not dependencies and not any(item.kind == cross_file.PRODUCER for item in omitted)
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_python_dependency_uses_only_the_relative_package(tmp_path, local):
+    files = {"loja/pedido.py": "from .taxa import TAXA\n\ndef total(valor):\n    return valor * TAXA\n",
+             "src/loja/taxa.py": "TAXA = 99\n"}
+    if local:
+        files["loja/taxa.py"] = "TAXA = 2\n"
+    revision = _revision(tmp_path, files)
+    dependencies, omitted = _collect(revision, "loja/pedido.py", "total")
+    if local:
+        assert _rows(dependencies) == {"loja/taxa.py": {1: "TAXA = 2"}}
+        assert not omitted
+    else:
+        assert not dependencies
+        assert [(item.name, item.reason) for item in omitted] == [("TAXA", cross_file.OUTSIDE)]
