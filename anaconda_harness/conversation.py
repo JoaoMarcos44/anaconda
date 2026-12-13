@@ -557,12 +557,15 @@ def _trace_line_spans(question):
 
     A `name()` read there is code the trace quotes, not a target the operator names.
     """
+    starts = [start for start, _ in _located_frames(question)]
+    if not starts:
+        return []
     lines, offset = [], 0
     for line in question.splitlines(keepends=True):
         lines.append((offset, offset + len(line), line))
         offset += len(line)
     spans = set()
-    for start, _ in _located_frames(question):
+    for start in starts:
         number = bisect_right(lines, start, key=lambda row: row[0]) - 1
         first, last, _ = lines[number]
         if len(question[first:start].split()) > 1:
