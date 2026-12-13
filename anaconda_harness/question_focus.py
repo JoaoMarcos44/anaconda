@@ -997,6 +997,17 @@ def mentions_code(question, suffixes=frozenset()):
     return bool(_mentions(question, suffixes))
 
 
+def changed_mentions(question, previous, suffixes):
+    """A follow-up names code differently. Positions may change without changing the requested names."""
+    if question == previous:
+        return False
+    current = _mentions(question, suffixes)
+    if not current:
+        return False
+    prior = _mentions(previous, suffixes)
+    return len(current) != len(prior) or any(a[1:] != b[1:] for a, b in zip(current, prior))
+
+
 def _candidates(owner, leaf, found, fuzzy):
     leaf_key, owner_key = _key(leaf), _key(owner)
     same = _near if fuzzy else eq

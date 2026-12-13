@@ -1822,7 +1822,7 @@ def _with_cited_data(revision, budget, target, data_names, **options):
 
 
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
-                   question: str = "") -> SourceContext:
+                   question: str = "", previous: SourceContext | None = None) -> SourceContext:
     if revision.line is not None:
         return _slice_context(revision, budget)
     filenames, functions = target
@@ -1850,6 +1850,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             context = None
         if context is not None:
             return _with_referenced_data(_with_companions(context, companions, budget), revision, budget)
+    if previous is not None and not any(target):
+        # An unproven follow-up must not widen the selection to the entire scope.
+        return previous
     cited = target
     target = _without_frames(target, index.entries)
     if any(target):
@@ -2039,12 +2042,22 @@ class Conversation:
             return
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
-        if self.context is None:
+        context = self.context
+        last_question = self.history[-1][0] if self.history else ""
+        if context is None or (revision.line is None and not any(target)
+                               and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES)):
             # Reserve half the remaining bytes for the question and conversation.
             available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             if any(target):
                 available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
-            self.context = _build_context(revision, available, target, scoped_java=scoped_java, question=question)
+            context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
+                                     previous=self.context)
+        if self.context is not None and context.text != self.context.text:
+            # A new inferred selection needs its own history and confirmation, just like an explicit target.
+            self.clear(preserve_last_response=True)
+            self.binding = binding
+        if self.context is None:
+            self.context = context
             self.target = target
             self.builds += 1
         else:
