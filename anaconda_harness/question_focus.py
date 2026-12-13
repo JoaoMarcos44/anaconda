@@ -960,10 +960,11 @@ def _near(left, right):
 _QUALIFIED_MENTION = re.compile(r"(?<![\w$.:/\\])([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
                                 r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
 _PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]*)`?(?![\w$.:/\\])")
+_CAMEL_TRANSITION = re.compile(r"[a-z][A-Z]")
 
 
 def _code_like(word, quoted):
-    return quoted or ("_" in word.strip("_") or re.search(r"[a-z][A-Z]", word) is not None)
+    return quoted or ("_" in word.strip("_") or _CAMEL_TRANSITION.search(word) is not None)
 
 
 def _mentions(question, suffixes):
