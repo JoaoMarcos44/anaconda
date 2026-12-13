@@ -972,22 +972,22 @@ def _mentions(question, suffixes):
 
     Only qualified or backquoted mentions may match a near spelling; a bare word must match exactly.
     """
-    found, taken = [], []
+    found, qualified_ends = [], []
     for match in _QUALIFIED_MENTION.finditer(question):
         if "." + match.group(2).casefold() in suffixes:
             continue
         found.append((match.start(), match.group(1), match.group(2), True))
-        taken.append(match.span())
-    # Both scans run left to right. A finished qualified span cannot contain a later word.
+        qualified_ends.append(match.end())
+    # Until sorting, the first entries in found hold the starts of the qualified spans.
     pos = 0
     # A sentence-final period is punctuation. Internal dots still separate paths and qualified names.
     end = len(question.rstrip())
     if question.endswith(".", 0, end):
         end -= 1
     for match in _PLAIN_MENTION.finditer(question, 0, end):
-        while pos < len(taken) and taken[pos][1] <= match.start():
+        while pos < len(qualified_ends) and qualified_ends[pos] <= match.start():
             pos += 1
-        if pos < len(taken) and taken[pos][0] <= match.start():
+        if pos < len(qualified_ends) and found[pos][0] <= match.start():
             continue
         word = match.group(1)
         quoted = match.group(0).startswith("`") and match.group(0).endswith("`")
