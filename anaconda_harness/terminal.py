@@ -734,9 +734,21 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
 
 
 def _by_path(hits) -> list:
-    """Screen order of /buscar: path in natural order, then line (the JSON keeps the search order)."""
-    return sorted(hits, key=lambda hit: (report_ui.natural(hit["path"]),
+    """Show whole names first, retaining natural path and line order in each group."""
+    return sorted(hits, key=lambda hit: (not hit.get("exact_match"), report_ui.natural(hit["path"]),
                                          hit["start_line"] if isinstance(hit.get("start_line"), int) else 0))
+
+
+def _search_location(hit: dict) -> str:
+    location = f"{_path_label(hit['path'])}:{hit['start_line']}"
+    if hit.get("snippet_truncated"):
+        location += f"  (trecho, col. {hit['snippet_start_column']})"
+    return location
+
+
+def _search_hint(one_shot: bool) -> Line:
+    action = "anaconda ler CAMINHO:LINHA com as mesmas opções" if one_shot else "/ler CAMINHO:LINHA"
+    return Line(f"Para ler a linha completa, use {action}.", "muted")
 
 
 def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> list:
@@ -756,7 +768,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     shown = 0
     for hit in _by_path(found["results"]):
         snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
-        fragments += theme.render([Line(""), Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),))], m)
+        fragments += theme.render([Line(""), Spans((("accent", _search_location(hit)),))], m)
         fragments += code_fragments([(line, "") for line in snippet.split("\n")], indent=4)
         relations = [Spans((("muted", "    chamada "),
                             ("", f"{_path_label(relation['source_path'])}:{relation['source_line']}"),
@@ -765,6 +777,8 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
                      for relation in hit["relations"][:2]]
         shown += len(relations)
         fragments += theme.render(relations, m)
+    if any(hit.get("snippet_truncated") for hit in found["results"]):
+        fragments += theme.render([_search_hint(one_shot)], m)
     if not found["results"]:
         fragments += theme.render([_none(), Line("  " + _cli(_HUNT, one_shot), "muted")], m)
     fragments += theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
@@ -1762,12 +1776,14 @@ class Session:
                            "resultados", "muted")]
             shown = 0
             for hit in _by_path(found["results"]):
-                blocks.append(Spans((("accent", f"{_path_label(hit['path'])}:{hit['start_line']}"),
+                blocks.append(Spans((("accent", _search_location(hit)),
                                      ("", f"  {_safe(hit['snippet'])}")), hang=2))
                 for relation in hit["relations"][:2]:
                     blocks.append(Line(f"  chamada {_path_label(relation['source_path'])}:{relation['source_line']} -> "
                                        f"{_path_label(relation['target_path'])}:{relation['target_line']}", "muted"))
                     shown += 1
+            if any(hit.get("snippet_truncated") for hit in found["results"]):
+                blocks.append(_search_hint(self.one_shot))
             blocks.append(Line(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
                                f"Omitidas: {coverage['relations'] - shown} · "
                                f"Chamadas sem resolução: {coverage['unresolved_calls']}", "muted"))

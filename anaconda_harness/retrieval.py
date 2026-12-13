@@ -24,7 +24,8 @@ MAX_RELATIONS = 2_048
 MAX_RELATIONS_PER_RESULT = 16
 
 _WORDS = re.compile(r"[^\W_]+(?:_[^\W_]+)*", re.UNICODE)
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_PART_BOUNDARY = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])")
+_IDENTIFIER = re.compile(r"\w+")
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda)
 _COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -35,8 +36,37 @@ def _tokens(text: str) -> set[str]:
     for match in _WORDS.finditer(text):
         word = match.group()
         result.add(word.casefold())
-        result.update(part.casefold() for part in _CAMEL.sub("_", word).split("_") if part)
+        result.update(part.casefold() for part in _PART_BOUNDARY.split(word) if part)
     return result
+
+
+def _first_span(line: str, terms: set[str]) -> tuple[int, int] | None:
+    """Locate a whole word or a component without offsets into case-folded text."""
+    for match in _WORDS.finditer(line):
+        word = match.group()
+        if word.casefold() in terms:
+            return match.span()
+        start = 0
+        for boundary in _PART_BOUNDARY.finditer(word):
+            if word[start:boundary.start()].casefold() in terms:
+                return match.start() + start, match.start() + boundary.start()
+            start = boundary.end()
+        if word[start:].casefold() in terms:
+            return match.start() + start, match.end()
+    return None
+
+
+def _snippet_offset(line: str, terms: set[str], exact: tuple[int, int] | None) -> int:
+    if len(line) <= MAX_SNIPPET_CHARS:
+        return 0
+    span = exact or _first_span(line, terms)
+    if span is None:
+        return 0  # A path or relation alone matched.
+    start, end = span
+    if end <= MAX_SNIPPET_CHARS:
+        return 0
+    padding = max(0, (MAX_SNIPPET_CHARS - (end - start)) // 2)
+    return min(len(line) - MAX_SNIPPET_CHARS, max(0, start - padding))
 
 
 def _safe_path(path: str) -> bool:
@@ -341,25 +371,37 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                 row["relations"].add(relation)
                 relation_count += 1
 
-    rows = []
+    words = _IDENTIFIER.findall(query)
+    whole = words[0].casefold() if len(words) == 1 else None
+    ranked = []
     for (path, line), value in candidates.items():
-        relations = sorted(value["relations"])
-        relations = relations[:MAX_RELATIONS_PER_RESULT]
-        lexical = value["lexical"]
-        structural = len(value["relations"])
-        snippet = lines_by_path[path][line - 1]
-        rows.append({
+        exact = None
+        if value["lexical"] and whole:
+            matches = _IDENTIFIER.finditer(lines_by_path[path][line - 1])
+            exact = next((m.span() for m in matches if m.group().casefold() == whole), None)
+        score = value["lexical"] + (2 if value["relations"] else 0)
+        ranked.append((exact is None, -score, path, line, exact))
+
+    # Path and line uniquely identify a candidate. Materialize only the visible snippets.
+    ranked.sort()
+    returned = []
+    for _, negative_score, path, line, exact in ranked[:MAX_RESULTS]:
+        value = candidates[path, line]
+        relations = sorted(value["relations"])[:MAX_RELATIONS_PER_RESULT]
+        source_line = lines_by_path[path][line - 1]
+        offset = _snippet_offset(source_line, terms, exact)
+        returned.append({
             "path": path, "oid": index.entries[path].oid, "start_line": line, "end_line": line,
-            "snippet": _safe_line(snippet[:MAX_SNIPPET_CHARS]),
-            "snippet_truncated": len(snippet) > MAX_SNIPPET_CHARS,
-            "score": lexical + (2 if structural else 0),
-            "signals": {"lexical": lexical, "structural": structural},
+            "snippet": _safe_line(source_line[offset:offset + MAX_SNIPPET_CHARS]),
+            "snippet_start_column": offset + 1,
+            "snippet_truncated": len(source_line) > MAX_SNIPPET_CHARS,
+            "exact_match": exact is not None,
+            "score": -negative_score,
+            "signals": {"lexical": value["lexical"], "structural": len(value["relations"])},
             "relations": [{"kind": "calls", "source_path": src, "source_line": src_line,
                            "target_path": dest, "target_line": dest_line}
                           for src, src_line, dest, dest_line in relations],
         })
-    rows.sort(key=lambda row: (-row["score"], row["path"], row["start_line"]))
-    returned = rows[:MAX_RESULTS]
     omitted_relations = relation_count - sum(len(row["relations"]) for row in returned)
     coverage = {
         "eligible_files": len(index.entries), "read_files": len(batch.files),
@@ -371,8 +413,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         **parse_counts, "seeded_functions": len(seeded), "examined_calls": examined_calls,
         "unresolved_calls": unresolved, "relations": relation_count,
         "relations_limit_reached": relations_limited, "unexamined_functions": unexamined_functions,
-        "omitted_relations": omitted_relations, "candidate_results": len(rows),
-        "returned_results": len(returned), "omitted_results": max(0, len(rows) - MAX_RESULTS),
+        "omitted_relations": omitted_relations, "candidate_results": len(ranked),
+        "returned_results": len(returned), "omitted_results": max(0, len(ranked) - MAX_RESULTS),
         "skipped": dict(sorted(batch.skipped.items())),
     }
     return {

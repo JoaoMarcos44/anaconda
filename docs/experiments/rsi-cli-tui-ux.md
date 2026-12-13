@@ -103,3 +103,45 @@ O login por dispositivo também funciona com a saída padrão redirecionada se
 a saída de erros continuar no terminal. O teste em pseudoterminal usou um
 subprocesso simulado. O código de teste apareceu no terminal e o texto de
 confirmação ficou no pipe. A rodada de autenticação passou com 100 testes.
+
+## Busca por nome e leitura da ocorrência
+
+A continuação parte de `eaa933b`. Ao procurar `saldo`, 24 nomes como
+`saldo_mensal_0` em um arquivo anterior ocupavam todas as 20 vagas.
+A nova ordem prioriza a palavra inteira antes do corte, inclusive em
+`saldo()`. A pontuação e o limite permanecem iguais. As consultas com
+várias palavras continuam usando a ordenação anterior.
+
+| Controle local | Base | Candidato |
+| --- | ---: | ---: |
+| Palavra inteira no primeiro resultado entre 24 nomes parecidos | 0/8 | 8/8 |
+| Termo visível depois de 480 caracteres de texto | 0/8 | 8/8 |
+| Consultas sem ocorrência com lista vazia | 8/8 | 8/8 |
+| Busca por componente com os 24 candidatos esperados | 8/8 | 8/8 |
+| Palavra inteira no primeiro resultado em sete arquivos do projeto | 52/110 | 110/110 |
+| Palavra inteira entre os primeiros 20 nesses arquivos | 110/110 | 110/110 |
+
+O controle independente usa os arquivos de `anaconda_harness` da base
+`commands.py`, `console_ui.py`, `launcher.py`, `reader.py`, `report_ui.py`,
+`retrieval.py` e `session_state.py` na raiz de um repositório temporário.
+Extraia as palavras com `re.findall(r"\w+", texto)`, aplique `casefold()`
+e remova repetições. Separe cada palavra distinta nos sublinhados e conte
+os componentes que diferem da palavra original. Consulte cada palavra
+alfabética de três ou mais caracteres que também apareça como componente
+pelo menos duas vezes. Confira a palavra inteira na linha original do
+primeiro resultado JSON. Os totais de candidatos e relações permaneceram
+iguais nas 110 consultas. A medida cobre localização textual. Uma palavra
+inteira em comentário também conta como acerto.
+
+O recorte usa a posição na linha original, inclusive em nomes compostos
+maiores que a janela. A montagem dos trechos e das relações ocorre apenas
+para os resultados retornados. Em dois arquivos JavaScript com 20 mil
+linhas `x` cada, a busca por `x` teve pico de alocações Python de 45.146.824
+bytes na base e 27.242.447 no candidato. A medição usa `tracemalloc` em
+Python 3.12 após carregar o inventário e uma consulta de aquecimento.
+
+Para repetir os testes de regressão, execute
+`python -m pytest -q tests/test_search_relation_display.py`.
+Em pseudoterminais de 42, 50, 80 e 120 colunas, a busca priorizou o nome
+inteiro, mostrou a ocorrência no fim de uma linha longa e permitiu abrir
+o arquivo com espaço no nome na linha selecionada.

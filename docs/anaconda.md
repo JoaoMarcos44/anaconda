@@ -112,6 +112,18 @@ mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o 
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
 O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` ou pela CLI. Cada tentativa registra um ID, seleção por SHA-256, commit, provedor, modelo, horário e estado. Uma auditoria concluída referencia o relatório na mesma transação. Uma recusa aparece como `refused`, um cancelamento como `interrupted` e outra falha como `failed`. Se o processo terminar sem registrar o resultado, a linha fica em `started`. O recebimento do prompt e a cobrança dependem dos registros do provedor. Perguntas de conversa continuam em memória.
 
+Ao buscar uma palavra, como em `/buscar saldo` ou `anaconda buscar saldo`,
+as linhas com a palavra inteira vêm antes de nomes como `saldo_mensal`.
+A comparação ignora maiúsculas e minúsculas. Dentro de cada grupo, a tela
+ordena por caminho e linha. O JSON de `--search` indica o grupo em
+`exact_match` e ordena por pontuação decrescente dentro dele. Uma ocorrência
+pode estar em um comentário, em uma definição ou em outro uso da palavra.
+
+Em linhas longas, o trecho de até 240 caracteres se desloca para mostrar
+a ocorrência. A coluna informada em `snippet_start_column` começa em 1 e
+conta caracteres da linha original antes de escapar os controles.
+A tela identifica o recorte e mostra como abrir a linha inteira.
+
 A leitura respeita a política e o escopo ativos. Arquivos com sinais de privacidade
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
