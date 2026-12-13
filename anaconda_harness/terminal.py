@@ -1115,9 +1115,9 @@ class Session:
         self.ast_cache = AstCache()
 
     def read_page(self, path: str, previous=None):
-        self.page = None
         requested_line = None
         if previous:
+            self.page = None
             start = previous["next_line"]
         else:
             path, requested_line = _read_reference(path)
@@ -1131,6 +1131,7 @@ class Session:
             return
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
+        self.page = None
         rich = _rich()
         if rich:
             emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {result['total_lines']} linhas"))

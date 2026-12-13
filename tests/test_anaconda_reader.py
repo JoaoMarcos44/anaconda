@@ -328,6 +328,22 @@ def test_one_shot_reader_offers_a_continuation_in_the_shell(repo, tmp_path, caps
     assert "parcela060" not in next_page and "parcela061" in next_page
 
 
+@pytest.mark.parametrize("mistyped", ["src/inexistente.py", "src/curto.py:400"])
+def test_a_failed_new_read_preserves_pending_navigation(repo, tmp_path, capsys, mistyped):
+    write(repo, "src/long.py", "".join(f"linha_{number:03} = {number}\n" for number in range(1, 131)))
+    write(repo, "src/curto.py", "valor = 1\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+
+    session.execute("/ler src/long.py")
+    capsys.readouterr()
+    with pytest.raises(ValueError):
+        session.execute(f"/ler {mistyped}")
+
+    session.execute("/mais")
+    assert "linha_061 = 61" in capsys.readouterr().out
+
+
 def test_literal_posix_colons_in_git_paths_survive_line_references(repo, tmp_path, capsys):
     write(repo, "src/ordinary.py", "value = 1\n")
     commit(repo)
