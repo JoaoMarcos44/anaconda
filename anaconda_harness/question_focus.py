@@ -1032,10 +1032,25 @@ def named_definitions(question, found, suffixes=frozenset(), limit=3):
             continue
         seen.add(key)
         matches = _candidates(owner, leaf, found, False) or (_candidates(owner, leaf, found, True) if fuzzy else [])
-        if len({(d.path, d.name, d.first) for d in matches}) > 1:
+        if not matches:
+            continue
+        # A literal spelling outranks normalized matches, even if several appeared first.
+        best = None
+        exact = ambiguous = False
+        for d in matches:
+            literal = d.leaf == leaf and (not owner or d.owner == owner)
+            if best is None or (literal and not exact):
+                best, exact, ambiguous = d, literal, False
+            elif not ambiguous and literal == exact and (
+                d.path != best.path or d.name != best.name or d.first != best.first
+            ):
+                if exact:
+                    return ()
+                ambiguous = True
+        if ambiguous:
             return ()
-        if matches and matches[0] not in named:
-            named.append(matches[0])
+        if best not in named:
+            named.append(best)
             if len(named) > limit:
                 return ()
     return tuple(named)
