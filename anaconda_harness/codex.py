@@ -95,10 +95,16 @@ def login_chatgpt(*, device: bool = False) -> None:
     argv, env = executable(), _oauth_environment()
     if _login_status(argv, env):
         return
+    stdout_tty, stderr_tty = sys.stdout.isatty(), sys.stderr.isatty()
+    native_stdout = None if stdout_tty else subprocess.DEVNULL
     if device:
-        if not sys.stdout.isatty():
+        if not (stdout_tty or stderr_tty):
             raise ProviderError("terminal_required", "Use um terminal com a saída visível para receber o código do Codex.")
-        print("Abra no navegador o endereço exibido pelo Codex e informe o código. Ctrl+C para cancelar.", flush=True)
+        terminal = sys.stdout if stdout_tty else sys.stderr
+        if not stdout_tty:
+            native_stdout = terminal
+        print("Abra no navegador o endereço exibido pelo Codex e informe o código. Ctrl+C para cancelar.",
+              file=terminal, flush=True)
     else:
         print("Conclua o login no navegador aberto pelo Codex. Ctrl+C para cancelar.", flush=True)
     args = [*argv, *_CHATGPT_CONFIG, "login"]
@@ -110,8 +116,8 @@ def login_chatgpt(*, device: bool = False) -> None:
             # URLs out of redirected output, conversation history and the Ledger.
             with interactive_process(args, cwd=cwd, env=env,
                                      stdin=None if sys.stdin.isatty() else subprocess.DEVNULL,
-                                     stdout=None if sys.stdout.isatty() else subprocess.DEVNULL,
-                                     stderr=None if sys.stderr.isatty() else subprocess.DEVNULL) as process:
+                                     stdout=native_stdout,
+                                     stderr=None if stderr_tty else subprocess.DEVNULL) as process:
                 result = process.wait(timeout=300)
         except subprocess.TimeoutExpired:
             if device:
