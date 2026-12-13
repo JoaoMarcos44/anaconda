@@ -352,3 +352,33 @@ def test_completed_investigation_requires_a_reason(project):
     with pytest.raises(ValueError):
         investigations.update(profile, repo, iid, {"type": "complete", "reason": ""}, request_id="invalid")
     assert investigations.get(profile, iid)["status"] == "active"
+
+
+@pytest.mark.parametrize("field, pattern", [("targets", "src/item{}.py"), ("configs", "item{}.json")])
+def test_case_rejects_unusable_path_counts_without_losing_previous_context(project, field, pattern):
+    from anaconda_harness import hypothesis, snapshot
+
+    repo, profile = project
+    limit = hypothesis.MAX_TARGETS if field == "targets" else hypothesis.MAX_CONFIGS
+    paths = [pattern.format(i) for i in range(limit + 1)]
+    for path in paths:
+        (repo / path).write_text("{}\n", encoding="utf-8")
+    git(repo, "add", *paths)
+    git(repo, "commit", "-qm", "boundary")
+    iid = start(project)["id"]
+
+    def set_paths(values, request_id):
+        event = {"type": "set", "fields": {field: values, "next_action": request_id}}
+        return investigations.update(profile, repo, iid, event, request_id=request_id)
+
+    saved = set_paths(paths[:-1], "valid")
+    with pytest.raises(ValueError, match=field):
+        set_paths(paths, "excess")
+    restored = investigations.resume(profile, repo, iid)
+    assert restored["revisions"] == saved["revisions"]
+    assert restored["next_action"] == "valid"
+    context = investigations.audit_context(profile, repo, iid)
+    selected, _ = hypothesis.selection_context(
+        repo, snapshot.inventory(repo, context["scope"]), context["targets"], context["configs"],
+        profile, 32_000, lambda files: str(files))
+    assert set(paths[:-1]) <= selected.keys()
