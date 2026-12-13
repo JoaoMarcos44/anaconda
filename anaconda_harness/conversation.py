@@ -804,10 +804,15 @@ def _definition_lines(source, names):
 
 
 def _python_target_context(revision, path, source, name, budget):
-    *variants, external = _conversation_source_variants(source, name, budget)
-    if not variants[0]:
+    body, module, helper, mapping, external = _conversation_source_variants(source, name, budget)
+    if not body:
         return None
-    rows, with_module, with_helper, with_mapping = (cross_file.lean_rows(path, source, lines) for lines in variants)
+    # The slicer shares the widest row set with tiers that need no separate fallback.
+    with_mapping = cross_file.lean_rows(path, source, mapping)
+    rows, with_module, with_helper = (
+        with_mapping if lines is mapping else cross_file.lean_rows(path, source, lines)
+        for lines in (body, module, helper)
+    )
 
     definitions = _definition_lines(source, external)
 
