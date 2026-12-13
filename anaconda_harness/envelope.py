@@ -77,6 +77,8 @@ def _envelope_line(line: str) -> bool:
 
 
 def legend(text: str) -> str:
+    if r"\U{" not in text:
+        return LEGEND_HEAD
     escaped = any(_envelope_line(line) and _ESCAPE.search(line) for line in text.split("\n"))
     return LEGEND_HEAD + (_LEGEND_ESCAPE if escaped else "")
 
@@ -85,8 +87,7 @@ def framed(text: str) -> str:
     """The text with one legend on top, rebuilt for its body, when it holds a block or a label line."""
     if text.startswith(LEGEND_HEAD):
         text = text.partition("\n")[2]
-    lines = text.split("\n")
-    if not any(line.startswith("@@ ") or line.startswith(UNRESOLVED) for line in lines):
+    if not text.startswith(("@@ ", UNRESOLVED)) and "\n@@ " not in text and "\n" + UNRESOLVED not in text:
         return text
     return legend(text) + "\n" + text
 
