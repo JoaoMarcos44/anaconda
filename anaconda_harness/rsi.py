@@ -5,6 +5,8 @@ Nada é aplicado no repositório principal: o candidato aceito fica VALIDADO no 
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
@@ -17,6 +19,7 @@ import time
 from typing import Callable, Sequence
 
 from . import implementation
+from .display import safe_text
 from .ledger import patch_attempt, transicionar_patch
 from .locking import audit_lock
 from .patch_prompt import extrair_resposta
@@ -250,15 +253,17 @@ def _hash_entrada(entrada: dict) -> str:
     return _sha(json.dumps(corpo, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
 
-def _linhas_diario(caminho: Path) -> list[str]:
-    """Só '\\n' separa entradas (splitlines também quebraria em U+2028/U+2029/U+0085); descarta o vazio final."""
-    linhas = caminho.read_text("utf-8").split("\n")
-    return linhas[:-1] if linhas and linhas[-1] == "" else linhas
+def _linhas_diario(caminho: Path) -> Iterator[str]:
+    """Lê uma entrada por vez, preservando separadores Unicode dentro dos campos."""
+    try:
+        fluxo = caminho.open(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    with fluxo:
+        yield from fluxo
 
 
-def _cadeia(caminho: Path) -> tuple[int, str]:
-    if not caminho.exists():
-        return 0, GENESE
+def _cadeia(caminho: Path, *, recentes: deque[dict] | None = None) -> tuple[int, str]:
     anterior, total = GENESE, 0
     for seq, linha in enumerate(_linhas_diario(caminho)):
         try:
@@ -270,6 +275,8 @@ def _cadeia(caminho: Path) -> tuple[int, str]:
         if not valido:
             raise IntegridadeViolada(f"Diário RSI adulterado na entrada {seq}.")
         anterior, total = entrada["hash"], seq + 1
+        if recentes is not None:
+            recentes.append(entrada)
     return total, anterior
 
 
@@ -571,18 +578,41 @@ def gerador_por_implementacao(repo: Path, scope: str, data_dir: Path, *, provide
 
 def _status(args) -> int:
     caminho = caminho_diario(args.ledger_dir)
+    recentes = deque(maxlen=10)
     try:
-        total = verificar_diario(caminho)
+        total, ultimo = _cadeia(caminho, recentes=recentes)
     except IntegridadeViolada as exc:
-        print(f"Diário RSI: ADULTERADO — {exc}")
-        return 1
-    print(f"Diário RSI íntegro: {total} entradas ({caminho}).")
-    for linha in _linhas_diario(caminho)[-10:] if total else ():
-        entrada = json.loads(linha)
-        dados = entrada["dados"]
-        detalhe = dados.get("estado") or dados.get("parada") or dados.get("erro") or ""
-        print(f"  {entrada['seq']:>4} {entrada['tipo']:<9} {dados.get('patch_id', '')} {detalhe}")
+        return _erro_status(args.format, "invalid", f"Diário RSI: ADULTERADO — {exc}")
+    except (OSError, UnicodeError):
+        return _erro_status(args.format, "unreadable", f"Não foi possível ler o diário RSI em {safe_text(caminho)}.")
+    resumo = [_resumir_entrada(entrada) for entrada in recentes]
+    if args.format == "json":
+        print(json.dumps({"status": "verified", "total": total, "last_sha256": ultimo if total else None,
+                          "recent": resumo}))
+        return 0
+    print(f"Diário RSI íntegro: {total} entradas ({safe_text(caminho)}).")
+    for entrada in resumo:
+        print(f"  {entrada['seq']:>4} {safe_text(entrada['tipo']):<9} "
+              f"{safe_text(entrada['patch_id'])} {safe_text(entrada['detalhe'])}")
     return 0
+
+
+def _erro_status(formato: str, estado: str, mensagem: str) -> int:
+    if formato == "json":
+        print(json.dumps({"status": estado, "message": mensagem}))
+    else:
+        print(mensagem, file=sys.stderr if estado == "unreadable" else sys.stdout)
+    return 1
+
+
+def _resumir_entrada(entrada: dict) -> dict:
+    dados = entrada["dados"]
+    return {
+        "seq": entrada["seq"],
+        "tipo": entrada["tipo"],
+        "patch_id": dados.get("patch_id", ""),
+        "detalhe": dados.get("estado") or dados.get("parada") or dados.get("erro") or "",
+    }
 
 
 def _diff_para_terminal(diff: str) -> str:
@@ -653,6 +683,7 @@ def main_cli(argv: Sequence[str]) -> int:
     sub = parser.add_subparsers(dest="acao", required=True)
     status = sub.add_parser("status", help="verificar o diário selado e mostrar as últimas entradas")
     status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
+    status.add_argument("--format", choices=("text", "json"), default="text", help="formato da saída do diário")
     ciclo = sub.add_parser("ciclo", help="rodar ciclos com orçamento; exige --authorized e confirmação")
     ciclo.add_argument("--repo", type=Path)
     ciclo.add_argument("--dev-set", type=Path)

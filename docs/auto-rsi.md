@@ -54,11 +54,12 @@ Qualquer outra resposta, ou a entrada fechada, cancela com código 1 e nada é e
 
 ```shell
 anaconda rsi status --ledger-dir .anaconda
+anaconda rsi status --ledger-dir .anaconda --format json
 ```
 
 Cada execução registra entradas encadeadas por hash em `.anaconda/rsi/diario.jsonl`, dentro do diretório informado em `--ledger-dir`. O comando confere a cadeia inteira. Se ela estiver íntegra, mostra o total de entradas e as dez últimas, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
 
-Se alguma linha foi alterada, removida ou reordenada, a saída começa com `Diário RSI: ADULTERADO` e o comando termina com código 1. Nesse caso, trate as execuções registradas como não confiáveis e não aplique os patches delas sem nova validação.
+Se a sequência ou os hashes divergirem, a saída começa com `Diário RSI: ADULTERADO` e o comando termina com código 1. Em JSON, `status` vale `invalid` quando a cadeia diverge e `unreadable` quando o arquivo não pode ser lido. Em caso de sucesso, inclui `total`, as últimas entradas em `recent` e o hash da última entrada em `last_sha256`, nulo quando não há entradas. Guarde uma cópia desse hash fora do diário para comparar com uma leitura posterior da mesma execução. A cadeia por si só não detecta a perda de entradas no fim do arquivo.
 
 ## Estados do patch
 

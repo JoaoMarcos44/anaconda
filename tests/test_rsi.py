@@ -426,6 +426,62 @@ def test_cli_status_verifica_o_diario(ambiente):
     assert codigo == 0 and "íntegro" in saida and "VALIDADO" in saida
 
 
+def test_cli_status_le_o_diario_uma_vez(tmp_path):
+    rsi.registrar(tmp_path, "fim", {"parada": "max_ciclos"})
+    diario = rsi.caminho_diario(tmp_path)
+    abrir = Path.open
+    acessos = []
+
+    def observar(caminho, *args, **kwargs):
+        if caminho == diario:
+            acessos.append(caminho)
+        return abrir(caminho, *args, **kwargs)
+
+    with patch.object(Path, "open", observar):
+        codigo, saida, _, _ = chamar(["rsi", "status", "--ledger-dir", str(tmp_path)])
+    assert codigo == 0 and "max_ciclos" in saida
+    assert acessos == [diario]
+
+
+def test_cli_status_json_mantem_resumo_e_hash_final(tmp_path):
+    args = ["rsi", "status", "--ledger-dir", str(tmp_path), "--format", "json"]
+    codigo, saida, _, _ = chamar(args)
+    assert codigo == 0
+    assert json.loads(saida) == {
+        "status": "verified", "total": 0, "last_sha256": None, "recent": [],
+    }
+    assert not rsi.caminho_diario(tmp_path).exists()
+
+    for _ in range(12):
+        final = rsi.registrar(tmp_path, "fim", {"parada": "max_ciclos", "extra": "omitido"})
+    codigo, saida, _, _ = chamar(args)
+    assert codigo == 0
+    resumo = json.loads(saida)
+    assert resumo["status"] == "verified" and resumo["total"] == 12
+    assert resumo["last_sha256"] == final
+    assert resumo["recent"] == [
+        {"seq": seq, "tipo": "fim", "patch_id": "", "detalhe": "max_ciclos"}
+        for seq in range(2, 12)
+    ]
+
+    caminho = rsi.caminho_diario(tmp_path)
+    caminho.write_text(caminho.read_text("utf-8").replace("max_ciclos", "prazo", 1), encoding="utf-8")
+    codigo, saida, _, _ = chamar(args)
+    assert codigo == 1
+    resumo = json.loads(saida)
+    assert resumo["status"] == "invalid" and "recent" not in resumo
+
+
+def test_cli_status_json_indica_diario_ilegivel(tmp_path):
+    caminho = rsi.caminho_diario(tmp_path)
+    caminho.parent.mkdir()
+    caminho.write_bytes(b"\xff")
+
+    codigo, saida, erro, _ = chamar(["rsi", "status", "--ledger-dir", str(tmp_path), "--format", "json"])
+    assert codigo == 1 and not erro
+    assert json.loads(saida)["status"] == "unreadable"
+
+
 # --- Integridade: vazamento, manifesto, bloqueio, import, régua -------------
 
 class FalsosAvaliadorQuebra(Falsos):
