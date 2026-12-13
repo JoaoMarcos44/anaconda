@@ -28,3 +28,22 @@ python -m pytest -q -p no:cacheprovider tests/test_anaconda_reader.py tests/test
 ## Verificação de OAuth
 
 O fluxo delegado foi conferido nas diretrizes do Codex e no quickstart de Sign in with ChatGPT. O teste local cobre seleção do modo, saída visível do terminal e reconfirmação de sessão com o cliente simulado. A elegibilidade e a autorização efetiva de uma conta específica dependem da sessão do titular e do plano ou workspace. [Regras de autenticação e referência oficial](../identidade.md#oauth-do-chatgpt-no-anaconda)
+
+## Controles de ponta a ponta
+
+A suíte executada em Linux com Python 3.12 e JDK 21 registrou 6.764 testes
+passando na base e 6.777 na revisão `8d5f5ba`. A comparação dos relatórios JUnit
+não encontrou divergência de desfecho nos 6.803 identificadores em comum.
+O teste original de fatiamento foi parametrizado para conferir também um
+arquivo com espaço no nome. As sondas de busca e retomada de investigação
+preservaram os resultados.
+
+O wheel instalado fora do checkout executou a sequência indexar, completar
+uma referência com Tab, ler e avançar em um pseudoterminal real de 50, 80 e 120
+colunas. A leitura em dois processos e o diário JSON também passaram no shell.
+
+Na rodada seguinte, dois testes reproduziram a ausência de sugestões de pasta
+em `/escopo`. O candidato deriva as pastas dos caminhos elegíveis que já estão
+no índice, sem consultar o sistema de arquivos. A rodada focada passou com
+129 testes e um ignorado. A rodada de controle de layout e rotas passou com
+411 testes.
