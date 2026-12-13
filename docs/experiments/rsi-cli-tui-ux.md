@@ -19,6 +19,16 @@ A CLI lia o diário para verificar a cadeia e abria o arquivo uma segunda vez pa
 
 Com o mesmo diário sintético de 20.000 entradas válidas, a saída em texto foi igual. Após importar a CLI e antes de chamar `rsi status`, foi ativado `tracemalloc` em cada checkout. O pico de memória Python caiu de 12.245.631 para 2.266.533 bytes, uma diferença de 81,5%. A medição cobre as alocações rastreadas pelo Python e pertence a essa fixture.
 
+Em uma segunda medição, `tracemalloc` foi ativado após importar também o
+módulo RSI. Isso isolou as alocações da consulta. Cada par produziu a mesma
+saída em texto.
+
+| Entradas | Pico da base em bytes | Pico do candidato em bytes |
+| --- | ---: | ---: |
+| 1.000 | 586.894 | 63.908 |
+| 20.000 | 11.221.406 | 63.976 |
+| 100.000 | 56.010.528 | 63.850 |
+
 Para repetir os testes focados, use o ambiente de testes do projeto.
 
 ```sh
