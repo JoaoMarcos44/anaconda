@@ -92,3 +92,9 @@ O wheel da revisão `33384d4` passou em pseudoterminais reais de 42, 50, 80 e
 120 colunas. A sonda confirmou Tab, leitura, continuidade após uma referência
 inválida e orientação local ao digitar `rsi status` na TUI. A revisão de código
 `6129d7f` passou com 6.786 testes na suíte local.
+
+A revisão `ef21278` passou com 6.787 testes, 27 ignorados e 13 falhas esperadas
+em Linux, Python 3.12 e JDK 21. Os 6.803 identificadores em comum com a base
+tiveram os mesmos desfechos. A análise estática offline do mesmo escopo da
+base examinou os mesmos 15 arquivos nas duas versões, sem chamada a provedor.
+Os dois relatórios passaram na verificação do selo.
