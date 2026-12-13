@@ -9,7 +9,7 @@ import ast
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from hashlib import sha256
 from importlib import import_module
 import io
@@ -83,6 +83,17 @@ class _Cited:
     def directory(self) -> str:
         return PurePosixPath(self.path).parent.as_posix()
 
+    @cached_property
+    def python_modules(self):
+        """Build the alias index once for this resolution, never across inventories."""
+        scope = (self.scope.rpartition("/")[0] or ".") if self.scope in self.entries else self.scope
+        modules = {}
+        for path in self.entries:
+            if path != self.path and path.casefold().endswith(".py"):
+                for alias in _aliases(_module(path), scope):
+                    modules.setdefault(alias, []).append(path)
+        return modules
+
 
 def _under(directory, relative):
     return relative if directory in ("", ".") else f"{directory}/{relative}"
@@ -124,14 +135,15 @@ def _python(cited, item):
     parts, minimum = _python_origin(cited, item.origin, item.name)
     if parts is None:
         return OUTSIDE
-    scope = (cited.scope.rpartition("/")[0] or ".") if cited.scope in cited.entries else cited.scope
-    modules = {}
-    for path in cited.entries:
-        if path.casefold().endswith(".py"):
-            for alias in _aliases(_module(path), scope):
-                modules.setdefault(alias, []).append(path)
-    splits = [[path for path in modules.get(".".join(parts[:split]), ()) if path != cited.path]
-              for split in range(len(parts) - 1, minimum - 1, -1)]
+    splits = []
+    for split in range(len(parts) - 1, minimum - 1, -1):
+        module = ".".join(parts[:split])
+        paths = cited.python_modules.get(module, ())
+        if item.origin.startswith("."):
+            # _python_origin already resolved the package. A shortened alias can
+            # otherwise supply a definition from a different source root.
+            paths = [path for path in paths if _module(path) == module]
+        splits.append(paths)
     if any(path[:-3] + "/__init__.py" in paths for paths in splits for path in paths):
         # `x.py` beside `x/__init__.py`: the import alone does not prove which one Python loads.
         return AMBIGUOUS
