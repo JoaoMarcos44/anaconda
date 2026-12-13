@@ -98,3 +98,8 @@ em Linux, Python 3.12 e JDK 21. Os 6.803 identificadores em comum com a base
 tiveram os mesmos desfechos. A análise estática offline do mesmo escopo da
 base examinou os mesmos 15 arquivos nas duas versões, sem chamada a provedor.
 Os dois relatórios passaram na verificação do selo.
+
+O login por dispositivo também funciona com a saída padrão redirecionada se
+a saída de erros continuar no terminal. O teste em pseudoterminal usou um
+subprocesso simulado. O código de teste apareceu no terminal e o texto de
+confirmação ficou no pipe. A rodada de autenticação passou com 100 testes.

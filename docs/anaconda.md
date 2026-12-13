@@ -51,7 +51,8 @@ Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
 Habilite o login por código nas configurações de segurança do ChatGPT ou nas
 permissões do workspace. Abra em outro dispositivo o endereço exibido pelo
 cliente oficial, entre na sua conta e digite o código. Mantenha a saída do
-terminal visível para receber o código. [Autenticação do Codex em terminais sem navegador](https://developers.openai.com/codex/auth/#login-on-headless-devices)
+terminal visível para receber o código. Se redirecionar a saída padrão,
+mantenha a saída de erros no terminal. [Autenticação do Codex em terminais sem navegador](https://developers.openai.com/codex/auth/#login-on-headless-devices)
 
 No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
 Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
