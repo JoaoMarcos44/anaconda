@@ -1650,12 +1650,12 @@ class Session:
             return False
         elif command == "/login":
             login_args = arg.casefold().split() if arg else []
-            if login_args in (["dispositivo"], ["codex", "dispositivo"]):
-                codex.login_chatgpt(device=True)
-                emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"))
-            elif login_args in (["entrar"], ["codex", "entrar"]):
-                emit(Note("Iniciando autenticação do Codex pelo cliente oficial.", "info"))
-                codex.login_chatgpt()
+            if login_args in (["entrar"], ["codex", "entrar"], ["dispositivo"], ["codex", "dispositivo"]):
+                if login_args[-1] == "dispositivo":
+                    codex.login_chatgpt(device=True)
+                else:
+                    emit(Note("Iniciando autenticação do Codex pelo cliente oficial.", "info"))
+                    codex.login_chatgpt()
                 emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"))
             elif login_args not in ([], ["codex"], ["claude-code"]):
                 raise ValueError(f"Use {'anaconda login' if self.one_shot else '/login'} {shown_param('/login')}.")
@@ -1668,8 +1668,10 @@ class Session:
                 emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"),
                      Line("Para iniciar o login, use /login entrar ou anaconda codex login.", "muted"))
             else:
+                browser = "anaconda codex login" if self.one_shot else "/login entrar"
+                device = "anaconda login dispositivo" if self.one_shot else "/login dispositivo"
                 raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. "
-                                 "Use /login entrar ou anaconda codex login para entrar.")
+                                 f"Use {browser} para entrar pelo navegador. Em um terminal remoto, use {device}.")
         elif command == "/tentativas":
             result = self.run_cli([f"--attempts={arg}"] if arg else ["--attempts"])
             if result is not None:
