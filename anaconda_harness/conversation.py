@@ -380,7 +380,7 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix="", n
     rust = file_suffix == ".rs"
     new_java_methods = ({match.end() for match in _NEW_JAVA_METHOD_PREFIX.finditer(question)}
                         if file_suffix == ".java" else set())
-    trace_lines = _trace_line_spans(question)
+    trace_lines = _trace_line_spans(question) if "()" in question else ()
     for call in re.finditer(r"\(\)", question):
         previous = bisect_right(trace_lines, call.start(), key=lambda span: span[0]) - 1
         if previous >= 0 and call.start() < trace_lines[previous][1]:
