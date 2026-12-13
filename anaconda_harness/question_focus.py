@@ -938,8 +938,12 @@ def _near(left, right):
         diff = [i for i, (a, b) in enumerate(zip(left, right)) if a != b]
         return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
                                   and left[diff[0]] == right[diff[1]] and left[diff[1]] == right[diff[0]])
-    short, long_ = sorted((left, right), key=len)
-    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+    short, longer = (left, right) if len(left) < len(right) else (right, left)
+    # At the first mismatch only the longer key can skip a character.
+    for i, char in enumerate(short):
+        if char != longer[i]:
+            return short[i:] == longer[i + 1:]
+    return True  # The extra character is at the end.
 
 
 _QUALIFIED_MENTION = re.compile(r"(?<![\w$.:/\\])([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
