@@ -1342,13 +1342,16 @@ def _whole_files_context(index, revision, files, raw_text, budget, question=""):
                              restorable=tuple((path, tuple(sorted(covered[path]))) for path in files if covered[path]))
 
     lean = render([], None)
-    if lean.size_bytes > budget or (not dependencies and lean.size_bytes >= raw.size_bytes):
+    if lean.size_bytes > budget:
         return raw
     limit = min(budget, max(int(raw.size_bytes * _DEPENDENCY_SLACK), raw.size_bytes + _DEPENDENCY_FLOOR))
     selected = []
     for item in dependencies:
         if render([*selected, item], None).size_bytes <= limit:
             selected.append(item)
+    # Only a dependency that actually fits can justify a larger numbered representation.
+    if not selected and lean.size_bytes >= raw.size_bytes:
+        return raw
     chained = lean
     for count in range(1, len(selected) + 1):
         chained = render(selected[:count], chained)
