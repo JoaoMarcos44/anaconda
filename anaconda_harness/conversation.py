@@ -1935,6 +1935,8 @@ class Prompt:
         size = self.size()
         if size <= budget:
             return size
+        if not history and (self.sources is None or self.sources.fallback_context is None):
+            return size  # Nothing can be dropped. The caller reports the budget error.
         # JSON escapes embedded newlines, so each serialized message occupies one line.
         prefix, *lines = self.text.rsplit("\n", len(self.messages))
         removed_sizes = []
