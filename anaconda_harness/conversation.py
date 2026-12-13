@@ -1429,28 +1429,32 @@ def _with_missing_note(context, missing):
 
 def _data_block(path, source):
     rows = [(number, text) for number, text in enumerate(physical_lines(source), 1) if text.strip()]
-    return rows, _numbered_source("dados citados sem linhas vazias", {"path": path, "lines": rows})
+    block = _numbered_source("dados citados sem linhas vazias", {"path": path, "lines": rows})
+    return tuple(number for number, _ in rows), block
 
 
-def _with_data(context, data_files, budget, *, required):
-    """Append data files as numbered blocks; cited ones must fit, referenced ones are skipped when they do not."""
-    texts, lines = [context.text], list(context.lines_by_path)
-    for path, source in data_files.items():
+def _data_blocks(files):
+    return {path: _data_block(path, source) for path, source in files.items()}
+
+
+def _with_data(context, blocks, budget, *, required):
+    """Required blocks fit as a group. Optional references compete for remaining space in order."""
+    texts = [context.text] if context.text else []
+    lines = list(context.lines_by_path)
+    for path, (numbers, block) in blocks.items():
         if path in context.paths:
             continue  # Cited and also named by the code: one block.
-        rows, block = _data_block(path, source)
-        candidate = _sized("\n".join([*texts, block]) if context.text else "\n".join([*texts[1:], block]))
-        if candidate > budget:
-            if required:
-                raise ValueError("O arquivo de dados citado excede o orçamento. Ajuste /orcamento.")
+        if not required and _sized("\n".join([*texts, block])) > budget:
             continue
         texts.append(block)
-        lines.append((path, tuple(number for number, _ in rows)))
-    if len(texts) == 1:
+        lines.append((path, numbers))
+    if len(lines) == len(context.paths):
         return context
-    text = "\n".join(texts) if context.text else "\n".join(texts[1:])
-    return SourceContext(context.revision, tuple(path for path, _ in lines), text, context.lines,
-                         context if context.text else None, lines_by_path=tuple(lines), restorable=context.restorable)
+    result = SourceContext(context.revision, tuple(path for path, _ in lines), "\n".join(texts), context.lines,
+                           context if context.text else None, lines_by_path=tuple(lines), restorable=context.restorable)
+    if required and result.size_bytes > budget:
+        raise ValueError("O arquivo de dados citado excede o orçamento. Ajuste /orcamento.")
+    return result
 
 
 # Whole files travel as JSON (`\"`); numbered rows keep the source quote (`"`).
@@ -1481,7 +1485,7 @@ def _with_referenced_data(context, revision, budget):
             continue
         if found and found[0] not in context.paths and not privacy_flags(dict([found])):
             files[found[0]] = found[1]
-    context = _with_data(context, files, budget, required=False) if files else context
+    context = _with_data(context, _data_blocks(files), budget, required=False) if files else context
     try:
         return _with_go_version(context, revision, budget)
     except (OSError, ValueError):
@@ -1799,7 +1803,8 @@ def _with_cited_data(revision, budget, target, data_names, **options):
         context = _build_context(revision, budget, (code, functions), **options)
         return _with_missing_note(context, missing)
     # The legend is reserved too: the code context may come back as whole-file JSON, without one.
-    reserve = _sized("\n".join(_data_block(path, text)[1] for path, text in data_files.items())) + 1
+    blocks = _data_blocks(data_files)
+    reserve = _sized("\n".join(block for _, block in blocks.values())) + 1
     if reserve > budget:
         raise ValueError("O arquivo de dados citado excede o orçamento. Ajuste /orcamento.")
     if not code and isinstance(functions, _AdjacentNames):
@@ -1808,7 +1813,7 @@ def _with_cited_data(revision, budget, target, data_names, **options):
         context = SourceContext(revision, (), "")
     else:
         context = _build_context(revision, budget - reserve, (code, functions), **options)
-    return _with_missing_note(_with_data(context, data_files, budget, required=True), missing)
+    return _with_missing_note(_with_data(context, blocks, budget, required=True), missing)
 
 
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
