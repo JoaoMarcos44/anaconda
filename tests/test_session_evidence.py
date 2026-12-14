@@ -257,6 +257,8 @@ def test_python_caller_requires_confirmation(tmp_path, monkeypatch, caller, line
 @pytest.mark.parametrize("caller, rows", [
     ("from .a import total as somar\ndef emitir_nota(): return somar()", (1, 2)),
     ("def emitir_nota():\n    from .a import total as somar\n    return somar()", (1, 2, 3)),
+    ("def emitir_nota():\n    from .a import (\n        total,\n        total as\n"
+     "        somar,\n    )\n    return somar()", (1, 2, 4, 5, 6, 7)),
     ("def emitir_nota(): return somar()\nfrom .a import total as somar", (1, 2)),
     ("def emitir_nota():\n    return somar()\n    from .a import total as somar", ()),
     ("from . import a as calc\ndef emitir_nota(): return calc.total()", (1, 2)),
@@ -345,3 +347,27 @@ def test_homonymous_targets_need_evidence_linking_the_caller(tmp_path, monkeypat
     ask("Confira total_pedido() em src/a.py")
     assert ask("E total_pedido() para emitir_nota?")["selected"] == ["src/a.py"]
     assert confirm.call_count == 1 and len(chat.history) == 2
+
+
+@pytest.mark.parametrize("budget", [2400, 16000])
+def test_caller_import_keeps_only_the_used_alias_across_turns(tmp_path, monkeypatch, budget):
+    names = [f"codigo_auxiliar_{i:03}" for i in range(100)]
+    files = {
+        "src/a.py": "def total(): return 17\n" + "".join(f"{name} = 0\n" for name in names),
+        "src/b.py": ("from .a import (\n" + "".join(f"    {name},\n" for name in names)
+                     + "    total as somar,\n    total as calcular,\n)\n\n"
+                       "def emitir_nota():\n    return somar() + 2\n\n"
+                       "def fechar_caixa():\n    return calcular() + 9\n"),
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    ask("Confira total() em src/a.py", budget=budget)
+    for caller, alias, rows in [
+        ("emitir_nota", "somar", (1, 102, 104, 106, 107)),
+        ("fechar_caixa", "calcular", (1, 103, 104, 109, 110)),
+    ]:
+        result = ask(f"E total() para {caller}?", budget=budget)
+        assert result["selected"] == ["src/a.py", "src/b.py"]
+        assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == rows
+        assert f"total as {alias}" in sent[-1] and f"return {alias}()" in sent[-1]
+        assert "codigo_auxiliar" not in sent[-1] and len(chat.history) == 1
+    assert confirm.call_count == 3
