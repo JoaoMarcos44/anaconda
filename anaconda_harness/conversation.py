@@ -2075,8 +2075,15 @@ class Conversation:
             remaining = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
             # Keep the usual half-budget ceiling for untargeted sources.
             available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
-            context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
-                                     previous=self.context, plan_limit=remaining)
+            try:
+                context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
+                                         previous=self.context, plan_limit=remaining)
+            except (Exception, KeyboardInterrupt):
+                # Keep the previous trace only if the new selection proved equivalent.
+                if changed_trace and self.context is not None:
+                    self.clear(preserve_last_response=True)
+                    self.binding = binding
+                raise
         if self.context is not None and context.text != self.context.text:
             # A new inferred selection needs its own history and confirmation, just like an explicit target.
             self.clear(preserve_last_response=True)

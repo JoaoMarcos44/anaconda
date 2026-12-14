@@ -23,8 +23,8 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(Prompt, "submit", submit)
     chat, scope, confirm = Conversation(), GitScope(repo, "src", tmp_path / "profile"), Mock(return_value=True)
 
-    def ask(question):
-        result = chat.ask(question, ChatSettings(), scope, confirm=confirm)
+    def ask(question, **settings):
+        result = chat.ask(question, ChatSettings(**settings), scope, confirm=confirm)
         assert result["prompt_bytes"] == len(sent[-1].encode())
         return result
 
@@ -83,6 +83,25 @@ def test_changed_line_with_same_evidence_keeps_history_and_consent(session, monk
     ask("E depois?")
     ask("Ainda em src/a.py:2")
     assert chat.last_history_window == (4, 4)
+
+
+@pytest.mark.parametrize("second", ["Veja src/a.py", "Erro em src/a.py:300"])
+def test_failed_trace_switch_invalidates_old_selection(session, second):
+    chat, ask, confirm, sent = session
+    first = ask("Erro em src/a.py:2", budget=3600)
+    assert "return 17" in sent[-1]
+    with pytest.raises(ValueError, match="excede o orçamento"):
+        ask(second, budget=3600)
+    assert len(sent) == confirm.call_count == 1
+    assert chat.context is None and not chat.approved and not chat.history
+    assert chat.last_prompt_bytes == first["prompt_bytes"]
+
+    # Only the small file fits the general selection. Declining it must block delivery.
+    confirm.return_value = False
+    with pytest.raises(ValueError, match="Cancelado"):
+        ask("E agora?", budget=3600)
+    assert confirm.call_count == 2 and confirm.call_args.args[0].paths == ("src/b.py",)
+    assert len(sent) == 1
 
 
 def test_trace_after_literal_file_narrows_sources(session):
