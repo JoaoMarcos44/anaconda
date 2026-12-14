@@ -301,3 +301,47 @@ def test_python_caller_uses_imported_class_method(tmp_path, monkeypatch, owner):
     assert result["selected"] == (["src/a.py", "src/b.py"] if owner == "Conta" else ["src/a.py"])
     assert ("Caixa.total()" in sent[-1]) == (owner == "Conta")
     assert confirm.call_count == 1
+
+
+@pytest.mark.parametrize("name", ["total_pedido", "totalPedido"])
+@pytest.mark.parametrize("repeat_path", [True, False])
+def test_explicit_path_disambiguates_target_when_looking_up_callers(tmp_path, monkeypatch, name, repeat_path):
+    files = {
+        "src/a.py": f"def {name}(): return 17\n",
+        "src/other.py": f"def {name}(): return 99\n",
+        "src/b.py": f"from .a import {name}\ndef emitir_nota(): return {name}() + 2\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    ask(f"Confira {name}() em src/a.py")
+    path = " em src/a.py" if repeat_path else ""
+    question = f"Explique {name}(){path} para emitir_nota"
+    assert ask(question)["selected"] == ["src/a.py", "src/b.py"]
+    assert f"return {name}() + 2" in sent[-1] and "return 99" not in sent[-1]
+    assert confirm.call_count == 2 and len(chat.history) == 1
+    ask(question)
+    assert confirm.call_count == 2 and chat.hits == 1
+
+
+def test_explicit_target_alone_does_not_scan_for_callers(session, monkeypatch):
+    _, ask, _, _ = session
+    scan = Mock(side_effect=AssertionError("no additional symbol was named"))
+    monkeypatch.setattr("anaconda_harness.conversation._read_all", scan)
+    assert ask("Confira total_pedido() em src/a.py")["selected"] == ["src/a.py"]
+    scan.assert_not_called()
+
+
+@pytest.mark.parametrize("caller", [
+    "def emitir_nota(): return total_pedido()\n",
+    "def emitir_nota(obj): return obj.total_pedido()\n",
+    "from .other import total_pedido\ndef emitir_nota(): return total_pedido()\n",
+])
+def test_homonymous_targets_need_evidence_linking_the_caller(tmp_path, monkeypatch, caller):
+    files = {
+        "src/a.py": "def total_pedido(): return 17\n",
+        "src/other.py": "def total_pedido(): return 99\n",
+        "src/b.py": caller,
+    }
+    chat, ask, confirm, _ = _session(tmp_path, monkeypatch, files)
+    ask("Confira total_pedido() em src/a.py")
+    assert ask("E total_pedido() para emitir_nota?")["selected"] == ["src/a.py"]
+    assert confirm.call_count == 1 and len(chat.history) == 2
