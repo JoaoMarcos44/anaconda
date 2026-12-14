@@ -486,6 +486,36 @@ def test_python_caller_uses_imported_class_method(tmp_path, monkeypatch, owner, 
     assert confirm.call_count == 1
 
 
+@pytest.mark.parametrize("caller, expected", [
+    ("from . import a as calc\ndef emitir_nota(): return calc.Conta.total()", True),
+    ("from . import a as total\ndef emitir_nota(): return total.Conta.total()", True),
+    ("def emitir_nota():\n    import src.a as calc\n    return calc.Conta().total()", True),
+    ("from . import a as calc\ndef emitir_nota(): return calc.Outra.total()", False),
+    ("from . import other as calc\ndef emitir_nota(): return calc.Conta().total()", False),
+    ("from . import a as calc\ndef emitir_nota(calc): return calc.Conta.total()", False),
+])
+@pytest.mark.parametrize("homonym", [True, False])
+def test_method_through_imported_module_checks_class_and_path(tmp_path, monkeypatch, caller, expected, homonym):
+    other = "    @staticmethod\n    def total(): return 99\n" if homonym else "    total = staticmethod(lambda: 99)\n"
+    files = {
+        "src/a.py": "class Conta:\n    @staticmethod\n    def total(): return 17\nclass Outra:\n" + other,
+        "src/other.py": "class Conta:\n" + other,
+        "src/b.py": caller + "\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Confira método `Conta.total` em src/a.py"
+    ask(question)
+    approved = chat.context
+    result = ask(f"{question} para emitir_nota")
+    if expected:
+        assert result["selected"] == ["src/a.py", "src/b.py"]
+        assert all(line in sent[-1] for line in caller.splitlines())
+        assert confirm.call_count == 2 and len(chat.history) == 1
+    else:
+        assert chat.context is approved and "emitir_nota" not in chat.context.text
+        assert confirm.call_count == 1 and len(chat.history) == 2
+
+
 @pytest.mark.parametrize("name", ["total_pedido", "totalPedido"])
 @pytest.mark.parametrize("repeat_path", [True, False])
 def test_explicit_path_disambiguates_target_when_looking_up_callers(tmp_path, monkeypatch, name, repeat_path):

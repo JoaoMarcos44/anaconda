@@ -1163,6 +1163,7 @@ def _python_calls(source, caller, owner, leaf, target_path, targets):
     calls, evidence = [], set()
     for call, shadowed in _function_calls(function, shadowed_names):
         func = call.func
+        module_class = None
         if isinstance(func, ast.Name):
             if python_target and owner:
                 continue
@@ -1173,6 +1174,11 @@ def _python_calls(source, caller, owner, leaf, target_path, targets):
             # Both Class.method() and Class().method() can name the class.
             base = func.value.func if owner and isinstance(func.value, ast.Call) else func.value
             receiver = base.id if isinstance(base, ast.Name) else None
+            # mod.Class.method() and mod.Class().method() name both the
+            # imported module and its class, even when the method is not unique.
+            if (owner and isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name)
+                    and base.value.id in imports):
+                receiver, module_class = base.value.id, base.attr
             if parameter and receiver == parameter:
                 if receiver not in shadowed and isinstance(func.value, ast.Name):
                     calls.append(call)
@@ -1193,13 +1199,16 @@ def _python_calls(source, caller, owner, leaf, target_path, targets):
             binding, node, alias, local = imports[name]
             if local and node.end_lineno > call.lineno:
                 continue
-            if isinstance(func, ast.Attribute) and binding and binding[:2] == ("definition", target_path):
+            if module_class:
+                if binding != expected or module_class != owner or (target_path, owner) not in candidates:
+                    continue
+            elif isinstance(func, ast.Attribute) and binding and binding[:2] == ("definition", target_path):
                 # An imported class can own the method instead of a module-level function.
                 if binding[2] != owner or binding[1:] not in candidates:
                     continue
             elif owner or binding != expected:
                 continue
-            if name != leaf:
+            if module_class or name != leaf:
                 # Keep the import header, the binding used here and a standalone
                 # closing parenthesis. Unrelated names can crowd out the caller.
                 evidence.add(node.lineno)
