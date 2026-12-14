@@ -2068,9 +2068,13 @@ class Conversation:
         # ordered trace separately so a new frame can select a different function.
         frames = tuple(_question_frames(question)) if any(isinstance(p, _Frame) for p in paths) else None
         changed_trace = bool(paths) and frames != self._frames
+        if repeats_approved_symbols and context is not None:
+            # A new caller can change the evidence even when the operator omits the approved path.
+            target, frames = self.target, self._frames
         if context is None or changed_trace or (
-            revision.line is None and not any(target)
-            and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES)
+            revision.line is None and (not any(target) or len(symbols) == 1)
+            and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
+                                                explicit=symbols[0] if symbols else None)
         ):
             remaining = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
             # Keep the usual half-budget ceiling for untargeted sources.
