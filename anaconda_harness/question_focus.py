@@ -1099,7 +1099,7 @@ def _caller_imports(path, tree, function, targets):
         for node in statements:
             for alias in node.names:
                 name = alias.asname or alias.name.split(".")[0]
-                imports[name] = bindings.get(name), node, block is function
+                imports[name] = bindings.get(name), node, alias, block is function
         # The local imports are accounted for above. Leave all other bindings
         # in this private AST so parameters and reassignment still shadow them.
         if block is function:
@@ -1149,7 +1149,7 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
         if name in shadowed:
             continue
         if name in imports:
-            binding, node, local = imports[name]
+            binding, node, alias, local = imports[name]
             if local and node.end_lineno > call.lineno:
                 continue
             if isinstance(func, ast.Attribute) and binding and binding[:2] == ("definition", target_path):
@@ -1159,7 +1159,13 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
             elif owner or binding != expected:
                 continue
             if name != leaf:
-                evidence.update(range(node.lineno, node.end_lineno + 1))
+                # Keep the import header, the binding used here and a standalone
+                # closing parenthesis. Unrelated names can crowd out the caller.
+                evidence.add(node.lineno)
+                evidence.update(range(node.lineno + 1, node.names[0].lineno))
+                evidence.update(range(alias.lineno, alias.end_lineno + 1))
+                if node.end_lineno > node.names[-1].end_lineno:
+                    evidence.add(node.end_lineno)
         calls.append(call.lineno)
     return calls, evidence
 
