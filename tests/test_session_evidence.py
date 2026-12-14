@@ -1,4 +1,5 @@
 """Local multi-turn regressions with committed sources and an in-memory transport."""
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -115,3 +116,38 @@ def test_unresolved_follow_up_keeps_explicit_selection(session):
     assert chat.builds == confirm.call_count == 1
     assert "return 17" in sent[-1] and "return 23" not in sent[-1]
     assert len(chat.history) == 3
+
+
+@pytest.mark.parametrize("slack", [-1, 0, 1])
+def test_general_question_reserves_serialized_bytes_before_selecting_files(tmp_path, monkeypatch, slack):
+    repo = tmp_path / "repo"
+    files = {"src/a.py": "x = 1\n", "src/b.py": "y = 2\n"}
+    fixture_repository(repo, files, "budget")
+    question = 'Explique a "ação" 🌱\n' * 20
+    message = json.dumps({"role": "user", "content": question}, ensure_ascii=False, separators=(",", ":"))
+    sources = 'Fontes Git em JSON\n{"src/a.py":"x = 1\\n"}'
+    expected = "\n".join([ChatSettings().instructions, sources, message])
+    settings = ChatSettings(budget=len(expected.encode()) + slack)
+    chat, scope = Conversation(), GitScope(repo, "src", tmp_path / "profile")
+    confirm = Mock(return_value=True)
+    sent = []
+
+    def submit(prompt, settings, **kwargs):
+        sent.append(prompt.text)
+        return "OK", None, {}
+
+    monkeypatch.setattr(Prompt, "submit", submit)
+
+    if slack < 0:
+        with pytest.raises(ValueError, match="orcamento|orçamento"):
+            chat.ask(question, settings, scope, confirm=confirm)
+        assert not sent and not chat.history and not chat.approved and chat.context is None
+        confirm.assert_not_called()
+        return
+
+    result = chat.ask(question, settings, scope, confirm=confirm)
+    assert result["selected"] == ["src/a.py"]
+    assert result["prompt_bytes"] == len(expected.encode())
+    assert sent == [expected]
+    confirm.assert_called_once_with(chat.context)
+    assert chat.context.text == sources
