@@ -11,7 +11,9 @@ import re
 import tokenize
 import unicodedata
 
+from .architecture import _aliases, _module, _relative_base
 from .cross_file import _C_LIKE, _PARSE_ERRORS, _layout, _normalized, _open_literal, _skip_literal, lean_rows
+from .retrieval import _function_calls, _function_locals
 
 _FOCUS_MIN_RATIO = 0.30
 _FOCUS_KEYWORDS = frozenset("""
@@ -1062,12 +1064,54 @@ def named_definitions(question, found, suffixes=frozenset(), limit=3):
     return tuple(named)
 
 
-def call_rows(source, caller, callee_leaf, after=5):
+def _python_call_lines(source, caller, leaf, target_path, scope):
+    """Inspect only the named function's own calls, using the same shadowing rules as search."""
+    try:
+        tree = ast.parse(source)
+    except _PARSE_ERRORS:
+        return []
+    function = next((node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.name == caller.leaf and node.end_lineno == caller.last), None)
+    if function is None:
+        return []
+    target = _module(target_path) if target_path and target_path.casefold().endswith(".py") else None
+    aliases = _aliases(target, scope)
+    module = _module(caller.path)
+
+    def imports(body):
+        for node in body:
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            origin = _relative_base(caller.path, module, node)
+            for alias in node.names:
+                if (alias.asname or alias.name) == leaf:
+                    matches = origin == target if node.level else origin in aliases
+                    yield node, alias.name == leaf and matches
+
+    # A direct import of this target is not a shadow. Remove only those imports
+    # from this private AST so any other local binding still rules out the call.
+    own = {node for node, matches in imports(function.body) if matches} if target else set()
+    if own:
+        function.body = [node for node in function.body if node not in own]
+    local = _function_locals(function)
+    if target and not own and any(not matches for _, matches in imports(tree.body)):
+        local.add(leaf)
+    return [call.lineno for call, shadowed in _function_calls(function, local)
+            if (isinstance(call.func, ast.Name) and call.func.id == leaf and leaf not in shadowed)
+            or (isinstance(call.func, ast.Attribute) and call.func.attr == leaf)]
+
+
+def call_rows(source, caller, callee_leaf, after=5, *, target_path=None, scope="."):
     """Signature plus each line of `caller` calling `callee_leaf` and up to `after` following body lines."""
-    lines = _normalized(source).split("\n")
-    pattern = re.compile(rf"(?<![\w$]){re.escape(callee_leaf)}[ \t]*(?:<[^()<>]*>[ \t]*)?!?\(")
-    calls = [n for n in range(caller.signature_end + 1, caller.last + 1)
-             if len(lines[n - 1]) <= _MAX_LINE and pattern.search(lines[n - 1])]
+    source = _normalized(source)
+    lines = source.split("\n")
+    if caller.path.casefold().endswith(".py"):
+        calls = [n for n in _python_call_lines(source, caller, callee_leaf, target_path, scope)
+                 if len(lines[n - 1]) <= _MAX_LINE]
+    else:
+        pattern = re.compile(rf"(?<![\w$]){re.escape(callee_leaf)}[ \t]*(?:<[^()<>]*>[ \t]*)?!?\(")
+        calls = [n for n in range(caller.signature_end + 1, caller.last + 1)
+                 if len(lines[n - 1]) <= _MAX_LINE and pattern.search(lines[n - 1])]
     if not calls:
         return {}
     wanted = set(range(caller.first, caller.signature_end + 1))

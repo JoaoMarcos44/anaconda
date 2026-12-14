@@ -204,3 +204,46 @@ def test_repeated_target_refreshes_named_callers(tmp_path, monkeypatch, repeat_p
         ask(f"E {target} para emitir_nota?")
     assert confirm.call_args.args[0].paths == ("src/a.py", "src/b.py")
     assert len(sent) == 5 and not chat.approved
+
+
+@pytest.mark.parametrize("caller", [
+    "from .other import total\ndef emitir_nota():\n    return total()\n",
+    "def emitir_nota():\n    from .other import total\n    return total()\n",
+    "def emitir_nota():\n    return [total() for total in itens]\n",
+    "from other import total\ndef emitir_nota():\n    return total()\n",
+    "def emitir_nota(total):\n    return total()\n",
+    "def emitir_nota():\n    return 'total()'\n",
+    "def emitir_nota():\n    return 3  # total()\n",
+    "def emitir_nota():\n    def interno():\n        return total()\n    return interno\n",
+])
+def test_python_named_caller_excludes_unrelated_calls(tmp_path, monkeypatch, caller):
+    files = {
+        "src/a.py": "def total():\n    return 17\n",
+        "src/other.py": "def total():\n    return 99\n",
+        "src/b.py": caller,
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    ask("Confira total() em src/a.py")
+    result = ask("E total() para emitir_nota?")
+    assert result["selected"] == ["src/a.py"]
+    assert "def emitir_nota" not in sent[-1]
+    assert confirm.call_count == chat.builds == 1 and len(chat.history) == 2
+
+
+@pytest.mark.parametrize("caller, lines", [
+    ("from .a import total\ndef emitir_nota(): return total() + 2\n", (2,)),
+    ("from a import total\ndef emitir_nota(): return total() + 2\n", (2,)),
+    ("def emitir_nota():\n    from .a import total\n    return total() + 2\n", (1, 3)),
+])
+def test_python_caller_requires_confirmation(tmp_path, monkeypatch, caller, lines):
+    files = {
+        "src/a.py": "def total():\n    return 17\n",
+        "src/b.py": caller,
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    ask("Confira total() em src/a.py")
+    result = ask("E total() para emitir_nota?")
+    assert result["selected"] == ["src/a.py", "src/b.py"]
+    assert "return total() + 2" in sent[-1]
+    assert dict(chat.context.lines_by_path)["src/b.py"] == lines
+    assert confirm.call_count == 2 and len(chat.history) == 1
