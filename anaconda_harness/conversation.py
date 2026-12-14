@@ -1825,7 +1825,8 @@ def _with_cited_data(revision, budget, target, data_names, **options):
 
 
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
-                   question: str = "", previous: SourceContext | None = None) -> SourceContext:
+                   question: str = "", previous: SourceContext | None = None,
+                   plan_limit: int | None = None) -> SourceContext:
     if revision.line is not None:
         return _slice_context(revision, budget)
     filenames, functions = target
@@ -1872,6 +1873,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             return _unnamed_context(revision, budget, frames, question)
         context = _with_named_callers(index, question, target, context, budget)
         return _with_referenced_data(context, revision, budget)
+    # Only the whole-file plan may drop files to make room for a long question.
+    if plan_limit is not None:
+        budget = min(budget, plan_limit)
     order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
 
@@ -2068,13 +2072,11 @@ class Conversation:
             revision.line is None and not any(target)
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES)
         ):
-            if any(target):
-                available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
-            else:
-                # Reserve half the remaining bytes for the question and conversation.
-                available = (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
+            remaining = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
+            # Keep the usual half-budget ceiling for untargeted sources.
+            available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
-                                     previous=self.context)
+                                     previous=self.context, plan_limit=remaining)
         if self.context is not None and context.text != self.context.text:
             # A new inferred selection needs its own history and confirmation, just like an explicit target.
             self.clear(preserve_last_response=True)
