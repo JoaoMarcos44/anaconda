@@ -12,6 +12,7 @@ import re
 import tokenize
 import unicodedata
 
+from . import envelope
 from .architecture import _aliases, _module
 from .cross_file import _C_LIKE, _PARSE_ERRORS, _layout, _normalized, _open_literal, _skip_literal, lean_rows
 from .retrieval import _function_calls, _function_locals, _module_bindings
@@ -1218,19 +1219,21 @@ def _python_call_window(call, lines, last, after):
     # In a chain the method can occur far from both ends of the expression.
     base = call.func.value if isinstance(call.func, ast.Attribute) else call.func
     anchors = (call.func.end_lineno, call.lineno, base.lineno)
-    # Optional arguments must not displace the entire caller with a large literal.
-    remaining = sum(len(lines[n - 1].encode()) for n in window)
+
+    def cost(numbers):
+        # The header is constant. Line numbers, gaps and the escape legend can change.
+        pairs = ((n, lines[n - 1]) for n in numbers if lines[n - 1].strip())
+        return len(envelope.framed(envelope.block("", "", pairs)).encode("utf-8"))
+
+    budget = cost(window)
     rows = set()
     for n in chain(anchors, (call.end_lineno, call.end_lineno - 1), window):
         if len(rows) == len(window):
             break
-        if n in rows or len(lines[n - 1]) > _MAX_LINE:
+        if n in rows or not lines[n - 1].strip() or len(lines[n - 1]) > _MAX_LINE:
             continue
-        size = len(lines[n - 1].encode())
-        if size > remaining and n not in anchors:
-            continue
-        rows.add(n)
-        remaining -= size
+        if n in anchors or cost(rows | {n}) <= budget:
+            rows.add(n)
     return rows
 
 
