@@ -1,5 +1,6 @@
 """Local multi-turn regressions with committed sources and an in-memory transport."""
 import json
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -89,7 +90,53 @@ def test_changed_line_with_same_evidence_keeps_history_and_consent(session, monk
     assert chat.last_history_window == (4, 4)
 
 
-@pytest.mark.parametrize("second", ["Veja src/a.py", "Erro em src/a.py:300"])
+@pytest.mark.parametrize("alias", ["Erro em a.py:2", 'File "/checkout/src/a.py", line 2'])
+def test_equivalent_trace_paths_preserve_history_and_consent(session, alias):
+    chat, ask, confirm, sent = session
+    ask("Erro em src/a.py:2")
+    approved = chat.context
+    ask("E agora?")
+    ask(alias)
+    assert chat.context is approved and chat.last_history_window == (2, 2)
+    assert "Erro em src/a.py:2" in sent[-1]
+    assert confirm.call_count == chat.builds == 1
+
+    confirm.return_value = False
+    with pytest.raises(ValueError, match="Cancelado"):
+        ask("Erro em src/a.py:5")
+    assert "return 23" in confirm.call_args.args[0].text
+    assert len(sent) == 3 and not chat.approved and not chat.history
+
+
+@pytest.mark.parametrize("prefix", ["Erro em a.py:", "total() em a.py:"])
+def test_invalid_frame_cannot_keep_approval_for_the_previous_path(session, prefix):
+    limit = sys.get_int_max_str_digits()
+    if not limit or limit + 1 + len(prefix) > ChatSettings().budget:
+        pytest.skip("Python accepts every line number that fits in the question budget")
+    chat, ask, confirm, sent = session
+    ask("Erro em src/a.py:2")
+    with pytest.raises(ValueError, match="Referência de linha inválida"):
+        ask(prefix + "9" * (limit + 1))
+    assert chat.context is None and not chat.approved and not chat.history
+    confirm.return_value = False
+    with pytest.raises(ValueError, match="Cancelado"):
+        ask("E agora?")
+    assert len(sent) == 1 and confirm.call_count == 2
+
+
+def test_ambiguous_trace_basename_does_not_reuse_consent(tmp_path, monkeypatch):
+    source = "def total():\n    return 17\n" + "# filler\n" * 100
+    files = {"src/a.py": source, "src/sub/a.py": source}
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    ask("Erro em src/a.py:2")
+    confirm.return_value = False
+    with pytest.raises(ValueError, match="Cancelado"):
+        ask("Erro em a.py:2")
+    assert set(confirm.call_args.args[0].paths) == set(files)
+    assert len(sent) == 1 and not chat.approved and not chat.history
+
+
+@pytest.mark.parametrize("second", ["Veja src/a.py", "Erro em src/a.py:300", "Erro em a.py:300"])
 def test_failed_trace_switch_invalidates_old_selection(session, second):
     chat, ask, confirm, sent = session
     first = ask("Erro em src/a.py:2", budget=3600)

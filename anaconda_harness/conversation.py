@@ -512,6 +512,17 @@ class _TraceFrame:
     python: bool = False
 
 
+class _InvalidTraceLine(ValueError):
+    """The trace contains a line number the interpreter cannot convert."""
+
+
+def _trace_line_number(raw):
+    try:
+        return int(raw)
+    except ValueError as error:
+        raise _InvalidTraceLine("Referência de linha inválida. Confira o número da linha.") from error
+
+
 def _question_frames(question):
     """Trace frames in question order: Java `at pkg.Tipo.m(Tipo.java:N)`, `path:line[:col]`, Python `File "p", line N`.
 
@@ -532,7 +543,7 @@ def _located_frames(question):
             continue
         package = qualified.split("$", 1)[0].rsplit(".", 1)[0] if "." in qualified else ""
         path = f"{package.replace('.', '/')}/{filename}" if package else filename
-        frames.append((match.start(), _TraceFrame(path, int(line))))
+        frames.append((match.start(), _TraceFrame(path, _trace_line_number(line))))
     for raw, quoted, start, end in _reference_words(question):
         name = raw.rstrip(".")
         if "\\" in name or any(a <= start < b for a, b in java_spans):
@@ -541,9 +552,9 @@ def _located_frames(question):
         python = False
         if found:
             path = _LINE_SUFFIX.sub("", name)
-            line = int(re.match(r":(\d+)", found[0])[1])
+            line = _trace_line_number(re.match(r":(\d+)", found[0])[1])
         elif quoted and (python := bool(_PYTHON_FRAME_LINE.match(question, end))):
-            path, line = name, int(_PYTHON_FRAME_LINE.match(question, end)[1])
+            path, line = name, _trace_line_number(_PYTHON_FRAME_LINE.match(question, end)[1])
         else:
             continue
         if PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES and line > 0:
@@ -2062,8 +2073,17 @@ class Conversation:
             if scoped_target[0]:
                 target, scoped_java = scoped_target, True
         paths, symbols = target
+        # _Frame compares equal to the literal path and drops its line. Keep the
+        # ordered trace separately so a new frame can select a different function.
+        frames = tuple(_question_frames(question)) if any(isinstance(p, _Frame) for p in paths) else None
         repeats_approved_symbols = self.approved and not paths and bool(symbols) and symbols == self.target[1]
-        if self.binding != binding or (any(target) and target != self.target and not repeats_approved_symbols):
+        # A pasted trace may spell the same path differently. Resolve the new
+        # frames before deciding whether the approved evidence has changed.
+        compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames
+                          and not symbols and not self.target[1]
+                          and all(isinstance(p, _Frame) for p in (*paths, *self.target[0])))
+        if self.binding != binding or (any(target) and target != self.target
+                                       and not repeats_approved_symbols and not compare_traces):
             previous = self.binding[0] if self.binding else settings
             preserve = previous == settings or previous.provider != settings.provider
             self.clear(preserve_last_response=preserve)
@@ -2074,9 +2094,6 @@ class Conversation:
             raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
         context = self.context
         last_question = self.history[-1][0] if self.history else ""
-        # _Frame compares equal to the literal path and drops its line. Keep the
-        # ordered trace separately so a new frame can select a different function.
-        frames = tuple(_question_frames(question)) if any(isinstance(p, _Frame) for p in paths) else None
         changed_trace = bool(paths) and frames != self._frames
         if repeats_approved_symbols and context is not None:
             # A new caller can change the evidence even when the operator omits the approved path.
@@ -2124,7 +2141,11 @@ class Conversation:
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
         revision = source.revision() if source else None
-        self._bind(settings, revision, question)
+        try:
+            self._bind(settings, revision, question)
+        except _InvalidTraceLine:
+            self.clear(preserve_last_response=True)
+            raise
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
         size = prompt.fit_history(history, settings.budget)
