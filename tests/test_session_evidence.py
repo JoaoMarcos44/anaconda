@@ -397,6 +397,33 @@ def test_homonymous_calls_check_the_local_class_before_sending_rows(tmp_path, mo
     assert confirm.call_count == (2 if method else 1)
 
 
+@pytest.mark.parametrize("method, valid", [
+    ("def conferir_saldo(conta, /): return conta.total()", True),
+    ("def conferir_saldo(calculo): return calculo.total()", True),
+    ("@classmethod\n    def conferir_saldo(tipo): return tipo.total()", True),
+    ("def conferir_saldo(self): return [self for self in self.total()]", True),
+    ("def conferir_saldo(self, itens): return [self.total() for self in itens]", False),
+    ("def conferir_saldo(self):\n        self = Outra()\n        return self.total()", False),
+    ("def conferir_saldo(conta, self): return self.total()", False),
+    ("@staticmethod\n    def conferir_saldo(self): return self.total()", False),
+])
+def test_homonymous_method_must_use_the_original_receiver(tmp_path, monkeypatch, method, valid):
+    files = {
+        "src/a.py": ("from . import calculo\nclass Conta:\n    @classmethod\n    def total(cls): return [17]\n"
+                     f"    {method}\n"
+                     "class Outra:\n    def total(self): return [99]\n" + "# filler\n" * 100),
+        "src/calculo.py": "def total(): return [23]\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Confira método `Conta.total` em src/a.py"
+    ask(question)
+    ask(f"{question} para conferir_saldo")
+    assert ("def conferir_saldo" in sent[-1]) == valid
+    assert "return [23]" not in sent[-1]
+    assert confirm.call_count == (2 if valid else 1)
+    assert len(chat.history) == (1 if valid else 2)
+
+
 @pytest.mark.parametrize("owner", ["Conta", "Outra"])
 @pytest.mark.parametrize("receiver", ["Caixa", "Caixa()"])
 def test_python_caller_uses_imported_class_method(tmp_path, monkeypatch, owner, receiver):
