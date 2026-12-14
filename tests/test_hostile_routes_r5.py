@@ -12,10 +12,13 @@ from pathlib import Path
 
 import pytest
 
+import anaconda_harness
 from anaconda_harness.experiment_data import fixture_repository
 
 
-ROOT = Path(__file__).resolve().parents[1]
+# The CI tests live in the checkout, but the package under test is the installed
+# wheel. Its verified Java parser must also be available to the isolated child.
+ROOT = Path(anaconda_harness.__file__).resolve().parents[1]
 LIMIT_SECONDS = 3.0
 SIZE = 46 * 1024
 # Each header imports and calls the sibling file, so dependency analysis runs on the hostile text too.
@@ -61,6 +64,7 @@ sys.path.insert(0, sys.argv[4])
 from anaconda_harness import conversation
 from anaconda_harness.conversation import Revision
 from anaconda_harness.policy import ScopePolicy
+assert Path(conversation.__file__).resolve().parents[1] == Path(sys.argv[4]), conversation.__file__
 repo, commit, path = sys.argv[1], sys.argv[2], sys.argv[3]
 revision = Revision(Path(repo), Path(repo), commit, ".", Path(repo).parent / "profile", ScopePolicy())
 questions = {
@@ -92,6 +96,7 @@ def test_hostile_file_routes_stay_fast(tmp_path, suffix, shape):
     try:
         done = subprocess.run([sys.executable, "-I", "-c", _CHILD, str(repo), commit, path, str(ROOT)],
                               capture_output=True, text=True, timeout=4 * LIMIT_SECONDS + 15, cwd=str(tmp_path))
+        assert done.returncode == 0, done.stderr
         output = done.stdout
     except subprocess.TimeoutExpired as expired:
         output = expired.stdout.decode() if isinstance(expired.stdout, bytes) else (expired.stdout or "")
