@@ -2014,7 +2014,10 @@ class Conversation:
     last_elapsed_ms: int | None = None
     last_history_window: tuple[int, int] | None = None  # prior turns sent, prior turns available
 
+    _frames: tuple[_TraceFrame, ...] | None = field(default=None, init=False, repr=False)
+
     def clear(self, *, preserve_last_response: bool = False) -> None:
+        self._frames = None
         self.binding = None
         self.target = ((), ())
         self.context = None
@@ -2051,16 +2054,20 @@ class Conversation:
             preserve = previous == settings or previous.provider != settings.provider
             self.clear(preserve_last_response=preserve)
             self.binding = binding
-        else:
-            target = self.target
         if revision is None:
             return
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
         context = self.context
         last_question = self.history[-1][0] if self.history else ""
-        if context is None or (revision.line is None and not any(target)
-                               and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES)):
+        # _Frame compares equal to the literal path and drops its line. Keep the
+        # ordered trace separately so a new frame can select a different function.
+        frames = tuple(_question_frames(question)) if any(isinstance(p, _Frame) for p in paths) else None
+        changed_trace = bool(paths) and frames != self._frames
+        if context is None or changed_trace or (
+            revision.line is None and not any(target)
+            and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES)
+        ):
             if any(target):
                 available = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
             else:
@@ -2072,14 +2079,17 @@ class Conversation:
             # A new inferred selection needs its own history and confirmation, just like an explicit target.
             self.clear(preserve_last_response=True)
             self.binding = binding
+        # Update the trace even if another line resolved to exactly the same evidence.
+        if self.context is None or changed_trace:
+            self.target = target
+            self._frames = frames
         if self.context is None:
             self.context = context
-            self.target = target
             self.builds += 1
         else:
             self.hits += 1
         if revision.line is None:
-            _guard_java_signature(question, target[0], self.context.paths)
+            _guard_java_signature(question, self.target[0], self.context.paths)
 
     def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
             *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:

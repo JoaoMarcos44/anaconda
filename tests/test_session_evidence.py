@@ -1,0 +1,117 @@
+"""Local multi-turn regressions with committed sources and an in-memory transport."""
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
+from anaconda_harness.experiment_data import fixture_repository
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    source = ("def total_pedido():\n    return 17\n\n"
+              "def saldo_conta():\n    return 23\n" + "# linha alheia\n" * 300)
+    fixture_repository(repo, {"src/a.py": source, "src/b.py": "x = 1\n"}, "session")
+    sent = []
+
+    def submit(prompt, settings, **kwargs):
+        sent.append(prompt.text)
+        return "Resposta local.", None, {}
+
+    monkeypatch.setattr(Prompt, "submit", submit)
+    chat, scope, confirm = Conversation(), GitScope(repo, "src", tmp_path / "profile"), Mock(return_value=True)
+
+    def ask(question):
+        result = chat.ask(question, ChatSettings(), scope, confirm=confirm)
+        assert result["prompt_bytes"] == len(sent[-1].encode())
+        return result
+
+    return chat, ask, confirm, sent
+
+
+@pytest.mark.parametrize("first, second", [
+    ("Erro em src/a.py:2", "Erro em src/a.py:5"),
+    ('File "src/a.py", line 2', 'File "src/a.py", line 5'),
+    ("Confira total_pedido agora", "Confira saldo_conta agora"),
+    ("Confira total_pedido() em src/a.py", "Confira saldo_conta agora"),
+])
+def test_switching_evidence_requires_new_consent(session, first, second):
+    chat, ask, confirm, sent = session
+    ask(first)
+    assert "return 17" in sent[-1] and "return 23" not in sent[-1]
+    ask(second)
+    assert "return 23" in sent[-1] and "return 17" not in sent[-1]
+    assert confirm.call_count == chat.builds == 2
+    assert len(chat.history) == 1 and chat.last_history_window == (0, 0)
+    ask(second)
+    ask("E agora?")
+    assert confirm.call_count == 2 and chat.hits == 2
+    assert len(chat.history) == 3 and "return 23" in sent[-1]
+
+
+def test_implicit_target_replaces_broad_selection_but_unknown_word_does_not(session):
+    chat, ask, confirm, sent = session
+    broad = ask("Explique o projeto")
+    focused = ask("Confira saldo_conta agora")
+    assert focused["selected"] == ["src/a.py"]
+    assert focused["prompt_bytes"] < broad["prompt_bytes"]
+    assert "linha alheia" not in sent[-1]
+    ask("E se campo_ausente for nulo?")
+    assert confirm.call_count == 2 and chat.hits == 1
+    assert "Confira saldo_conta agora" in sent[-1]
+
+
+def test_literal_file_after_trace_is_not_the_trace_excerpt(session):
+    chat, ask, confirm, sent = session
+    ask("Erro em src/a.py:2")
+    ask("Veja src/a.py")
+    assert "return 17" in sent[-1] and "return 23" in sent[-1]
+    assert confirm.call_count == 2
+
+
+def test_changed_line_with_same_evidence_keeps_history_and_consent(session, monkeypatch):
+    chat, ask, confirm, sent = session
+    ask("Erro em src/a.py:1")
+    ask("E agora?")
+    ask("Erro em src/a.py:2")
+    assert chat.builds == confirm.call_count == 1
+    assert len(chat.history) == 3 and "Erro em src/a.py:1" in sent[-1]
+    rebuild = Mock(side_effect=AssertionError("unchanged frame should reuse the selection"))
+    monkeypatch.setattr("anaconda_harness.conversation._build_context", rebuild)
+    ask("E depois?")
+    ask("Ainda em src/a.py:2")
+    assert chat.last_history_window == (4, 4)
+
+
+def test_trace_after_literal_file_narrows_sources(session):
+    chat, ask, confirm, sent = session
+    ask("Veja src/a.py")
+    ask("Erro em src/a.py:5")
+    assert "return 23" in sent[-1] and "return 17" not in sent[-1]
+    assert chat.builds == confirm.call_count == 2
+
+
+@pytest.mark.parametrize("second", ["Erro em src/a.py:5", "Confira saldo_conta agora"])
+def test_declining_new_selection_does_not_send_or_reuse_approval(session, second):
+    chat, ask, confirm, sent = session
+    ask("Erro em src/a.py:2")
+    confirm.return_value = False
+    with pytest.raises(ValueError, match="Cancelado"):
+        ask(second)
+    assert len(sent) == 1 and not chat.approved and not chat.history
+    assert "return 23" in confirm.call_args.args[0].text
+    confirm.return_value = True
+    ask(second)
+    assert confirm.call_count == 3 and len(sent) == 2
+    assert "return 17" not in sent[-1]
+
+
+def test_unresolved_follow_up_keeps_explicit_selection(session):
+    chat, ask, confirm, sent = session
+    ask("Confira total_pedido() em src/a.py")
+    ask("E se campo_ausente for nulo?")
+    ask("E total_pedido()?")
+    assert chat.builds == confirm.call_count == 1
+    assert "return 17" in sent[-1] and "return 23" not in sent[-1]
+    assert len(chat.history) == 3
