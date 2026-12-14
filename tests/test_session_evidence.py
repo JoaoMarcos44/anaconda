@@ -247,3 +247,52 @@ def test_python_caller_requires_confirmation(tmp_path, monkeypatch, caller, line
     assert "return total() + 2" in sent[-1]
     assert dict(chat.context.lines_by_path)["src/b.py"] == lines
     assert confirm.call_count == 2 and len(chat.history) == 1
+
+
+@pytest.mark.parametrize("caller, rows", [
+    ("from .a import total as somar\ndef emitir_nota(): return somar()", (1, 2)),
+    ("def emitir_nota():\n    from .a import total as somar\n    return somar()", (1, 2, 3)),
+    ("def emitir_nota(): return somar()\nfrom .a import total as somar", (1, 2)),
+    ("def emitir_nota():\n    return somar()\n    from .a import total as somar", ()),
+    ("from . import a as calc\ndef emitir_nota(): return calc.total()", (1, 2)),
+    ("import src.a as calc\ndef emitir_nota(): return calc.total()", (1, 2)),
+    ("from . import other as calc\ndef emitir_nota(): return calc.total()", ()),
+    ("import src.other as calc\ndef emitir_nota(): return calc.total()", ()),
+    ("from .other import total as somar\ndef emitir_nota(): return somar()", ()),
+    ("from .a import total as somar\ndef emitir_nota(somar): return somar()", ()),
+    ("from .a import total as somar\nsomar = outra\ndef emitir_nota(): return somar()", ()),
+    ("from . import a as calc\ndef emitir_nota(calc): return calc.total()", ()),
+])
+def test_python_caller_aliases_follow_the_approved_target(tmp_path, monkeypatch, caller, rows):
+    files = {
+        "src/a.py": "def total(): return 17\n",
+        "src/other.py": "def total(): return 99\n",
+        "src/b.py": caller + "\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    ask("Confira total() em src/a.py")
+    result = ask("E total() para emitir_nota?")
+    if rows:
+        assert result["selected"] == ["src/a.py", "src/b.py"]
+        assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == rows
+        assert next(line for line in caller.splitlines() if "import" in line) in sent[-1]
+        assert "def emitir_nota" in sent[-1]
+        assert confirm.call_count == 2 and len(chat.history) == 1
+    else:
+        assert result["selected"] == ["src/a.py"]
+        assert "def emitir_nota" not in sent[-1]
+        assert confirm.call_count == 1 and len(chat.history) == 2
+
+
+@pytest.mark.parametrize("owner", ["Conta", "Outra"])
+def test_python_caller_uses_imported_class_method(tmp_path, monkeypatch, owner):
+    files = {
+        "src/a.py": ("class Conta:\n    @staticmethod\n    def total():\n        return 17\n"
+                     "class Outra:\n    @staticmethod\n    def total():\n        return 99\n"),
+        "src/b.py": f"from .a import {owner} as Caixa\ndef emitir_nota(): return Caixa.total()\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    result = ask("Confira método `Conta.total` em src/a.py para emitir_nota")
+    assert result["selected"] == (["src/a.py", "src/b.py"] if owner == "Conta" else ["src/a.py"])
+    assert ("Caixa.total()" in sent[-1]) == (owner == "Conta")
+    assert confirm.call_count == 1
