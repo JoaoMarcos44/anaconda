@@ -513,6 +513,28 @@ def test_long_python_call_keeps_the_callee_and_tail_within_six_rows(
     assert confirm.call_count == 2 and len(chat.history) == 1
 
 
+@pytest.mark.parametrize("last", ["2", "'á'", "'\u200b'"])
+def test_long_call_fits_the_original_numbered_window(tmp_path, monkeypatch, last):
+    question = "Confira total() em src/a.py para emitir_nota"
+    prefix = "from .a import total\n\ndef emitir_nota():\n    return total(\n" + "        1,\n" * 4
+    # The closing ')' costs the same as the comma on line 9 of the longer call.
+    files = {"src/a.py": "def total(*items): return len(items)\n", "src/b.py": prefix + "        1)\n"}
+    short = tmp_path / "short"
+    short.mkdir()
+    _, ask, _, _ = _session(short, monkeypatch, files)
+    baseline = ask(question)
+    assert baseline["selected"] == ["src/a.py", "src/b.py"]
+
+    files["src/b.py"] = prefix + "        1,\n" * 3 + f"        {last},\n    )\n"
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    result = ask(question, budget=baseline["prompt_bytes"])
+    assert result["selected"] == baseline["selected"]
+    assert result["prompt_bytes"] <= baseline["prompt_bytes"]
+    rows = dict(confirm.call_args.args[0].lines_by_path)["src/b.py"]
+    assert {4, 12, 13} <= set(rows)
+    assert "return total(" in sent[-1] and "13|    )" in sent[-1]
+
+
 def test_long_last_argument_does_not_displace_the_caller(tmp_path, monkeypatch):
     literal = "á" * 400
     files = {
