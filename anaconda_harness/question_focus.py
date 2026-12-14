@@ -5,6 +5,7 @@ import ast
 from dataclasses import dataclass
 from functools import lru_cache
 import io
+from itertools import chain
 from operator import eq
 from pathlib import PurePosixPath
 import re
@@ -1120,7 +1121,7 @@ def _method_receiver(function):
     return None if bindings[name] else name
 
 
-def _python_call_lines(source, caller, owner, leaf, target_path, targets):
+def _python_calls(source, caller, owner, leaf, target_path, targets):
     """Inspect only the named function's own calls, using the same shadowing rules as search."""
     try:
         tree = ast.parse(source)
@@ -1173,14 +1174,14 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
             receiver = base.id if isinstance(base, ast.Name) else None
             if parameter and receiver == parameter:
                 if receiver not in shadowed and isinstance(func.value, ast.Name):
-                    calls.append(call.lineno)
+                    calls.append(call)
                 continue
             if receiver not in imports:
                 # An unknown receiver cannot distinguish homonyms. A call in
                 # the target file may still identify its own class directly.
                 local_method = owner and caller.path == target_path and receiver == owner and receiver not in shadowed
                 if not require_binding and (len(candidates) <= 1 or local_method):
-                    calls.append(call.lineno)
+                    calls.append(call)
                 continue
             name, expected = receiver, ("module", target_path, "")
         else:
@@ -1205,26 +1206,53 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
                 evidence.update(range(alias.lineno, alias.end_lineno + 1))
                 if node.end_lineno > node.names[-1].end_lineno:
                     evidence.add(node.end_lineno)
-        calls.append(call.lineno)
+        calls.append(call)
     return calls, evidence
 
 
+def _python_call_window(call, lines, last, after):
+    """Keep the usual window for short calls. Long ones must still show the callee."""
+    window = range(call.lineno, min(last, call.lineno + after) + 1)
+    if call.end_lineno in window:
+        return window
+    # In a chain the method can occur far from both ends of the expression.
+    base = call.func.value if isinstance(call.func, ast.Attribute) else call.func
+    anchors = (call.func.end_lineno, call.lineno, base.lineno)
+    # Optional arguments must not displace the entire caller with a large literal.
+    remaining = sum(len(lines[n - 1].encode()) for n in window)
+    rows = set()
+    for n in chain(anchors, (call.end_lineno, call.end_lineno - 1), window):
+        if len(rows) == len(window):
+            break
+        if n in rows or len(lines[n - 1]) > _MAX_LINE:
+            continue
+        size = len(lines[n - 1].encode())
+        if size > remaining and n not in anchors:
+            continue
+        rows.add(n)
+        remaining -= size
+    return rows
+
+
 def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None):
-    """Signature plus each line of `caller` calling `callee` and up to `after` following body lines."""
+    """Signature plus at most 1 + `after` body lines per call, with import evidence for Python aliases."""
     owner, _, callee_leaf = callee.replace("::", ".").rpartition(".")
     source = _normalized(source)
     lines = source.split("\n")
     wanted = set(range(caller.first, caller.signature_end + 1))
     if caller.path.casefold().endswith(".py"):
-        calls, imports = _python_call_lines(source, caller, owner, callee_leaf, target_path, targets)
-        calls = [n for n in calls if len(lines[n - 1]) <= _MAX_LINE]
+        matches, imports = _python_calls(source, caller, owner, callee_leaf, target_path, targets)
+        calls = [call for call in matches if len(lines[call.lineno - 1]) <= _MAX_LINE
+                 and len(lines[call.func.end_lineno - 1]) <= _MAX_LINE]
         wanted.update(imports)
+        for call in calls:
+            wanted.update(_python_call_window(call, lines, caller.last, after))
     else:
         pattern = re.compile(rf"(?<![\w$]){re.escape(callee_leaf)}[ \t]*(?:<[^()<>]*>[ \t]*)?!?\(")
         calls = [n for n in range(caller.signature_end + 1, caller.last + 1)
                  if len(lines[n - 1]) <= _MAX_LINE and pattern.search(lines[n - 1])]
+        for n in calls:
+            wanted.update(range(n, min(caller.last, n + after) + 1))
     if not calls:
         return {}
-    for n in calls:
-        wanted.update(range(n, min(caller.last, n + after) + 1))
     return {n: lines[n - 1] for n in sorted(wanted) if lines[n - 1].strip()}
