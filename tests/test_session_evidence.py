@@ -10,10 +10,14 @@ from anaconda_harness.experiment_data import fixture_repository
 
 @pytest.fixture
 def session(tmp_path, monkeypatch):
-    repo = tmp_path / "repo"
     source = ("def total_pedido():\n    return 17\n\n"
               "def saldo_conta():\n    return 23\n" + "# linha alheia\n" * 300)
-    fixture_repository(repo, {"src/a.py": source, "src/b.py": "x = 1\n"}, "session")
+    return _session(tmp_path, monkeypatch, {"src/a.py": source, "src/b.py": "x = 1\n"})
+
+
+def _session(tmp_path, monkeypatch, files):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, files, "session")
     sent = []
 
     def submit(prompt, settings, **kwargs):
@@ -127,10 +131,12 @@ def test_declining_new_selection_does_not_send_or_reuse_approval(session, second
     assert "return 17" not in sent[-1]
 
 
-def test_unresolved_follow_up_keeps_explicit_selection(session):
+def test_unresolved_follow_up_keeps_explicit_selection(session, monkeypatch):
     chat, ask, confirm, sent = session
     ask("Confira total_pedido() em src/a.py")
     ask("E se campo_ausente for nulo?")
+    rebuild = Mock(side_effect=AssertionError("repeating the target alone should reuse the selection"))
+    monkeypatch.setattr("anaconda_harness.conversation._build_context", rebuild)
     ask("E total_pedido()?")
     assert chat.builds == confirm.call_count == 1
     assert "return 17" in sent[-1] and "return 23" not in sent[-1]
@@ -170,3 +176,31 @@ def test_general_question_reserves_serialized_bytes_before_selecting_files(tmp_p
     assert sent == [expected]
     confirm.assert_called_once_with(chat.context)
     assert chat.context.text == sources
+
+
+@pytest.mark.parametrize("repeat_path", [True, False])
+def test_repeated_target_refreshes_named_callers(tmp_path, monkeypatch, repeat_path):
+    files = {
+        "src/a.py": "def total():\n    return 17\n" + "# unrelated\n" * 100,
+        "src/other.py": "def total():\n    return 99\n",
+        "src/b.py": "from .a import total\n\ndef emitir_nota():\n    return total() + 2\n",
+        "src/c.py": "from .a import total\n\ndef fechar_caixa():\n    return total() + 3\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Confira total() em src/a.py")["selected"] == ["src/a.py"]
+    target = "total() em src/a.py" if repeat_path else "total()"
+    assert ask(f"Explique {target} para emitir_nota")["selected"] == ["src/a.py", "src/b.py"]
+    assert "total() + 2" in sent[-1] and "return 99" not in sent[-1]
+    assert ask(f"Explique {target} para fechar_caixa")["selected"] == ["src/a.py", "src/c.py"]
+    assert "total() + 3" in sent[-1] and "emitir_nota" not in sent[-1]
+    assert "return 17" in sent[-1] and "return 99" not in sent[-1]
+    assert chat.builds == confirm.call_count == 3 and len(chat.history) == 1
+    ask(f"E {target} para fechar_caixa?")
+    ask("E agora?")
+    assert chat.hits == 2 and confirm.call_count == 3 and len(chat.history) == 3
+
+    confirm.return_value = False
+    with pytest.raises(ValueError, match="Cancelado"):
+        ask(f"E {target} para emitir_nota?")
+    assert confirm.call_args.args[0].paths == ("src/a.py", "src/b.py")
+    assert len(sent) == 5 and not chat.approved

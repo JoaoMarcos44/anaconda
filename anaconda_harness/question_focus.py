@@ -1002,13 +1002,18 @@ def mentions_code(question, suffixes=frozenset()):
     return bool(_mentions(question, suffixes))
 
 
-def changed_mentions(question, previous, suffixes):
+def changed_mentions(question, previous, suffixes, *, explicit=None):
     """A follow-up names code differently. Positions may change without changing the requested names."""
     if question == previous:
         return False
     current = _mentions(question, suffixes)
     if not current:
         return False
+    if explicit:
+        # Repeating the target alone does not request another call site.
+        leaf = explicit.replace("::", ".").rsplit(".", 1)[-1]
+        if all(name == leaf for _, _, name, _ in current):
+            return False
     prior = _mentions(previous, suffixes)
     return len(current) != len(prior) or any(a[1:] != b[1:] for a, b in zip(current, prior))
 
