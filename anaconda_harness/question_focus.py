@@ -14,7 +14,7 @@ import unicodedata
 from .architecture import _aliases, _module
 from .cross_file import _C_LIKE, _PARSE_ERRORS, _layout, _normalized, _open_literal, _skip_literal, lean_rows
 from .retrieval import _function_calls, _function_locals, _module_bindings
-from .slicing import _scope_binding_counts
+from .slicing import _first_parameter, _scope_binding_counts
 
 _FOCUS_MIN_RATIO = 0.30
 _FOCUS_KEYWORDS = frozenset("""
@@ -1107,6 +1107,19 @@ def _caller_imports(path, tree, function, targets):
     return imports
 
 
+def _method_receiver(function):
+    """The first positional argument identifies the instance or class unless rebound."""
+    name = _first_parameter(function)
+    if not name:
+        return None
+    for decorator in function.decorator_list:
+        if ((isinstance(decorator, ast.Name) and decorator.id == "staticmethod")
+                or (isinstance(decorator, ast.Attribute) and decorator.attr == "staticmethod")):
+            return None
+    bindings, _ = _scope_binding_counts(function.body, [])
+    return None if bindings[name] else name
+
+
 def _python_call_lines(source, caller, owner, leaf, target_path, targets):
     """Inspect only the named function's own calls, using the same shadowing rules as search."""
     try:
@@ -1126,6 +1139,9 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
         if len(owners) != 1:
             return [], set()
         owner, = owners
+    parameter = None
+    if len(candidates) > 1 and owner and caller.path == target_path and caller.owner == owner:
+        parameter = _method_receiver(function)
     imports = _caller_imports(caller.path, tree, function, targets) if python_target else {}
     # The selected file identifies the target, but a same-named call in another
     # file must still be tied to it when several modules define that name.
@@ -1133,6 +1149,9 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
         path != target_path and name == (owner or leaf) for path, name in targets.definitions
     )
     shadowed_names = _function_locals(function)
+    if parameter:
+        # Comprehension targets can still shadow the receiver inside their own scope.
+        shadowed_names.discard(parameter)
     if python_target and caller.path != target_path and leaf not in imports:
         # A bare call can refer to the caller module's own definition or assignment.
         # An explicit import inside the function takes precedence over that binding.
@@ -1152,13 +1171,14 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
             # Both Class.method() and Class().method() can name the class.
             base = func.value.func if owner and isinstance(func.value, ast.Call) else func.value
             receiver = base.id if isinstance(base, ast.Name) else None
+            if parameter and receiver == parameter:
+                if receiver not in shadowed and isinstance(func.value, ast.Name):
+                    calls.append(call.lineno)
+                continue
             if receiver not in imports:
                 # An unknown receiver cannot distinguish homonyms. A call in
                 # the target file may still identify its own class directly.
-                local_method = owner and caller.path == target_path and (
-                    (receiver == owner and receiver not in shadowed)
-                    or (receiver in ("self", "cls") and caller.owner == owner)
-                )
+                local_method = owner and caller.path == target_path and receiver == owner and receiver not in shadowed
                 if not require_binding and (len(candidates) <= 1 or local_method):
                     calls.append(call.lineno)
                 continue
