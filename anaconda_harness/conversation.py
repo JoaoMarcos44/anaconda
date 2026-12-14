@@ -1547,9 +1547,9 @@ def _read_all(index, paths):
     return files if files.keys() == set(paths) else None
 
 
-def _companion_rows(source, companion, target, scope):
+def _companion_rows(source, companion, target, targets):
     """A caller of the target sends its call sites; any other named symbol its definition when short."""
-    rows = question_focus.call_rows(source, companion, target.leaf, target_path=target.path, scope=scope)
+    rows = question_focus.call_rows(source, companion, target.name, target_path=target.path, targets=targets)
     if rows:
         return rows
     lines = physical_lines(source)
@@ -1596,7 +1596,7 @@ def _frame_target(index, question, deadline):
 
 
 def _named_in_scope(index, question, deadline):
-    """(definitions the question names, unique in the scope, in mention order; files read), or None."""
+    """Unique definitions in mention order, files read and Python import targets, or None."""
     if not question_focus.mentions_code(question, _SOURCE_SUFFIXES):
         return None
     paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES)]
@@ -1612,7 +1612,7 @@ def _named_in_scope(index, question, deadline):
         found.extend(question_focus.definitions(path, source))
     _check_deadline(deadline)
     named = question_focus.named_definitions(question, found, _SOURCE_SUFFIXES)
-    return (named, files) if named else None
+    return (named, files, question_focus.PythonTargets(files, found, index.scope)) if named else None
 
 
 def _named_target(index, question, deadline):
@@ -1620,8 +1620,8 @@ def _named_target(index, question, deadline):
     located = _named_in_scope(index, question, deadline)
     if located is None:
         return None
-    (target, *others), files = located
-    return target, [(other, _companion_rows(files[other.path], other, target, index.scope), files[other.path])
+    (target, *others), files, targets = located
+    return target, [(other, _companion_rows(files[other.path], other, target, targets), files[other.path])
                     for other in others]
 
 
@@ -1656,10 +1656,11 @@ def _with_named_callers(index, question, target, context, budget):
         located = _named_in_scope(index, question, time.monotonic() + _INFERENCE_SECONDS)
         if located is None:
             return context
-        named, files = located
+        named, files, targets = located
         callers = [(definition, rows, files[definition.path]) for definition in named if definition.leaf != leaf
-                   for rows in (question_focus.call_rows(files[definition.path], definition, leaf,
-                                                         target_path=context.paths[0], scope=index.scope),) if rows]
+                   for rows in (question_focus.call_rows(files[definition.path], definition, functions[0],
+                                                         target_path=context.paths[0], targets=targets),)
+                   if rows]
         return _with_companions(context, callers, budget) if callers else context
     except Exception:  # noqa: BLE001 - see docstring: the explicit context answers on its own
         return context
