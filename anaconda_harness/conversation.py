@@ -1643,7 +1643,7 @@ def _inferred_target(index, question, target):
         return None
 
 
-def _with_named_callers(index, question, target, context, budget):
+def _with_named_callers(index, question, target, context, budget, *, previous=None):
     """Explicit route: callers of the target the question names send their call sites (never other symbols).
 
     A refinement over untrusted text: an ambiguous name, any failure or the time budget leaves the context as is.
@@ -1657,6 +1657,11 @@ def _with_named_callers(index, question, target, context, budget):
         callee = leaf if context.paths[0].casefold().endswith(".py") else None
         located = _named_in_scope(index, question, time.monotonic() + _INFERENCE_SECONDS, callee=callee)
         if located is None:
+            # An unresolved mention does not supersede an approved caller.
+            # Its underlying target must still match and the whole selection must fit.
+            if (previous is not None and previous.base_context is not None
+                    and previous.base_context.text == context.text and previous.size_bytes <= budget):
+                return previous
             return context
         named, files, targets = located
         callers = [(definition, rows, files[definition.path]) for definition in named if definition.leaf != leaf
@@ -1876,7 +1881,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                     or any(path.casefold().endswith(".java") for path in index.entries)):
                 raise
             return _unnamed_context(revision, budget, frames, question)
-        context = _with_named_callers(index, question, target, context, budget)
+        context = _with_named_callers(index, question, target, context, budget, previous=previous)
         return _with_referenced_data(context, revision, budget)
     # Only the whole-file plan may drop files to make room for a long question.
     if plan_limit is not None:
@@ -2085,8 +2090,9 @@ class Conversation:
             # Keep the usual half-budget ceiling for untargeted sources.
             available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:
+                reuse = not any(target) or (self.approved and not changed_trace)
                 context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
-                                         previous=self.context, plan_limit=remaining)
+                                         previous=self.context if reuse else None, plan_limit=remaining)
             except (Exception, KeyboardInterrupt):
                 # Keep the previous trace only if the new selection proved equivalent.
                 if changed_trace and self.context is not None:
