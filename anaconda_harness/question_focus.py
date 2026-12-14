@@ -1076,16 +1076,16 @@ class PythonTargets:
 
     def __init__(self, paths, found, scope):
         self.modules = {}
-        self.definitions = {}
+        self.definitions = set()
+        self.owners = {}
         for path in paths:
             if path.casefold().endswith(".py"):
                 for name in _aliases(_module(path), scope):
                     self.modules.setdefault(name, set()).add(path)
         for item in found:
             if item.path.casefold().endswith(".py"):
-                methods = self.definitions.setdefault((item.path, item.owner or item.name), set())
-                if item.owner:
-                    methods.add(item.leaf)
+                self.definitions.add((item.path, item.owner or item.name))
+                self.owners.setdefault(item.leaf, set()).add((item.path, item.owner))
 
 
 def _caller_imports(path, tree, function, targets):
@@ -1118,6 +1118,14 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
     if function is None:
         return [], set()
     python_target = targets and target_path and target_path.casefold().endswith(".py")
+    candidates = targets.owners.get(leaf, ()) if python_target else ()
+    if python_target and not owner and (target_path, "") not in candidates:
+        # A plain name prefers the module function. A whole-file fallback
+        # can still identify a method if only one class defines that name.
+        owners = [name for path, name in candidates if path == target_path]
+        if len(owners) != 1:
+            return [], set()
+        owner, = owners
     imports = _caller_imports(caller.path, tree, function, targets) if python_target else {}
     # The selected file identifies the target, but a same-named call in another
     # file must still be tied to it when several modules define that name.
@@ -1135,15 +1143,26 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
     for call, shadowed in _function_calls(function, shadowed_names):
         func = call.func
         if isinstance(func, ast.Name):
+            if python_target and owner:
+                continue
             name, expected = func.id, ("definition", target_path, leaf)
             if name not in imports and (name != leaf or require_binding):
                 continue
         elif isinstance(func, ast.Attribute) and func.attr == leaf:
-            if not isinstance(func.value, ast.Name) or func.value.id not in imports:
-                if not require_binding:
+            # Both Class.method() and Class().method() can name the class.
+            base = func.value.func if owner and isinstance(func.value, ast.Call) else func.value
+            receiver = base.id if isinstance(base, ast.Name) else None
+            if receiver not in imports:
+                # An unknown receiver cannot distinguish homonyms. A call in
+                # the target file may still identify its own class directly.
+                local_method = owner and caller.path == target_path and (
+                    (receiver == owner and receiver not in shadowed)
+                    or (receiver in ("self", "cls") and caller.owner == owner)
+                )
+                if not require_binding and (len(candidates) <= 1 or local_method):
                     calls.append(call.lineno)
                 continue
-            name, expected = func.value.id, ("module", target_path, "")
+            name, expected = receiver, ("module", target_path, "")
         else:
             continue
         if name in shadowed:
@@ -1154,7 +1173,7 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
                 continue
             if isinstance(func, ast.Attribute) and binding and binding[:2] == ("definition", target_path):
                 # An imported class can own the method instead of a module-level function.
-                if (owner and binding[2] != owner) or leaf not in targets.definitions.get(binding[1:], ()):
+                if binding[2] != owner or binding[1:] not in candidates:
                     continue
             elif owner or binding != expected:
                 continue
