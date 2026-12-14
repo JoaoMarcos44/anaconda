@@ -143,6 +143,46 @@ def test_unresolved_follow_up_keeps_explicit_selection(session, monkeypatch):
     assert len(chat.history) == 3
 
 
+@pytest.mark.parametrize("same_file", [False, True])
+@pytest.mark.parametrize("path", ["", " em src/a.py"])
+def test_unknown_name_keeps_approved_caller_for_repeated_target(tmp_path, monkeypatch, same_file, path):
+    files = {"src/a.py": "def total(): return 17\n" + "# unrelated\n" * 100}
+    callers = "def emitir_nota(): return total() + 2\ndef fechar_caixa(): return total() + 3\n"
+    if same_file:
+        files["src/a.py"] += callers
+    else:
+        files["src/b.py"] = "from .a import total\n" + callers
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    first = "Confira total() em src/a.py para emitir_nota"
+    ask(first)
+    approved = chat.context
+    ask(f"E total(){path} se campo_ausente for nulo?")
+    assert chat.context is approved and confirm.call_count == 1
+    assert first in sent[-1] and "total() + 2" in sent[-1]
+    assert chat.last_history_window == (1, 1)
+
+    ask(f"E total(){path} para fechar_caixa?")
+    assert confirm.call_count == 2 and len(chat.history) == 1
+    assert "total() + 3" in sent[-1] and "total() + 2" not in sent[-1]
+
+
+def test_unknown_name_cannot_keep_a_caller_beyond_the_prompt_budget(tmp_path, monkeypatch):
+    files = {
+        "src/a.py": "def total(): return 17\n",
+        "src/b.py": "from .a import total\ndef emitir_nota(): return total() + 2\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    first = "Confira total() em src/a.py para emitir_nota"
+    result = ask(first, budget=2400)
+    assert result["selected"] == ["src/a.py", "src/b.py"]
+    question = "E total() se campo_ausente for nulo? "
+    # Leave one byte less than the approved selection requires.
+    padding = 2400 - result["prompt_bytes"] + len(first.encode()) - len(question.encode()) + 1
+    assert ask(question + "x" * padding, budget=2400)["selected"] == ["src/a.py"]
+    assert confirm.call_count == 2 and len(chat.history) == 1
+    assert "emitir_nota" not in sent[-1]
+
+
 @pytest.mark.parametrize("slack", [-1, 0, 1])
 def test_general_question_reserves_serialized_bytes_before_selecting_files(tmp_path, monkeypatch, slack):
     repo = tmp_path / "repo"
@@ -204,6 +244,10 @@ def test_repeated_target_refreshes_named_callers(tmp_path, monkeypatch, repeat_p
         ask(f"E {target} para emitir_nota?")
     assert confirm.call_args.args[0].paths == ("src/a.py", "src/b.py")
     assert len(sent) == 5 and not chat.approved
+
+    confirm.return_value = True
+    assert ask("E total() em src/a.py se campo_ausente for nulo?")["selected"] == ["src/a.py"]
+    assert confirm.call_count == 5 and "emitir_nota" not in sent[-1]
 
 
 @pytest.mark.parametrize("caller", [
