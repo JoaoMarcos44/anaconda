@@ -483,6 +483,50 @@ def test_homonymous_targets_need_evidence_linking_the_caller(tmp_path, monkeypat
     assert confirm.call_count == 1 and len(chat.history) == 2
 
 
+@pytest.mark.parametrize("target, statement, start, end", [
+    ("total()", "from .a import total", "total(", ")"),
+    ("método `Conta.total`", "from .a import Conta as Caixa", "Caixa(", ").total()"),
+    ("método `Conta.total`", "from .a import Conta as Caixa", "Caixa(", ").total(\n"
+     "        taxa=1,\n        dia=2,\n        mes=3,\n        ano=2026,\n        ajuste=4,\n    )"),
+])
+def test_long_python_call_keeps_the_callee_and_tail_within_six_rows(
+    tmp_path, monkeypatch, target, statement, start, end
+):
+    options = "".join(f"        opcao_{i}={i},\n" for i in range(1, 8))
+    files = {
+        "src/a.py": ("def total(**options): return options['valor']\n"
+                     "class Conta:\n    def __init__(self, **options): self.options = options\n"
+                     "    def total(self, **kwargs): return self.options['valor']\n" + "# filler\n" * 100),
+        "src/b.py": (f"{statement}\n\ndef emitir_nota():\n    return {start}\n"
+                     f"{options}        valor=42,\n    {end}\n"),
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = f"Confira {target} em src/a.py"
+    ask(question, budget=2400)
+    ask(f"{question} para emitir_nota", budget=2400)
+    rows = dict(confirm.call_args.args[0].lines_by_path)["src/b.py"]
+    assert len([n for n in rows if n >= 4]) <= 6
+    assert f"return {start}" in sent[-1] and "opcao_5" not in sent[-1]
+    assert ("ajuste=4" if "ajuste" in end else "valor=42") in sent[-1]
+    if start == "Caixa(":
+        assert ").total(" in sent[-1] and statement in sent[-1]
+    assert confirm.call_count == 2 and len(chat.history) == 1
+
+
+def test_long_last_argument_does_not_displace_the_caller(tmp_path, monkeypatch):
+    literal = "á" * 400
+    files = {
+        "src/a.py": "def total(*args): return len(args)\n",
+        "src/b.py": ("from .a import total\ndef emitir_nota():\n    return total(\n"
+                     + "        1,\n" * 7 + f"        '{literal}',\n    )\n"),
+    }
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    result = ask("Confira total() em src/a.py para emitir_nota", budget=2400)
+    assert result["selected"] == ["src/a.py", "src/b.py"]
+    assert "return total(" in sent[-1] and literal not in sent[-1]
+    assert 12 in dict(confirm.call_args.args[0].lines_by_path)["src/b.py"]
+
+
 @pytest.mark.parametrize("budget", [2400, 16000])
 def test_caller_import_keeps_only_the_used_alias_across_turns(tmp_path, monkeypatch, budget):
     names = [f"codigo_auxiliar_{i:03}" for i in range(100)]
