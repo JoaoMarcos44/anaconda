@@ -14,6 +14,7 @@ import unicodedata
 from .architecture import _aliases, _module
 from .cross_file import _C_LIKE, _PARSE_ERRORS, _layout, _normalized, _open_literal, _skip_literal, lean_rows
 from .retrieval import _function_calls, _function_locals, _module_bindings
+from .slicing import _scope_binding_counts
 
 _FOCUS_MIN_RATIO = 0.30
 _FOCUS_KEYWORDS = frozenset("""
@@ -1110,11 +1111,17 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
                      and node.name == caller.leaf and node.end_lineno == caller.last), None)
     if function is None:
         return [], set()
-    imports = {}
-    if targets and target_path and target_path.casefold().endswith(".py"):
-        imports = _caller_imports(caller.path, tree, function, targets)
+    python_target = targets and target_path and target_path.casefold().endswith(".py")
+    imports = _caller_imports(caller.path, tree, function, targets) if python_target else {}
+    shadowed_names = _function_locals(function)
+    if python_target and caller.path != target_path and leaf not in imports:
+        # A bare call can refer to the caller module's own definition or assignment.
+        # An explicit import inside the function takes precedence over that binding.
+        bindings, _ = _scope_binding_counts(tree.body, [])
+        if bindings[leaf]:
+            shadowed_names.add(leaf)
     calls, evidence = [], set()
-    for call, shadowed in _function_calls(function, _function_locals(function)):
+    for call, shadowed in _function_calls(function, shadowed_names):
         func = call.func
         if isinstance(func, ast.Name):
             name, expected = func.id, ("definition", target_path, leaf)

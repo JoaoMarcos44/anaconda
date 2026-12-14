@@ -207,6 +207,10 @@ def test_repeated_target_refreshes_named_callers(tmp_path, monkeypatch, repeat_p
 
 
 @pytest.mark.parametrize("caller", [
+    "def total(): return 99\ndef emitir_nota(): return total() + 2\n",
+    "def emitir_nota(): return total() + 2\nclass total: pass\n",
+    "total = lambda: 99\ndef emitir_nota(): return total() + 2\n",
+    "if ativo:\n    total = outro\ndef emitir_nota(): return total()\n",
     "from .other import total\ndef emitir_nota():\n    return total()\n",
     "def emitir_nota():\n    from .other import total\n    return total()\n",
     "def emitir_nota():\n    return [total() for total in itens]\n",
@@ -231,6 +235,7 @@ def test_python_named_caller_excludes_unrelated_calls(tmp_path, monkeypatch, cal
 
 
 @pytest.mark.parametrize("caller, lines", [
+    ("def total(): return 99\ndef emitir_nota():\n    from .a import total\n    return total() + 2\n", (2, 4)),
     ("from .a import total\ndef emitir_nota(): return total() + 2\n", (2,)),
     ("from a import total\ndef emitir_nota(): return total() + 2\n", (2,)),
     ("def emitir_nota():\n    from .a import total\n    return total() + 2\n", (1, 3)),
