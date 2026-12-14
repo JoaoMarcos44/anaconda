@@ -450,3 +450,50 @@ def test_type_parameters_shadow_only_their_own_module_alias(repo, import_line, c
         lines = source.splitlines() if row["path"] == "src/paleta.py" else ["def tingir(valor):", "    return str(valor)"]
         assert row["snippet"] == lines[row["start_line"] - 1]
         assert row["oid"] == git(repo, "rev-parse", f"HEAD:{row['path']}")
+
+
+@pytest.mark.parametrize("import_line, call", [
+    ("from ..helper import complete as invoke", "invoke()"),
+    ("from .. import helper as mod", "mod.complete()"),
+])
+@pytest.mark.parametrize("local", [False, True])
+def test_relative_search_ignores_alias_from_another_source_root(repo, import_line, call, local):
+    source = "shop/api/main.py"
+    write(repo, source, f"{import_line}\n\ndef route_needle():\n    return {call}\n")
+    write(repo, "src/shop/helper.py", "def complete():\n    return 99\n")
+    if local:
+        write(repo, "shop/helper.py", "def complete():\n    return 2\n")
+    commit(repo)
+
+    result = search(repo, "route_needle")
+    relations = [edge for row in result["results"] for edge in row["relations"]]
+    assert relations == ([{"kind": "calls", "source_path": source, "source_line": 4,
+                           "target_path": "shop/helper.py", "target_line": 1}] if local else [])
+    assert result["coverage"]["unresolved_calls"] == int(not local)
+    assert all(row["path"] != "src/shop/helper.py" for row in result["results"])
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_absolute_search_keeps_source_root_alias_only_when_unique(repo, local):
+    write(repo, "shop/api/main.py", "from shop.helper import complete\ndef route_needle(): return complete()\n")
+    write(repo, "src/shop/helper.py", "def complete(): return 99\n")
+    if local:
+        write(repo, "shop/helper.py", "def complete(): return 2\n")
+    commit(repo)
+
+    result = search(repo, "route_needle")
+    paths = [edge["target_path"] for row in result["results"] for edge in row["relations"]]
+    assert paths == ([] if local else ["src/shop/helper.py"])
+    assert result["coverage"]["unresolved_calls"] == int(local)
+
+
+def test_search_does_not_assume_a_child_of_an_ambiguous_import(repo):
+    write(repo, "main.py", "from shop import helper\ndef route_needle(): return helper.complete()\n")
+    write(repo, "shop.py", "helper = None\n")
+    write(repo, "shop/__init__.py", "")
+    write(repo, "shop/helper.py", "def complete(): return 1\n")
+    commit(repo)
+
+    result = search(repo, "route_needle")
+    assert result["coverage"]["unresolved_calls"] == 1
+    assert not any(row["relations"] for row in result["results"])

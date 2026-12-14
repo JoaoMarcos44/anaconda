@@ -71,24 +71,26 @@ def _relative_base(path: str, module: str | None, node: ast.ImportFrom) -> str |
     return ".".join(package)
 
 
+def _lookup_module(targets: dict[str, set[str]], name: str, *, relative: bool = False) -> tuple[str | None, bool]:
+    """Return the unique module path and whether multiple candidates remain."""
+    matches = targets.get(name, set())
+    if relative:
+        # _relative_base already includes the physical package path. A shortened
+        # alias from another source root cannot satisfy a relative import.
+        matches = {candidate for candidate in matches if _module(candidate) == name}
+    return (next(iter(matches)), False) if len(matches) == 1 else (None, len(matches) > 1)
+
+
 def _imports(path: str, module: str | None, tree: ast.AST,
              targets: dict[str, set[str]]) -> tuple[set[tuple[str, str]], int, int]:
     edges = set()
     unresolved = 0
     ambiguous = 0
 
-    def lookup(name: str, *, relative: bool = False) -> tuple[str | None, bool]:
-        matches = targets.get(name, set())
-        if relative:
-            # _relative_base already includes the physical package path. A shortened
-            # alias from another source root cannot satisfy a relative import.
-            matches = {candidate for candidate in matches if _module(candidate) == name}
-        return (next(iter(matches)), False) if len(matches) == 1 else (None, len(matches) > 1)
-
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                target, is_ambiguous = lookup(alias.name)
+                target, is_ambiguous = _lookup_module(targets, alias.name)
                 if target is not None:
                     edges.add((path, target))
                 elif is_ambiguous:
@@ -100,7 +102,7 @@ def _imports(path: str, module: str | None, tree: ast.AST,
             if not base:
                 unresolved += 1
                 continue
-            target, is_ambiguous = lookup(base, relative=bool(node.level))
+            target, is_ambiguous = _lookup_module(targets, base, relative=bool(node.level))
             if is_ambiguous:
                 ambiguous += 1
                 continue
@@ -110,7 +112,7 @@ def _imports(path: str, module: str | None, tree: ast.AST,
             for alias in node.names:
                 if alias.name == "*":
                     continue
-                child, is_ambiguous = lookup(base + "." + alias.name, relative=bool(node.level))
+                child, is_ambiguous = _lookup_module(targets, base + "." + alias.name, relative=bool(node.level))
                 if child is not None:
                     edges.add((path, child))
                     matched = True

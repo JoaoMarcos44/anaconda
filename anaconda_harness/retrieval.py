@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from . import snapshot
-from .architecture import _aliases, _module, _relative_base
+from .architecture import _aliases, _lookup_module, _module, _relative_base
 from .privacy import display_path, privacy_flags
 from .reader import _safe_line
 from .slicing import parse_source, physical_lines
@@ -164,10 +164,6 @@ def _module_bindings(path, tree, definitions, targets):
     module = _module(path)
     wildcard = False
 
-    def target(name):
-        matches = targets.get(name, set())
-        return next(iter(matches)) if len(matches) == 1 else None
-
     def add(name, value):
         bindings[name].append(value)
 
@@ -179,21 +175,22 @@ def _module_bindings(path, tree, definitions, targets):
         elif isinstance(statement, ast.Import):
             for alias in statement.names:
                 bound = alias.asname or alias.name.split(".")[0]
-                dest = target(alias.name) if alias.asname or "." not in alias.name else None
+                dest = _lookup_module(targets, alias.name)[0] if alias.asname or "." not in alias.name else None
                 add(bound, ("module", dest, "") if dest else None)
         elif isinstance(statement, ast.ImportFrom):
             base = _relative_base(path, module, statement)
+            relative = bool(statement.level)
+            parent, ambiguous = _lookup_module(targets, base, relative=relative) if base else (None, False)
             for alias in statement.names:
                 if alias.name == "*":
                     wildcard = True
                     continue
                 bound = alias.asname or alias.name
                 options = []
-                if base:
-                    parent = target(base)
+                if base and not ambiguous:
                     if parent and (parent, alias.name) in definitions:
                         options.append(("definition", parent, alias.name))
-                    child = target(base + "." + alias.name)
+                    child, _ = _lookup_module(targets, base + "." + alias.name, relative=relative)
                     if child:
                         options.append(("module", child, ""))
                 add(bound, options[0] if len(options) == 1 else None)
