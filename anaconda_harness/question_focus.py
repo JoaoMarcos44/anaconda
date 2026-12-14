@@ -1000,9 +1000,9 @@ def _mentions(question, suffixes):
     return sorted(found)
 
 
-def mentions_code(question, suffixes=frozenset()):
+def mentions_code(question, suffixes=frozenset(), *, callee=None):
     """Whether the question writes any `Tipo.metodo` or code-like name worth looking up."""
-    return bool(_mentions(question, suffixes))
+    return any(leaf != callee for _, _, leaf, _ in _mentions(question, suffixes))
 
 
 def changed_mentions(question, previous, suffixes, *, explicit=None):
@@ -1030,11 +1030,17 @@ def _candidates(owner, leaf, found, fuzzy):
     return [d for d in found if same(_key(d.leaf), leaf_key)]
 
 
-def named_definitions(question, found, suffixes=frozenset(), limit=3):
+def named_definitions(question, found, suffixes=frozenset(), limit=3, *, callee=None):
     """Definitions the question names, in mention order; () when a name is ambiguous or too many are named."""
     named = []
     seen = set()
-    for _, owner, leaf, fuzzy in _mentions(question, suffixes):
+    mentions = _mentions(question, suffixes)
+    # Count the explicit target once, but do not resolve it again across the scope.
+    if callee and any(leaf == callee for _, _, leaf, _ in mentions):
+        limit -= 1
+    for _, owner, leaf, fuzzy in mentions:
+        if leaf == callee:
+            continue
         # A later quoted mention can allow a near match that a bare word did not.
         key = (owner, leaf, fuzzy)
         if key in seen:
@@ -1113,6 +1119,11 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
         return [], set()
     python_target = targets and target_path and target_path.casefold().endswith(".py")
     imports = _caller_imports(caller.path, tree, function, targets) if python_target else {}
+    # The selected file identifies the target, but a same-named call in another
+    # file must still be tied to it when several modules define that name.
+    require_binding = python_target and caller.path != target_path and any(
+        path != target_path and name == (owner or leaf) for path, name in targets.definitions
+    )
     shadowed_names = _function_locals(function)
     if python_target and caller.path != target_path and leaf not in imports:
         # A bare call can refer to the caller module's own definition or assignment.
@@ -1125,11 +1136,12 @@ def _python_call_lines(source, caller, owner, leaf, target_path, targets):
         func = call.func
         if isinstance(func, ast.Name):
             name, expected = func.id, ("definition", target_path, leaf)
-            if name not in imports and name != leaf:
+            if name not in imports and (name != leaf or require_binding):
                 continue
         elif isinstance(func, ast.Attribute) and func.attr == leaf:
             if not isinstance(func.value, ast.Name) or func.value.id not in imports:
-                calls.append(call.lineno)
+                if not require_binding:
+                    calls.append(call.lineno)
                 continue
             name, expected = func.value.id, ("module", target_path, "")
         else:

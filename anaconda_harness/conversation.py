@@ -1595,9 +1595,9 @@ def _frame_target(index, question, deadline):
     return target, [(d, _frame_rows(sources[d.path], d, line), sources[d.path]) for d, line, _ in callers[:2]]
 
 
-def _named_in_scope(index, question, deadline):
+def _named_in_scope(index, question, deadline, *, callee=None):
     """Unique definitions in mention order, files read and Python import targets, or None."""
-    if not question_focus.mentions_code(question, _SOURCE_SUFFIXES):
+    if not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=callee):
         return None
     paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES)]
     if (not paths or len(paths) > _INFERENCE_MAX_FILES
@@ -1611,7 +1611,7 @@ def _named_in_scope(index, question, deadline):
         _check_deadline(deadline)
         found.extend(question_focus.definitions(path, source))
     _check_deadline(deadline)
-    named = question_focus.named_definitions(question, found, _SOURCE_SUFFIXES)
+    named = question_focus.named_definitions(question, found, _SOURCE_SUFFIXES, callee=callee)
     return (named, files, question_focus.PythonTargets(files, found, index.scope)) if named else None
 
 
@@ -1653,7 +1653,9 @@ def _with_named_callers(index, question, target, context, budget):
         return context
     leaf = functions[0].replace("::", ".").rsplit(".", 1)[-1]
     try:
-        located = _named_in_scope(index, question, time.monotonic() + _INFERENCE_SECONDS)
+        # Python can check the caller's binding against the already selected file.
+        callee = leaf if context.paths[0].casefold().endswith(".py") else None
+        located = _named_in_scope(index, question, time.monotonic() + _INFERENCE_SECONDS, callee=callee)
         if located is None:
             return context
         named, files, targets = located
