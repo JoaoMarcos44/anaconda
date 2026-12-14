@@ -1547,9 +1547,9 @@ def _read_all(index, paths):
     return files if files.keys() == set(paths) else None
 
 
-def _companion_rows(source, companion, target):
+def _companion_rows(source, companion, target, scope):
     """A caller of the target sends its call sites; any other named symbol its definition when short."""
-    rows = question_focus.call_rows(source, companion, target.leaf)
+    rows = question_focus.call_rows(source, companion, target.leaf, target_path=target.path, scope=scope)
     if rows:
         return rows
     lines = physical_lines(source)
@@ -1621,7 +1621,8 @@ def _named_target(index, question, deadline):
     if located is None:
         return None
     (target, *others), files = located
-    return target, [(other, _companion_rows(files[other.path], other, target), files[other.path]) for other in others]
+    return target, [(other, _companion_rows(files[other.path], other, target, index.scope), files[other.path])
+                    for other in others]
 
 
 def _inferred_target(index, question, target):
@@ -1657,7 +1658,8 @@ def _with_named_callers(index, question, target, context, budget):
             return context
         named, files = located
         callers = [(definition, rows, files[definition.path]) for definition in named if definition.leaf != leaf
-                   for rows in (question_focus.call_rows(files[definition.path], definition, leaf),) if rows]
+                   for rows in (question_focus.call_rows(files[definition.path], definition, leaf,
+                                                         target_path=context.paths[0], scope=index.scope),) if rows]
         return _with_companions(context, callers, budget) if callers else context
     except Exception:  # noqa: BLE001 - see docstring: the explicit context answers on its own
         return context
