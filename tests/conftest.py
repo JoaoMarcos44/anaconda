@@ -1,4 +1,4 @@
-"""Keep synthetic provider tests independent of the operator's environment."""
+"""Keep synthetic tests independent of the operator's environment."""
 import os
 
 import pytest
@@ -19,6 +19,22 @@ def isolate_inherited_provider_overrides():
     for name in tuple(os.environ):
         if name.upper() in _INHERITED_PROVIDER_OVERRIDES:
             del os.environ[name]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolate_git_environment():
+    # Disposable repositories do not need background maintenance after each commit.
+    with pytest.MonkeyPatch.context() as patch:
+        for name in tuple(os.environ):
+            if name.upper().startswith("GIT_"):
+                patch.delenv(name)
+        patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        patch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        patch.setenv("GIT_TERMINAL_PROMPT", "0")
+        patch.setenv("GIT_CONFIG_COUNT", "1")
+        patch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
+        patch.setenv("GIT_CONFIG_VALUE_0", "false")
+        yield
 
 
 @pytest.fixture(autouse=True)

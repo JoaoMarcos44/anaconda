@@ -1,5 +1,4 @@
 """Offline architecture inventory and imports from synthetic Git repositories."""
-import os
 import subprocess
 
 import pytest
@@ -29,13 +28,7 @@ def commit(repo):
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
-    for key in tuple(os.environ):
-        if key.upper().startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")

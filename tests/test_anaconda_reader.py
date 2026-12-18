@@ -1,7 +1,6 @@
 """Read only bounded, authorized committed source from synthetic repositories."""
 
 import json
-import os
 from pathlib import Path
 import re
 import socket
@@ -37,13 +36,7 @@ def commit(repo: Path) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for key in tuple(os.environ):
-        if key.upper().startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repo(tmp_path: Path) -> Path:
     directory = tmp_path / "repo"
     directory.mkdir()
     git(directory, "init", "-q")
