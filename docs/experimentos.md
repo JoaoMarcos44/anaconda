@@ -122,7 +122,7 @@ anaconda-experiment context-check --suite order --pair reassignment --count-toke
 
 ## Purple Team para investigar a seleção de contexto
 
-Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas que entrariam no prompt. Os [cenários](../anaconda_harness/experiment_purple.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças. A opção padrão `--suite core` mantém os oito pares originais e suas referências.
+Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas que entrariam no prompt. Os [cenários](../anaconda_harness/purple_scenarios.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças. A opção padrão `--suite core` mantém os oito pares originais e suas referências.
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -213,6 +213,27 @@ anaconda-experiment purple-team --suite aliases --scenario copy-reexport --budge
 A [referência em 1c4574c](../benchmarks/purple-team-1c4574c.json) usa os mesmos exemplos e orçamentos sem contagem de tokens. Em cada orçamento faltavam sete chamadas e aparecia uma chamada indevida por escrita em outra referência ao mesmo módulo. Com a correção foram incluídas as oito chamadas certas e excluídas as oito negativas. Com `cl100k_base`, o custo dos 16 prompts passou de 9.646 para 10.145 tokens por orçamento. O aumento inclui a evidência recuperada.
 
 A análise estática segue atribuições diretas com destino único e até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
+
+### Linhas necessárias e dispensáveis
+
+`--suite labels` exercita cinco recibos sintéticos. Cada par troca o import da função por outro de mesmo nome. A prévia precisa mostrar a chamada, a linha de retorno e as linhas específicas de cada caso.
+
+| Cenário | O que verificar no controle positivo |
+| --- | --- |
+| `unused-labels` | Os quatro textos sem uso ficam fora do prompt |
+| `returned-labels` | A chamada e o retorno completo entram antes dos textos opcionais |
+| `requested-label` | O título citado pelo nome na pergunta aparece mesmo sem uso no retorno |
+| `mixed-labels` | O subtítulo usado permanece e os outros três textos ficam fora |
+| `visible-locals` | As duas atribuições continuam visíveis quando a função consulta `locals()` |
+
+```bash
+anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict --format text
+anaconda-experiment purple-team --suite labels --scenario mixed-labels --budget-bytes 3050
+```
+
+`extra_evidence` lista os cenários que trouxeram alguma linha marcada como dispensável. A coluna `Extra` conta cenários. Ela aparece só nos conjuntos que declaram essas linhas. Ao repetir um cenário, consulte `evidence.excluded_lines` e `extra_lines` na prévia para ver os números exatos. A seleção pode acertar todas as chamadas e mesmo assim falhar em `--strict` por evidência incompleta ou texto dispensável. Quando a chamada está ausente, o relatório registra a omissão sem pontuar suas linhas de apoio.
+
+Na [referência de 498584c](../benchmarks/purple-team-498584c.json), faltaram três chamadas a 2.400 bytes e o título pedido em todos os orçamentos. A 3.050 e 5.400 bytes, dois cenários traziam linhas dispensáveis. A revisão `1ab08fb` corrigiu os três sinais. Em medições locais com `cl100k_base` nos dez prompts, o total passou de 6.165 para 6.451 tokens a 2.400 bytes e de 6.817 para 6.588 em cada um dos dois orçamentos maiores.
 
 ### Limites de custo por orçamento
 

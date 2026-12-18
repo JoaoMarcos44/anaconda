@@ -1,0 +1,253 @@
+"""Paired static inputs and line expectations for offline Python context exercises."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+TARGET = "shop/calc.py"
+CALLER = "shop/app.py"
+_QUESTION = "Explain total() in shop/calc.py for `checkout`"
+_IMPORT = "from .calc import total as fee\n"
+_MODULES = "from . import calc as price\nfrom . import calc as alias\ndef checkout(other):\n"
+_LOCAL = "def checkout(other):\n    from .calc import total as fee\n"
+_UNICODE = "    value = fee()\n    label: str = '" + "京都" * 225 + "'\n    return value, label\n"
+
+
+@dataclass(frozen=True)
+class Scenario:
+    red: str
+    blue: str
+    positive: str
+    negative: str
+    anchor: str = "fee()"
+    question: str = _QUESTION
+    extras: tuple[tuple[str, str], ...] = ()
+    proof: tuple[tuple[str, int], ...] = ()
+    excluded: tuple[tuple[str, int], ...] = ()
+
+
+_SCENARIOS = {
+    "alias-switch": Scenario(
+        "Point the same alias at a different function with the same name.",
+        "Resolve the call to the imported file and keep its import line.",
+        _IMPORT + "def checkout(): return fee()\n",
+        "from .other import total as fee\ndef checkout(): return fee()\n",
+    ),
+    "loop-shadow": Scenario(
+        "Reuse an imported name as the loop variable of a comprehension.",
+        "Exclude calls to a loop variable from the imported function's callers.",
+        _IMPORT + "def checkout(rows): return [fee() for item in rows]\n",
+        _IMPORT + "def checkout(rows): return [fee() for fee in rows]\n",
+    ),
+    "member-order": Scenario(
+        "Move a replacement through a second module alias across the call.",
+        "Resolve the original member only before the replacement.",
+        _MODULES + "    value = price.total()\n    alias.total = other\n    return value\n",
+        _MODULES + "    alias.total = other\n    value = price.total()\n    return value\n",
+        anchor="price.total()",
+    ),
+    "comprehension-write": Scenario(
+        "Write a different attribute or replace the target through a comprehension variable.",
+        "Check both aliases before linking the comprehension body to the original function.",
+        _MODULES + "    return [price.total() for alias.unit in (other,)]\n",
+        _MODULES + "    return [price.total() for alias.total in (other,)]\n",
+        anchor="price.total()",
+    ),
+    "local-rebinding": Scenario(
+        "Move a local reassignment across the imported call.",
+        "Keep the last active import and discard calls to its replacement.",
+        _LOCAL + "    value = fee()\n    fee = other\n    return value\n",
+        _LOCAL + "    fee = other\n    value = fee()\n    return value\n",
+        proof=((CALLER, 2),),
+    ),
+    "package-export": Scenario(
+        "Offer two package exports with the same original function name.",
+        "Require the matching package export alongside the correct caller.",
+        "from shop import fee\ndef checkout(): return fee()\n",
+        "from shop import tax as fee\ndef checkout(): return fee()\n",
+        extras=(("shop/__init__.py", "from .calc import total as fee\nfrom .other import total as tax\n"),),
+        proof=(("shop/__init__.py", 1),),
+    ),
+    "unicode-window": Scenario(
+        "Put a large UTF-8 literal next to a real call and next to a parameter call.",
+        "Keep the imported call and its result inside the budget without selecting the parameter call.",
+        _IMPORT + "def checkout():\n" + _UNICODE,
+        _IMPORT + "def checkout(fee):\n" + _UNICODE,
+        proof=((CALLER, 5),),
+    ),
+    "two-callers": Scenario(
+        "Let optional text in the first caller compete with a second named caller.",
+        "Preserve both valid calls before expanding the optional text.",
+        _IMPORT + "def checkout(): return fee() * 2\n",
+        _IMPORT + "def checkout(fee): return fee() * 2\n",
+        question="Explain total() in shop/calc.py for `invoice` and `checkout`",
+        extras=(("shop/cart.py", _IMPORT + "def invoice():\n    value = fee()\n"
+                 + "    label = '" + "行" * 300 + "'\n    return value, label\n"),),
+        proof=(("shop/cart.py", 1), ("shop/cart.py", 3)),
+    ),
+}
+
+
+def _invoice_text(red, blue, literal):
+    body = f"    amount = fee()\n    title: str = {literal}\n    return amount, title\n"
+    caller = _IMPORT + "def checkout():\n" + body
+    return Scenario(red, blue, caller, _IMPORT + "def checkout(fee):\n" + body,
+                     proof=((CALLER, len(caller.splitlines())),))
+
+
+_REGRESSIONS = {
+    "caller-before-file": Scenario(
+        "Name the caller before the file and hide the package import behind a parameter in the control.",
+        "Keep the definition in the cited file and the reexport used by the real caller.",
+        "from . import price as fee\ndef checkout(): return fee()\n",
+        "from . import price as fee\ndef checkout(fee): return fee()\n",
+        question="Explain total() for `checkout` in shop/calc.py",
+        extras=(("shop/__init__.py", "from .calc import total as price\n"),),
+        proof=(("shop/__init__.py", 1),),
+    ),
+    "manager-entry": Scenario(
+        "Reuse the imported name as a context manager target and move the call into the body.",
+        "Link the call in the manager input to the import and exclude the call after entry.",
+        _LOCAL + "    with other(fee()) as fee:\n        return fee\n",
+        _LOCAL + "    with other() as fee:\n        return fee()\n",
+        proof=((CALLER, 2),),
+    ),
+    "markdown-title": _invoice_text(
+        "Put a Markdown heading and a blank line in a large invoice title.",
+        "Preserve the call and return even when the title cannot fit.",
+        "'''# Invoice\n\n" + "京都" * 225 + "\nEnd'''",
+    ),
+    "clipped-result": _invoice_text(
+        "Extend the local text beyond the six-line caller window.",
+        "Keep the call and the short return beyond the text in the preview.",
+        "'''Invoice\n" + "Item " * 280 + "\n" + "More items\n" * 7 + "End'''",
+    ),
+}
+
+
+_MODULE = "from . import calc as bill\n"
+_OTHER_MODULE = "from . import other as bill\n"
+_CHECKOUT = "def checkout(other):\n"
+_MEMBER = _MODULE + _CHECKOUT
+_LOCAL_COPY = _IMPORT + _CHECKOUT
+_CALLBACK = "    return callback()\n"
+_ALIASES = {
+    "copy-local": Scenario(
+        "Copy the imported function or a parameter into the same local name.",
+        "Keep only the imported target, including the assignment that selected it.",
+        _LOCAL_COPY + "    callback = fee\n" + _CALLBACK,
+        _LOCAL_COPY + "    callback = other\n" + _CALLBACK,
+        anchor="callback()", proof=((CALLER, 3),),
+    ),
+    "copy-module": Scenario(
+        "Bind a module-level callback to one of two homonymous exports.",
+        "Resolve the callback in its defining module and retain both binding lines.",
+        _IMPORT + "callback = fee\n" + _CHECKOUT + _CALLBACK,
+        "from .other import total as fee\ncallback = fee\n" + _CHECKOUT + _CALLBACK,
+        anchor="callback()", proof=((CALLER, 2),),
+    ),
+    "capture-before-write": Scenario(
+        "Move a module member replacement across the assignment that captures its value.",
+        "Preserve the earlier capture and omit the replacement.",
+        _MEMBER + "    callback = bill.total\n    bill.total = other\n" + _CALLBACK,
+        _MEMBER + "    bill.total = other\n    callback = bill.total\n" + _CALLBACK,
+        anchor="callback()", proof=((CALLER, 3),),
+    ),
+    "copy-namespace": Scenario(
+        "Copy a module reference while switching its import to a different file.",
+        "Resolve the member against the imported file and show the namespace assignment.",
+        _MEMBER + "    rates = bill\n    return rates.total()\n",
+        _OTHER_MODULE + _CHECKOUT + "    rates = bill\n    return rates.total()\n",
+        anchor="rates.total()", proof=((CALLER, 3),),
+    ),
+    "write-through-copy": Scenario(
+        "Change an unrelated field or replace the target through a second module reference.",
+        "Recognize the shared module identity before selecting a call through the original name.",
+        _MEMBER + "    rates = bill\n    rates.unit = other\n    return bill.total()\n",
+        _MEMBER + "    rates = bill\n    rates.total = other\n    return bill.total()\n",
+        anchor="bill.total()",
+    ),
+    "loop-over-copy": Scenario(
+        "Reuse a callback name as an iteration variable inside a comprehension.",
+        "Retain the assignment only for the call that uses its value.",
+        _LOCAL_COPY + "    callback = fee\n    return [callback() for item in other]\n",
+        _LOCAL_COPY + "    callback = fee\n    return [callback() for callback in other]\n",
+        anchor="callback()", proof=((CALLER, 3),),
+    ),
+    "local-import-copy": Scenario(
+        "Assign an annotated callback from a local import or a parameter.",
+        "Keep the local import and the annotated assignment together with the call.",
+        _LOCAL + "    callback: object = fee\n" + _CALLBACK,
+        _LOCAL + "    callback: object = other\n" + _CALLBACK,
+        anchor="callback()", proof=((CALLER, 2), (CALLER, 3)),
+    ),
+    "copy-reexport": Scenario(
+        "Pass a package export through two assignments or shadow the result with a parameter.",
+        "Include the export, the import and both assignments when the call is proven.",
+        "from . import price\nfee = price\ncallback = fee\ndef checkout():\n" + _CALLBACK,
+        "from . import price\nfee = price\ncallback = fee\ndef checkout(callback):\n" + _CALLBACK,
+        anchor="callback()", extras=(("shop/__init__.py", "from .calc import total as price\n"),),
+        proof=(("shop/__init__.py", 1), (CALLER, 2), (CALLER, 3)),
+    ),
+}
+
+
+def _receipt(red, blue, labels, result="amount", *, named=None, keep=(), omit=()):
+    """Share the receipt layout and vary only the import between controls."""
+    source = "def checkout():\n    amount = fee()\n" + "".join(
+        f"    {name} = {text!r}\n" for name, text in labels
+    ) + f"    return {result}\n"
+    return Scenario(
+        red, blue, _IMPORT + source, "from .other import total as fee\n" + source,
+        question=_QUESTION + (f" and its `{named}`" if named else ""),
+        proof=tuple((CALLER, i) for i in (*keep, 4 + len(labels))),
+        excluded=tuple((CALLER, i) for i in omit),
+    )
+
+
+_RECEIPT_LINES = (("heading", "春の市" * 8), ("subtitle", "Fresh fruit " * 6),
+                  ("address", "Green Hill " * 6), ("footer", "🍐🌱" * 9))
+_LABELS = {
+    "unused-labels": _receipt(
+        "Place four unused strings between the call and its return.",
+        "Keep the call and return together without the unused strings.",
+        _RECEIPT_LINES, omit=(4, 5, 6, 7),
+    ),
+    "returned-labels": _receipt(
+        "Return all four labels alongside the computed amount.",
+        "Preserve the call and full return even when their supporting text cannot fit.",
+        _RECEIPT_LINES, "amount, heading, subtitle, address, footer",
+    ),
+    "requested-label": _receipt(
+        "Ask about a receipt title that the return does not use.",
+        "Include the requested title as well as the actual call and return.",
+        (("receipt_title", "Basket summary " * 9),), named="receipt_title", keep=(4,),
+    ),
+    "mixed-labels": _receipt(
+        "Return just the subtitle among four neighboring labels.",
+        "Include the subtitle while omitting unrelated text.",
+        _RECEIPT_LINES, "amount, subtitle", keep=(5,), omit=(4, 6, 7),
+    ),
+    "visible-locals": _receipt(
+        "Inspect local variables at the return statement.",
+        "Keep both assignments when the function can observe them.",
+        _RECEIPT_LINES[:2], "amount, locals()", keep=(4, 5),
+    ),
+}
+
+
+_SUITES = {"core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES, "labels": _LABELS}
+SUITE_NAMES = (*_SUITES, "all")
+
+
+def scenarios_for(name: str) -> dict[str, Scenario]:
+    if name == "all":
+        scenarios = {}
+        for suite in _SUITES.values():
+            if scenarios.keys() & suite.keys():
+                raise ValueError("Identificador repetido entre conjuntos Purple Team.")
+            scenarios.update(suite)
+        return scenarios
+    if name not in _SUITES:
+        raise ValueError("Conjunto Purple Team desconhecido.")
+    return _SUITES[name]

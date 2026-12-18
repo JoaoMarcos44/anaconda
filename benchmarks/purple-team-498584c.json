@@ -1,0 +1,128 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "5396c956ac0b49fd26f4b486e348e3fc51f60db61aa2cd3b8a0068a622d9b1cf",
+  "scenarios": [
+    "unused-labels",
+    "returned-labels",
+    "requested-label",
+    "mixed-labels",
+    "visible-locals"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 2,
+      "tn": 5,
+      "fp": 0,
+      "fn": 3,
+      "precision": 1.0,
+      "recall": 0.4,
+      "missed": [
+        "mixed-labels",
+        "returned-labels",
+        "unused-labels"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 19027,
+      "incomplete_evidence": [
+        "requested-label"
+      ],
+      "extra_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 20840,
+      "incomplete_evidence": [
+        "requested-label"
+      ],
+      "extra_evidence": [
+        "mixed-labels",
+        "unused-labels"
+      ]
+    },
+    "prompt_5400": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 20840,
+      "incomplete_evidence": [
+        "requested-label"
+      ],
+      "extra_evidence": [
+        "mixed-labels",
+        "unused-labels"
+      ]
+    }
+  },
+  "budget_changes": [
+    {
+      "from_bytes": 2400,
+      "to_bytes": 3050,
+      "recoveries": {
+        "missed": [
+          "mixed-labels",
+          "returned-labels",
+          "unused-labels"
+        ]
+      }
+    }
+  ],
+  "status": "failed",
+  "replay": {
+    "mixed-labels": "anaconda-experiment purple-team --suite labels --scenario mixed-labels --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "requested-label": "anaconda-experiment purple-team --suite labels --scenario requested-label --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "returned-labels": "anaconda-experiment purple-team --suite labels --scenario returned-labels --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "unused-labels": "anaconda-experiment purple-team --suite labels --scenario unused-labels --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400"
+  },
+  "suite": "labels",
+  "report_sha256": "684ea6a0c846a20715d3d96394216b2e4c179dae0568c023b0f5b641fbfc5981"
+}
