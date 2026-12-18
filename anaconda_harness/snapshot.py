@@ -38,6 +38,7 @@ MAX_TREE_ENTRIES = 50_000
 MAX_TREE_BYTES = 16 * 1024 * 1024
 TIMEOUT_SECONDS = 30
 
+SECRET_NAME_SKIP = "secret"
 _SECRET_NAMES = frozenset({
     "access_token", "api_key", "apikey", "client-secret", "client_secret",
     "credential", "credentials", "id_dsa", "id_ecdsa", "id_ed25519", "id_rsa",
@@ -317,7 +318,7 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
             elif not config and any(part.startswith(".") for part in parts):
                 skipped["hidden"] += 1
             elif _secret(parts):
-                skipped["secret"] += 1
+                skipped[SECRET_NAME_SKIP] += 1
             elif mode == b"120000":
                 skipped["symlink"] += 1
             elif mode == b"160000" or kind == b"commit":

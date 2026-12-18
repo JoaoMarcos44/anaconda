@@ -6,12 +6,13 @@ import textwrap
 from dataclasses import replace
 from pathlib import Path
 
-from . import report_ui, theme
+from . import privacy, report_ui, theme
 from .display import safe_text as _safe
 from .inspection import audit_markdown
 from .ledger import classes_by_finding
 from .reporting import classes_section
 from .review import AUDIT_PROVIDERS, DESTINATIONS
+from .snapshot import SECRET_NAME_SKIP
 from .static_rules import RULES
 from .theme import Field, Item, Line, Meter, Note, Spans, Title, emit
 
@@ -19,7 +20,7 @@ from .terminal_views import _HUNT, _amount, _cli, _count, _fields, _heading, _no
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
 _SKIP_REASONS = {
-    "privacy": "possível segredo", "secret": "possível segredo", "privacy_path": "caminho com possível segredo",
+    "privacy": "possível segredo", SECRET_NAME_SKIP: "possível segredo", "privacy_path": "caminho com possível segredo",
     "syntax_error": "erro de sintaxe", "review_budget": "limite de tamanho", "prompt_budget": "limite de tamanho do envio",
     "file_size": "arquivo grande demais", "total_size": "limite total de leitura", "file_limit": "limite de arquivos",
     "policy": "bloqueado pela política", "encoding": "codificação de texto não suportada",
@@ -28,7 +29,7 @@ _SKIP_REASONS = {
     "extension": "tipo de arquivo não analisado", "hidden": "arquivo oculto", "binary": "arquivo binário",
     "symlink": "link simbólico", "submodule": "submódulo Git", "other": "tipo especial do Git",
 }
-_SKIP_WHY = {"privacy": "por conter possível segredo", "secret": "por ter nome de arquivo de segredo",
+_SKIP_WHY = {"privacy": "por conter possível segredo", SECRET_NAME_SKIP: "por ter nome de arquivo de segredo",
              "syntax_error": "por erro de sintaxe",
              "review_budget": "pelo limite de tamanho (use /analisar BYTES para ampliar)"}
 _ROUTINE_SKIPS = ("extension", "hidden", "binary", "symlink", "submodule", "other")  # expected, not a warning
@@ -87,7 +88,7 @@ _OUT_REASONS = {
     "submodule": ("submódulo Git", "submódulos Git"), "other": ("de tipo especial do Git", "de tipo especial do Git"),
     "review_budget": ("pelo limite de leitura — use /analisar BYTES para ampliar",) * 2,
     "file_size": ("grande demais", "grandes demais"), "privacy": ("com possível segredo",) * 2,
-    "secret": ("com nome de arquivo de segredo",) * 2, "syntax_error": ("com erro de sintaxe",) * 2,
+    SECRET_NAME_SKIP: ("com nome de arquivo de segredo",) * 2, "syntax_error": ("com erro de sintaxe",) * 2,
 }
 
 
@@ -348,9 +349,9 @@ def _show_index(result: dict) -> None:
 
 # Privacy flag rules (keys stay in the JSON; people read these).
 _PRIVACY_REASONS = {
-    "sensitive_path": "caminho com possível segredo", "private_key_header": "cabeçalho de chave privada",
-    "recognized_token": "token de acesso reconhecido", "sensitive_assignment": "atribuição com possível segredo",
-    "credential_url": "endereço com usuário e senha", "invalid_configuration": "configuração ilegível (não conferida)",
+    privacy.SENSITIVE_PATH_RULE: "caminho com possível segredo", privacy.PRIVATE_KEY_HEADER_RULE: "cabeçalho de chave privada",
+    privacy.RECOGNIZED_TOKEN_RULE: "token de acesso reconhecido", privacy.SENSITIVE_ASSIGNMENT_RULE: "atribuição com possível segredo",
+    privacy.CREDENTIAL_URL_RULE: "endereço com usuário e senha", privacy.INVALID_CONFIGURATION_RULE: "configuração ilegível (não conferida)",
 }
 
 

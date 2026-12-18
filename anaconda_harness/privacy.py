@@ -8,6 +8,14 @@ import tomllib
 from .integrity import unique_object
 
 
+# Stable rule IDs shared by serialized reports and display labels.
+SENSITIVE_PATH_RULE = "sensitive_path"
+PRIVATE_KEY_HEADER_RULE = "private_key_header"
+RECOGNIZED_TOKEN_RULE = "recognized_token"
+SENSITIVE_ASSIGNMENT_RULE = "sensitive_assignment"
+CREDENTIAL_URL_RULE = "credential_url"
+INVALID_CONFIGURATION_RULE = "invalid_configuration"
+
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP|ED25519) )?"
     r"PRIVATE KEY(?: BLOCK)?-----"
@@ -167,7 +175,7 @@ def _config_flag(path, source):
     try:
         root = json.loads(source, object_pairs_hook=unique_object) if path.casefold().endswith(".json") else tomllib.loads(source)
     except (ValueError, RecursionError, OverflowError):
-        return "invalid_configuration"
+        return INVALID_CONFIGURATION_RULE
     pending = [(root, False)]
     while pending:
         item, sensitive = pending.pop()
@@ -177,7 +185,7 @@ def _config_flag(path, source):
             for name, value in item.items():
                 pending.append((value, _sensitive(name)))
         elif isinstance(item, str) and sensitive and not _placeholder(item):
-            return "sensitive_assignment"
+            return SENSITIVE_ASSIGNMENT_RULE
     return None
 
 
@@ -199,18 +207,18 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
     for path in sorted(files):
         shown = display_path(path)
         if shown != path:
-            flags.append({"path": shown, "line": None, "rule": "sensitive_path"})
+            flags.append({"path": shown, "line": None, "rule": SENSITIVE_PATH_RULE})
             continue
         previous = len(flags)
         for number, line in enumerate(files[path].splitlines(), 1):
             if _PRIVATE_KEY.search(line):
-                flags.append({"path": path, "line": number, "rule": "private_key_header"})
+                flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
             if _has_token(line):
-                flags.append({"path": path, "line": number, "rule": "recognized_token"})
+                flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
             if _has_assignment(line, path):
-                flags.append({"path": path, "line": number, "rule": "sensitive_assignment"})
+                flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
             if _has_credential_url(line):
-                flags.append({"path": path, "line": number, "rule": "credential_url"})
+                flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
         if len(flags) == previous and (rule := _config_flag(path, files[path])):
             flags.append({"path": shown, "line": None, "rule": rule})
     return flags
