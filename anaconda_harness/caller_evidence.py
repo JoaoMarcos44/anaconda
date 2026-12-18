@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 from . import envelope
 from .architecture import _aliases, _module
 from .python_calls import _CallScope, _ImportIndex, _dotted_name, _function_calls
+from .question_mentions import mentioned_locals
 from .slicing import _first_parameter, _scope_binding_counts, parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized
 
@@ -280,14 +281,18 @@ def _result_after_literal(body, position, calls, lines):
     return None
 
 
-def _caller_literals(function, rows, lines, calls):
-    """Prioritize a call over a neighboring string that outweighs the rest of the caller's code."""
+def _caller_literals(function, rows, lines, calls, question):
+    """Keep the call and its result when neighboring strings outweigh the rest of the visible code."""
     candidates = list(_literal_assignments(function, rows, lines))
     if not candidates:
         return rows, frozenset()
     covered = {n for _, numbers, _, _ in candidates for n in numbers}
     code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered and text.strip())
-    large = {target: (numbers, position) for target, numbers, size, position in candidates if size > code_bytes}
+    # Several short labels can crowd out the entire caller. An already oversized
+    # literal must not cause us to drop an ordinary short label beside it.
+    small_bytes = sum(size for _, numbers, size, _ in candidates if len(numbers) == 1 and size <= code_bytes)
+    large = {target: (numbers, position) for target, numbers, size, position in candidates
+             if size > code_bytes or (len(numbers) == 1 and small_bytes > code_bytes)}
     if not large:
         return rows, frozenset()
 
@@ -300,6 +305,8 @@ def _caller_literals(function, rows, lines, calls):
             external.update(item.names)
     if references & {"locals", "vars", "eval", "exec", "dir"}:
         return rows, frozenset()
+    if question:
+        references.update(mentioned_locals(question, function.name))
     unused, optional = set(), set()
     call_sites = set(calls)
     for target, (numbers, position) in large.items():
@@ -342,7 +349,7 @@ class CallSite:
         return {n: text for n, text in self.rows.items() if n not in self.optional}
 
 
-def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None):
+def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None, question=""):
     """Signature plus at most 1 + `after` body lines per call, with import evidence for Python aliases."""
     owner, _, callee_leaf = callee.replace("::", ".").rpartition(".")
     source = _normalized(source)
@@ -375,7 +382,7 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     rows = {n: lines[n - 1] for n in sorted(wanted)}
     optional = frozenset()
     if function is not None:
-        rows, optional = _caller_literals(function, rows, lines, calls)
+        rows, optional = _caller_literals(function, rows, lines, calls, question)
     # Blank lines participate in a complete literal span. Keep them when restoring it.
     rows = {n: text for n, text in rows.items() if text.strip() or n in optional}
     if not exports and not optional:

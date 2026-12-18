@@ -1154,3 +1154,54 @@ def test_caller_window_does_not_pull_in_unrelated_or_oversized_returns(tmp_path,
     assert ask("Explain total() in src/a.py for `checkout`", budget=2400)["selected"] == list(files)
     assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3)
     assert "amount = fee()" in sent[-1] and result not in sent[-1]
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_multiple_labels_cannot_displace_call_import_and_return(tmp_path, monkeypatch, used):
+    title = "カレンダー" * 5
+    unit = "🍐🌱" * 9
+    result = "return amount, title, unit" if used else "return amount"
+    caller = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n"
+              f"    title = '{title}'\n    unit: str = '{unit}'\n    {result}\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    assert set(ask(question, budget=2200)["selected"]) == set(files)
+    assert "amount = fee()" in sent[-1] and result in sent[-1]
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, 6)
+    assert set(ask(question, budget=4800)["selected"]) == set(files)
+    assert (title in sent[-1]) is used and (unit in sent[-1]) is used
+    assert "amount = fee()" in sent[-1] and result in sent[-1]
+
+
+@pytest.mark.parametrize("statement, result", [
+    ("unit = '{first}'", "return amount, locals()"),
+    ("unit = '{first}'  # unit of account", "return amount"),
+    ("item.unit = '{first}'", "return amount"),
+    ("unit = '{first}'", "return amount, unit"),
+])
+def test_combined_label_cost_preserves_referenced_values_and_notes(tmp_path, monkeypatch, statement, result):
+    first, second = "京都" * 12, "冬至" * 12
+    caller = ("from .a import total as fee\ndef checkout(item):\n    amount = fee()\n"
+              f"    {statement.format(first=first)}\n    title = '{second}'\n    {result}\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    assert set(ask("Explain total() in src/a.py for `checkout`", budget=4800)["selected"]) == set(files)
+    assert first in sent[-1] and result in sent[-1]
+    if "locals" in result:
+        assert second in sent[-1]
+
+
+@pytest.mark.parametrize("target", ["total() in src/a.py", "`total`"])
+def test_named_local_literal_can_be_inspected_when_it_fits(tmp_path, monkeypatch, target):
+    value = "紙の領収書" * 60
+    caller = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n"
+              f"    receipt_title = '{value}'\n    return amount\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = f"Explain {target} for `checkout`"
+    assert set(ask(question, budget=4800)["selected"]) == set(files)
+    assert value not in sent[-1]
+    assert set(ask(question + " and its `receipt_title`", budget=4800)["selected"]) == set(files)
+    assert value in sent[-1] and "return amount" in sent[-1]
+    assert confirm.call_count == 2
