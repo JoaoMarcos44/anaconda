@@ -44,6 +44,15 @@ def _difference(current, other):
     return {key: sorted(set(current[key]) - set(other[key])) for key in ("missed", "false_positives")}
 
 
+def classification(count, missed, false_positives):
+    """Summarize one positive and one negative observation per distinct pair."""
+    tp, fp = count - len(missed), len(false_positives)
+    return {
+        "tp": tp, "fp": fp, "tn": count - fp, "fn": len(missed),
+        "precision": tp / (tp + fp) if tp + fp else None, "recall": tp / count,
+    }
+
+
 def score_controls(value, expected: dict[str, set[str]], groups: dict[str, dict[str, set[str]]]) -> dict:
     """Use only complete groups validated by the ordinary benchmark."""
     pairs = _pairs(value, expected, groups)
@@ -56,12 +65,10 @@ def score_controls(value, expected: dict[str, set[str]], groups: dict[str, dict[
                 missed.add(key)
             if finding in observations[negative]:
                 false_positives.add(key)
-        tp, fp = count - len(missed), len(false_positives)
         passed = count - len(missed | false_positives)
         results[group] = {
-            "pairs": count, "passed": passed, "tp": tp, "fp": fp, "tn": count - fp, "fn": len(missed),
-            "precision": tp / (tp + fp) if tp + fp else None, "recall": tp / count,
-            "false_positive_rate": fp / count, "pass_rate": passed / count,
+            "pairs": count, "passed": passed, **classification(count, missed, false_positives),
+            "false_positive_rate": len(false_positives) / count, "pass_rate": passed / count,
             "missed": sorted(missed), "false_positives": sorted(false_positives),
         }
     if "baseline" in value:
