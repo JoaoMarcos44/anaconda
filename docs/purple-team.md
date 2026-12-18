@@ -13,7 +13,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`locals`](#nomes-locais-que-mudam-de-valor) | 6 | Reutilização de nomes dentro de uma função |
 | [`spacing`](#comentários-e-linhas-em-branco) | 5 | Retornos separados da chamada e peso de comentários |
 | [`chains`](#atribuições-encadeadas) | 6 | Uma origem comum para dois ou mais nomes |
-| `all` | 52 | União dos conjuntos anteriores |
+| [`imports`](#nomes-importados-e-reutilizados) | 8 | Nomes importados que passam a guardar outros valores |
+| `all` | 60 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -209,6 +210,20 @@ anaconda-experiment purple-team --suite chains --scenario chain-write --format t
 Os seis pares exercitam atribuições locais, nomes de módulo, reuso do nome da origem, ordem de captura, escrita por outro nome e reexportação por pacote. A linha da atribuição conta uma vez no limite de 16 linhas mesmo quando há vários destinos. A regra exige nomes simples à esquerda e uma referência direta à direita. O desempacotamento e os destinos mistos, como uma combinação de nome e atributo, ficam fora dessa regra.
 
 Na [referência de 7d1de9a](../benchmarks/purple-team-7d1de9a.json), faltavam cinco chamadas e uma ligação indevida aparecia nas três buscas e em cada prévia. Os seis positivos e os seis negativos passaram após a correção. As chamadas recuperadas acrescentaram 419 tokens e a exclusão da relação incorreta retirou 74. Os 12 prompts passaram de 7.276 para 7.621 tokens por orçamento com `cl100k_base`.
+
+## Nomes importados e reutilizados
+
+Uma função pode importar um módulo como `fee`, fazer `fee = fee.total` e chamar `fee()`. Para saber qual arquivo consultar, é preciso localizar o import em vigor ao ler `fee.total`. Se houver um segundo import, os usos posteriores seguem o novo valor. Uma cópia feita antes continua ligada ao que foi guardado.
+
+```sh
+anaconda-experiment purple-team --suite imports --baseline benchmarks/purple-team-65c2652.json --breakdown --strict --format text
+anaconda-experiment purple-team --suite imports --scenario import-between --format text
+anaconda-experiment purple-team --suite imports --scenario import-conditional --format text
+```
+
+Os oito pares cobrem troca do nome, exclusão de uma cópia, escrita antes e depois da troca, reimportação e alterações condicionais. Uma possível escrita dentro de um `if` ou laço afeta o módulo acessível ao entrar no bloco. Chamadas e capturas anteriores ao bloco mantêm a ligação que tinham. A busca continua conservadora dentro de um laço, pois uma chamada pode ocorrer depois de uma escrita da iteração anterior. Imports locais conflitantes ou sem origem comprovada podem ficar sem resolução.
+
+Na [referência de 65c2652](../benchmarks/purple-team-65c2652.json), as três buscas e as prévias em cada orçamento apresentavam seis omissões e duas relações incorretas. Com a correção os oito positivos e oito negativos passaram. Os 16 prompts passaram de 9.788 para 10.118 tokens por orçamento com `cl100k_base`, incluindo as linhas recuperadas.
 
 ## Nomes publicados pelo pacote
 

@@ -10,7 +10,7 @@ from itertools import chain
 from .architecture import _lookup_module, _module, _relative_base
 from .python_aliases import (
     _MAX_ALIAS_LINES, _Bindings, _Copy, _Import, _ModuleStep, _assignments, _copy_names, _copy_value,
-    _dotted_name, _first_write, _written_members,
+    _dotted_name, _first_write, _written_member,
 )
 
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -89,15 +89,15 @@ def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_co
         pending.extend((child, iteration) for child in reversed(children))
 
 
-def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_comprehension_targets=False,
-                         skip_direct_imports=False):
+def _statement_nodes(statement, *, skip_comprehension_targets=False):
+    if isinstance(statement, _SCOPE):
+        return (statement,)
+    return _nodes_without_nested_scope(statement, skip_comprehension_targets=skip_comprehension_targets)
+
+
+def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef):
     for statement in node.body:
-        if skip_direct_imports and isinstance(statement, (ast.Import, ast.ImportFrom)):
-            continue
-        if isinstance(statement, _SCOPE):
-            yield statement
-        else:
-            yield from _nodes_without_nested_scope(statement, skip_comprehension_targets=skip_comprehension_targets)
+        yield from _statement_nodes(statement)
 
 
 def _named_binding(node: ast.AST) -> str | None:
@@ -125,7 +125,7 @@ def _imported_module(name, targets, *, relative=False):
     return path
 
 
-def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_writes=None, tracked=()) -> set[str]:
+def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, pending_writes=None, tracked=()) -> set[str]:
     """With import tracking, collect attribute writes separately and leave direct imports to the resolver."""
     args = node.args
     names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
@@ -140,28 +140,31 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
     ordered = None
     # Ordinary local names shadow the module throughout a function, including before assignment.
     # Direct imports and explicit globals have an independent binding that we can follow in order.
-    for item in _function_body_nodes(node, skip_comprehension_targets=True, skip_direct_imports=import_writes is not None):
-        if binding := _named_binding(item):
-            names.add(binding)
-        elif isinstance(item, (ast.Name, ast.Attribute)) and isinstance(item.ctx, (ast.Store, ast.Del)):
-            member = isinstance(item, ast.Attribute)
-            if import_writes is not None and (member or item.id in tracked):
-                if ordered is None:
-                    ordered = _ordered_targets(node)
-                if item in ordered:
-                    continue
-            name = _dotted_name(item) if member else item.id
-            names.add(name)
-            if member and import_writes is not None:
-                _first_write(import_writes, name, (item.lineno, item.col_offset))
-        elif item is not node and isinstance(item, (*_FUNCTION, ast.ClassDef)):
-            names.add(item.name)
-        elif isinstance(item, ast.Nonlocal):
-            names.update(item.names)
-        elif isinstance(item, ast.Import):
-            names.update(alias.asname or alias.name.split(".")[0] for alias in item.names)
-        elif isinstance(item, ast.ImportFrom):
-            names.update(alias.asname or alias.name for alias in item.names)
+    for statement in node.body:
+        if pending_writes is not None and isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
+        for item in _statement_nodes(statement, skip_comprehension_targets=True):
+            if binding := _named_binding(item):
+                names.add(binding)
+            elif isinstance(item, (ast.Name, ast.Attribute)) and isinstance(item.ctx, (ast.Store, ast.Del)):
+                member = isinstance(item, ast.Attribute)
+                if pending_writes is not None and (member or item.id in tracked):
+                    if ordered is None:
+                        ordered = _ordered_targets(node)
+                    if item in ordered:
+                        continue
+                    if member:
+                        pending_writes.setdefault(statement, []).append(item)
+                        continue
+                names.add(_dotted_name(item) if member else item.id)
+            elif isinstance(item, (*_FUNCTION, ast.ClassDef)):
+                names.add(item.name)
+            elif isinstance(item, ast.Nonlocal):
+                names.update(item.names)
+            elif isinstance(item, ast.Import):
+                names.update(alias.asname or alias.name.split(".")[0] for alias in item.names)
+            elif isinstance(item, ast.ImportFrom):
+                names.update(alias.asname or alias.name for alias in item.names)
     return names
 
 
@@ -174,8 +177,15 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
     pending = [(statement, local) for statement in reversed(node.body)]
     while pending:
         current, shadowed = pending.pop()
-        if scope and scope.assignments and current in scope.assignments:
-            scope.record_assignment(current)
+        if scope:
+            if scope.assignments and current in scope.assignments:
+                scope.record_assignment(current)
+                continue
+            # A loop may revisit an earlier call. Invalidate possible writes for
+            # the whole compound statement, using the bindings at its entry.
+            if scope.pending_writes and current in scope.pending_writes:
+                for target in scope.pending_writes[current]:
+                    scope.record_member(target, shadowed)
         if tracked:
             if isinstance(current, ast.Name) and isinstance(current.ctx, (ast.Store, ast.Del)):
                 if current.id in tracked and current.id not in shadowed:
@@ -185,6 +195,7 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
                 for alias in current.names:
                     name = alias.asname or alias.name.partition(".")[0]
                     if name in tracked:
+                        scope.copies.pop(name, None)
                         local.discard(name)
         # Names, constants and operators cannot contain a call or a member write.
         if not current._fields or isinstance(current, _CALL_LEAVES):
@@ -365,21 +376,16 @@ class _CallScope:
             elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
                 assignments.append(statement)
         self.imports = index.bindings(path, function).imports if has_import else {}
-        self.assignments = (_assignments(function, assignments, module.names, module.copies, self.imports)
+        self.assignments = (_assignments(function, assignments, self.imports, module.names, module.copies)
                             if assignments else {})
+        self.reused_imports = ({t.id for t in self.assignments if t.id in self.imports}
+                               if self.imports and self.assignments else ())
         self._last_assignment = self._last_value = None
         self.rebindings.update(self.imports)
-        writes = {}
-        self.locals = _function_locals(function, import_writes=writes, tracked=self.rebindings)
-        self.rebindings.difference_update(self.locals)
-        self.changed = _written_members(writes, self._binding, self.locals)
-        # Conditional writes through a local alias cannot be keyed by module until it is bound.
+        self.changed = {}
         self.pending_writes = {}
-        if self.assignments:
-            for member, position in writes.items():
-                root = member.partition(".")[0]
-                if root in self.locals:
-                    self.pending_writes.setdefault(root, {})[member] = position
+        self.locals = _function_locals(function, pending_writes=self.pending_writes, tracked=self.rebindings)
+        self.rebindings.difference_update(self.locals)
         # Until the first import, even an attribute write on a parameter belongs
         # to the argument. The import statement releases its root in _function_calls.
         self.locals.update(name for name in self.imports if "." not in name)
@@ -417,12 +423,6 @@ class _CallScope:
             return
         self.copies[name] = value
         self.locals.discard(name)
-        if pending := self.pending_writes.get(name):
-            self._record_writes(pending)
-
-    def _record_writes(self, writes):
-        for key, location in _written_members(writes, self._binding).items():
-            _first_write(self.changed, key, location)
 
     def record_member(self, target, shadowed):
         member = _dotted_name(target)
@@ -431,9 +431,10 @@ class _CallScope:
             return
         # A copied name can refer to a different module at the next statement.
         # Track the change by object identity across later uses of the same spelling.
-        if root not in self.copies:
+        if root not in self.copies and root not in self.reused_imports:
             self.locals.add(member)
-        self._record_writes({member: (target.lineno, target.col_offset)})
+        if key := _written_member(member, self._binding):
+            _first_write(self.changed, key, (target.lineno, target.col_offset))
 
     def origin(self, name, call=None):
         if alias := self.copied(name):

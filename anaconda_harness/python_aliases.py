@@ -68,8 +68,9 @@ def _copy_names(node):
     return ()
 
 
-def _assignments(block, statements, *bindings):
+def _assignments(block, statements, imports, *bindings):
     """Index stores by target so the caller sees the old value throughout the right-hand side."""
+    bindings = (*bindings, imports)
     candidates = set()
     earlier = set()
     for node in statements:
@@ -89,6 +90,12 @@ def _assignments(block, statements, *bindings):
         return {}
     # Track a name only if the ordered walk can account for every write. A loop,
     # conditional assignment or other unresolved binding leaves a nonzero count.
+    # A direct local import is another ordered store. Only subtract imports
+    # that agree on a resolved source. A dotted package root can be ambiguous.
+    for name in earlier.intersection(imports):
+        origins = imports[name]
+        if all(origin.binding for origin in origins):
+            counts[name] -= len(origins)
     stores = {}
     for node in block.body:
         if isinstance(node, ast.Nonlocal):
@@ -124,22 +131,17 @@ def _copy_value(statement, lookup):
     return _Copy(source.binding, source.origin, rows, source.member_at)
 
 
-def _written_members(writes, resolve, shadowed=()):
-    """Key an attribute write by its imported file and member, independent of alias spelling."""
-    modified = {}
-    for name, location in writes.items():
-        if "." not in name or name.partition(".")[0] in shadowed:
-            continue
-        prefix = name.rpartition(".")[0]
-        while prefix:
-            binding = resolve(prefix)
-            if binding:
-                _, path, owner = binding
-                member = name[len(prefix) + 1:]
-                _first_write(modified, (path, f"{owner}.{member}" if owner else member), location)
-                break
-            prefix = prefix.rpartition(".")[0]
-    return modified
+def _written_member(name, resolve):
+    """Key a write by its imported file and member, independent of alias spelling."""
+    prefix = name.rpartition(".")[0]
+    while prefix:
+        binding = resolve(prefix)
+        if binding:
+            _, path, owner = binding
+            member = name[len(prefix) + 1:]
+            return path, f"{owner}.{member}" if owner else member
+        prefix = prefix.rpartition(".")[0]
+    return None
 
 
 @dataclass
@@ -243,9 +245,9 @@ class _ModuleState:
 
     def _record_writes(self, writes):
         changed = self.module.changed
-        for key, position in _written_members(writes, self._binding).items():
-            _first_write(changed, key, position)
         for name, position in writes.items():
+            if key := _written_member(name, self._binding):
+                _first_write(changed, key, position)
             root, _, member = name.partition(".")
             for path in self.possible.get(root, ()):
                 _first_write(changed, (path, member), position)
