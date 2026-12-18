@@ -25,3 +25,15 @@ The selection tests compare ordered evidence and enforce work budgets. Run them 
 python -m pytest -q tests/test_lenses.py tests/test_lenses_controls.py
 python -m pytest -q tests/test_lenses_recall_7b.py tests/test_lenses_cycle8_helper.py
 ```
+
+## From a question to a caller
+
+| Task | Starting point |
+| --- | --- |
+| Match named functions, qualified mentions and changed definitions | `question_mentions.py` |
+| Follow module aliases and retain the lines proving a call | `caller_evidence.py` |
+| Trace a focused slice, data flow and member pruning | `question_focus.py` |
+| Map source lines, mask comments and literals, compact rows | `source_layout.py` |
+| Resolve names across authorized files or explain an omission | `cross_file.py` |
+
+`question_focus` and `cross_file` keep the existing entry points. Layout operations work with text in memory. Inventory access and the per-question dependency cache stay in `cross_file`. The layout, caller and definition passes share the same per-line scan bound.
