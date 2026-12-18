@@ -15,7 +15,7 @@ import unicodedata
 from . import envelope
 from .architecture import _aliases, _module
 from .cross_file import _C_LIKE, _PARSE_ERRORS, _layout, _normalized, _open_literal, _skip_literal, lean_rows
-from .retrieval import _CallScope, _dotted_name, _function_calls, _function_locals, _module_bindings
+from .retrieval import _CallScope, _dotted_name, _function_calls, _module_bindings
 from .slicing import _first_parameter, _scope_binding_counts, parse_source
 
 _FOCUS_MIN_RATIO = 0.30
@@ -1183,11 +1183,8 @@ def _python_calls(source, caller, owner, leaf, target_path, targets):
         allow_bare = not (bindings[leaf] or bindings["*"]) and not any(
             path != target_path and name == leaf for path, name in targets.definitions)
     calls, evidence = [], set()
-    shadowed_names = scope.locals if scope else _function_locals(function)
     target_member = f"{owner}.{leaf}" if owner else leaf
-    # The first argument can still be shadowed inside a comprehension.
-    shadowed_names.discard(parameter)
-    for call, shadowed in _function_calls(function, shadowed_names):
+    for call, shadowed in _function_calls(function, scope, receiver=parameter):
         func = call.func
         if scope is None:
             if (isinstance(func, ast.Name) and func.id == leaf and func.id not in shadowed

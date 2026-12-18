@@ -151,3 +151,33 @@ def test_repeated_local_import_uses_the_capture_at_the_call(tmp_path, steps, exp
 def test_local_annotation_expression_is_not_a_runtime_call(tmp_path, statement, expected):
     caller = f"from .calculo import total\ndef fechar_caixa():\n    {statement}\n    return 0\n"
     assert _observe(tmp_path, caller) is expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("return [billing.total() for billing.total in rows]", False),
+    ("return {billing.total() for key, alias.total in rows}", False),
+    ("return {key: billing.total() for key, *alias.total in rows}", False),
+    ("return (billing.total() for alias.total in rows)", False),
+    ("values = [0 for alias.total in rows]\nreturn billing.total()", False),
+    ("return [0 for alias.total in billing.total()]", True),
+    ("return [billing.total() for alias.other in rows]", True),
+    ("return [billing.total() for rows[[billing for billing in rows][0]] in rows]", True),
+    ("values = [0 for alias in rows for alias.total in rows]\nreturn billing.total()", True),
+    ("values = [[0 for alias.total in rows] for alias in rows]\nreturn billing.total()", True),
+    ("return [billing.total() for alias in rows for alias.total in rows]", True),
+])
+def test_comprehension_member_writes_follow_the_receiver_and_iteration_scope(tmp_path, body, expected):
+    source = ("from . import calculo as billing\nfrom . import calculo as alias\n"
+              "def fechar_caixa(rows):\n    " + body.replace("\n", "\n    ") + "\n")
+    assert _observe(tmp_path, source) is expected
+
+
+@pytest.mark.parametrize("target, expected", [
+    ("alias.total", False),
+    ("alias.other", True),
+    ("alias in rows for alias.total", True),
+])
+def test_top_level_comprehension_can_write_through_an_import(tmp_path, target, expected):
+    source = ("from . import calculo as billing\nfrom . import calculo as alias\n"
+              f"values = [0 for {target} in rows]\ndef fechar_caixa(): return billing.total()\n")
+    assert _observe(tmp_path, source) is expected

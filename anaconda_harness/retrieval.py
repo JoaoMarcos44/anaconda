@@ -78,16 +78,52 @@ def _safe_path(path: str) -> bool:
     )
 
 
+def _iteration_names(node):
+    """Collect unpacked names without entering an attribute receiver or a subscript expression."""
+    names = set()
+    pending = [generator.target for generator in node.generators]
+    while pending:
+        target = pending.pop()
+        if isinstance(target, ast.Name):
+            names.add(target.id)
+        elif isinstance(target, (ast.List, ast.Tuple)):
+            pending.extend(target.elts)
+        elif isinstance(target, ast.Starred):
+            pending.append(target.value)
+    return names
+
+
+def _comprehension_steps(node, outer):
+    """The first iterable runs outside the loop scope. Each target is assigned before filters and the body."""
+    inner = outer | _iteration_names(node)
+    for i, generator in enumerate(node.generators):
+        yield generator.iter, inner if i else outer
+        yield generator.target, inner
+        for condition in generator.ifs:
+            yield condition, inner
+    if isinstance(node, ast.DictComp):
+        yield node.key, inner
+        yield node.value, inner
+    else:
+        yield node.elt, inner
+
+
 def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_comprehension_targets=False):
     """Walk a scope while treating nested functions, classes and lambdas as opaque."""
-    pending = [node]
+    pending = [(node, frozenset())]
     while pending:
-        current = pending.pop()
+        current, iteration = pending.pop()
+        if iteration and isinstance(current, (ast.Name, ast.Attribute)) and isinstance(current.ctx, ast.Store):
+            if _dotted_name(current).partition(".")[0] in iteration:
+                continue
         yield current
         if current is not node and isinstance(current, _SCOPE):
             continue
+        if module_bindings and isinstance(current, _COMPREHENSION):
+            pending.extend(reversed(list(_comprehension_steps(current, iteration))))
+            continue
         children = list(ast.iter_child_nodes(current))
-        if isinstance(current, ast.comprehension) and (module_bindings or skip_comprehension_targets):
+        if isinstance(current, ast.comprehension) and skip_comprehension_targets:
             children.remove(current.target)
         elif isinstance(current, ast.AnnAssign) and current.value is None:
             # A bare local annotation binds its name. An attribute annotation evaluates
@@ -96,7 +132,7 @@ def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_co
                 children[0] = current.target.value
             elif module_bindings and isinstance(current.target, ast.Name):
                 children.remove(current.target)
-        pending.extend(reversed(children))
+        pending.extend((child, iteration) for child in reversed(children))
 
 
 def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_comprehension_targets=False,
@@ -184,8 +220,11 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
     return names
 
 
-def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str]):
+def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallScope | None, *, receiver=None):
     """Yield calls with function and comprehension bindings that shadow module names."""
+    local = scope.locals if scope else _function_locals(node)
+    # A method receiver can still be shadowed by an iteration variable.
+    local.discard(receiver)
     pending = [(statement, local) for statement in reversed(node.body)]
     while pending:
         current, shadowed = pending.pop()
@@ -193,24 +232,18 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str
             continue
         if isinstance(current, ast.Call):
             yield current, shadowed
+        elif scope and isinstance(current, ast.Attribute) and isinstance(current.ctx, ast.Store):
+            scope.record_member(current, shadowed)
         if isinstance(current, ast.AnnAssign):
-            # Local annotation expressions never run. The target and initializer can both call functions.
-            children = [(current.target, shadowed)]
+            # Local annotation expressions never run. A bare attribute only evaluates its receiver.
+            target = current.target
+            if current.value is None and isinstance(target, ast.Attribute):
+                target = target.value
+            children = [(target, shadowed)]
             if current.value is not None:
                 children.append((current.value, shadowed))
         elif isinstance(current, _COMPREHENSION):
-            inner = shadowed | {item.id for generator in current.generators
-                                for item in ast.walk(generator.target)
-                                if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
-            children = []
-            for child in ast.iter_child_nodes(current):
-                if isinstance(child, ast.comprehension):
-                    children.append((child.target, inner))
-                    # Only the first iterable runs outside the comprehension's scope.
-                    children.append((child.iter, shadowed if child is current.generators[0] else inner))
-                    children.extend((condition, inner) for condition in child.ifs)
-                else:
-                    children.append((child, inner))
+            children = list(_comprehension_steps(current, shadowed))
         else:
             children = [(child, shadowed) for child in ast.iter_child_nodes(current)]
         pending.extend(reversed(children))
@@ -365,6 +398,17 @@ class _CallScope:
         self.locals = _function_locals(function, import_writes=writes)
         self.changed = _written_members(writes, self._binding, self.locals)
 
+    def record_member(self, target, shadowed):
+        # Ordinary assignments are already known. Comprehension members take effect
+        # only after their iterable has been evaluated, including through an alias.
+        member = _dotted_name(target)
+        if not member or member in self.locals or member.partition(".")[0] in shadowed:
+            return
+        self.locals.add(member)
+        writes = {member: (target.lineno, target.col_offset)}
+        for key, location in _written_members(writes, self._binding).items():
+            _first_write(self.changed, key, location)
+
     def origin(self, name, call=None):
         local = name.partition(".")[0] in self.imports
         origins = (self.imports if local else self.module.imports).get(name)
@@ -405,7 +449,7 @@ class _CallScope:
         """Local imports replace the outer spelling, even if the two modules differ."""
         local_root = name.partition(".")[0] in self.imports
         while name:
-            if name in local:
+            if name in local or name in self.locals:
                 return True
             if name in self.module.writes:
                 # Importing the same dotted module again doesn't restore a replaced package member.
@@ -591,7 +635,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         if node is None or node.lineno != lineno:
             continue
         scope = _CallScope(bindings[source], source, node, definitions, targets)
-        for item, local in _function_calls(node, scope.locals):
+        for item, local in _function_calls(node, scope):
             if relation_count >= MAX_RELATIONS:
                 relations_limited = True
                 break
