@@ -325,7 +325,7 @@ def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
                   for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime",
-                               "locals", "spacing", "chains", "imports", "returns", "facades", "reimports")]
+                               "locals", "spacing", "chains", "imports", "returns", "facades", "reimports", "branches")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -686,4 +686,16 @@ def test_reimports_recover_calls_and_exclude_changes_through_a_second_name(capsy
             "missed": ["switch-captured", "switch-first", "switch-latest", "switch-member",
                        "switch-restore", "switch-same-name"],
             "false_positives": ["switch-after", "switch-write"],
+        }}
+
+
+def test_branches_recover_direct_calls_and_exclude_members_with_a_possible_change(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-e1d8a5e.json"
+    report = _run(capsys, "--repeat", str(reference), "--baseline", str(reference), "--strict")
+    assert report["suite"] == "branches" and len(report["scenarios"]) == 8
+    for key, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 8 and not group.get("incomplete_evidence")
+        assert report["comparison"]["changes"][key] == {"recoveries": {
+            "missed": ["branch-before", "branch-capture", "branch-import", "branch-reset"],
+            "false_positives": ["branch-copy", "branch-iteration", "branch-temp", "branch-write"],
         }}

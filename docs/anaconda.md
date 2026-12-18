@@ -196,7 +196,12 @@ escrita em um atributo afeta o módulo usado naquela linha.
 Se um parâmetro tem o mesmo nome, ele representa o argumento até a linha
 do import. Em `def checkout(fee)`, a chamada `fee()` só passa a apontar
 para `total` depois de `from .calc import total as fee`. Um import dentro
-de um `if` pode deixar o destino incerto.
+de um `if` pode deixar o destino incerto. A busca preserva chamadas feitas
+antes da condição e volta a seguir um import direto posterior. Quando
+um nome pode indicar mais de um módulo, uma atribuição como
+`unit.total = other.total` pode afetar qualquer um deles. Nessa situação,
+a busca evita confirmar a definição original por outro nome até onde
+consegue acompanhar as cópias e os imports.
 Uma anotação local sem valor preserva um import local existente. A mesma
 ordem vale para um nome de módulo declarado com `global`. Uma variável
 local comum pode ocultar um nome externo antes mesmo de receber um valor.

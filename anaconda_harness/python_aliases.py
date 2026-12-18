@@ -68,9 +68,8 @@ def _copy_names(node):
     return ()
 
 
-def _assignments(block, statements, imports, *bindings):
-    """Index stores by target so the caller sees the old value throughout the right-hand side."""
-    bindings = (*bindings, imports)
+def _copy_candidates(statements, *bindings):
+    """Find direct copies before classifying branch assignments to the same names."""
     candidates = set()
     earlier = set()
     for node in statements:
@@ -83,15 +82,20 @@ def _assignments(block, statements, imports, *bindings):
         if name and (name in earlier or parent in earlier or any(name in b or parent in b for b in bindings)):
             candidates.add(node)
             earlier.update(targets)
-    if not candidates:
-        return {}
+    return candidates, earlier
+
+
+def _assignments(block, candidates, earlier, imports, conditional):
+    """Index stores by target so the caller sees the old value throughout the right-hand side."""
     counts, external = _scope_binding_counts(block.body, [])
     if counts["*"]:
         return {}
+    # The ordered walk invalidates these names on entry to their compound statement.
+    counts.subtract(conditional)
     # Track a name only if the ordered walk can account for every write. A loop,
-    # conditional assignment or other unresolved binding leaves a nonzero count.
+    # unpacking or another unhandled binding leaves a nonzero count.
     # A direct local import is another ordered store. Only subtract imports
-    # that agree on a resolved source. A dotted package root can be ambiguous.
+    # when every origin resolves. A dotted package root can be ambiguous.
     for name in earlier.intersection(imports):
         origins = imports[name]
         if all(origin.binding for origin in origins):
@@ -142,6 +146,35 @@ def _written_member(name, resolve):
             return path, f"{owner}.{member}" if owner else member
         prefix = prefix.rpartition(".")[0]
     return None
+
+
+@dataclass
+class _BranchImports:
+    """An uncertain binding can invalidate a member, but can never establish a call."""
+    watched: set[str]
+    stores: dict[ast.AST, str] = field(default_factory=dict)
+    changes: dict[ast.stmt, list] = field(default_factory=dict)
+    possible: dict[str, set] = field(default_factory=dict)
+
+    def add(self, statement, target, name, source):
+        if target is not None:
+            self.stores[target] = name
+        self.changes.setdefault(statement, []).append((name, source))
+
+    def enter(self, statement, lookup):
+        """Retain the incoming object and any replacements from the alternative paths."""
+        names = set()
+        for name, source in self.changes[statement]:
+            names.add(name)
+            options = self.possible.setdefault(name, set())
+            if previous := lookup(name, statement):
+                options.add(previous)
+            if isinstance(source, str):
+                options.update(self.possible.get(source, ()))
+                source = lookup(source, statement)
+            if source:
+                options.add(source)
+        return names
 
 
 @dataclass
