@@ -183,13 +183,20 @@ def selecionar_anaconda(caso, orcamento, pasta):
 
 
 def contador_de_tokens():
-    """Devolve (função, método): `cl100k_base` se `tiktoken` existir; senão bytes/4 arredondado para cima."""
+    """Use a cached cl100k_base vocabulary or estimate one token per four UTF-8 bytes."""
     if importlib.util.find_spec("tiktoken") is not None:
-        import tiktoken
+        try:
+            import tiktoken
+            from tiktoken import load
 
-        codificacao = tiktoken.get_encoding("cl100k_base")
-        return (lambda texto: len(codificacao.encode(texto, disallowed_special=()))), "tiktoken:cl100k_base"
-    return (lambda texto: -(-len(texto.encode("utf-8")) // 4)), "bytes/4"
+            # The tokenizer downloads its vocabulary on a cache miss, even for a local benchmark.
+            with patch.object(load, "read_file", side_effect=FileNotFoundError):
+                encoding = tiktoken.get_encoding("cl100k_base")
+        except (ImportError, OSError, ValueError, AttributeError):
+            pass
+        else:
+            return (lambda text: len(encoding.encode(text, disallowed_special=()))), "tiktoken:cl100k_base"
+    return (lambda text: -(-len(text.encode("utf-8")) // 4)), "bytes/4"
 
 
 def _razao(parte, total):

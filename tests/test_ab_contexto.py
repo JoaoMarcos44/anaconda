@@ -97,6 +97,21 @@ def test_contagem_de_tokens_sem_tiktoken_usa_bytes_por_quatro(monkeypatch):
     assert metodo == "bytes/4" and (contar(""), contar("abcd"), contar("abcde"), contar("ação")) == (0, 1, 2, 2)
 
 
+def test_missing_tokenizer_cache_never_downloads(monkeypatch, tmp_path):
+    pytest.importorskip("tiktoken")
+    from tiktoken import load, registry
+
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    monkeypatch.delitem(registry.ENCODINGS, "cl100k_base", raising=False)
+    monkeypatch.setattr(load, "read_file", lambda url: pytest.fail("unexpected tokenizer download"))
+
+    count, method = ab.contador_de_tokens()
+
+    assert method == "bytes/4"
+    assert count("ação") == 2
+    assert not list(tmp_path.iterdir())
+
+
 def test_bracos_sem_anaconda_selecionam_arquivo_alvo_todos_e_janela_de_grep():
     texto = "".join(f"linha {n}\n" for n in range(1, 41)).replace("linha 20", "alvo()")
     caso = caso_em_memoria(arquivos={"a.py": texto, "b.py": "alvo()\nsegunda\n"}, alvo_simbolo="alvo()",
