@@ -290,6 +290,12 @@ def _mentions(question, suffixes):
     return sorted(found)
 
 
+def mentioned_locals(question, function):
+    """Use exact spellings when the question names an assignment inside a caller."""
+    return {name for _, owner, name, _ in _mentions(question, _DEFINITION_SUFFIXES)
+            if not owner or owner == function}
+
+
 def _callee_mention(mention, callee):
     _, owner, leaf, _ = mention
     callee_owner, _, callee_leaf = callee
