@@ -325,7 +325,7 @@ def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
                   for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime",
-                               "locals", "spacing", "chains", "imports", "returns", "facades")]
+                               "locals", "spacing", "chains", "imports", "returns", "facades", "reimports")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -674,3 +674,16 @@ def test_facades_suite_records_the_public_import_without_siblings(capsys):
     for row in split["evidence"]["controls"]["positive"]["previews"].values():
         assert row["selected_lines"]["shop/api.py"] == [1, 3, 4]
         assert row["selected_lines"]["shop/app.py"] == [1, 2]
+
+
+def test_reimports_recover_calls_and_exclude_changes_through_a_second_name(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-448ae0f.json"
+    report = _run(capsys, "--repeat", str(reference), "--baseline", str(reference), "--strict")
+    assert report["suite"] == "reimports" and len(report["scenarios"]) == 8
+    for name, row in report["groups"].items():
+        assert row["tp"] == row["tn"] == 8 and not row.get("incomplete_evidence")
+        assert report["comparison"]["changes"][name] == {"recoveries": {
+            "missed": ["switch-captured", "switch-first", "switch-latest", "switch-member",
+                       "switch-restore", "switch-same-name"],
+            "false_positives": ["switch-after", "switch-write"],
+        }}

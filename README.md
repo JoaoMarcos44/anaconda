@@ -143,6 +143,7 @@ anaconda-experiment purple-team --scenario two-callers --count-tokens --format t
 anaconda-experiment purple-team --suite regressions --baseline benchmarks/purple-team-04f459c.json --strict
 anaconda-experiment purple-team --suite aliases --baseline benchmarks/purple-team-1c4574c.json --strict
 anaconda-experiment purple-team --suite imports --baseline benchmarks/purple-team-65c2652.json --breakdown --strict
+anaconda-experiment purple-team --repeat benchmarks/purple-team-448ae0f.json --baseline benchmarks/purple-team-448ae0f.json --strict --format text
 anaconda-experiment purple-team --suite chains --baseline benchmarks/purple-team-7d1de9a.json --breakdown --strict
 anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict
 anaconda-experiment purple-team --suite exports --baseline benchmarks/purple-team-84dbee7.json --strict

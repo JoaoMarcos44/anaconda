@@ -187,7 +187,12 @@ a troca usa outro nome do mesmo módulo. A análise considera a ordem direta
 das instruções e pode deixar uma ligação sem resposta em desvios ou laços.
 
 Se o import está dentro da função, a busca acompanha o nome até uma nova
-atribuição ou remoção. Um novo import da mesma origem volta a vinculá-lo.
+atribuição ou remoção. Um novo import direto pode trocar a origem. Por
+exemplo, em `from .calc import total as fee`, seguido de
+`from .other import total as fee`, uma chamada entre os imports usa
+`calc.total` e outra depois deles usa `other.total`. Uma cópia feita entre
+os imports preserva o primeiro valor. Se o nome representa um módulo, a
+escrita em um atributo afeta o módulo usado naquela linha.
 Se um parâmetro tem o mesmo nome, ele representa o argumento até a linha
 do import. Em `def checkout(fee)`, a chamada `fee()` só passa a apontar
 para `total` depois de `from .calc import total as fee`. Um import dentro

@@ -329,23 +329,26 @@ def _module_bindings(path, tree, definitions, targets):
         return _import_origins(tree, {}, writes, {}, {})
     # Imports of sibling modules can share a package. Any other binding of
     # that root makes the entire chain uncertain.
+    competing_roots = set()
     for root, parts in packages.items():
         competing = root in bindings
         if competing:
             del bindings[root]
+            if any("." in part.name for part in parts):
+                competing_roots.add(root)
         for part in parts:
             dest = _imported_module(part.name, targets)
             sources[part] = ("module", dest, "") if dest else None
             if dest and not competing:
                 add(part.name, sources[part])
     unique = {name: value for name, value in bindings.items() if value is not None}
-    result = _import_origins(tree, unique, writes, sources, parents)
+    result = _import_origins(tree, unique, writes, sources, parents, competing_roots)
     if isinstance(tree, ast.Module) and steps:
         result.collect_copies(tree, steps, sources)
     return result
 
 
-def _import_origins(block, names, writes, sources, parents):
+def _import_origins(block, names, writes, sources, parents, competing_roots=()):
     """Retain the origin of each import, including unresolved names that rule out an outer binding."""
     local = isinstance(block, _FUNCTION)
     result = _Bindings(names, writes, {})
@@ -354,7 +357,11 @@ def _import_origins(block, names, writes, sources, parents):
             continue
         for alias in node.names:
             name = alias.asname or alias.name
-            origin = _Import(names.get(name), node, alias, local)
+            # A function reaches its direct imports in order. A module's final
+            # bindings cannot tell us which object was visible between them.
+            # Keep competing package roots conservative for dotted imports.
+            ordered = local and "." not in name and name not in competing_roots
+            origin = _Import(sources.get(alias) if ordered else names.get(name), node, alias, local)
             result.imports.setdefault(name, []).append(origin)
             if source := sources.get(alias):
                 result.first_load.setdefault(source[1], origin)
@@ -411,8 +418,12 @@ class _CallScope:
         self.first_load = local.first_load if local else None
         self.assignments = (_assignments(function, assignments, self.imports, module.names, module.copies)
                             if assignments else {})
-        self.reused_imports = ({t.id for t in self.assignments if t.id in self.imports}
-                               if self.imports and self.assignments else ())
+        self.reused_imports = set()
+        if self.imports:
+            self.reused_imports.update(t.id for t in self.assignments if t.id in self.imports)
+            for name, origins in self.imports.items():
+                if len(origins) > 1 and any(o.binding != origins[0].binding for o in origins[1:]):
+                    self.reused_imports.add(name)
         self._last_assignment = self._last_value = None
         self.rebindings.update(self.imports)
         self.changed = {}
@@ -434,7 +445,7 @@ class _CallScope:
         statement = self.assignments[target]
 
         def lookup(name):
-            if self.shadowed(name, self.locals):
+            if self.shadowed(name, self.locals, statement):
                 return None
             if alias := self.copied(name):
                 return alias
@@ -466,7 +477,7 @@ class _CallScope:
         # Track the change by object identity across later uses of the same spelling.
         if root not in self.copies and root not in self.reused_imports:
             self.locals.add(member)
-        if key := _written_member(member, self._binding):
+        if key := _written_member(member, lambda name: self._binding(name, target)):
             _first_write(self.changed, key, (target.lineno, target.col_offset))
 
     def origin(self, name, call=None):
@@ -512,7 +523,7 @@ class _CallScope:
             return None
         return binding
 
-    def shadowed(self, name, local):
+    def shadowed(self, name, local, call):
         """Local imports replace the outer spelling, even if the two modules differ."""
         local_root = name.partition(".")[0] in self.imports
         while name:
@@ -520,7 +531,7 @@ class _CallScope:
                 return True
             if name in self.module.writes:
                 # Importing the same dotted module again doesn't restore a replaced package member.
-                origin = self.origin(name)
+                origin = self.origin(name, call)
                 if not local_root or (origin and origin.binding and origin.binding == self.module.names.get(name)):
                     return True
             name = name.rpartition(".")[0]
@@ -548,7 +559,7 @@ class _CallScope:
         elif isinstance(func, ast.Attribute):
             name = _dotted_name(func.value)
             binding = self.resolve(name, call)
-            if (not binding or binding[0] != "module" or self.shadowed(f"{name}.{func.attr}", local)
+            if (not binding or binding[0] != "module" or self.shadowed(f"{name}.{func.attr}", local, call)
                     or self.overwritten(binding[1], func.attr)):
                 return _NO_LINK
             site = binding[1], func.attr

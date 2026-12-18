@@ -16,7 +16,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`imports`](#nomes-importados-e-reutilizados) | 8 | Nomes importados que passam a guardar outros valores |
 | [`returns`](#retornos-após-vários-textos) | 6 | Retorno direto depois de várias atribuições de texto |
 | [`facades`](#funções-movidas-para-outro-módulo) | 7 | Uma função muda de arquivo e mantém o caminho de importação |
-| `all` | 73 | União dos conjuntos anteriores |
+| [`reimports`](#imports-locais-de-origens-diferentes) | 8 | Um nome local importado de módulos diferentes |
+| `all` | 81 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -297,6 +298,38 @@ anaconda-experiment purple-team --suite imports --scenario import-conditional --
 Os oito pares cobrem troca do nome, exclusão de uma cópia, escrita antes e depois da troca, reimportação e alterações condicionais. Uma possível escrita dentro de um `if` ou laço afeta o módulo acessível ao entrar no bloco. Chamadas e capturas anteriores ao bloco mantêm a ligação que tinham. A busca continua conservadora dentro de um laço, pois uma chamada pode ocorrer depois de uma escrita da iteração anterior. Imports locais conflitantes ou sem origem comprovada podem ficar sem resolução.
 
 Na [referência de 65c2652](../benchmarks/purple-team-65c2652.json), as três buscas e as prévias em cada orçamento apresentavam seis omissões e duas relações incorretas. Com a correção os oito positivos e oito negativos passaram. Os 16 prompts passaram de 9.788 para 10.118 tokens por orçamento com `cl100k_base`, incluindo as linhas recuperadas.
+
+## Imports locais de origens diferentes
+
+Em `--suite reimports`, o mesmo nome local troca de origem ao longo
+de uma função. Por exemplo, a primeira chamada abaixo vai para
+`calc.total`. A segunda vai para `other.total`.
+
+```python
+def checkout():
+    from .calc import total as fee
+    amount = fee()
+    from .other import total as fee
+    return amount, fee()
+```
+
+O conjunto também cobre a cópia de uma função antes da troca e a
+substituição de um atributo por outro nome para o módulo. Uma troca de
+nome preserva a mudança no módulo original. Imports condicionais e
+conflitos na raiz de um pacote podem impedir uma conclusão.
+
+```sh
+anaconda-experiment purple-team --repeat benchmarks/purple-team-448ae0f.json --baseline benchmarks/purple-team-448ae0f.json --strict --format text
+anaconda-experiment purple-team --suite reimports --scenario switch-write --format text
+```
+
+A [referência de 448ae0f](../benchmarks/purple-team-448ae0f.json) perdeu
+seis chamadas e aceitou duas ligações indevidas em cada busca e orçamento.
+Com a correção, os oito controles positivos e oito negativos passaram.
+As 16 prévias de cada orçamento passaram de 9.788 para 10.099 tokens
+com `cl100k_base`. Para medir a referência, use o catálogo que introduziu
+`reimports` com o restante do código em `448ae0f` e execute
+`anaconda-experiment purple-team --suite reimports --breakdown`.
 
 ## Retornos após vários textos
 
