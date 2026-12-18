@@ -606,3 +606,13 @@ def test_spacing_suite_detects_missing_results_and_surplus_despite_perfect_call_
             assert report["comparison"]["cost_delta"][name]["prompt_bytes"] < 0
         else:
             assert name not in report["comparison"]["changes"]
+
+
+def test_tight_spacing_budget_distinguishes_a_partial_caller_from_a_miss(capsys):
+    result = _run(capsys, "--suite", "spacing", "--scenario", "comment-weight",
+                  "--budget-bytes", "2050", "--budget-bytes", "2400", "--strict", code=3)
+    small = result["groups"]["prompt_2050"]
+    assert small["tp"] == small["tn"] == 1 and not small["missed"]
+    assert small["incomplete_evidence"] == ["comment-weight"] and not small["extra_evidence"]
+    assert result["budget_changes"][0]["recoveries"] == {"incomplete_evidence": ["comment-weight"]}
+    assert not result["groups"]["prompt_2400"]["incomplete_evidence"]

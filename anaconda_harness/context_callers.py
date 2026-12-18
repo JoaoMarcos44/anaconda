@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
+from functools import cache
+from itertools import chain
 
 from . import chat_context, cross_file, privacy, question_focus, snapshot as snapshots
 from .planning import inventory_order
@@ -172,11 +175,11 @@ def _with_named_callers(index, question, functions, context, budget, *, previous
 
 
 def _join_companion(text, merged, path, rows, source, role):
-    """Extend a tentative selection in place. Reject a link if its evidence cannot be included."""
+    """Extend a tentative selection with lines from a source checked by _checked_companions."""
     known = merged.get(path, ())
     if known is None:
         return text
-    if not rows or privacy.privacy_flags({path: source}):
+    if not rows:
         return None
     rows = cross_file.caller_rows(path, source, rows)
     if set(rows) <= set(known):
@@ -191,40 +194,61 @@ def _join_companion(text, merged, path, rows, source, role):
     return text + "\n" + chat_context._numbered_source(role, {"path": path, "lines": list(rows.items())})
 
 
-def _companion_choices(companions):
-    """Try all requested calls before expanding any of them with optional text."""
-    expansions = []
-    for definition, rows, source in companions:
-        if isinstance(rows, question_focus.CallSite):
-            yield definition, rows.required_rows(), source, rows.exports
-            if rows.optional:
-                expansions.append((definition, rows.rows, source, rows.exports))
-        else:
-            yield definition, rows, source, {}
-    yield from expansions
+def _checked_companions(companions):
+    """Share a full source check across choices only within the current selection."""
+    @cache
+    def allowed(path, source):
+        return not privacy.privacy_flags({path: source})
+
+    for definition, site, source in companions:
+        if not isinstance(site, question_focus.CallSite):
+            site = question_focus.CallSite(site, {}, frozenset())
+        if (allowed(definition.path, source)
+                and all(allowed(path, package) for path, (_, package) in site.exports.items())):
+            yield definition, site, source
+
+
+def _try_companion(context, best, definition, source, exports, rows):
+    """A caller and its reexports enter or leave together."""
+    merged = dict(best.lines_by_path)
+    prefix = best.text
+    for path, (proof, package) in exports.items():
+        prefix = _join_companion(prefix, merged, path, proof, package, "reexportação")
+        if prefix is None:
+            return None
+    text = _join_companion(prefix, merged, definition.path, rows, source,
+                           f"chamador ou símbolo citado: {definition.name}")
+    if text is None or text == best.text:
+        return None
+    lines = merged[context.paths[0]] if context.lines else context.lines
+    return SourceContext(context.revision, tuple(merged), text, lines, context, fallback_factory=lambda: best,
+                         lines_by_path=tuple(merged.items()), restorable=context.restorable)
 
 
 def _with_companions(context, companions, budget):
-    """Fit callers in mention order. A caller and its reexports enter or leave together."""
+    """Prefer full results in mention order, then partial calls, then optional neighboring text."""
     best = context
-    for definition, rows, source, exports in _companion_choices(companions):
-        merged = dict(best.lines_by_path)
-        prefix = best.text
-        for path, (proof, package) in exports.items():
-            prefix = _join_companion(prefix, merged, path, proof, package, "reexportação")
-            if prefix is None:
-                break
-        if prefix is None:
+    compact, expansions = [], []
+    for definition, site, source in _checked_companions(companions):
+        caller = definition, source, site.exports
+        if site.optional:
+            expansions.append((*caller, site.rows))
+        candidate = _try_companion(context, best, *caller, site.required_rows())
+        if candidate is None:
             continue
-        text = _join_companion(prefix, merged, definition.path, rows, source,
-                               f"chamador ou símbolo citado: {definition.name}")
-        if text is None or text == best.text:
+        if candidate.size_bytes > budget:
+            if site.results:
+                compact.append((*caller, site.required_rows(include_results=False)))
             continue
-        lines = merged[context.paths[0]] if context.lines else context.lines
-        # A longer follow-up drops expansions first, retaining the approved call sites.
-        candidate = SourceContext(context.revision, tuple(merged), text, lines, context,
-                                  fallback_factory=lambda previous=best: previous,
-                                  lines_by_path=tuple(merged.items()), restorable=context.restorable)
-        if candidate.size_bytes <= budget:
+        if site.results:
+            # A longer follow-up can shed a return without losing the approved call and its proof.
+            reduced = _try_companion(context, best, *caller, site.required_rows(include_results=False))
+            if reduced is not None:
+                candidate = replace(candidate, fallback_factory=lambda previous=reduced: previous)
+        best = candidate
+
+    for choice in chain(compact, expansions):
+        candidate = _try_companion(context, best, *choice)
+        if candidate is not None and candidate.size_bytes <= budget:
             best = candidate
     return best

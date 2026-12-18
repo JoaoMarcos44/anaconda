@@ -40,6 +40,8 @@ python -m pytest -q tests/test_lenses_recall_7b.py tests/test_lenses_cycle8_help
 
 For Python callers, standalone comments are excluded before measuring neighboring strings. The caller window can use a spare line for a short return of the assigned result, including a name in a tuple. Only a direct assignment and return in the function body qualify, with at most one intervening string assignment to a different name. A new return outside the original window is optional so it cannot evict the call. Check both the visible rows and the fallback at one byte below the full prompt size.
 
+When several callers compete, `context_callers.py` first tries each call with its direct result in mention order. It then retries shorter choices for callers that did not fit. Optional text comes last. A compact choice can drop a simple returned name or tuple while retaining the complete call, including any alias assignments and reexports. A second call, an inline note or a shared statement keeps the return intact. The approval chain contains the same compact option for longer follow-ups. The privacy check covers each distinct path and complete source text once per selection, including every reexport. The check expires before the next selection.
+
 ## Slices and language parsers
 
 Use `slicing.py` for named Python excerpts, statement slices and committed slices. The Python passes have separate responsibilities.

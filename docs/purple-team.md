@@ -271,6 +271,16 @@ Em `comment-gap`, a chamada está na linha 3 e o retorno na 12. A prévia pode a
 
 Após a correção, os dez prompts passaram de 19.941 para 19.692 bytes e de 6.525 para 6.404 tokens com `cl100k_base`, em cada um dos três orçamentos padrão. As três linhas de retorno voltaram e os dois rótulos dispensáveis saíram. Para reproduzir a comparação de bytes em um checkout de `cec3587`, use o arquivo `anaconda_harness/purple_scenarios.py` que introduziu `spacing` e execute o primeiro comando sem `--baseline`, sem o caminho da referência e sem `--strict`.
 
+### Investigar o limite da chamada
+
+```sh
+anaconda-experiment purple-team --suite spacing --scenario comment-weight --budget-bytes 2050 --budget-bytes 2400 --format text --strict
+```
+
+O código de saída esperado é 3. Com 2.050 bytes, a prévia inclui o import, a assinatura e a chamada. A linha de retorno não cabe e o relatório lista uma evidência incompleta. Com 2.400 bytes, o retorno entra. A referência `b4553a3` omitia o chamador inteiro no primeiro orçamento. A distinção importa ao medir a economia de tokens. Recuperar uma chamada aumenta o custo da prévia menor.
+
+Quando há vários chamadores, a seleção tenta incluir cada chamada com o resultado antes de aproveitar o espaço restante para chamadas sem o retorno. Uma segunda chamada na linha do retorno, um comentário nessa linha ou uma reatribuição impedem esse encurtamento.
+
 ## Limites de custo por orçamento
 
 Use `--suite all` para reunir os conjuntos disponíveis. `--suite all --list --format text` mostra os pares sem criar repositórios. Para comparar revisões, guarde o primeiro relatório e rode o segundo comando na revisão candidata.

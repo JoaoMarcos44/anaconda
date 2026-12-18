@@ -299,11 +299,11 @@ def _direct_result(before, after, calls, lines, replaced=None):
     return None
 
 
-def _spaced_results(body, rows, lines, calls, after, code_bytes):
-    """Use a vacant window slot for the next result across blank lines or standalone comments."""
-    added = set()
+def _call_results(body, rows, lines, calls, after, code_bytes):
+    """Recover short results across gaps and recognize simple returns we can omit as a last resort."""
+    added, removable = set(), set()
     for index, result in enumerate(body):
-        if not index or not isinstance(result, ast.Return) or result.lineno in rows:
+        if not index or not isinstance(result, ast.Return):
             continue
         before = body[index - 1]
         replaced = _literal_target(before)
@@ -315,10 +315,17 @@ def _spaced_results(body, rows, lines, calls, after, code_bytes):
         if after < 1 or before.lineno not in rows or before.lineno != before.end_lineno:
             continue
         number = _direct_result(before, result, calls, lines, replaced)
-        if number and len(lines[number - 1].encode("utf-8")) <= min(code_bytes, _MAX_LINE):
+        if not number:
+            continue
+        if number in rows:
+            # Never remove another call, an assignment expression or an intervening computation.
+            values = result.value.elts if isinstance(result.value, ast.Tuple) else (result.value,)
+            if all(isinstance(value, (ast.Name, ast.Constant)) for value in values):
+                removable.add(number)
+        elif len(lines[number - 1].encode("utf-8")) <= min(code_bytes, _MAX_LINE):
             rows[number] = lines[number - 1]
             added.add(number)
-    return added
+    return added, frozenset(removable)
 
 
 def _result_after_literal(body, position, calls, lines):
@@ -330,20 +337,20 @@ def _result_after_literal(body, position, calls, lines):
     return None
 
 
-def _caller_literals(function, rows, lines, calls, question, after):
+def _python_caller_rows(function, rows, lines, calls, question, after):
     """Keep the call and its result when neighboring strings outweigh the rest of the visible code."""
     candidates = list(_literal_assignments(function, rows, lines))
     covered = {n for _, numbers, _, _ in candidates for n in numbers}
     code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered and text.strip())
     call_sites = set(calls)
-    optional = _spaced_results(function.body, rows, lines, call_sites, after, code_bytes)
+    optional, results = _call_results(function.body, rows, lines, call_sites, after, code_bytes)
     # Several short labels can crowd out the entire caller. An already oversized
     # literal must not cause us to drop an ordinary short label beside it.
     small_bytes = sum(size for _, numbers, size, _ in candidates if len(numbers) == 1 and size <= code_bytes)
     large = {target: (numbers, position) for target, numbers, size, position in candidates
              if size > code_bytes or (len(numbers) == 1 and small_bytes > code_bytes)}
     if not large:
-        return rows, frozenset(optional)
+        return rows, frozenset(optional), results
 
     # Preserve visible state changes and code that can inspect its own locals.
     references, external = set(), set()
@@ -353,7 +360,7 @@ def _caller_literals(function, rows, lines, calls, question, after):
         elif isinstance(item, (ast.Global, ast.Nonlocal)):
             external.update(item.names)
     if references & {"locals", "vars", "eval", "exec", "dir"}:
-        return rows, frozenset(optional)
+        return rows, frozenset(optional), results
     if question:
         references.update(mentioned_locals(question, function.name))
     unused = set()
@@ -381,20 +388,22 @@ def _caller_literals(function, rows, lines, calls, question, after):
             optional.update(numbers)
         else:
             unused.update(numbers)
-    return {n: rows[n] for n in rows if n not in unused}, frozenset(optional)
+    return {n: rows[n] for n in rows if n not in unused}, frozenset(optional), results
 
 
 @dataclass(frozen=True)
 class CallSite:
-    """The caller, its import evidence and rows that may be dropped together."""
+    """The caller, its import proof, optional text and results to drop only as a last resort."""
     rows: dict[int, str]
     exports: dict[str, tuple[dict[int, str], str]]
     optional: frozenset[int]
+    results: frozenset[int] = frozenset()
 
-    def required_rows(self):
-        if not self.optional:
+    def required_rows(self, *, include_results=True):
+        omit = self.optional if include_results else self.optional | self.results
+        if not omit:
             return self.rows
-        return {n: text for n, text in self.rows.items() if n not in self.optional}
+        return {n: text for n, text in self.rows.items() if n not in omit}
 
 
 def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None, question=""):
@@ -428,19 +437,19 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     if not calls:
         return {}
     rows = {n: lines[n - 1] for n in sorted(wanted)}
-    optional = frozenset()
+    optional = results = frozenset()
     if function is not None:
         # A standalone comment will not be sent. Do not let it inflate the allowance for literals.
         if any(text.lstrip().startswith("#") for text in rows.values()):
             rows = caller_rows(caller.path, source, rows)
-        rows, optional = _caller_literals(function, rows, lines, calls, question, after)
+        rows, optional, results = _python_caller_rows(function, rows, lines, calls, question, after)
     # Blank lines participate in a complete literal span. Keep them when restoring it.
     rows = {n: rows[n] for n in sorted(rows) if rows[n].strip() or n in optional}
-    if not exports and not optional:
+    if not exports and not optional and not results:
         return rows
     links = {}
     for path, numbers in exports.items():
         text = targets.files[path]
         original = _normalized(text).split("\n")
         links[path] = ({n: original[n - 1] for n in sorted(numbers) if original[n - 1].strip()}, text)
-    return CallSite(rows, links, optional)
+    return CallSite(rows, links, optional, results)
