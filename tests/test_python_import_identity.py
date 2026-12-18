@@ -401,3 +401,30 @@ def test_module_capture_survives_only_a_later_change_to_its_source(tmp_path, pre
     assert (client in selected) is bool(proof)
     if proof:
         assert set(proof) <= set(selected[client])
+
+
+@pytest.mark.parametrize("placement", ["module", "function", "global", "crossover"])
+@pytest.mark.parametrize("before", [True, False])
+def test_unreportable_copy_still_invalidates_a_member_at_the_write(tmp_path, placement, before):
+    copies = [f"p{i + 1} = p{i}" for i in range(18)]
+    writes = ["p18.total = alternate", "apply = p0.total"]
+    if not before:
+        writes.reverse()
+    prefix = ["from . import calc as p0", "from .other import total as alternate"]
+    split = {"module": 18, "function": 0, "global": 18, "crossover": 16}[placement]
+    prefix.extend(copies[:split])
+    if placement == "module":
+        prefix.extend(writes)
+    body = copies[split:] + (writes if placement != "module" else []) + ["return apply()"]
+    source = "\n".join([*prefix, "def checkout():", *("    " + line for line in body)]) + "\n"
+    repo = tmp_path / "repo"
+    target, client = "shop/calc.py", "shop/cart.py"
+    fixture_repository(repo, {
+        target: "def total(): return 1\n", "shop/other.py": "def total(): return 2\n", client: source,
+    }, "Copy limit and member writes [skip ci]")
+    rows = search_index(inventory(repo, "."), "callers:total")["results"]
+    expected = not before
+    assert any(e["target_path"] == target for row in rows for e in row["relations"]) is expected
+    view = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                  GitScope(repo, ".", tmp_path / "profile"))
+    assert (client in dict(view.lines_by_path)) is expected

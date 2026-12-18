@@ -448,8 +448,9 @@ class _CallScope:
         return self.module.names.get(name)
 
     def resolve(self, name, call):
+        """Calls require a complete proof. Member writes only need the identity from _binding."""
         if alias := self.copied(name):
-            return alias.binding
+            return alias.binding if alias.rows is not None else None
         binding = self._binding(name, call)
         if not binding or binding[0] != "definition":
             return binding
@@ -536,7 +537,7 @@ def _package_exports(packages, definitions, targets):
                 continue
             if alias := bindings.copies.get(name):
                 # collect_copies already checked writes at the capture statement.
-                if alias.origin:
+                if alias.origin and alias.rows is not None:
                     exports[path, name] = _Export(target, alias.origin, alias.rows)
                 continue
             origin = bindings.imports[name][-1]

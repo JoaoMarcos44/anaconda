@@ -100,7 +100,7 @@ anaconda-experiment purple-team --suite aliases --scenario copy-reexport --budge
 
 A [referência em 1c4574c](../benchmarks/purple-team-1c4574c.json) usa os mesmos exemplos e orçamentos sem contagem de tokens. Em cada orçamento faltavam sete chamadas e aparecia uma chamada indevida por escrita em outra referência ao mesmo módulo. Com a correção foram incluídas as oito chamadas certas e excluídas as oito negativas. Com `cl100k_base`, o custo dos 16 prompts passou de 9.646 para 10.145 tokens por orçamento. O aumento inclui a evidência recuperada.
 
-A análise estática segue atribuições diretas com destino único e até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
+A análise estática segue atribuições diretas com destino único e até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Se uma cadeia ultrapassar o limite, ela ainda pode indicar que um membro foi substituído. A cadeia incompleta não comprova uma chamada. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
 
 ## Nomes publicados pelo pacote
 
