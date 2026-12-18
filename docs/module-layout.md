@@ -70,6 +70,19 @@ During one context build, `python_parsing.py` can reuse up to four successfully 
 
 When changing selection, compare the final prompt at several budgets. Include a follow-up question that reuses the same context and one that changes the caller. Source approval applies to specific rows at a specific revision.
 
+## Local ledger
+
+Use `ledger.py` to save or load a report. It also exports the existing names for recording attempts, patch transitions and labels. Each operation uses the profile's existing SQLite file.
+
+| Task | Starting point |
+| --- | --- |
+| Open a profile, check the base schema or serialize one value | `ledger_store.py` |
+| Record an audit attempt, a conversation receipt or an interrupted operation | `ledger_attempts.py` |
+| Read patch history or check a state transition | `ledger_patches.py` |
+| Look up a label by finding or a finding by label | `ledger_classes.py` |
+
+Saving a completed audit still records its metrics in the same transaction as the report. Lookups of missing profiles stay read-only. Preserve the stored state names, JSON fields and SQL statements when reorganizing these modules. Check the old and new readers against the same temporary database, including a Unicode path.
+
 ## Shell and interactive console
 
 `cli_arguments.py` builds the argument parser, handles shell path conversions and translates aliases. Canonical spellings, parameter translations and command descriptions remain in `commands.py`. Use `cli.py` to follow a one-shot invocation into a service.
