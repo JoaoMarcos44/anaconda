@@ -161,6 +161,9 @@ Uma atribuição de uma linha sem referências fica fora do recorte, inclusive
 com anotação simples como `label: str`. Um valor referenciado ou um texto
 de várias linhas pode sair quando faltar espaço e voltar na próxima pergunta.
 A redução só retira instruções completas e preserva os comentários em linha.
+Em textos multilinha, títulos Markdown e fragmentos de URL com `#` fazem
+parte do texto. Quando o orçamento permite restaurar a atribuição, as
+linhas em branco do literal também voltam.
 
 Se a pergunta citar vários chamadores, a seleção tenta incluir cada chamada
 e seus imports na ordem da pergunta antes de acrescentar os textos opcionais.

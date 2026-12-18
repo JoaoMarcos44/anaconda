@@ -1277,6 +1277,18 @@ def _python_call_window(call, lines, last, after):
     return rows
 
 
+def _has_python_comment(rows, numbers):
+    """A Markdown heading or URL fragment inside a string is part of the literal."""
+    if not any("#" in rows[n] for n in numbers):
+        return False
+    text = "\n".join(rows[n] for n in numbers)
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+        return any(token.type == tokenize.COMMENT for token in tokens)
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
+        return True
+
+
 def _literal_assignments(function, rows):
     """Find complete, standalone assignments of literal text to a local name."""
     for node in function.body:
@@ -1296,7 +1308,7 @@ def _literal_assignments(function, rows):
         numbers = range(node.lineno, node.end_lineno + 1)
         if (rows[node.lineno].encode("utf-8")[:node.col_offset].strip()
                 or rows[node.end_lineno].encode("utf-8")[node.end_col_offset:].strip()
-                or len(numbers) > 1 and any(n not in rows or "#" in rows[n] for n in numbers)):
+                or len(numbers) > 1 and (any(n not in rows for n in numbers) or _has_python_comment(rows, numbers))):
             continue
         size = value.end_col_offset - value.col_offset
         size += sum(len(rows[n].encode("utf-8")) + 1 for n in range(value.lineno, value.end_lineno))
@@ -1309,7 +1321,7 @@ def _caller_literals(function, rows):
     if not candidates:
         return rows, frozenset()
     covered = {n for _, numbers, _ in candidates for n in numbers}
-    code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered)
+    code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered and text.strip())
     large = {target: numbers for target, numbers, size in candidates if size > code_bytes}
     if not large:
         return rows, frozenset()
@@ -1378,10 +1390,12 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
             wanted.update(range(n, min(caller.last, n + after) + 1))
     if not calls:
         return {}
-    rows = {n: lines[n - 1] for n in sorted(wanted) if lines[n - 1].strip()}
+    rows = {n: lines[n - 1] for n in sorted(wanted)}
     optional = frozenset()
     if function is not None:
         rows, optional = _caller_literals(function, rows)
+    # Blank lines participate in a complete literal span. Keep them when restoring it.
+    rows = {n: text for n, text in rows.items() if text.strip() or n in optional}
     if not exports and not optional:
         return rows
     links = {}
