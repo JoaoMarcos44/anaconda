@@ -476,6 +476,12 @@ def _single_symbol(names):
     return len(names) == 1 or isinstance(names, _AdjacentNames)
 
 
+def _reordered_caller(left, right):
+    """Moving the path can turn a single callee into two ordered alternatives."""
+    return any(isinstance(pair, _AdjacentNames) and len(pair) == 2 and single == (pair[1],)
+               for pair, single in ((left, right), (right, left)))
+
+
 _CALL_FOR = re.compile(
     r"(?<![\w.:`])(`?)([^\W\d]\w*)\(\)\1(?:[ \t]+\w+)*?[ \t]+(?:for|para)[ \t]+`([^`\n]+)`", re.I
 )
@@ -2239,9 +2245,17 @@ class Conversation:
         compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames
                           and not symbols and not self.target[1]
                           and all(isinstance(p, _Frame) for p in (*paths, *self.target[0])))
+        last_question = self.history[-1][0] if self.history else ""
+        # The adjacent name can be a definition in this file or a caller elsewhere.
+        # Resolve again before retaining an approval for the same names and path.
+        compare_caller = (
+            self.approved and self.binding == binding and len(paths) == 1 and paths == self.target[0]
+            and not frames and not self._frames and _reordered_caller(last_symbols, symbols)
+            and not question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES)
+        )
         same_target = paths == self.target[0] and same_symbols
-        if self.binding != binding or (any(target) and not same_target
-                                       and not repeats_approved_symbols and not compare_traces):
+        continue_turns = same_target or repeats_approved_symbols or compare_traces or compare_caller
+        if self.binding != binding or (any(target) and not continue_turns):
             previous = self.binding[0] if self.binding else settings
             preserve = previous == settings or previous.provider != settings.provider
             self.clear(preserve_last_response=preserve)
@@ -2251,12 +2265,11 @@ class Conversation:
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
         context = self.context
-        last_question = self.history[-1][0] if self.history else ""
-        changed_trace = bool(paths) and frames != self._frames
+        resolve_again = compare_caller or (bool(paths) and frames != self._frames)
         if repeats_approved_symbols and context is not None:
             # A new caller can change the evidence even when the operator omits the approved path.
             target, frames = self.target, self._frames
-        if context is None or changed_trace or (
+        if context is None or resolve_again or (
             revision.line is None and (not any(target) or _single_symbol(symbols))
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
@@ -2265,21 +2278,23 @@ class Conversation:
             # Keep the usual half-budget ceiling for untargeted sources.
             available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:
-                reuse = not any(target) or (self.approved and not changed_trace)
+                reuse = not any(target) or (self.approved and not resolve_again)
                 context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
                                          previous=self.context if reuse else None, plan_limit=remaining)
             except (Exception, KeyboardInterrupt):
-                # Keep the previous trace only if the new selection proved equivalent.
-                if changed_trace and self.context is not None:
+                # Keep approval only if the new selection proved equivalent.
+                if resolve_again and self.context is not None:
                     self.clear(preserve_last_response=True)
                     self.binding = binding
                 raise
-        if self.context is not None and context.text != self.context.text:
+        if self.context is not None and (
+            context.text != self.context.text or (compare_caller and context != self.context)
+        ):
             # A new inferred selection needs its own history and confirmation, just like an explicit target.
             self.clear(preserve_last_response=True)
             self.binding = binding
-        # Update the trace even if another line resolved to exactly the same evidence.
-        if self.context is None or changed_trace:
+        # Remember the latest spelling even when the evidence is unchanged.
+        if self.context is None or resolve_again:
             self.target = target
             self._frames = frames
         if self.context is None:

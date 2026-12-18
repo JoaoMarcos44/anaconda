@@ -1059,6 +1059,47 @@ def test_repeating_a_caller_question_can_add_a_second_proven_caller(tmp_path, mo
     assert confirm.call_count == 2
 
 
+def test_reordering_a_quoted_caller_keeps_the_same_approved_turns(tmp_path, monkeypatch):
+    files = {"src/calc.py": "def total(): return 17\n",
+             "src/front.py": "from .calc import total as price\ndef checkout(): return price()\n"}
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    first = "Explain total() in src/calc.py for `checkout`"
+    second = "Confira total() para `checkout` em src/calc.py"
+    ask(first, budget=3200)
+    approved = chat.context
+    scope = GitScope(tmp_path / "repo", "src", tmp_path / "profile")
+    view = chat.preview(second, ChatSettings(budget=3200), scope)
+    assert chat.context is approved and len(chat.history) == 1
+    assert view.turns == 1 and view.lines_by_path == approved.lines_by_path
+    assert ask(second, budget=3200)["prompt_bytes"] == view.prompt_bytes
+    assert first in sent[-1] and chat.last_history_window == (1, 1)
+    ask(first, budget=3200)
+    assert second in sent[-1] and chat.last_history_window == (2, 2)
+    assert confirm.call_count == 1 and chat.context is approved
+
+
+def test_reordering_and_changing_the_caller_requires_new_confirmation(tmp_path, monkeypatch):
+    files = {"src/calc.py": "def total(): return 17\n",
+             "src/front.py": "from .calc import total\ndef checkout(): return total()\n",
+             "src/back.py": "from .calc import total\ndef invoice(): return total()\n"}
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    ask("Explain total() in src/calc.py for `checkout`")
+    confirm.return_value = False
+    with pytest.raises(ValueError, match="Cancelado"):
+        ask("Explain total() for `invoice` in src/calc.py")
+    assert "src/back.py" in confirm.call_args.args[0].paths
+    assert len(sent) == 1 and not chat.history and not chat.approved
+
+
+def test_reordering_can_change_the_definition_in_the_cited_file(tmp_path, monkeypatch):
+    code = "def total(): return 17\n\ndef checkout(): return 23\n" + "# unrelated\n" * 350
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, {"src/calc.py": code})
+    ask("Explain total() in src/calc.py for `checkout`", budget=3000)
+    ask("Explain total() for `checkout` in src/calc.py", budget=3000)
+    assert "return 17" in sent[0] and "return 17" not in sent[1] and "return 23" in sent[1]
+    assert confirm.call_count == 2 and chat.last_history_window == (0, 0)
+
+
 @pytest.mark.parametrize("literal", [
     "'''## Invoice\n{text}\nEnd'''",
     "'''Invoice\n\n{text}\nEnd'''",
