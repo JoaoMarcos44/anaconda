@@ -214,6 +214,22 @@ A [referência em 1c4574c](../benchmarks/purple-team-1c4574c.json) usa os mesmos
 
 A análise estática segue atribuições diretas com destino único e até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
 
+### Limites de custo por orçamento
+
+Use `--suite all` para reunir os conjuntos disponíveis. `--suite all --list --format text` mostra os pares sem criar repositórios. Para comparar revisões, guarde o primeiro relatório e rode o segundo comando na revisão candidata.
+
+```bash
+anaconda-experiment purple-team --suite all --count-tokens > reference.json
+anaconda-experiment purple-team --suite all --baseline reference.json --max-token-growth 0 --max-byte-growth 0 --strict --format text
+```
+
+Cada limite vale para o aumento da soma dos prompts positivos e negativos em **um mesmo orçamento**. Um aumento de 300 tokens com 2.400 bytes exige um limite de pelo menos 300, mesmo se houver economia com 5.400 bytes. Dentro de um mesmo orçamento os valores se compensam. Para acompanhar uma única mudança, use o mesmo `--scenario` nas duas execuções.
+
+- `--max-byte-growth N` usa bytes UTF-8. Para trabalhar só com bytes, gere a referência sem `--count-tokens`.
+- `--max-token-growth N` ativa a contagem local e exige a referência com o mesmo vocabulário. Sem o vocabulário local, a estimativa `bytes/4` continua disponível para `--count-tokens` e não serve para impor o limite de tokens.
+- Os limites são opcionais, inteiros e não negativos. A igualdade passa. Quando um limite é excedido, o relatório indica `failed` e `--strict` retorna 3. Uma referência inválida ou incompatível retorna 1 sem pontuação. Uma nova referência para `all` é necessária quando o catálogo muda.
+- O JSON acrescenta `comparison.limits` e `comparison.exceeded` somente com limites ativos. `replay` lista falhas de seleção por cenário. Uma falha só no custo agregado aparece em `exceeded` e pode ser reproduzida com os mesmos argumentos e a mesma referência.
+
 ## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)

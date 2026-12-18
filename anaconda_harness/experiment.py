@@ -443,7 +443,8 @@ def main(argv=None):
     detail.add_argument("--pair", metavar="ID", help="repetir um par e mostrar fontes, relações e linhas da prévia")
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
     p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
-    p.add_argument("--suite", choices=("core", "regressions", "aliases"), default="core", help="conjunto de cenários")
+    p.add_argument("--suite", choices=("core", "regressions", "aliases", "all"), default="core",
+                   help="conjunto de cenários")
     p.add_argument("--format", choices=("json", "text"), default="json", help="JSON completo ou resumo de texto")
     pick = p.add_mutually_exclusive_group()
     pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
@@ -451,7 +452,11 @@ def main(argv=None):
     p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
     p.add_argument("--count-tokens", action="store_true", help="contar tokens localmente ou estimar por bytes")
     p.add_argument("--baseline", type=Path, help="comparar com um relatório anterior dos mesmos controles")
-    p.add_argument("--strict", action="store_true", help="retornar código 3 se algum controle falhar")
+    p.add_argument("--max-byte-growth", type=int, metavar="N",
+                   help="limitar o aumento total em bytes por orçamento frente a --baseline")
+    p.add_argument("--max-token-growth", type=int, metavar="N",
+                   help="limitar o aumento total em tokens medidos por orçamento frente a --baseline")
+    p.add_argument("--strict", action="store_true", help="retornar código 3 se algum controle ou limite falhar")
     p = sub.add_parser("audit-fixture", help="criar revisões sintéticas para a auditoria normal")
     p.add_argument("--output", type=Path, required=True, help="novo diretório do repositório Git")
     p = sub.add_parser("audit-evaluate", help="consolidar julgamentos vinculados a auditorias do perfil")
@@ -471,10 +476,14 @@ def main(argv=None):
             from . import experiment_purple
 
             if args.list:
+                if args.max_byte_growth is not None or args.max_token_growth is not None:
+                    raise ValueError("--list não aceita --max-byte-growth ou --max-token-growth.")
                 value = experiment_purple.catalog(args.suite)
             else:
-                value = experiment_purple.run(args.scenario, args.budget_bytes, args.count_tokens, args.baseline,
-                                              suite=args.suite)
+                value = experiment_purple.run(
+                    args.scenario, args.budget_bytes, args.count_tokens, args.baseline, suite=args.suite,
+                    max_byte_growth=args.max_byte_growth, max_token_growth=args.max_token_growth,
+                )
         elif args.operation == "context-check":
             from .experiment_calls import check_callers, list_pairs
 
