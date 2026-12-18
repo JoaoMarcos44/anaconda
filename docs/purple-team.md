@@ -70,6 +70,24 @@ Cada par tem uma ligação real com a função alvo e um controle negativo. A pe
 
 Use `--strict` para obter código de saída 3 quando um controle falhar. O relatório continua disponível no formato escolhido. Uma entrada inválida ou uma medição inconclusiva, como um orçamento que nem comporta a definição, termina sem pontuação. O comando de listagem dispensa a criação de repositórios.
 
+## Repetir parte do catálogo
+
+Repita `--scenario` para investigar vários pares em uma rodada. Use `--suite all` para misturar conjuntos. Somente os pares indicados serão criados e medidos.
+
+```sh
+anaconda-experiment purple-team --suite all --scenario retired-write --scenario copy-local --strict --breakdown --format text
+```
+
+O comando valida todos os IDs antes de criar repositórios. Use a grafia exata do catálogo e indique cada ID uma única vez. A ordem das opções não altera a medição. O relatório segue a ordem do catálogo. Ao comparar versões, use o mesmo conjunto e os mesmos IDs nos dois comandos. Com vários pares, o resumo mostra os resultados do grupo e como repetir cada falha.
+
+Para ver as linhas escolhidas em cada controle, indique um único ID. No formato de texto, `(full)` significa que o arquivo entrou inteiro. `Missing` aponta linhas de apoio ausentes e `Unnecessary` indica linhas dispensáveis que entraram na prévia.
+
+```sh
+anaconda-experiment purple-team --scenario two-callers --budget-bytes 2080 --budget-bytes 2100 --budget-bytes 2208 --format text
+```
+
+Neste exemplo, a pergunta cita primeiro `invoice` e depois `checkout`. No controle positivo, com 2.080 bytes só cabe a chamada de `checkout`. Com 2.100, a chamada de `invoice` passa a caber e tem prioridade. Com 2.208, as duas aparecem. Um orçamento maior pode trocar as linhas selecionadas. Confira a evidência de cada prévia antes de interpretar a mudança de pontuação.
+
 ## Comparar versões
 
 Na raiz do checkout, compare com a [referência de 5de9aa7](../benchmarks/purple-team-5de9aa7.json) sem a opção de contagem de tokens.
