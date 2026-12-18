@@ -8,7 +8,7 @@ from anaconda_harness import java_context
 
 pytestmark = pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
 
-CONTA = """package banco;
+ACCOUNT = """package banco;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -97,14 +97,14 @@ def _check(text, present, absent):
 
 
 def test_writer_brings_signature_control_headers_and_only_the_writing_statements():
-    _check(_text(CONTA, "disponivel"),
+    _check(_text(ACCOUNT, "disponivel"),
            ("public void depositar(int valor) {", "if (valor > 0) {", "saldo += valor;",
             "public void sacar(int valor) {", "try {", "} catch (IllegalStateException erro) {", "saldo -= 1;"),
            ("String nota", "historico.add(nota);", "operacoes++;", "LOG.fine", "validar(valor);"))
 
 
 def test_constructor_brings_only_statements_writing_the_read_field():
-    _check(_text(CONTA, "disponivel"),
+    _check(_text(ACCOUNT, "disponivel"),
            ("public Conta(String titular, int inicial) {", "this.saldo =", "            inicial;",
             "public Conta(String titular) {", "this(titular, 0);", "private int saldo;"),
            ("this.titular = titular.trim();", "validar(inicial);", "operacoes = 0;", "private void validar(",
@@ -112,7 +112,7 @@ def test_constructor_brings_only_statements_writing_the_read_field():
 
 
 def test_static_block_brings_only_the_statement_writing_the_read_field():
-    _check(_text(CONTA, "disponivel"),
+    _check(_text(ACCOUNT, "disponivel"),
            ("private static final int LIMITE;", "LIMITE =", "            100 * 2;", "public class Conta {"),
            ('MOEDA = "BRL";', 'LOG.info("pronto");', "private static final String MOEDA;", "Logger.getLogger"))
 
@@ -196,7 +196,7 @@ def test_enclosing_classes_keep_only_their_declaration_lines():
 
 
 def test_dependency_type_target_returns_header_field_declarations_and_constructor_signatures():
-    _check(_closure(CONTA, "Conta"),
+    _check(_closure(ACCOUNT, "Conta"),
            ("public class Conta {", "private int saldo;", "private static final int LIMITE;",
             "private final List<String> historico = new ArrayList<>();",
             "public Conta(String titular, int inicial) {", "public Conta(String titular) {",
@@ -223,13 +223,13 @@ def test_dependency_small_type_target_stays_whole():
 
 @pytest.mark.parametrize("name", ["Conta.disponivel", "disponivel"])
 def test_dependency_member_target_brings_member_header_and_sliced_state(name):
-    _check(_closure(CONTA, name),
+    _check(_closure(ACCOUNT, name),
            ("public class Conta {", "public int disponivel() {", "return saldo + LIMITE;", "saldo += valor;",
             "this.saldo ="),
            ("String nota", "this.titular = titular.trim();", "public int fechar", "historico.add(nota);"))
 
 
 def test_dependency_field_target_brings_declaration_and_writing_statements_only():
-    _check(_closure(CONTA, "Conta.saldo"),
+    _check(_closure(ACCOUNT, "Conta.saldo"),
            ("private int saldo;", "public Conta(String titular, int inicial) {", "this.saldo ="),
            ("this.titular = titular.trim();", "validar(inicial);", "operacoes = 0;"))

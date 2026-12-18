@@ -43,7 +43,7 @@ def _rows(dependencies):
     return {item.path: dict(item.rows) for item in dependencies}
 
 
-# Classe 3: Rust sem raiz de crate.
+# Class 3 covers Rust without a crate root.
 
 def test_rust_crate_path_without_root_maps_to_the_unique_module_file():
     found, omitted = _resolve("src/retry.rs", [("LIMITE", "constante", "crate::cfg::LIMITE")],
@@ -90,7 +90,7 @@ def test_rust_real_closure_without_crate_root_brings_the_constant(tmp_path):
     assert not omitted
 
 
-# Classe 4: constante importada e não usada pelo alvo.
+# Class 4 covers a constant imported but unused by the target.
 
 TS_CONSTS = ("export const ESCALA = 10_000;\nexport const TAXA = 7;\nexport const UNUSADA_FN = () => 1;\n"
              "export function ajuda(v: number): number {\n  return v + 1;\n}\nexport enum Modo { A, B }\n")
@@ -115,8 +115,8 @@ def test_imported_constant_used_by_a_sibling_function_is_reachable(tmp_path):
     revision = _parsed(tmp_path, {"src/consts.ts": TS_CONSTS, "src/aplicar.ts": TS_TARGET}, "tree_sitter_typescript")
     dependencies, _ = _collect(revision, "src/aplicar.ts", "aplicar", "aplicar arredonda errado")
     rows = _rows(dependencies)["src/consts.ts"]
-    assert 1 in rows  # ESCALA: aplicarCerto, irmã no mesmo arquivo, a usa
-    assert 7 not in rows  # Modo: importado e nunca referenciado no arquivo
+    assert 1 in rows  # The sibling aplicarCerto in the same file uses ESCALA.
+    assert 7 not in rows  # Modo is imported but never referenced in this file.
 
 
 def test_python_imported_constant_unused_by_target(tmp_path):
@@ -129,7 +129,7 @@ def test_python_imported_constant_unused_by_target(tmp_path):
     assert _rows(dependencies) == {"loja/consts.py": {1: "ESCALA = 10_000", 2: "TAXA = 7"}}
     assert not omitted
     unrelated, _ = _collect(revision, "loja/aplicar.py", "aplicar", "aplicar arredonda errado")
-    assert _rows(unrelated) == {"loja/consts.py": {2: "TAXA = 7"}}  # constante fora do alcance do alvo fica fora
+    assert _rows(unrelated) == {"loja/consts.py": {2: "TAXA = 7"}}  # Exclude constants outside the target's scope.
 
 
 def test_imported_constants_are_capped():
@@ -154,7 +154,7 @@ def test_rust_and_java_imported_values():
         ("Consts.ESCALA", "br.cfg.Consts")]
 
 
-# Classe 6: proveniência do valor.
+# Class 6 checks value provenance.
 
 def test_typescript_annotated_literal_producer_in_another_file(tmp_path):
     files = {
@@ -272,7 +272,7 @@ def test_java_producers_of_a_parameter_type(tmp_path):
         4: "        return new Conta(new java.math.BigDecimal(\"10.0\"));"}
 
 
-# Go: método qualificado com receptor por valor ou ponteiro.
+# Go methods can have value or pointer receivers.
 
 @pytest.mark.parametrize("receiver", ["p Pedido", "p *Pedido"])
 def test_go_method_with_type_in_another_file_is_proven(tmp_path, receiver):

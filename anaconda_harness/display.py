@@ -64,7 +64,7 @@ _SCOPE_ERRORS = ("scope must be a relative POSIX path", "scope may not traverse 
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (/\S+)\?)? Digite /ajuda\.")
 
 # Case and checkpoint errors are raised in English by the ledger; people read them in Portuguese (key: console).
-_STALE = "O caso está desatualizado (commit ou política mudou). Confira {caso}."
+_STALE = "O caso está desatualizado (commit ou política mudou). Confira {case}."
 _CASE_ERRORS = {
     "unknown investigation ID": {True: "ID de caso não encontrado. Use /casos para ver os IDs.",
                                  False: "ID de caso não encontrado. Use anaconda casos --repo CAMINHO para ver os IDs."},
@@ -78,7 +78,7 @@ _CASE_ERRORS = {
     "investigation is completed; resume it first": {
         True: "O caso está concluído. Use /caso-retomar ID antes de pausá-lo.",
         False: "O caso está concluído. Use anaconda caso-retomar ID --repo CAMINHO antes de pausá-lo."},
-    **{text: {True: _STALE.format(caso="/caso"), False: _STALE.format(caso="anaconda caso ID --repo CAMINHO")}
+    **{text: {True: _STALE.format(case="/caso"), False: _STALE.format(case="anaconda caso ID --repo CAMINHO")}
        for text in ("stale investigation: commit or policy changed; explicitly rebase first",
                     "stale investigation must be rebased before resuming",
                     "stale investigation cannot start an attempt",
@@ -168,7 +168,7 @@ def _provider_error(text: str, *, console: bool, context: ErrorContext) -> str:
     return text
 
 
-class Cancelado(ValueError):
+class Cancelled(ValueError):
     """A confirmation the person declined: the console shows it as information, the exit code stays an error."""
 
 

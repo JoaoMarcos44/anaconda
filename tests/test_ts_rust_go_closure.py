@@ -1,4 +1,4 @@
-"""Recortes TS/Rust/Go trazem o fechamento de dependências do mesmo arquivo."""
+"""Include same-file dependencies in TypeScript, Rust and Go selections."""
 
 import pytest
 

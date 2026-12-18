@@ -5,7 +5,7 @@ from uuid import uuid4
 from review_ledger.models import LedgerError
 
 from . import console_ui, investigations
-from .display import Cancelado, safe_text as _safe
+from .display import Cancelled, safe_text as _safe
 from .privacy import display_path
 from .inspection import audit_markdown, repository_report, write_markdown
 from .ledger import recent_attempts
@@ -187,7 +187,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         if not case_id:
             message = _no_case(session, "Selecione um caso com /caso ID ou consulte /casos.")
             if message.startswith("Nenhum caso"):  # an empty list is information, as in /casos (exit code unchanged)
-                raise Cancelado(message)
+                raise Cancelled(message)
             raise ValueError(message)
         state = select_case(session, case_id)
         if theme.mode().rich:
@@ -202,7 +202,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             raise ValueError("O JSON de criação exige hypothesis, contract e budgets opcional.")
         if not authorized and console_ui.ask("Registrar este caso local? Digite sim para registrar (Enter cancela): "
                                              ).strip().casefold() != "sim":
-            raise Cancelado("Cancelado. Nada foi registrado.")
+            raise Cancelled("Cancelado. Nada foi registrado.")
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
         _set_case(session, state)

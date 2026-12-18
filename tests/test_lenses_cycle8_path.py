@@ -733,18 +733,18 @@ PROBES = [
 ]
 
 
-def _caminho(ling, codigo):
-    textos = codigo if isinstance(codigo, dict) else {f"src/caso.{SUF[ling]}": textwrap.dedent(codigo)}
-    return "caminho" in [l.id for l in lenses.selecionar(textos).lentes]
+def _path(lang, code):
+    texts = code if isinstance(code, dict) else {f"src/caso.{SUF[lang]}": textwrap.dedent(code)}
+    return "caminho" in [l.id for l in lenses.select(texts).lenses]
 
 
-@pytest.mark.parametrize("nome,ling,codigo,espera", PROBES, ids=[p[0] for p in PROBES])
-def test_ciclo8_caminho(nome, ling, codigo, espera):
-    assert _caminho(ling, codigo) is espera, nome
+@pytest.mark.parametrize("name,lang,code,expected", PROBES, ids=[p[0] for p in PROBES])
+def test_cycle8_path(name, lang, code, expected):
+    assert _path(lang, code) is expected, name
 
 
-def test_ciclo8_caminho_escala_nao_esgota():
-    bloco = textwrap.dedent('''
+def test_cycle8_path_scales_within_budget():
+    block = textwrap.dedent('''
         def baixar_{n}(nome):
             base = os.path.realpath(RAIZ)
             alvo = os.path.realpath(os.path.join(base, nome))
@@ -754,9 +754,9 @@ def test_ciclo8_caminho_escala_nao_esgota():
             f = open(os.path.join(RAIZ, seguro))
             return send_file(alvo)
         ''')
-    codigo = 'RAIZ = "/srv/r"\n' + "".join(bloco.format(n=n) for n in range(400))
-    inicio = time.monotonic()
-    s = lenses.selecionar({"src/grande.py": codigo})
-    decorrido = time.monotonic() - inicio
-    assert s.esgotado is False
-    assert decorrido < 30, decorrido
+    code = 'RAIZ = "/srv/r"\n' + "".join(block.format(n=n) for n in range(400))
+    start = time.monotonic()
+    s = lenses.select({"src/grande.py": code})
+    elapsed = time.monotonic() - start
+    assert s.exhausted is False
+    assert elapsed < 30, elapsed

@@ -80,7 +80,7 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
     monkeypatch.setattr(conversation, "typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
     monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
     full = conversation._build_context(revision, 16_000, target)
-    assert full.paths == (path,) and full.lines == ()  # C4: recuo integral mantém comentários; nada a remover, vai o JSON
+    assert full.paths == (path,) and full.lines == ()  # Keep comments when the full-file fallback has nothing to omit.
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, target)
 
@@ -97,7 +97,7 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
              'const call = () => render({ label: "🌿" });\r\n'
              'export const render = ({ label }: Options) => (\r\n'
              '    <main>🌿 {label}</main>\r\n'
-             ');\r\n', (1, 4, 5)),  # C4: `);` sozinho não vai
+             ');\r\n', (1, 4, 5)),  # C4 omits a standalone closing parenthesis and semicolon.
     (".ts", 'export const render = async function() { return 1; };\n', (1,)),
     (".ts", 'export async function render() { return 1; }\n', (1,)),
     (".ts", 'export class Example { render() {} }\nrender();\n// render()\n', ()),
@@ -231,7 +231,7 @@ def test_typescript_jsx_declaration_fits_first_question_without_imports(tmp_path
     budget = len(_declaration_text(path, source, (2, 3, 4)).encode())
     context = conversation._build_context(revision, budget, target)
 
-    # C4: `);` sozinho não vai.
+    # C4 omits a standalone closing parenthesis and semicolon.
     assert context.paths == (path,) and context.lines == (2, 3)
     assert context.text == _declaration_text(path, source, (2, 3))
     assert context.base_context is None
@@ -251,7 +251,7 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
             "    <main>🌱 rótulo</main>\r\n"
             ");\r\n"
         ) + "// linha fora da declaração\r\n" * 150
-        lines = (1, 2)  # `);` sozinho não é enviado
+        lines = (1, 2)  # Omit a standalone closing parenthesis and semicolon.
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     commit = fixture_repository(repo, {path: source, "src/outro.ts": "export const render = () => 'vizinho';\n"},
                                 "Escolha de arquivo TypeScript")

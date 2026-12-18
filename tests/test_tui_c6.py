@@ -1,4 +1,4 @@
-"""Ciclo 6 de UX da TUI/CLI: telas para pessoas mudam no modo rico; JSON, Markdown exportado e o modo simples não."""
+"""Check rich-mode changes while preserving JSON, Markdown and plain output."""
 from __future__ import annotations
 
 import io
@@ -35,8 +35,8 @@ def _repo(tmp_path, files):
 
 _MANY = {
     "app/a1.py": "def f(x):\n" + "    assert x\n" * 20,  # 20 baixos, linhas 2..21
-    "app/a2.py": "def g(x=[]):\n    return x\n",  # médio
-    "app/a10.py": "def h(x=[]):\n    return x\n",  # médio: depois de a2 na ordem natural
+    "app/a2.py": "def g(x=[]):\n    return x\n",  # Medium severity.
+    "app/a10.py": "def h(x=[]):\n    return x\n",  # Medium severity, after a2 in natural order.
 }
 
 
@@ -77,7 +77,7 @@ def test_findings_rich_is_a_sorted_compact_list(many, monkeypatch, capsys, rich_
     section = out[out.rindex("▸ Achados"):]
     assert section.startswith("▸ Achados  22 · 2 médios · 20 baixos")
     rows = re.findall(r"^  ([0-9a-f]{8})  (\S+)\s+(ANA\d+)\s+(\S+)  ", section, re.M)
-    assert len(rows) == 22  # revisão: todos os IDs, sem corte
+    assert len(rows) == 22  # Review all identifiers without truncation.
     assert [row[3] for row in rows[:3]] == ["app/a2.py:1", "app/a10.py:1", "app/a1.py:2"]
     assert rows[0][1] == "média" and rows[2][1] == "baixa"
     assert "Valor padrão mutável" in section
@@ -100,7 +100,7 @@ def test_findings_plain_keeps_fields_but_in_portuguese(many, monkeypatch, capsys
     assert "Hipótese:" in out and "hypothesis" not in out and "\x1b" not in out and "\r" not in out
 
 
-# ---------------------------------------------------------------- itens 2 e 3: IDs curtos e /estado
+# ---------------------------------------------------------------- items 2 and 3: short IDs and /estado
 
 
 def test_state_accepts_a_short_id_with_or_without_prefix(many, monkeypatch, capsys, rich_tty, no_send):
@@ -113,7 +113,7 @@ def test_state_accepts_a_short_id_with_or_without_prefix(many, monkeypatch, caps
     assert out.count(f"Achado {short}") == 2
     assert "ANA101" in out and "app/a2.py:1" in out and "hipótese" in out
     assert "HYPOTHESIS" not in out.replace(f"/decidir {short} UNDER_REVIEW", "")
-    assert f"Próximo: /decidir {short} em-revisao NOTA" in out  # E2E: forma em português
+    assert f"Próximo: /decidir {short} em-revisao NOTA" in out  # End-to-end check of the Portuguese form.
 
 
 def test_decide_accepts_a_short_id(many, monkeypatch, capsys, rich_tty, no_send):
@@ -133,10 +133,10 @@ def test_short_id_resolver_rejects_ambiguity_listing_candidates(monkeypatch, tmp
         workflow.resolve_finding_id(tmp_path, "abcdef01", repository=tmp_path)
     monkeypatch.setattr(workflow, "_finding_candidates", lambda data_dir, prefix, repository: rows[:1])
     assert workflow.resolve_finding_id(tmp_path, "finding_abcdef01", repository=tmp_path) == rows[0]
-    assert workflow.resolve_finding_id(tmp_path, "abc", repository=tmp_path) == "abc"  # curto demais: segue como está
+    assert workflow.resolve_finding_id(tmp_path, "abc", repository=tmp_path) == "abc"  # Preserve inputs too short to expand.
 
 
-# ---------------------------------------------------------------- itens 4 e 5: /relatorio rico
+# ---------------------------------------------------------------- items 4 and 5: rich /relatorio
 
 
 def test_report_rich_is_a_summary_and_compact_findings(many, monkeypatch, capsys, rich_tty, no_send):
@@ -156,7 +156,7 @@ def test_report_plain_is_still_the_markdown(many, monkeypatch, capsys, no_send):
     assert "### Observação 1" in out and "- Linha original:" in out
 
 
-# ---------------------------------------------------------------- itens 6, 7 e 13: /analisar
+# ---------------------------------------------------------------- items 6, 7 and 13: /analisar
 
 
 def test_analysis_rich_sorts_and_cuts_the_findings(many, monkeypatch, capsys, rich_tty, no_send):
@@ -202,7 +202,7 @@ def test_one_shot_hints_name_the_cli(clean, monkeypatch, capsys, rich_tty, no_se
 
 class _LensSession:
     def __init__(self, selection):
-        self.lentes, self.repo, self.scope, self.selection = (), "r", ".", selection
+        self.lenses, self.repo, self.scope, self.selection = (), "r", ".", selection
 
     def review_options(self):
         return []
@@ -281,7 +281,7 @@ def test_search_rich_has_a_summary_on_top(rich_tty):
     assert "Omitidas" not in text and "Exibidas" not in text
 
 
-# ---------------------------------------------------------------- item 12: caminho:linha em /fatiar e /ler
+# Item 12 covers path and line arguments for slicing and reading.
 
 
 _LONG = "".join(f"x{n} = {n}\n" for n in range(1, 11)) + "def f(a):\n    b = a\n    return b\n"
@@ -360,7 +360,7 @@ def test_findings_in_a_new_session_use_the_last_analysis(many, monkeypatch, caps
 
 
 def test_lens_record_labels_are_portuguese(rich_tty, capsys):
-    lens_ui._registro({"id": "CWE-362", "nome": "Race", "titulo_pt": "Condição de corrida", "fonte": "cwe",
+    lens_ui._record({"id": "CWE-362", "nome": "Race", "titulo_pt": "Condição de corrida", "fonte": "cwe",
                        "bucket": "estatico", "familia": "concorrencia"})
     out = capsys.readouterr().out
     assert re.search(r"Tipo\s+estático", out) and re.search(r"Família\s+concorrência", out)
@@ -385,15 +385,15 @@ def test_patch_result_capitalized_cut_and_summarized(rich_tty, capsys):
     from anaconda_harness import patch_ui
     diff = ("--- a/x.py\n+++ b/x.py\n@@ -1 +1,2 @@\n-a\n+b\n+c\n"
             "--- a/y.py\n+++ b/y.py\n@@ -1 +1 @@\n-d\n+e\n")
-    resultado = SimpleNamespace(patch_id="patch_" + "ab" * 16, estado="REJEITADO", diff=diff,
-                                resposta=SimpleNamespace(justificativa="j", riscos=["r"]), motivos=["m"],
-                                testes={"estourou_prazo": False, "codigo": 1, "tempo": 1.0, "saida": "z" * 2000})
-    patch_ui._mostrar_resultado(resultado)
+    result = SimpleNamespace(patch_id="patch_" + "ab" * 16, state="REJEITADO", diff=diff,
+                                response=SimpleNamespace(justificativa="j", riscos=["r"]), reasons=["m"],
+                                tests={"estourou_prazo": False, "codigo": 1, "tempo": 1.0, "saida": "z" * 2000})
+    patch_ui._show_result(result)
     out = capsys.readouterr().out
     assert re.search(r"Risco\s+! r", out) and re.search(r"Motivo\s+✗ m", out)
     assert "2 arquivos · +3 −2" in out
     assert "(últimos 1500 caracteres)" in out
-    blocks = patch_ui._cartao({"id": "patch_" + "cd" * 16, "estado": "REJEITADO", "criado_em": "2026-12-12T10:00:00",
+    blocks = patch_ui._card({"id": "patch_" + "cd" * 16, "estado": "REJEITADO", "criado_em": "2026-12-12T10:00:00",
                                "arquivos": ["x.py"], "motivo": "w" * 200})
     assert any("…" in getattr(block, "parts", [("", "")])[0][1] for block in blocks)
 
@@ -405,7 +405,7 @@ def test_many_secret_files_use_the_plural():
         _refuse_secrets(files)
 
 
-# ---------------------------------------------------------------- revisão do ciclo 6
+# Round 6 review
 
 
 def _session(repo, profile):
@@ -518,7 +518,7 @@ def test_wcwidth_is_a_declared_dependency():
     assert re.search(r'"wcwidth>=0\.1\.4', text)
 
 
-# ---------------------------------------------------------------- E2E do ciclo 6
+# Round 6 end-to-end checks
 
 
 @pytest.mark.parametrize("typed", ["em-revisao", "Em revisão", "EM_REVISAO", "under_review"])

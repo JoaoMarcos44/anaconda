@@ -1,9 +1,4 @@
-"""Reconhecimento de controles na seleção de lentes (sintéticos escritos à mão).
-
-Uma lente só deixa de ser selecionada quando TODO sinal de sink dela é neutralizado por um controle
-reconhecido no mesmo fluxo (linha, função ou arquivo, conforme o neutralizador). Controle parcial ou
-ambíguo mantém a lente. Segredos são sentinelas falsas; hosts usam example.test.
-"""
+"""Exercise lens controls using hand-written synthetic fixtures."""
 import copy
 import importlib.util
 import json
@@ -17,16 +12,16 @@ import pytest
 from anaconda_harness import lenses
 
 
-SUFIXOS = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
+SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
 
 
-def _ids(linguagem: str, codigo: str) -> list[str]:
-    return [l.id for l in lenses.selecionar({f"src/caso.{SUFIXOS[linguagem]}": codigo}).lentes]
+def _ids(language: str, code: str) -> list[str]:
+    return [l.id for l in lenses.select({f"src/caso.{SUFFIXES[language]}": code}).lenses]
 
 
-# --- Negativos parecidos com a família, mas com o controle padrão aplicado no mesmo fluxo ---
+# Similar negative cases with controls in place.
 
-NEGATIVOS_COM_CONTROLE = {
+NEGATIVES_WITH_CONTROL = {
     ("injecao", "python"): [
         'COLUNAS = frozenset({"nome", "criado_em"})\n\n'
         'def listar(cur, ordem):\n    if ordem not in COLUNAS:\n        raise ValueError("ordem invalida")\n'
@@ -225,9 +220,9 @@ NEGATIVOS_COM_CONTROLE = {
 }
 
 
-# --- Controle parcial ou ambíguo: a lente continua selecionada ---
+# Partial or ambiguous controls keep the lens selected.
 
-AMBIGUOS = {
+AMBIGUOUS = {
     ("injecao", "python"): [
         'def listar(cur, ordem):\n    cur.execute(f"SELECT id FROM itens ORDER BY {ordem}")\n',
         'COLUNAS = {"nome"}\n\ndef listar(cur, ordem, filtro):\n    if ordem not in COLUNAS:\n        raise ValueError()\n'
@@ -314,7 +309,7 @@ AMBIGUOS = {
 }
 
 
-# --- Recall: famílias que caíam no índice ou recebiam a lente errada ---
+# Recall cases that previously fell back to the index or selected the wrong family.
 
 RECALL = {
     ("segredos", "python"): [
@@ -364,65 +359,65 @@ RECALL = {
 }
 
 
-def _casos(grupo):
-    return [(f, l, i, c) for (f, l), lista in sorted(grupo.items()) for i, c in enumerate(lista)]
+def _cases(group):
+    return [(f, l, i, c) for (f, l), sequence in sorted(group.items()) for i, c in enumerate(sequence)]
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(NEGATIVOS_COM_CONTROLE))
-def test_controle_reconhecido_suprime_a_lente_da_familia(familia, linguagem, indice, codigo):
-    assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(NEGATIVES_WITH_CONTROL))
+def test_recognized_control_suppresses_family_lens(family, language, index, code):
+    assert _ids(language, code) == [], (family, language, index)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(AMBIGUOS))
-def test_controle_parcial_ou_ambiguo_mantem_a_lente(familia, linguagem, indice, codigo):
-    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(AMBIGUOUS))
+def test_partial_or_ambiguous_control_keeps_lens(family, language, index, code):
+    assert family in _ids(language, code), (family, language, index)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(RECALL))
-def test_recall_seleciona_a_familia_sem_cair_no_indice(familia, linguagem, indice, codigo):
-    assert _ids(linguagem, codigo) == [familia], (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(RECALL))
+def test_recall_selects_family_without_index(family, language, index, code):
+    assert _ids(language, code) == [family], (family, language, index)
 
 
-def test_controles_cobrem_todas_as_familias_e_linguagens():
-    assert {(f, l) for f, l in NEGATIVOS_COM_CONTROLE} == {
-        (f, l) for f in ("injecao", "caminho", "desserializacao", "ssrf_xxe_redirect", "segredos") for l in SUFIXOS}
+def test_controls_cover_all_families_and_languages():
+    assert {(f, l) for f, l in NEGATIVES_WITH_CONTROL} == {
+        (f, l) for f in ("injecao", "caminho", "desserializacao", "ssrf_xxe_redirect", "segredos") for l in SUFFIXES}
 
 
-def test_sink_neutralizado_vira_guard_e_nao_seleciona():
-    codigo = NEGATIVOS_COM_CONTROLE["injecao", "go"][1]
-    selecao = lenses.selecionar({"a.go": codigo})
-    assert selecao.lentes == () and selecao.indice is True
+def test_neutralized_sink_becomes_guard_without_selection():
+    code = NEGATIVES_WITH_CONTROL["injecao", "go"][1]
+    selection = lenses.select({"a.go": code})
+    assert selection.lenses == () and selection.index is True
 
 
-def test_controle_vale_so_na_mesma_funcao():
-    codigo = ('def checar(ordem):\n    if ordem not in COLUNAS:\n        raise ValueError()\n\n'
+def test_control_applies_only_in_same_function():
+    code = ('def checar(ordem):\n    if ordem not in COLUNAS:\n        raise ValueError()\n\n'
               'def listar(cur, ordem):\n    cur.execute(f"SELECT id FROM itens ORDER BY {ordem}")\n')
-    assert "injecao" in _ids("python", codigo)
+    assert "injecao" in _ids("python", code)
 
 
-def test_um_sink_sem_controle_mantem_a_lente_e_lista_os_dois():
-    codigo = ('func a(origem string) error {\n\treturn exec.Command("convert", "--", origem).Run()\n}\n\n'
+def test_one_uncontrolled_sink_keeps_lens_and_lists_both():
+    code = ('func a(origem string) error {\n\treturn exec.Command("convert", "--", origem).Run()\n}\n\n'
               'func b(linha string) error {\n\treturn exec.Command("sh", "-c", linha).Run()\n}\n')
-    selecao = lenses.selecionar({"a.go": codigo})
-    assert [l.id for l in selecao.lentes] == ["injecao"]
-    papeis = {(s.linha, s.papel) for s in selecao.sinais_por_lente["injecao"]}
-    assert (2, "guard") in papeis and (6, "sink") in papeis
+    selection = lenses.select({"a.go": code})
+    assert [l.id for l in selection.lenses] == ["injecao"]
+    roles = {(s.line, s.role) for s in selection.signals_by_lens["injecao"]}
+    assert (2, "guard") in roles and (6, "sink") in roles
 
 
-def test_segredo_em_arquivo_de_configuracao():
-    selecao = lenses.selecionar({"app.py": "def soma(a, b):\n    return a + b\n",
+def test_secret_in_configuration_file():
+    selection = lenses.select({"app.py": "def soma(a, b):\n    return a + b\n",
                                  "config/application.properties": "spring.datasource.password=SENTINELA_FALSA_SENHA\n"})
-    assert [l.id for l in selecao.lentes] == ["segredos"]
-    assert lenses.Sinal("config/application.properties", 1, "sink") in selecao.sinais_por_lente["segredos"]
-    for texto in ("spring.datasource.password=${DB_PASSWORD}\n", "token_ttl: 3600\n", "nome: app\n",
+    assert [l.id for l in selection.lenses] == ["segredos"]
+    assert lenses.Signal("config/application.properties", 1, "sink") in selection.signals_by_lens["segredos"]
+    for text in ("spring.datasource.password=${DB_PASSWORD}\n", "token_ttl: 3600\n", "nome: app\n",
                   "senha_minima: 8\n", "api_key: \"\"\n"):
-        assert lenses.selecionar({"a.py": "x = 1\n", ".env.yaml": texto}).lentes == (), texto
-    assert lenses.selecionar({".env": "API_TOKEN=SENTINELA_FALSA_TOKEN\n"}).lentes[0].id == "segredos"
+        assert lenses.select({"a.py": "x = 1\n", ".env.yaml": text}).lenses == (), text
+    assert lenses.select({".env": "API_TOKEN=SENTINELA_FALSA_TOKEN\n"}).lenses[0].id == "segredos"
 
 
-# --- Ciclo 2: o controle precisa valer para a variável que chega ao sink ---
+# Round 2 checks whether the control applies to the relevant variable.
 
-TROCA_DE_VARIAVEL = {
+SWAP_OF_VARIABLE = {
     ("caminho", "python"): [
         'def ler(nome, outro):\n    caminho = os.path.realpath(os.path.join(BASE, nome))\n'
         '    if not caminho.startswith(BASE + os.sep):\n        raise PermissionError(nome)\n'
@@ -499,7 +494,7 @@ TROCA_DE_VARIAVEL = {
     ],
 }
 
-IDIOMAS_SEGUROS = {
+IDIOMS_SAFE = {
     ("caminho", "python"): [
         'def ler(nome):\n    if ".." in nome or "/" in nome or os.path.isabs(nome):\n        raise ValueError(nome)\n'
         '    with open(os.path.join(BASE, nome), "rb") as f:\n        return f.read()\n',
@@ -601,7 +596,7 @@ IDIOMAS_SEGUROS = {
     ],
 }
 
-AMBIGUOS_C2 = {
+AMBIGUOUS_C2 = {
     ("injecao", "python"): [
         'def miniatura(origem, destino):\n'
         '    subprocess.run(f"convert {shlex.quote(origem)} {destino}", shell=True)\n',
@@ -647,7 +642,7 @@ RECALL_C2 = {
 }
 
 
-SHELL_COM_COMANDO_DINAMICO = {
+SHELL_WITH_COMMAND_DYNAMIC = {
     ("injecao", "go"): [
         'func rodar(ctx context.Context, a, b string) error {\n\ta = shellescape.Quote(a)\n'
         '\treturn exec.CommandContext(ctx, "sh", "-c", "tool -- "+a+" "+b).Run()\n}\n',
@@ -677,12 +672,12 @@ SHELL_COM_COMANDO_DINAMICO = {
     ],
 }
 
-CONTEXTO_NAO_DESLOCA_PROGRAMA = [
+CONTEXT_NOT_SHIFTS_PROGRAM = [
     'func rodar(ctx context.Context, origem string) error {\n'
     '\treturn exec.CommandContext(ctx, "convert", origem, "saida.png").Run()\n}\n',
 ]
 
-DECLARACAO_EM_VARIAS_LINHAS = {
+DECLARATION_IN_MULTIPLE_LINES = {
     ("desserializacao", "java"): [
         'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream ois =\n'
         '        new ObjectInputStream(fluxo);\n    ois.setObjectInputFilter(ObjectInputFilter.Config.createFilter(\"com.exemplo.dto.*;!*\"));\n'
@@ -694,75 +689,75 @@ DECLARACAO_EM_VARIAS_LINHAS = {
     ],
 }
 
-DEBUG_DERIVADO = [
+DEBUG_DERIVED = [
     '#[derive(Debug)]\nstruct Config {\n    endpoint: String,\n}\n\n'
     'fn iniciar(cfg: &Config) {\n    eprintln!("config carregada: {:?}", cfg);\n}\n',
 ]
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(SHELL_COM_COMANDO_DINAMICO))
-def test_shell_com_comando_dinamico_nunca_e_neutralizado(familia, linguagem, indice, codigo):
-    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(SHELL_WITH_COMMAND_DYNAMIC))
+def test_dynamic_shell_command_never_neutralized(family, language, index, code):
+    assert family in _ids(language, code), (family, language, index)
 
 
-@pytest.mark.parametrize("codigo", CONTEXTO_NAO_DESLOCA_PROGRAMA)
-def test_argumento_de_contexto_nao_desloca_o_programa(codigo):
-    assert "injecao" in _ids("go", codigo)
+@pytest.mark.parametrize("code", CONTEXT_NOT_SHIFTS_PROGRAM)
+def test_context_argument_does_not_shift_program(code):
+    assert "injecao" in _ids("go", code)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(DECLARACAO_EM_VARIAS_LINHAS))
-def test_declaracao_em_varias_linhas_vincula_a_variavel(familia, linguagem, indice, codigo):
-    assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(DECLARATION_IN_MULTIPLE_LINES))
+def test_multiline_declaration_binds_variable(family, language, index, code):
+    assert _ids(language, code) == [], (family, language, index)
 
 
-@pytest.mark.parametrize("codigo", DEBUG_DERIVADO)
-def test_debug_derivado_continua_sink(codigo):
-    assert "segredos" in _ids("rust", codigo)
+@pytest.mark.parametrize("code", DEBUG_DERIVED)
+def test_derived_debug_remains_sink(code):
+    assert "segredos" in _ids("rust", code)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(TROCA_DE_VARIAVEL))
-def test_controle_em_outra_variavel_nao_suprime(familia, linguagem, indice, codigo):
-    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(SWAP_OF_VARIABLE))
+def test_control_on_another_variable_does_not_suppress(family, language, index, code):
+    assert family in _ids(language, code), (family, language, index)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(IDIOMAS_SEGUROS))
-def test_idioma_seguro_suprime_a_lente(familia, linguagem, indice, codigo):
-    assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(IDIOMS_SAFE))
+def test_safe_idiom_suppresses_lens(family, language, index, code):
+    assert _ids(language, code) == [], (family, language, index)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(AMBIGUOS_C2))
-def test_idioma_parcial_mantem_a_lente(familia, linguagem, indice, codigo):
-    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(AMBIGUOUS_C2))
+def test_partial_idiom_keeps_lens(family, language, index, code):
+    assert family in _ids(language, code), (family, language, index)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(RECALL_C2))
-def test_recall_c2_seleciona_a_familia(familia, linguagem, indice, codigo):
-    assert _ids(linguagem, codigo) == [familia], (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(RECALL_C2))
+def test_c2_recall_selects_family(family, language, index, code):
+    assert _ids(language, code) == [family], (family, language, index)
 
 
-def test_par_de_evidencias_sempre_vinculado_ao_sink():
-    for lente in _dados()["lentes"]:
-        for linguagem, grupo in lente["sinais"].items():
-            for n in grupo.get("neutralizadores", []):
-                solto = n["sink"] == "." and "vincular" not in n
-                assert not (solto and len(n.get("controle", [])) > 1), (lente["id"], linguagem, n)
+def test_evidence_pair_always_linked_to_sink():
+    for lens in _data()["lentes"]:
+        for language, group in lens["sinais"].items():
+            for n in group.get("neutralizadores", []):
+                loose = n["sink"] == "." and "vincular" not in n
+                assert not (loose and len(n.get("controle", [])) > 1), (lens["id"], language, n)
 
 
-@pytest.mark.parametrize("estragar", [
+@pytest.mark.parametrize("corrupt", [
     lambda g: g.update(neutralizadores=[{"sink": "x", "vincular": "talvez"}]),
     lambda g: g.update(neutralizadores=[{"sink": "(?P<v>x)", "vincular": "todos", "controle": ["@v@"]}]),
     lambda g: g.update(neutralizadores=[{"sink": "x", "vincular": "todos", "limpa": "(sem"}]),
 ])
-def test_vinculo_validado(estragar):
-    dados = copy.deepcopy(_dados())
-    estragar(dados["lentes"][0]["sinais"]["python"])
+def test_binding_validated(corrupt):
+    data = copy.deepcopy(_data())
+    corrupt(data["lentes"][0]["sinais"]["python"])
     with pytest.raises(ValueError):
-        lenses.validar(dados)
+        lenses.validate(data)
 
 
-# --- Ciclo 3: funções auxiliares, imports, SQL composto, campos e Debug redigido ---
+# Round 3 covers helpers, imports and compound SQL.
 
-AJUDANTES_SEGUROS = {
+HELPERS_SAFE = {
     ("caminho", "java"): [
         'private static final Pattern NOME = Pattern.compile("[a-z0-9_-]{1,40}");\n\n'
         'private void validar(String nome) {\n    if (!NOME.matcher(nome).matches()) {\n'
@@ -791,7 +786,7 @@ AJUDANTES_SEGUROS = {
     ],
 }
 
-AJUDANTES_INSUFICIENTES = {
+HELPERS_INSUFFICIENT = {
     ("caminho", "java"): [
         'private void validar(String nome) {\n    if (!NOME.matcher(nome).matches()) {\n'
         '        throw new IllegalArgumentException(nome);\n    }\n}\n\n'
@@ -825,13 +820,13 @@ AJUDANTES_INSUFICIENTES = {
     ],
 }
 
-IMPORTS_SEM_USO = {
+IMPORTS_WITHOUT_USAGE = {
     "typescript": 'import { exec } from "node:child_process";\n\nexport function versao() {\n  return "1";\n}\n',
     "go": 'package main\n\nimport (\n\t"encoding/gob"\n\t"fmt"\n)\n\nfunc main() {\n\tfmt.Println("ok")\n}\n',
     "python": 'import pickle\n\ndef versao():\n    return "1"\n',
 }
 
-MAC_EM_OUTRO_DADO = {
+MAC_IN_OTHER_DADO = {
     "go": 'func ler(corpo, outro, assinatura []byte) (*Pedido, error) {\n\tmac := hmac.New(sha256.New, chave)\n'
           '\tmac.Write(outro)\n\tif !hmac.Equal(mac.Sum(nil), assinatura) {\n\t\treturn nil, errors.New("assinatura")\n\t}\n'
           '\tvar p Pedido\n\terr := gob.NewDecoder(bytes.NewReader(corpo)).Decode(&p)\n\treturn &p, err\n}\n',
@@ -841,7 +836,7 @@ MAC_EM_OUTRO_DADO = {
                   '  return serialize.unserialize(corpo.toString());\n}\n',
 }
 
-SQL_COMPOSTO_SEGURO = {
+SQL_COMPOUND_SAFE = {
     "python": 'COLUNAS = frozenset({"nome", "email"})\n\ndef filtrar(cur, filtros):\n    partes, valores = [], []\n'
               '    for coluna in COLUNAS:\n        if coluna in filtros:\n'
               '            partes.append(f"{coluna} = ?")\n            valores.append(filtros[coluna])\n'
@@ -858,7 +853,7 @@ SQL_COMPOSTO_SEGURO = {
             '    Ok(sqlx::query_as::<_, Item>(&format!("SELECT id FROM itens ORDER BY nome {}", d)).fetch_all(pool).await?)\n}\n',
 }
 
-SQL_COMPOSTO_INSEGURO = {
+SQL_COMPOUND_UNSAFE = {
     "python": 'def filtrar(cur, filtros):\n    partes, valores = [], []\n    for coluna, valor in filtros.items():\n'
               '        partes.append(f"{coluna} = ?")\n        valores.append(valor)\n'
               '    sql = "SELECT id FROM usuarios WHERE " + " AND ".join(partes)\n    cur.execute(sql, valores)\n',
@@ -866,7 +861,7 @@ SQL_COMPOSTO_INSEGURO = {
           '\treturn db.Query("SELECT id FROM itens ORDER BY nome " + dir)\n}\n',
 }
 
-CAMPOS_SEM_VALOR = {
+FIELDS_WITHOUT_VALUE = {
     "typescript": 'export interface Usuario {\n  id: string;\n  passwordHash: string;\n  mfaSecret: string | null;\n}\n',
     "rust": 'pub struct Credenciais {\n    pub usuario: String,\n    pub api_key: String,\n}\n',
     "java": 'public class Conta {\n    private String passwordHash;\n    private String apiToken;\n}\n',
@@ -874,93 +869,93 @@ CAMPOS_SEM_VALOR = {
     "python": 'class Config(BaseModel):\n    usuario: str\n    senha: str\n    api_key: SecretStr\n',
 }
 
-CAMPOS_COM_LITERAL = {
+FIELDS_WITH_LITERAL = {
     "typescript": 'export const cfg = {\n  password: "SENTINELA_FALSA_SENHA",\n};\n',
     "rust": 'fn cfg() -> Credenciais {\n    Credenciais {\n        api_key: "SENTINELA_FALSA_CHAVE".into(),\n    }\n}\n',
 }
 
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(AJUDANTES_SEGUROS))
-def test_ajudante_com_controle_suprime(familia, linguagem, indice, codigo):
-    assert _ids(linguagem, codigo) == [], (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(HELPERS_SAFE))
+def test_helper_with_control_suppresses(family, language, index, code):
+    assert _ids(language, code) == [], (family, language, index)
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(AJUDANTES_INSUFICIENTES))
-def test_ajudante_sem_controle_dominante_mantem(familia, linguagem, indice, codigo):
-    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(HELPERS_INSUFFICIENT))
+def test_helper_without_dominating_control_retained(family, language, index, code):
+    assert family in _ids(language, code), (family, language, index)
 
 
-def test_ajudante_em_outro_arquivo():
-    ajudas = ('PERMITIDOS = frozenset({"a.pdf", "b.pdf"})\n\ndef seguro(rel):\n'
+def test_helper_in_another_file():
+    hints = ('PERMITIDOS = frozenset({"a.pdf", "b.pdf"})\n\ndef seguro(rel):\n'
               '    if rel not in PERMITIDOS:\n        raise PermissionError(rel)\n    return rel\n')
-    uso = 'from ajudas import seguro\n\ndef baixar(rel):\n    p = seguro(rel)\n    with open(p, "rb") as f:\n        return f.read()\n'
-    assert lenses.selecionar({"src/ajudas.py": ajudas, "src/uso.py": uso}).lentes == ()
-    assert [l.id for l in lenses.selecionar({"src/uso.py": uso}).lentes] == ["caminho"]
+    usage = 'from ajudas import seguro\n\ndef baixar(rel):\n    p = seguro(rel)\n    with open(p, "rb") as f:\n        return f.read()\n'
+    assert lenses.select({"src/ajudas.py": hints, "src/uso.py": usage}).lenses == ()
+    assert [l.id for l in lenses.select({"src/uso.py": usage}).lenses] == ["caminho"]
 
 
-@pytest.mark.parametrize("linguagem", sorted(IMPORTS_SEM_USO))
-def test_import_sozinho_nao_e_sink(linguagem):
-    assert _ids(linguagem, IMPORTS_SEM_USO[linguagem]) == []
+@pytest.mark.parametrize("language", sorted(IMPORTS_WITHOUT_USAGE))
+def test_import_alone_is_not_sink(language):
+    assert _ids(language, IMPORTS_WITHOUT_USAGE[language]) == []
 
 
-def test_import_com_chamada_continua_sink():
-    codigo = 'from pickle import loads\n\ndef ler(b):\n    return loads(b)\n'
-    assert _ids("python", codigo) == ["desserializacao"]
+def test_import_with_call_remains_sink():
+    code = 'from pickle import loads\n\ndef ler(b):\n    return loads(b)\n'
+    assert _ids("python", code) == ["desserializacao"]
 
 
-@pytest.mark.parametrize("linguagem", sorted(MAC_EM_OUTRO_DADO))
-def test_mac_em_outro_dado_mantem(linguagem):
-    assert "desserializacao" in _ids(linguagem, MAC_EM_OUTRO_DADO[linguagem])
+@pytest.mark.parametrize("language", sorted(MAC_IN_OTHER_DADO))
+def test_mac_on_other_data_retained(language):
+    assert "desserializacao" in _ids(language, MAC_IN_OTHER_DADO[language])
 
 
-@pytest.mark.parametrize("linguagem", sorted(SQL_COMPOSTO_SEGURO))
-def test_sql_composto_com_lista_permitida(linguagem):
-    assert _ids(linguagem, SQL_COMPOSTO_SEGURO[linguagem]) == []
+@pytest.mark.parametrize("language", sorted(SQL_COMPOUND_SAFE))
+def test_compound_sql_with_allowlist(language):
+    assert _ids(language, SQL_COMPOUND_SAFE[language]) == []
 
 
-@pytest.mark.parametrize("linguagem", sorted(SQL_COMPOSTO_INSEGURO))
-def test_sql_composto_sem_lista_mantem(linguagem):
-    assert "injecao" in _ids(linguagem, SQL_COMPOSTO_INSEGURO[linguagem])
+@pytest.mark.parametrize("language", sorted(SQL_COMPOUND_UNSAFE))
+def test_compound_sql_without_allowlist_retained(language):
+    assert "injecao" in _ids(language, SQL_COMPOUND_UNSAFE[language])
 
 
-@pytest.mark.parametrize("linguagem", sorted(CAMPOS_SEM_VALOR))
-def test_declaracao_de_campo_nao_e_exposicao(linguagem):
-    assert "segredos" not in _ids(linguagem, CAMPOS_SEM_VALOR[linguagem])
+@pytest.mark.parametrize("language", sorted(FIELDS_WITHOUT_VALUE))
+def test_field_declaration_is_not_exposure(language):
+    assert "segredos" not in _ids(language, FIELDS_WITHOUT_VALUE[language])
 
 
-@pytest.mark.parametrize("linguagem", sorted(CAMPOS_COM_LITERAL))
-def test_campo_com_literal_continua_segredo(linguagem):
-    assert "segredos" in _ids(linguagem, CAMPOS_COM_LITERAL[linguagem])
+@pytest.mark.parametrize("language", sorted(FIELDS_WITH_LITERAL))
+def test_field_with_literal_remains_secret(language):
+    assert "segredos" in _ids(language, FIELDS_WITH_LITERAL[language])
 
 
-def test_muitas_funcoes_auxiliares_terminam_rapido(monkeypatch):
+def test_many_helpers_finish_quickly(monkeypatch):
     py = "PERMITIDOS = {'a'}\n\n" + "".join(
         f"def h{i}(x):\n    if x not in PERMITIDOS:\n        raise ValueError(x)\n    return x\n\n"
         f"def c{i}(x, y):\n    if not h{i}(y):\n        raise ValueError(y)\n    return requests.get(h{i}(x) + y)\n\n"
         for i in range(3000))
-    escolha, gasto = _medido({"a.py": py}, monkeypatch)
-    assert not escolha.esgotado
-    assert gasto <= 700_000  # measured 465_152 deterministic units (12k lines, 6000 helpers)
+    choice, spent = _measured({"a.py": py}, monkeypatch)
+    assert not choice.exhausted
+    assert spent <= 700_000  # measured 465_152 deterministic units (12k lines, 6000 helpers)
 
 
-def _medido(arquivos, monkeypatch):
+def _measured(files, monkeypatch):
     """Selection plus the deterministic work units it spent (machine-independent, unlike wall-clock time)."""
     indices = []
-    original = lenses._Indice.__init__
+    original = lenses._Index.__init__
 
-    def guardar(self, *args, **kwargs):
+    def store(self, *args, **kwargs):
         original(self, *args, **kwargs)
         indices.append(self)
 
-    monkeypatch.setattr(lenses._Indice, "__init__", guardar)
-    escolha = lenses.selecionar(arquivos)
-    return escolha, indices[-1].gasto
+    monkeypatch.setattr(lenses._Index, "__init__", store)
+    choice = lenses.select(files)
+    return choice, indices[-1].spent
 
 
-# --- Ciclo 3b: nenhum falso negativo novo (a lente de injeção continua) ---
+# Round 3b checks for regressions in recall.
 
-INJECAO_QUE_CONTINUA = {
+INJECTION_THAT_CONTINUA = {
     ("injecao", "python"): [
         'def f(cur):\n    col = request.args.get("c")\n    if col not in request.args:\n        raise ValueError()\n'
         '    cur.execute(f"SELECT {col} FROM t")\n',
@@ -1006,21 +1001,21 @@ INJECAO_QUE_CONTINUA = {
 }
 
 
-@pytest.mark.parametrize("familia,linguagem,indice,codigo", _casos(INJECAO_QUE_CONTINUA))
-def test_injecao_continua_sem_falso_negativo(familia, linguagem, indice, codigo):
-    assert familia in _ids(linguagem, codigo), (familia, linguagem, indice)
+@pytest.mark.parametrize("family,language,index,code", _cases(INJECTION_THAT_CONTINUA))
+def test_injection_recall_preserved(family, language, index, code):
+    assert family in _ids(language, code), (family, language, index)
 
 
-def test_import_sem_uso_aparece_como_guard():
-    codigo = 'from pickle import loads\n\ndef ler(texto):\n    return yaml.load(texto)\n'
-    selecao = lenses.selecionar({"a.py": codigo})
-    papeis = {(s.linha, s.papel) for s in selecao.sinais_por_lente["desserializacao"]}
-    assert (1, "guard") in papeis and (4, "sink") in papeis
+def test_unused_import_appears_as_guard():
+    code = 'from pickle import loads\n\ndef ler(texto):\n    return yaml.load(texto)\n'
+    selection = lenses.select({"a.py": code})
+    roles = {(s.line, s.role) for s in selection.signals_by_lens["desserializacao"]}
+    assert (1, "guard") in roles and (4, "sink") in roles
 
 
-# --- Ciclo 3c: apelidos de funções perigosas são o mesmo sink ---
+# Round 3c covers aliased calls.
 
-APELIDO_QUE_CONTINUA = {
+ALIAS_THAT_CONTINUA = {
     "typescript": [
         'import { exec } from "node:child_process";\nimport { promisify } from "node:util";\n\n'
         'const run = promisify(exec);\n\nexport async function log(opts: Opts) {\n'
@@ -1048,7 +1043,7 @@ APELIDO_QUE_CONTINUA = {
     ],
 }
 
-APELIDO_SEGURO = {
+ALIAS_SAFE = {
     "typescript": 'import { exec } from "node:child_process";\nimport { promisify } from "node:util";\n\n'
                   'const run = promisify(exec);\n\nexport async function estado() {\n'
                   '  return run("git status --short", { timeout: 10_000 });\n}\n',
@@ -1057,23 +1052,23 @@ APELIDO_SEGURO = {
 }
 
 
-@pytest.mark.parametrize("linguagem,indice,codigo", [(l, i, c) for l, cs in sorted(APELIDO_QUE_CONTINUA.items())
+@pytest.mark.parametrize("language,index,code", [(l, i, c) for l, cs in sorted(ALIAS_THAT_CONTINUA.items())
                                                       for i, c in enumerate(cs)])
-def test_apelido_de_funcao_perigosa_mantem_injecao(linguagem, indice, codigo):
-    assert "injecao" in _ids(linguagem, codigo), (linguagem, indice)
+def test_function_alias_retains_injection(language, index, code):
+    assert "injecao" in _ids(language, code), (language, index)
 
 
-@pytest.mark.parametrize("linguagem", sorted(APELIDO_SEGURO))
-def test_apelido_com_comando_literal_nao_seleciona(linguagem):
-    assert "injecao" not in _ids(linguagem, APELIDO_SEGURO[linguagem])
+@pytest.mark.parametrize("language", sorted(ALIAS_SAFE))
+def test_alias_with_literal_command_excluded(language):
+    assert "injecao" not in _ids(language, ALIAS_SAFE[language])
 
 
-# --- Ciclo 3d: supressão só com prova positiva (falha fechada) ---
+# Round 3d requires positive evidence before suppression.
 
 _D = textwrap.dedent
 
-CETICO_3D = [
-    # 1. escopo: guarda de outra função, código de módulo, nomes curtos, funções anônimas
+SKEPTIC_3D = [
+    # 1. Scope of guards and names.
     ("1-outra-funcao", "python", "injecao", _D('''
         ALLOWED = {"a", "b"}
 
@@ -1119,7 +1114,7 @@ CETICO_3D = [
         	db.Query("SELECT * FROM t ORDER BY " + col)
         }
         ''')),
-    # 2. dominância: ramos, try, reatribuição, .get com padrão
+    # 2. Dominance, branches, reassignment and defaults.
     ("2-else", "python", "injecao", _D('''
         ALLOWED = {"a", "b"}
 
@@ -1175,7 +1170,7 @@ CETICO_3D = [
             col = COLS.get(k, k)
             cur.execute("SELECT * FROM t ORDER BY " + col)
         ''')),
-    # 3. bloco do guard que não sai
+    # 3. Guard blocks that do not exit.
     ("3-log", "python", "injecao", _D('''
         ALLOWED = {"a", "b"}
 
@@ -1201,7 +1196,7 @@ CETICO_3D = [
           db.query("SELECT * FROM t ORDER BY " + col);
         }
         ''')),
-    # 4. guarda conjuntiva
+    # 4. Conjunctive guard
     ("4-and", "python", "injecao", _D('''
         ALLOWED = {"a", "b"}
 
@@ -1217,7 +1212,7 @@ CETICO_3D = [
           db.query("SELECT * FROM t ORDER BY " + name);
         }
         ''')),
-    # 5. resumos de ajudantes sensíveis ao caminho
+    # 5. Path-sensitive helper summaries.
     ("5-pick", "python", "injecao", _D('''
         ALLOWED = {"a", "b"}
 
@@ -1310,7 +1305,7 @@ CETICO_3D = [
         	return os.ReadFile(filepath.Join(base, nome))
         }
         ''')),
-    # 6. coleções mutadas ou religadas
+    # 6. Mutated or rebound collections.
     ("6-add", "python", "injecao", _D('''
         ALLOWED = {"a", "b"}
 
@@ -1377,7 +1372,7 @@ CETICO_3D = [
                 raise ValueError(col)
             cur.execute("SELECT * FROM t ORDER BY " + col)
         ''')),
-    # 7. apelidos repassados
+    # 7. Forwarded aliases
     ("7-cadeia", "typescript", "injecao", _D('''
         import { exec } from "child_process";
         const run = exec;
@@ -1410,7 +1405,7 @@ CETICO_3D = [
         def rodar(cmd):
             apply(runner, cmd)
         ''')),
-    # 8. MAC antes de desserializar
+    # 8. MAC before deserialization.
     ("8-hash-sem-chave", "python", "desserializacao", _D('''
         import hashlib, hmac, pickle
 
@@ -1462,7 +1457,7 @@ CETICO_3D = [
                 raise ValueError("x")
             return obj
         ''')),
-    # 9. formato: regex sem âncora ou permissiva demais
+    # 9. Pattern constraints and anchoring.
     ("9-go-sem-ancora", "go", "caminho", _D('''
         var nomeValido = regexp.MustCompile("[a-z]+")
 
@@ -1505,7 +1500,7 @@ CETICO_3D = [
           return fs.readFileSync(path.join(BASE, name));
         }
         ''')),
-    # 10. construtor de SQL com escritas não reconhecidas
+    # 10. Unrecognized writes to a SQL builder.
     ("10-indice", "python", "injecao", _D('''
         def atualizar(cur, col, v):
             parts = ["a = %s"]
@@ -1527,7 +1522,7 @@ CETICO_3D = [
             sql = "UPDATE t SET " + ", ".join(parts.values())
             cur.execute(sql, (v,))
         ''')),
-    # 11. guarda dentro de docstring
+    # 11. Guard text inside a docstring.
     ("11-docstring", "python", "injecao", _D('''
         ALLOWED = {"a", "b"}
 
@@ -1541,20 +1536,20 @@ CETICO_3D = [
 ]
 
 
-@pytest.mark.parametrize("nome,linguagem,lente,codigo", CETICO_3D, ids=[c[0] for c in CETICO_3D])
-def test_cetico_3d_mantem_lente(nome, linguagem, lente, codigo):
-    assert lente in _ids(linguagem, codigo), nome
+@pytest.mark.parametrize("name,language,lens,code", SKEPTIC_3D, ids=[c[0] for c in SKEPTIC_3D])
+def test_skeptic_3d_keeps_lens(name, language, lens, code):
+    assert lens in _ids(language, code), name
 
 
-def _j(corpo: str, cabeca: str = "") -> str:
+def _j(body: str, head: str = "") -> str:
     """A Java class around `corpo` (methods), with optional members in `cabeca`."""
-    return "class Rel {\n" + textwrap.indent(_D(cabeca), "    ") + textwrap.indent(_D(corpo), "    ") + "}\n"
+    return "class Rel {\n" + textwrap.indent(_D(head), "    ") + textwrap.indent(_D(body), "    ") + "}\n"
 
 
-_PERMITIDOS_J = 'static final Set<String> ALLOWED = Set.of("a", "b");\n'
+_ALLOWED_J = 'static final Set<String> ALLOWED = Set.of("a", "b");\n'
 
-CETICO_3E = [
-    # 1. SQL composto: chamadas qualificadas, identificadores maiúsculos, `in`
+SKEPTIC_3E = [
+    # 1. Compound SQL, qualified calls and identifiers.
     ("1-request", "injecao", {"src/Rel.java": _j('''
         ResultSet listar(Statement st) throws SQLException {
             String col = Request.current().getParameter("c");
@@ -1583,14 +1578,14 @@ CETICO_3E = [
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
         ''', "static String COLUMN = \"a\";\n")}),
-    # 2. resolução de ajudantes por nome
+    # 2. Helper name resolution.
     ("2-arquivo-de-teste", "injecao", {
         "src/test/java/Util.java": _j('''
             static String clean(String c) {
                 if (!ALLOWED.contains(c)) throw new IllegalArgumentException(c);
                 return c;
             }
-            ''', _PERMITIDOS_J).replace("class Rel", "class Util"),
+            ''', _ALLOWED_J).replace("class Rel", "class Util"),
         "src/main/java/Rel.java": _j('''
             ResultSet listar(Statement st, String raw) throws SQLException {
                 String col = Util.clean(raw);
@@ -1607,7 +1602,7 @@ CETICO_3E = [
             String col = this.formatter.clean(raw);
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("2-outro-crate", "injecao", {"src/caso.rs": _D('''
         const ALLOWED: [&str; 2] = ["a", "b"];
 
@@ -1629,14 +1624,14 @@ CETICO_3E = [
             static boolean valid(String c) {
                 return ALLOWED.contains(c);
             }
-            ''', _PERMITIDOS_J).replace("class Rel", "class V"),
+            ''', _ALLOWED_J).replace("class Rel", "class V"),
         "src/Rel.java": _j('''
             ResultSet listar(Statement st, String col) throws SQLException {
                 if (!Lax.valid(col)) throw new IllegalArgumentException(col);
                 return st.executeQuery("SELECT * FROM t ORDER BY " + col);
             }
             ''')}),
-    # 3. resumos: retorno antes do teste, catch, parâmetro de modo, throw não relacionado
+    # 3. Helper summaries with early returns and exception handlers.
     ("3-retorno-antecipado", "injecao", {"src/Rel.java": _j('''
         static String clean(String c) {
             if (c.isEmpty()) return c;
@@ -1648,7 +1643,7 @@ CETICO_3E = [
             String col = clean(raw);
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("3-catch", "injecao", {"src/Rel.java": _j('''
         static String clean(String c) {
             try {
@@ -1663,7 +1658,7 @@ CETICO_3E = [
             String col = clean(raw);
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("3-modo", "injecao", {"src/Rel.java": _j('''
         static void ensure(String c, boolean strict) {
             if (!strict) return;
@@ -1674,7 +1669,7 @@ CETICO_3E = [
             ensure(col, strict);
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("3-throw-alheio", "injecao", {"src/Rel.java": _j('''
         static void check(String a) {
             boolean ok = ALLOWED.contains(a);
@@ -1685,14 +1680,14 @@ CETICO_3E = [
             check(col);
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
-    # 4. dominância
+        ''', _ALLOWED_J)}),
+    # 4. Dominance.
     ("4-aninhado-na-linha", "injecao", {"src/Rel.java": _j('''
         ResultSet listar(Statement st, String col, boolean x) throws SQLException {
             if (x) { if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col); }
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("4-else-if", "injecao", {"src/Rel.java": _j('''
         ResultSet listar(Statement st, String col, boolean x) throws SQLException {
             if (x) {
@@ -1702,7 +1697,7 @@ CETICO_3E = [
             }
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("4-try-loga", "injecao", {"src/Rel.java": _j('''
         ResultSet listar(Statement st, String col) throws SQLException {
             try {
@@ -1712,13 +1707,13 @@ CETICO_3E = [
             }
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("4-e-java", "injecao", {"src/Rel.java": _j('''
         ResultSet listar(Statement st, String col, boolean admin) throws SQLException {
             if (!admin && !ALLOWED.contains(col)) throw new IllegalArgumentException(col);
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("4-e-rust", "injecao", {"src/caso.rs": _D('''
         const ALLOWED: [&str; 2] = ["a", "b"];
 
@@ -1737,14 +1732,14 @@ CETICO_3E = [
             }
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("4-reatribuido-java", "injecao", {"src/Rel.java": _j('''
         ResultSet listar(Statement st, String col, String raw) throws SQLException {
             if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);
             col = raw;
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
+        ''', _ALLOWED_J)}),
     ("4-sombra-rust", "injecao", {"src/caso.rs": _D('''
         const ALLOWED: [&str; 2] = ["a", "b"];
 
@@ -1762,8 +1757,8 @@ CETICO_3E = [
             if (!ALLOWED.contains(col.split(" ")[0])) throw new IllegalArgumentException(col);
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
-        ''', _PERMITIDOS_J)}),
-    # 5. switch/match com braço que devolve a entrada
+        ''', _ALLOWED_J)}),
+    # 5. A switch or match arm returning its input.
     ("5-switch", "injecao", {"src/Rel.java": _j('''
         ResultSet listar(Statement st, String in) throws SQLException {
             String col = switch (in) { case "a" -> in; default -> throw new IllegalArgumentException(); };
@@ -1781,14 +1776,14 @@ CETICO_3E = [
             Ok(())
         }
         ''')}),
-    # 6. MAC em Java com resultado ignorado
+    # 6. Ignored Java MAC result.
     ("6-mac-ignorado", "desserializacao", {"src/Rel.java": _j('''
         Object ler(byte[] data, byte[] sig, Mac mac) throws Exception {
             MessageDigest.isEqual(mac.doFinal(data), sig);
             return new ObjectInputStream(new ByteArrayInputStream(data)).readObject();
         }
         ''')}),
-    # 7. Debug manual que imprime o segredo
+    # 7. Custom debug output.
     ("7-debug-vaza", "segredos", {"src/caso.rs": _D('''
         struct Config { password: String }
 
@@ -1802,7 +1797,7 @@ CETICO_3E = [
             println!("{:?}", config);
         }
         ''')}),
-    # 8. chars().all com aspas e espaço
+    # 8. chars().all with quotes and whitespace.
     ("8-chars-all", "injecao", {"src/caso.rs": _D('''
         fn listar(conn: &Connection, col: &str) -> Result<()> {
             if !col.chars().all(|c| c.is_alphanumeric() || c == '\\'' || c == ' ') {
@@ -1812,7 +1807,7 @@ CETICO_3E = [
             Ok(())
         }
         ''')}),
-    # 9. allowlist de outra linguagem / mutável
+    # 9. Mutable or cross-language allowlists.
     ("9-outra-linguagem", "injecao", {
         "src/a.py": 'ALLOWED = frozenset({"a", "b"})\n',
         "src/Rel.java": _j('''
@@ -1835,36 +1830,36 @@ CETICO_3E = [
 
 
 
-def _com_lista_imutavel(codigo: str) -> str:
+def _with_list_immutable(code: str) -> str:
     """Same probe with an immutable allowlist, so the guard logic itself (not mutability) is what is tested."""
-    codigo = re.sub(r"^(\s*)(ALLOWED|allowed_cols) = (\{[^\n]*\}|\[[^\n]*\])$", r"\1\2 = frozenset(\3)", codigo, flags=re.M)
-    codigo = codigo.replace("const ALLOWED = new Set(", "const ALLOWED: ReadonlySet<string> = new Set(")
-    return re.sub(r"const ALLOWED = (\[[^\n]*\]);", r"const ALLOWED = \1 as const;", codigo)
+    code = re.sub(r"^(\s*)(ALLOWED|allowed_cols) = (\{[^\n]*\}|\[[^\n]*\])$", r"\1\2 = frozenset(\3)", code, flags=re.M)
+    code = code.replace("const ALLOWED = new Set(", "const ALLOWED: ReadonlySet<string> = new Set(")
+    return re.sub(r"const ALLOWED = (\[[^\n]*\]);", r"const ALLOWED = \1 as const;", code)
 
 
-_GUARDAS_3D = [c for c in CETICO_3D if c[0].split("-")[0] in ("1", "2", "3", "4", "5", "10", "11")
-               and c[1] in ("python", "typescript") and _com_lista_imutavel(c[3]) != c[3]]
+_GUARDS_3D = [c for c in SKEPTIC_3D if c[0].split("-")[0] in ("1", "2", "3", "4", "5", "10", "11")
+               and c[1] in ("python", "typescript") and _with_list_immutable(c[3]) != c[3]]
 
 
-@pytest.mark.parametrize("nome,linguagem,lente,codigo", _GUARDAS_3D, ids=[c[0] for c in _GUARDAS_3D])
-def test_cetico_3d_com_lista_imutavel_mantem_lente(nome, linguagem, lente, codigo):
-    assert lente in _ids(linguagem, _com_lista_imutavel(codigo)), nome
+@pytest.mark.parametrize("name,language,lens,code", _GUARDS_3D, ids=[c[0] for c in _GUARDS_3D])
+def test_skeptic_3d_immutable_list_keeps_lens(name, language, lens, code):
+    assert lens in _ids(language, _with_list_immutable(code)), name
 
-@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3E, ids=[c[0] for c in CETICO_3E])
-def test_cetico_3e_mantem_lente(nome, lente, arquivos):
-    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+@pytest.mark.parametrize("name,lens,files", SKEPTIC_3E, ids=[c[0] for c in SKEPTIC_3E])
+def test_skeptic_3e_keeps_lens(name, lens, files):
+    assert lens in [l.id for l in lenses.select(files).lenses], name
 
 
 # Cycle 5 K6: a single-resource try-with-resources header whose first body statement sets a deny-by-default
 # filter is proof (the stream is filtered before any read). A filter that allows everything, or set after reading,
 # is no control.
-OIS_TRY_COM_FILTRO = (
+OIS_TRY_WITH_FILTER = (
     'public Object ler(byte[] bytes) throws Exception {\n'
     '    try (ObjectInputStream ois = new ObjectInputStream(\n'
     '            new ByteArrayInputStream(bytes))) {\n'
     '        ois.setObjectInputFilter(ObjectInputFilter.Config.createFilter("com.exemplo.dto.*;!*"));\n'
     '        return ois.readObject();\n    }\n}\n')
-OIS_SEM_PROVA = [
+OIS_WITHOUT_PROOF = [
     'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream o = new ObjectInputStream(fluxo);\n'
     '    o.setObjectInputFilter(ObjectInputFilter.Config.createFilter("*"));\n    return o.readObject();\n}\n',
     'public Object ler(InputStream fluxo) throws Exception {\n    ObjectInputStream o = new ObjectInputStream(fluxo);\n'
@@ -1874,7 +1869,7 @@ OIS_SEM_PROVA = [
     '    o.setObjectInputFilter(FILTRO);\n    return o.readObject();\n}\n',
 ]
 
-STARTSWITH_IGNORADO = {
+STARTSWITH_IGNORED = {
     "java": 'public byte[] ler(String rel) throws IOException {\n    Path p = BASE.resolve(rel).normalize();\n'
             '    p.startsWith(BASE);\n    return Files.readAllBytes(p);\n}\n',
     "typescript": 'export function ler(rel: string) {\n  const p = path.resolve(RAIZ, rel);\n'
@@ -1882,23 +1877,23 @@ STARTSWITH_IGNORADO = {
 }
 
 
-@pytest.mark.parametrize("codigo", OIS_SEM_PROVA)
-def test_filtro_ois_sem_prova_mantem_lente(codigo):
-    assert "desserializacao" in _ids("java", codigo)
+@pytest.mark.parametrize("code", OIS_WITHOUT_PROOF)
+def test_unproven_ois_filter_keeps_lens(code):
+    assert "desserializacao" in _ids("java", code)
 
 
-def test_filtro_ois_no_try_com_recursos_reconhecido():
-    assert "desserializacao" not in _ids("java", OIS_TRY_COM_FILTRO)
+def test_ois_filter_in_try_with_resources_recognized():
+    assert "desserializacao" not in _ids("java", OIS_TRY_WITH_FILTER)
 
 
-@pytest.mark.parametrize("linguagem", sorted(STARTSWITH_IGNORADO))
-def test_startswith_com_resultado_ignorado_mantem_lente(linguagem):
-    assert "caminho" in _ids(linguagem, STARTSWITH_IGNORADO[linguagem])
+@pytest.mark.parametrize("language", sorted(STARTSWITH_IGNORED))
+def test_ignored_startswith_result_keeps_lens(language):
+    assert "caminho" in _ids(language, STARTSWITH_IGNORED[language])
 
 
-_PY_GUARDA = 'ALLOWED = frozenset({"a", "b"})\n\n\ndef listar(cur, req):\n    col = req.args["c"]\n    if col not in ALLOWED:\n        raise ValueError(col)\n'
+_PY_GUARD = 'ALLOWED = frozenset({"a", "b"})\n\n\ndef listar(cur, req):\n    col = req.args["c"]\n    if col not in ALLOWED:\n        raise ValueError(col)\n'
 _PY_SINK = '    cur.execute("SELECT * FROM t ORDER BY " + col)\n'
-_TS_GUARDA = ('const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);\n\n'
+_TS_GUARD = ('const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);\n\n'
               'export function listar(db: Db, req: Req) {\n  let name = String(req.query.a);\n'
               '  if (!ALLOWED.has(name)) {\n    throw new Error("x");\n  }\n')
 _TS_SINK = '  return db.query("SELECT * FROM t ORDER BY " + name);\n}\n'
@@ -1906,16 +1901,16 @@ _JV_CAB = 'static final Set<String> ALLOWED = Set.of("a", "b");\n'
 _RS_CAB = 'const ALLOWED: [&str; 2] = ["a", "b"];\n\n'
 
 
-def _jv(corpo: str) -> dict:
-    return {"src/Rel.java": _j(corpo, _JV_CAB)}
+def _jv(body: str) -> dict:
+    return {"src/Rel.java": _j(body, _JV_CAB)}
 
 
-def _py(meio: str) -> dict:
-    return {"src/caso.py": _PY_GUARDA + textwrap.indent(_D(meio), "    ") + _PY_SINK}
+def _py(middle: str) -> dict:
+    return {"src/caso.py": _PY_GUARD + textwrap.indent(_D(middle), "    ") + _PY_SINK}
 
 
-def _ts(meio: str) -> dict:
-    return {"src/caso.ts": _TS_GUARDA + textwrap.indent(_D(meio), "  ") + _TS_SINK}
+def _ts(middle: str) -> dict:
+    return {"src/caso.ts": _TS_GUARD + textwrap.indent(_D(middle), "  ") + _TS_SINK}
 
 
 _SAFE_JAVA = _D('''
@@ -1933,14 +1928,14 @@ _APP_JAVA = _D('''
     {imports}
     class App {{
         ResultSet q(Statement st, String raw) throws SQLException {{
-            return st.executeQuery("SELECT * FROM t ORDER BY " + {chamada});
+            return st.executeQuery("SELECT * FROM t ORDER BY " + {call});
         }}
     }}
 ''')
 _CHECK_PY = 'ALLOWED = frozenset({"a", "b"})\n\n\ndef check(col):\n    if col not in ALLOWED:\n        raise ValueError(col)\n'
 
-CETICO_3F = [
-    # 1. reatribuição: toda atribuição da linha, operadores compostos, vírgula, encadeada, closures
+SKEPTIC_3F = [
+    # 1. Reassignment and compound operators.
     ("1-py-ponto-virgula", "injecao", _py('''
         n = 0; col = req.args["d"]
     ''')),
@@ -2003,7 +1998,7 @@ CETICO_3F = [
             Ok(())
         }
     ''')}),
-    # 2. blanking: regex literal, template aninhado, continuação, f-string aninhada, raw/text block/unicode
+    # 2. Masking literals, nested templates and continuations.
     ("2-ts-regex-crase", "injecao", _ts('''
         const fence = /```/;
         name = String(req.query.b);
@@ -2067,7 +2062,7 @@ CETICO_3F = [
             return st.executeQuery("SELECT * FROM t ORDER BY " + col);
         }
     ''')),
-    # 3. ajudante assíncrono chamado sem await
+    # 3. Async helper called without await.
     ("3-py-async", "injecao", {"src/caso.py": _CHECK_PY.replace("def check", "async def check") + _D('''
 
 
@@ -2089,7 +2084,7 @@ CETICO_3F = [
           return db.query("SELECT * FROM t ORDER BY " + col);
         }
     ''')}),
-    # 4/B. resolução de nomes
+    # 4/B. Name resolution.
     ("4-py-import-externo", "injecao", {"src/helpers.py": _CHECK_PY, "src/app.py": _D('''
         from thirdparty import check
 
@@ -2130,15 +2125,15 @@ CETICO_3F = [
                 cur.execute("SELECT * FROM t ORDER BY " + col)
     ''')}),
     ("B-java-import-estatico", "injecao", {"src/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
-        imports="import static org.lib.Strings.clean;", chamada="clean(raw)")}),
+        imports="import static org.lib.Strings.clean;", call="clean(raw)")}),
     ("B-java-sem-qualificador", "injecao", {"src/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
-        imports="", chamada="clean(raw)")}),
+        imports="", call="clean(raw)")}),
     ("B-java-variavel-minuscula", "injecao", {"src/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
-        imports="", chamada="safe.clean(raw)")}),
+        imports="", call="safe.clean(raw)")}),
     ("B-java-diretorio", "injecao", {"src/util/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
-        imports="", chamada="util.clean(raw)")}),
+        imports="", call="util.clean(raw)")}),
     ("B-java-import-outro-pacote", "injecao", {"src/x/Safe.java": _SAFE_JAVA, "src/y/App.java": _APP_JAVA.format(
-        imports="import org.other.Safe;", chamada="Safe.clean(raw)")}),
+        imports="import org.other.Safe;", call="Safe.clean(raw)")}),
     ("B-java-classe-aninhada", "injecao", {"src/Outer.java": _D('''
         class Outer {
             static class Inner {
@@ -2151,7 +2146,7 @@ CETICO_3F = [
                 }
             }
         }
-    '''), "src/App.java": _APP_JAVA.format(imports="", chamada="Outer.clean(raw)")}),
+    '''), "src/App.java": _APP_JAVA.format(imports="", call="Outer.clean(raw)")}),
     ("B-rust-use-externo", "injecao", {"src/safe.rs": _RS_CAB + _D('''
         pub fn clean(s: &str) -> Result<&str> {
             if !ALLOWED.contains(&s) {
@@ -2187,9 +2182,9 @@ CETICO_3F = [
         }
     ''')}),
     ("B-teste-integracao", "injecao", {"src/it/java/Safe.java": _SAFE_JAVA, "src/App.java": _APP_JAVA.format(
-        imports="", chamada="Safe.clean(raw)")}),
-    # 5. listas permitidas: string entre parênteses, cast `as`, rebind entre módulos
-    ("5-py-string-parenteses", "injecao", {"src/caso.py": _PY_GUARDA.replace(
+        imports="", call="Safe.clean(raw)")}),
+    # 5. Allowlist forms, parentheses and casts.
+    ("5-py-string-parenteses", "injecao", {"src/caso.py": _PY_GUARD.replace(
         'frozenset({"a", "b"})', '("id, name")') + _PY_SINK}),
     ("5-ts-as-push", "injecao", {"src/caso.ts": _D('''
         const ALLOWED = ["a", "b"] as const;
@@ -2220,13 +2215,13 @@ CETICO_3F = [
           return db.query("SELECT * FROM t ORDER BY " + name);
         }
     ''')}),
-    ("5-py-rebind-outro-modulo", "injecao", {"src/cols.py": _PY_GUARDA + _PY_SINK, "src/boot.py": _D('''
+    ("5-py-rebind-outro-modulo", "injecao", {"src/cols.py": _PY_GUARD + _PY_SINK, "src/boot.py": _D('''
         import sys
         import cols
 
         cols.ALLOWED = frozenset(sys.argv)
     ''')}),
-    # 6. regex segura apenas em docstring/template
+    # 6. Pattern found only in a docstring or template.
     ("6-py-docstring", "caminho", {"src/caso.py": _D('''
         import os
         import re
@@ -2253,7 +2248,7 @@ CETICO_3F = [
           return fs.readFileSync(path.join(RAIZ, nome));
         }
     ''')}),
-    # 7/A. estrutura por chaves
+    # 7/A. Brace structure.
     ("7-ts-mal-indentado", "injecao", {"src/caso.ts": _D('''
         const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
 
@@ -2355,7 +2350,7 @@ CETICO_3F = [
             Ok(())
         }
     ''')}),
-    # 8. escape duplo em regex crua
+    # 8. Double escaping in raw regular expressions.
     ("8-py-barra-literal", "caminho", {"src/caso.py": _D(r'''
         import os
         import re
@@ -2366,7 +2361,7 @@ CETICO_3F = [
                 raise ValueError(nome)
             return open(os.path.join(BASE, nome)).read()
     ''')}),
-    # 9. controles JSON sem dominância/saída/vínculo
+    # 9. JSON controls without dominance, exit or binding.
     ("9-ts-ramo-irmao", "caminho", {"src/caso.ts": _D('''
         const PERMITIDOS = ["a.txt", "b.txt"] as const;
 
@@ -2460,7 +2455,7 @@ CETICO_3F = [
         \treturn http.Get(u.String())
         }
     ''').replace("\\t", "\t")}),
-    # E. prefixo de diretório sem separador
+    # E. Directory prefix without a separator.
     ("E-java-prefixo-sem-separador", "caminho", {"src/Rel.java": _j('''
         public InputStream abrir(String nome) throws IOException {
             File f = new File(BASE_DIR, nome);
@@ -2470,7 +2465,7 @@ CETICO_3F = [
             return new FileInputStream(f);
         }
     ''', 'static final String BASE_DIR = "/srv/data";\n')}),
-    # G. recall: espaços, cadeia em várias linhas, import estático, nomes qualificados
+    # G. Recall for whitespace, multiline calls and static imports.
     ("G-java-espacos", "injecao", {"src/Rel.java": _j('''
         void rodar(String c) throws IOException {
             Runtime . getRuntime ( ) . exec ( c );
@@ -2496,35 +2491,35 @@ CETICO_3F = [
 ]
 
 
-@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3F, ids=[c[0] for c in CETICO_3F])
-def test_cetico_3f_mantem_lente(nome, lente, arquivos):
-    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+@pytest.mark.parametrize("name,lens,files", SKEPTIC_3F, ids=[c[0] for c in SKEPTIC_3F])
+def test_skeptic_3f_keeps_lens(name, lens, files):
+    assert lens in [l.id for l in lenses.select(files).lenses], name
 
 
 # Fail closed (3f): a deny-list check inside a loop that only `continue`s is not a top-level guard of the sink.
-GUARDA_EM_LACO = [
+GUARD_IN_LOOP = [
         'export function mesclar(alvo: any, origem: any) {\n  for (const chave of Object.keys(origem)) {\n'
         '    if (chave === "__proto__" || chave === "constructor" || chave === "prototype") continue;\n'
         '    alvo[chave] = origem[chave];\n  }\n  return alvo;\n}\n',
 ]
 
 
-@pytest.mark.parametrize("codigo", GUARDA_EM_LACO)
-def test_guarda_em_laco_mantem_lente(codigo):
-    assert "desserializacao" in _ids("typescript", codigo)
+@pytest.mark.parametrize("code", GUARD_IN_LOOP)
+def test_loop_guard_keeps_lens(code):
+    assert "desserializacao" in _ids("typescript", code)
 
 
 # Fail closed (3f, item 9): controls that are not a top-level guard nor a binding of the sink value no longer
 # suppress: entry names checked after the archive is opened, a Go map (mutable) allowlist, and a check whose
 # failure branch reassigns the value instead of exiting.
-CONTROLE_SEM_PROVA = [
+CONTROL_WITHOUT_PROOF = [
     ("ssrf_xxe_redirect", "go",
      'var permitidos = map[string]bool{"api.example.test": true}\n\n'
         'func buscar(bruto string) (*http.Response, error) {\n\tu, err := url.Parse(bruto)\n'
         '\tif err != nil || !permitidos[u.Hostname()] {\n\t\treturn nil, errors.New("host")\n\t}\n'
         '\treturn http.Get(u.String())\n}\n'),
     # integration (cycle 8): the failing branch reassigns from the request again, so the check proves nothing; the
-    # canonical Django form (failing branch resets to a literal "/") is credited by P9, see test_lenses_ciclo8.py
+    # canonical Django form (failing branch resets to a literal "/") is credited by P9, see test_lenses_cycle8.py
     ("ssrf_xxe_redirect", "python",
      'def voltar(request):\n    proximo = request.GET.get("next", "/")\n'
         '    if not url_has_allowed_host_and_scheme(proximo, allowed_hosts={request.get_host()}):\n'
@@ -2532,12 +2527,12 @@ CONTROLE_SEM_PROVA = [
 ]
 
 
-@pytest.mark.parametrize("familia,linguagem,codigo", CONTROLE_SEM_PROVA)
-def test_controle_sem_prova_mantem_lente(familia, linguagem, codigo):
-    assert familia in _ids(linguagem, codigo)
+@pytest.mark.parametrize("family,language,code", CONTROL_WITHOUT_PROOF)
+def test_unproven_control_keeps_lens(family, language, code):
+    assert family in _ids(language, code)
 
 
-# --- Cético 3g: falsos negativos realistas (lente indevidamente descartada) ---
+# Round 3g regression cases.
 
 _G3_CHECK = 'ALLOWED = frozenset({"a", "b"})\n\n\ndef check(col):\n    if col not in ALLOWED:\n        raise ValueError(col)\n'
 _G3_APP = lambda imp: _D(f'''
@@ -2585,16 +2580,16 @@ _G3_JAPP = lambda cab: cab + _D('''
         }
     }
 ''')
-_G3_PYLOOP = lambda depois: _G3_CHECK.replace("def check(col):\n    if col not in ALLOWED:\n        raise ValueError(col)\n", "") + _D(f'''
+_G3_PYLOOP = lambda after: _G3_CHECK.replace("def check(col):\n    if col not in ALLOWED:\n        raise ValueError(col)\n", "") + _D(f'''
     def listar(cur, req, rows):
         col = req.args["c"]
         if col not in ALLOWED:
             raise ValueError(col)
         for r in rows:
             cur.execute("SELECT * FROM t ORDER BY " + col)
-            {depois}
+            {after}
 ''')
-_G3_TSLOOP = lambda depois: _D(f'''
+_G3_TSLOOP = lambda after: _D(f'''
     const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);
 
     export function listar(db: Db, req: Req, rows: Row[]) {{
@@ -2604,7 +2599,7 @@ _G3_TSLOOP = lambda depois: _D(f'''
       }}
       for (const r of rows) {{
         db.query("SELECT * FROM t ORDER BY " + name);
-        {depois}
+        {after}
       }}
     }}
 ''')
@@ -2644,7 +2639,7 @@ _G3_GOPATH = lambda junta: _D(f'''
     \tw.Write(dados)
     }}
 ''')
-_G3_RS = lambda meio: _D(f'''
+_G3_RS = lambda middle: _D(f'''
     const ALLOWED: [&str; 2] = ["a", "b"];
 
     fn listar(conn: &Connection, c0: &str, raw: &str) -> Result<()> {{
@@ -2652,7 +2647,7 @@ _G3_RS = lambda meio: _D(f'''
         if !ALLOWED.contains(&col.as_str()) {{
             bail!("no");
         }}
-        {meio}
+        {middle}
         conn.execute(&format!("SELECT * FROM t ORDER BY {{}}", col), [])?;
         Ok(())
     }}
@@ -2661,15 +2656,15 @@ _G3_CAB = 'ALLOWED = frozenset({"a", "b"})\n\n\n'
 _G3_TSC = 'const ALLOWED: ReadonlySet<string> = new Set(["a", "b"]);\n\n'
 
 
-def _G3_py(corpo: str) -> dict:
-    return {"src/c.py": _G3_CAB + _D(corpo)}
+def _G3_py(body: str) -> dict:
+    return {"src/c.py": _G3_CAB + _D(body)}
 
 
-def _G3_ts(corpo: str) -> dict:
-    return {"src/c.ts": _G3_TSC + _D(corpo)}
+def _G3_ts(body: str) -> dict:
+    return {"src/c.ts": _G3_TSC + _D(body)}
 
 
-CETICO_3G = [
+SKEPTIC_3G = [
     ("1-py-rel-outro", "injecao", {"other/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from .validators import check")}),
     ("1-py-abs-outro", "injecao", {"lib_b/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from lib_a.validators import check")}),
     ("1-ts-outro", "injecao", {"src/b/guards.ts": _G3_TSG, "src/a/app.ts": _G3_TSAPP("./guards")}),
@@ -2681,7 +2676,7 @@ CETICO_3G = [
     ("4-rs-push", "injecao", {"src/c.rs": _G3_RS("col.push_str(raw);").replace("&col.as_str()", "&col")}),
     ("5-java-outro-pacote", "injecao", {"src/b/Safe.java": _G3_SAFE("b"), "src/c/App.java": _G3_JAPP("package c;\n")}),
     ("5-java-curinga", "injecao", {"src/b/Safe.java": _G3_SAFE("b"), "src/c/App.java": _G3_JAPP("package c;\n\nimport org.other.*;\n")}),
-    # 3h. escrita no construtor de SQL depois do sink, dentro do laço
+    # 3h. SQL builder writes after a call.
     ("1h-q-depois", "injecao", _G3_py('''
     def listar(cur, col, rows):
         if col not in ALLOWED:
@@ -2733,8 +2728,8 @@ CETICO_3G = [
  ''')),
 ]
 
-# Contraprova: a forma correta continua neutralizada.
-CETICO_3G_SEGUROS = [
+# Control case with the correct form still neutralized.
+SKEPTIC_3G_SAFE = [
     ("1-py-rel-ok", "injecao", {"app/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from .validators import check")}),
     ("1-py-abs-ok", "injecao", {"src/lib_a/validators.py": _G3_CHECK, "app/views.py": _G3_APP("from lib_a.validators import check")}),
     ("1-ts-ok", "injecao", {"src/a/guards.ts": _G3_TSG, "src/a/app.ts": _G3_TSAPP("./guards")}),
@@ -2778,28 +2773,28 @@ CETICO_3G_SEGUROS = [
 ]
 
 
-@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3G, ids=[c[0] for c in CETICO_3G])
-def test_cetico_3g_mantem_lente(nome, lente, arquivos):
-    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+@pytest.mark.parametrize("name,lens,files", SKEPTIC_3G, ids=[c[0] for c in SKEPTIC_3G])
+def test_skeptic_3g_keeps_lens(name, lens, files):
+    assert lens in [l.id for l in lenses.select(files).lenses], name
 
 
-@pytest.mark.parametrize("nome,lente,arquivos", CETICO_3G_SEGUROS, ids=[c[0] for c in CETICO_3G_SEGUROS])
-def test_cetico_3g_forma_correta_neutralizada(nome, lente, arquivos):
-    assert lente not in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+@pytest.mark.parametrize("name,lens,files", SKEPTIC_3G_SAFE, ids=[c[0] for c in SKEPTIC_3G_SAFE])
+def test_skeptic_3g_correct_form_neutralized(name, lens, files):
+    assert lens not in [l.id for l in lenses.select(files).lenses], name
 
 
-# --- Ciclo 5 (lote 1): K1 papéis de argumento, K2 resumos com guardas da lente, K4 contenção de caminho,
-# K9 chamada privada/ternário, (a) guarda dentro do laço, (b) controles combinados no join, (c) recall de join ---
+# Round 5, first batch. Argument roles and helper summaries.
+# K9 covers private calls, ternaries and loop guards.
 
-def _casos_ciclo5() -> dict:
+def _cycle5_cases() -> dict:
     D = textwrap.dedent
     C = {}
 
     # each case: (lens, files, expected_kept)
-    def add(n, lente, arquivos, kept): C[n] = (lente, arquivos, kept)
+    def add(n, lens, files, kept): C[n] = (lens, files, kept)
 
     # ---- K4a python commonpath
-    PY4 = lambda corpo: {"src/store.py": 'import os\n\nSTORE_DIR = "/srv/store"\nOTHER_DIR = "/srv/other"\n\n\ndef ler(name):\n' + textwrap.indent(D(corpo), "    ")}
+    PY4 = lambda body: {"src/store.py": 'import os\n\nSTORE_DIR = "/srv/store"\nOTHER_DIR = "/srv/other"\n\n\ndef ler(name):\n' + textwrap.indent(D(body), "    ")}
     add("K4a+", "caminho", PY4('''
         p = os.path.realpath(os.path.join(STORE_DIR, name))
         if os.path.commonpath([STORE_DIR, p]) != STORE_DIR:
@@ -2838,7 +2833,7 @@ def _casos_ciclo5() -> dict:
         return open(p, "rb")
     '''), False)
     # ---- K4b TS relative
-    TS4 = lambda imp, corpo, extra="": {"src/files.ts": imp + '\nimport * as fs from "node:fs";\n\nconst ROOT_DIR = "/srv/root";\n' + extra + '\nexport function abrir(name: string) {\n' + textwrap.indent(D(corpo), "  ") + "}\n"}
+    TS4 = lambda imp, body, extra="": {"src/files.ts": imp + '\nimport * as fs from "node:fs";\n\nconst ROOT_DIR = "/srv/root";\n' + extra + '\nexport function abrir(name: string) {\n' + textwrap.indent(D(body), "  ") + "}\n"}
     IMP_REL = 'import { resolve, relative, isAbsolute } from "node:path";'
     add("K4b+ts", "caminho", TS4(IMP_REL, '''
         const full = resolve(ROOT_DIR, name);
@@ -2866,7 +2861,7 @@ def _casos_ciclo5() -> dict:
         if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
         return fs.readFileSync(full);
     ''', "\nfunction relative(a: string, b: string): string {\n  return b;\n}\n"), True)
-    GO = lambda corpo, extra="": {"src/files.go": 'package files\n\nimport (\n\t"errors"\n\t"os"\n\t"path/filepath"\n\t"strings"\n)\n\nconst rootDir = "/srv/root"\n\nvar errDenied = errors.New("denied")\n' + extra + '\nfunc abrir(name string) ([]byte, error) {\n' + textwrap.indent(D(corpo), "\t") + "}\n"}
+    GO = lambda body, extra="": {"src/files.go": 'package files\n\nimport (\n\t"errors"\n\t"os"\n\t"path/filepath"\n\t"strings"\n)\n\nconst rootDir = "/srv/root"\n\nvar errDenied = errors.New("denied")\n' + extra + '\nfunc abrir(name string) ([]byte, error) {\n' + textwrap.indent(D(body), "\t") + "}\n"}
     add("K4b+go", "caminho", GO('''
         full := filepath.Join(rootDir, name)
         rel, err := filepath.Rel(rootDir, full)
@@ -2884,7 +2879,7 @@ def _casos_ciclo5() -> dict:
         return os.ReadFile(full)
     '''.replace("    ", "\t")), True)
     # ---- K4c Rust
-    RS4 = lambda corpo: {"src/files.rs": 'use std::fs;\nuse std::io;\nuse std::path::Path;\n\nconst DATA_ROOT: &str = "/srv/data";\n\nfn ler(req: &str) -> io::Result<Vec<u8>> {\n    let root = fs::canonicalize(DATA_ROOT)?;\n' + textwrap.indent(D(corpo), "    ") + "}\n"}
+    RS4 = lambda body: {"src/files.rs": 'use std::fs;\nuse std::io;\nuse std::path::Path;\n\nconst DATA_ROOT: &str = "/srv/data";\n\nfn ler(req: &str) -> io::Result<Vec<u8>> {\n    let root = fs::canonicalize(DATA_ROOT)?;\n' + textwrap.indent(D(body), "    ") + "}\n"}
     add("K4c+", "caminho", RS4('''
         let full = fs::canonicalize(Path::new(DATA_ROOT).join(req))?;
         if !full.starts_with(&root) {
@@ -2931,7 +2926,7 @@ def _casos_ciclo5() -> dict:
         return fs.readFileSync(full);
     ''', 'let isAdmin = false;\n'), True)
     # ---- K4e Java disjunct
-    JV = lambda corpo: {"src/Files2.java": 'import java.nio.file.*;\n\nclass Store {\n    private static final Path ROOT = Paths.get("/srv/root").toAbsolutePath().normalize();\n\n    byte[] ler(String name) throws Exception {\n' + textwrap.indent(D(corpo), "        ") + "    }\n}\n"}
+    JV = lambda body: {"src/Files2.java": 'import java.nio.file.*;\n\nclass Store {\n    private static final Path ROOT = Paths.get("/srv/root").toAbsolutePath().normalize();\n\n    byte[] ler(String name) throws Exception {\n' + textwrap.indent(D(body), "        ") + "    }\n}\n"}
     add("K4e+", "caminho", JV('''
         Path p = ROOT.resolve(name).normalize();
         if (!p.startsWith(ROOT) || p.equals(ROOT)) throw new SecurityException("x");
@@ -2962,7 +2957,7 @@ def _casos_ciclo5() -> dict:
         return os.ReadFile(full)
     '''.replace("    ", "\t")), True)
     # ---- K2 Go helper
-    GOU = lambda corpo, helper: {"src/proxy.go": 'package proxy\n\nimport (\n\t"net/http"\n\t"net/url"\n)\n\nconst apiHost = "api.example.test"\n\n' + D(helper).replace("    ", "\t") + '\nfunc handle(client *http.Client, in string) {\n' + textwrap.indent(D(corpo).replace("    ", "\t"), "\t") + "}\n"}
+    GOU = lambda body, helper: {"src/proxy.go": 'package proxy\n\nimport (\n\t"net/http"\n\t"net/url"\n)\n\nconst apiHost = "api.example.test"\n\n' + D(helper).replace("    ", "\t") + '\nfunc handle(client *http.Client, in string) {\n' + textwrap.indent(D(body).replace("    ", "\t"), "\t") + "}\n"}
     VET_GO = '''
     func vetted(raw string) (*url.URL, bool) {
         u, err := url.Parse(raw)
@@ -3095,7 +3090,7 @@ def _casos_ciclo5() -> dict:
             }
         }
     ''')}, True)
-    GOH = lambda corpo: {"src/h.go": 'package h\n\nimport (\n\t"bytes"\n\t"database/sql"\n\t"net/http"\n\t"net/url"\n\t"strings"\n)\n\nconst apiHost = "api.example.test"\n\n' + 'func h(client *http.Client, db *sql.DB, in string, body []byte, userSQL string, args []any) {\n' + textwrap.indent(D(corpo).replace("    ", "\t"), "\t") + "}\n"}
+    GOH = lambda body: {"src/h.go": 'package h\n\nimport (\n\t"bytes"\n\t"database/sql"\n\t"net/http"\n\t"net/url"\n\t"strings"\n)\n\nconst apiHost = "api.example.test"\n\n' + 'func h(client *http.Client, db *sql.DB, in string, body []byte, userSQL string, args []any) {\n' + textwrap.indent(D(body).replace("    ", "\t"), "\t") + "}\n"}
     add("K1+go-post", "ssrf_xxe_redirect", GOH('''
         vetted, err := url.Parse(in)
         if err != nil || vetted.Hostname() != apiHost {
@@ -3121,7 +3116,7 @@ def _casos_ciclo5() -> dict:
             return open(os.path.join(BASE, secure_filename(a), b)).read()
     ''')}, True)
     # ---- K9
-    JQ = lambda chamadas, mod="private": {"src/Rel.java": D('''
+    JQ = lambda calls, mod="private": {"src/Rel.java": D('''
         import java.sql.*;
         import java.util.*;
 
@@ -3135,21 +3130,21 @@ def _casos_ciclo5() -> dict:
 
         %s
         }
-    ''') % (mod, textwrap.indent(D(chamadas), "    "))}
-    SEGURO = '''
+    ''') % (mod, textwrap.indent(D(calls), "    "))}
+    SAFE = '''
         List<String> listar(Statement st, String k) throws SQLException {
             String col = SORTS.getOrDefault(k, "id");
             return query(st, col);
         }
     '''
-    add("K9+java-privado", "injecao", JQ(SEGURO), False)
-    add("K9-java-publico", "injecao", JQ(SEGURO, "public"), True)
-    add("K9-java-segundo-chamador", "injecao", JQ(SEGURO + '''
+    add("K9+java-privado", "injecao", JQ(SAFE), False)
+    add("K9-java-publico", "injecao", JQ(SAFE, "public"), True)
+    add("K9-java-segundo-chamador", "injecao", JQ(SAFE + '''
         List<String> cru(Statement st, String k) throws SQLException {
             return query(st, k);
         }
     '''), True)
-    add("K9-java-referencia", "injecao", JQ(SEGURO + '''
+    add("K9-java-referencia", "injecao", JQ(SAFE + '''
         java.util.function.Function<String, Object> f = c -> null;
         Object g = (Object) (java.util.function.BiFunction<Statement, String, List<String>>) this::query;
     '''), True)
@@ -3349,7 +3344,7 @@ def _casos_ciclo5() -> dict:
           return !PERMITTED.has(u.hostname) ? u : null;
         }
     """), True)
-    PYU = lambda corpo: {"src/v.py": D("""
+    PYU = lambda body: {"src/v.py": D("""
         import requests
         from urllib.parse import urlparse
 
@@ -3361,7 +3356,7 @@ def _casos_ciclo5() -> dict:
             return s if u.hostname in PERMITTED else None
 
 
-    """) + D(corpo)}
+    """) + D(body)}
     add("K2+py-ternario-sentinela", "ssrf_xxe_redirect", PYU("""
         def proxy(s):
             t = vet(s)
@@ -3439,11 +3434,11 @@ def _casos_ciclo5() -> dict:
     return C
 
 
-def _casos_ciclo5b() -> dict:
+def _cycle5b_cases() -> dict:
     D = textwrap.dedent
     C = {}
 
-    def add(n, lente, arquivos, kept): C[n] = (lente, arquivos, kept)
+    def add(n, lens, files, kept): C[n] = (lens, files, kept)
 
     # ---- K9 narrowed (skeptics L1/L2): credit only Java `private` without reflection/method refs and non-exported
     # top-level functions of TS/JS ES modules; Go, Python and Rust never (callers outside the analysed files)
@@ -3526,7 +3521,7 @@ def _casos_ciclo5b() -> dict:
     add("K9-java-reflexao", "injecao", JK9("""
         void r(Object o, String n) throws Exception { o.getClass().getDeclaredMethod(n).invoke(o); }
     """), True)
-    TQ = lambda cabeca, extra="": {"src/q.ts": cabeca + D("""
+    TQ = lambda head, extra="": {"src/q.ts": head + D("""
         function runQuery(db: any, col: string) {
           return db.query("SELECT * FROM t ORDER BY " + col);
         }
@@ -3534,7 +3529,7 @@ def _casos_ciclo5b() -> dict:
         export function listar(db: any) {
           return runQuery(db, "id");
         }
-        """).replace("export function", "export function" if cabeca else "function") + extra}
+        """).replace("export function", "export function" if head else "function") + extra}
     add("K9+ts-modulo", "injecao", TQ('import { Pool } from "pg";\n\n'), False)
     add("K9-ts-script", "injecao", TQ(""), True)
     add("K9-ts-module-exports", "injecao", TQ('import { Pool } from "pg";\n\n', "\nmodule.exports = { runQuery };\n"), True)
@@ -3545,14 +3540,14 @@ def _casos_ciclo5b() -> dict:
     add("K9-ts-eval", "injecao", TQ('import { Pool } from "pg";\n\n', "\nexport function d(n: string) { return eval(n); }\n"), True)
 
     # ---- recall: requests.request / session.request (K1 role: argument 1 or url=)
-    RQ = lambda corpo: {"src/c.py": "import requests\n\n\ndef chamar(session, method, target, url):\n    " + corpo + "\n"}
+    RQ = lambda body: {"src/c.py": "import requests\n\n\ndef chamar(session, method, target, url):\n    " + body + "\n"}
     add("R-requests-request", "ssrf_xxe_redirect", RQ('return requests.request("GET", url)'), True)
     add("R-session-request", "ssrf_xxe_redirect", RQ("return session.request(method, target)"), True)
     add("R-self-session-request-kw", "ssrf_xxe_redirect", RQ("return self.http_session.request(method=method, url=target)"), True)
     add("R-requests-request-literais", "ssrf_xxe_redirect", RQ('return requests.request("GET", "https://api.example.test/v1")'), False)
 
     # ---- L2: the checked URL (or the value it was parsed from) rebound between guard and sink loses the credit
-    JU = lambda meio: {"src/F.java": D("""
+    JU = lambda middle: {"src/F.java": D("""
         import java.net.*;
         import java.util.*;
 
@@ -3566,10 +3561,10 @@ def _casos_ciclo5b() -> dict:
                 new URL(base).openConnection();
             }
         }
-    """) % textwrap.indent(D(meio), "        ")}
+    """) % textwrap.indent(D(middle), "        ")}
     add("L2+java-sem-religar", "ssrf_xxe_redirect", JU(""), False)
     add("L2-java-religado", "ssrf_xxe_redirect", JU("base = base + path;"), True)
-    JF2 = lambda mod, meio: {"src/F.java": D("""
+    JF2 = lambda mod, middle: {"src/F.java": D("""
         import java.net.*;
         import java.util.*;
 
@@ -3588,12 +3583,12 @@ def _casos_ciclo5b() -> dict:
                 new URL(this.base).openConnection();
             }
         }
-    """) % (mod, textwrap.indent(D(meio), "        "))}
+    """) % (mod, textwrap.indent(D(middle), "        "))}
     add("L2+java-campo-sem-chamada", "ssrf_xxe_redirect", JF2("", ""), False)
     add("L2+java-campo-final-com-chamada", "ssrf_xxe_redirect", JF2("final ", "atualizar();"), False)
     add("L2-java-campo-com-chamada", "ssrf_xxe_redirect", JF2("", "atualizar();"), True)
     add("L2-java-concatenado", "ssrf_xxe_redirect", JU("base += path;"), True)
-    RU = lambda meio: {"src/f.rs": D("""
+    RU = lambda middle: {"src/f.rs": D("""
         use url::Url;
 
         const HOSTS: [&str; 1] = ["a.example.test"];
@@ -3607,12 +3602,12 @@ def _casos_ciclo5b() -> dict:
             reqwest::get(&base).await.map_err(|e| e.to_string())?;
             Ok(())
         }
-    """) % textwrap.indent(D(meio), "    ")}
+    """) % textwrap.indent(D(middle), "    ")}
     add("L2+rust-sem-religar", "ssrf_xxe_redirect", RU(""), False)
     add("L2-rust-sombra", "ssrf_xxe_redirect", RU('let base = format!("{}{}", base, path);'), True)
     add("L2-rust-religado", "ssrf_xxe_redirect", RU("let mut base = base;\nbase = path;"), True)
 
-    PU = lambda meio: {"src/c.py": D("""
+    PU = lambda middle: {"src/c.py": D("""
         import requests
         from urllib.parse import urlparse
 
@@ -3625,11 +3620,11 @@ def _casos_ciclo5b() -> dict:
                 raise ValueError(u)
         %s
             return requests.get(u, timeout=5)
-    """) % textwrap.indent(D(meio), "    ")}
+    """) % textwrap.indent(D(middle), "    ")}
     add("L2+py-sem-religar", "ssrf_xxe_redirect", PU(""), False)
     add("L2-py-religado", "ssrf_xxe_redirect", PU("u = u + path"), True)
     add("L2-py-concatenado", "ssrf_xxe_redirect", PU("u += path"), True)
-    TU = lambda meio: {"src/c.ts": D("""
+    TU = lambda middle: {"src/c.ts": D("""
         const HOSTS = new Set(["a.example.test"]);
 
         export async function f(base: string, path: string) {
@@ -3638,10 +3633,10 @@ def _casos_ciclo5b() -> dict:
         %s
           return fetch(base);
         }
-    """) % textwrap.indent(D(meio), "  ")}
+    """) % textwrap.indent(D(middle), "  ")}
     add("L2+ts-sem-religar", "ssrf_xxe_redirect", TU(""), False)
     add("L2-ts-religado", "ssrf_xxe_redirect", TU("base = base + path;"), True)
-    TU5 = lambda meio, sink="fetch(u)": {"src/c.ts": D("""
+    TU5 = lambda middle, sink="fetch(u)": {"src/c.ts": D("""
         const HOSTS = ["a.example.test"];
 
         export async function f(raw: string, other: string) {
@@ -3650,7 +3645,7 @@ def _casos_ciclo5b() -> dict:
         %s
           return %s;
         }
-    """) % (textwrap.indent(D(meio), "  "), sink)}
+    """) % (textwrap.indent(D(middle), "  "), sink)}
     add("L1+ts-url-sem-mutacao", "ssrf_xxe_redirect", TU5(""), False)
     add("L1-ts-url-hostname-escrito", "ssrf_xxe_redirect", TU5("u.hostname = other;"), True)
     add("L1-ts-url-href-escrito", "ssrf_xxe_redirect", TU5("u.href = other;"), True)
@@ -3659,7 +3654,7 @@ def _casos_ciclo5b() -> dict:
     add("L1+ts-url-copia-mutada-sink-no-texto", "ssrf_xxe_redirect", TU5("u.host = other;", "fetch(raw)"), False)
 
     # ---- K6 construction-then-check inside any block
-    JO = lambda corpo: {"src/D.java": D("""
+    JO = lambda body: {"src/D.java": D("""
         import java.io.*;
         import java.util.Base64;
 
@@ -3670,34 +3665,34 @@ def _casos_ciclo5b() -> dict:
                 return obj;
             }
         }
-    """) % textwrap.indent(D(corpo), "        ")}
-    FILTRO = 'in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("x.y.Order;!*"));'
+    """) % textwrap.indent(D(body), "        ")}
+    FILTER = 'in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("x.y.Order;!*"));'
     add("K6+java-try-recursos", "desserializacao", JO("""
         try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)))) {
             %s
             obj = in.readObject();
         }
-    """ % FILTRO), False)
+    """ % FILTER), False)
     add("K6+java-dentro-if", "desserializacao", JO("""
         if (raw != null) {
             ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)));
             %s
             obj = in.readObject();
         }
-    """ % FILTRO), False)
+    """ % FILTER), False)
     add("K6-java-try-nao-primeiro", "desserializacao", JO("""
         try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)))) {
             System.out.println(in);
             %s
             obj = in.readObject();
         }
-    """ % FILTRO), True)
+    """ % FILTER), True)
     add("K6-java-try-aninhado", "desserializacao", JO("""
         try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream((byte[]) new ObjectInputStream(System.in).readObject()))) {
             %s
             obj = in.readObject();
         }
-    """ % FILTRO), True)
+    """ % FILTER), True)
     add("K6-java-try-curinga", "desserializacao", JO("""
         try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(raw)))) {
             in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("x.y.*;*"));
@@ -3710,8 +3705,8 @@ def _casos_ciclo5b() -> dict:
             %s
             obj = in2.readObject();
         }
-    """ % FILTRO), True)
-    RK6 = lambda meio: {"src/w.rs": D("""
+    """ % FILTER), True)
+    RK6 = lambda middle: {"src/w.rs": D("""
         use std::fs;
         use std::path::PathBuf;
 
@@ -3727,7 +3722,7 @@ def _casos_ciclo5b() -> dict:
             }
             fs::read(&p).map_err(|e| e.to_string())
         }
-    """) % textwrap.indent(D(meio), "        ")}
+    """) % textwrap.indent(D(middle), "        ")}
     add("K6+rust-toda-definicao-guardada", "caminho", RK6("""
         p = fs::canonicalize(p.join(DEFAULT_PAGE)).map_err(|e| e.to_string())?;
         if !p.starts_with(base) {
@@ -3759,7 +3754,7 @@ def _casos_ciclo5b() -> dict:
     add("K7-parametro-sombreia", "desserializacao", {"src/D.java": JK7('private static final ObjectInputFilter F = ObjectInputFilter.Config.createFilter("x.y.Order;!*");')["src/D.java"].replace("Object ler(InputStream src)", "Object ler(InputStream src, ObjectInputFilter F)")}, True)
 
     # ---- K8 MAC-verified decode (+ import lines covered by their call sites)
-    GK8 = lambda guarda, meio="": {"src/s.go": D("""
+    GK8 = lambda guard, middle="": {"src/s.go": D("""
         package s
 
         import (
@@ -3788,7 +3783,7 @@ def _casos_ciclo5b() -> dict:
         \tlog.Println(len(other))
         \treturn &v, true
         }
-    """) % (guarda, meio)}
+    """) % (guard, middle)}
     G_OK = "\tif !hmac.Equal(sig, sign(c.key, body)) {\n\t\treturn nil, false\n\t}"
     add("K8+go-hmac", "desserializacao", GK8(G_OK), False)
     add("K8-go-outro-buffer", "desserializacao", GK8(G_OK.replace("c.key, body", "c.key, other")), True)
@@ -3796,7 +3791,7 @@ def _casos_ciclo5b() -> dict:
     add("K8-go-chave-literal", "desserializacao", GK8(G_OK.replace("c.key", '[]byte("SENTINELA_FALSA_K")')), True)
     add("K8-go-religado", "desserializacao", GK8(G_OK, "\tbody = other"), True)
     add("K8-go-sem-guarda", "desserializacao", GK8(""), True)
-    PK8 = lambda guarda: {"src/s.py": D("""
+    PK8 = lambda guard: {"src/s.py": D("""
         import hashlib
         import hmac
         import pickle
@@ -3805,7 +3800,7 @@ def _casos_ciclo5b() -> dict:
         def load(key, sig, body, other):
         %s
             return pickle.loads(body)
-    """) % textwrap.indent(D(guarda), "    ")}
+    """) % textwrap.indent(D(guard), "    ")}
     add("K8+py-compare-digest", "desserializacao", PK8("""
         if not hmac.compare_digest(sig, hmac.new(key, body, hashlib.sha256).digest()):
             raise ValueError("sig")
@@ -3835,7 +3830,7 @@ def _casos_ciclo5b() -> dict:
     add("K8-go-import-sem-chamada", "desserializacao", {"src/i.go": 'package i\n\nimport (\n\t"encoding/gob"\n)\n\nvar _ = gob.Register\n'}, True)
 
     # ---- K12 body-proved masking helpers (segredos)
-    PK12 = lambda corpo: {"src/m.py": D("""
+    PK12 = lambda body: {"src/m.py": D("""
         import logging
 
         logger = logging.getLogger(__name__)
@@ -3847,7 +3842,7 @@ def _casos_ciclo5b() -> dict:
 
         def entrar(token):
             logger.info("token=%%s", _hide(token))
-    """) % corpo}
+    """) % body}
     add("K12+py-fatia-curta", "segredos", PK12('return v[:2] + "***" if v else ""'), False)
     add("K12+py-literal", "segredos", PK12('return "***"'), False)
     add("K12-py-valor-inteiro", "segredos", PK12('return v + "***"'), True)
@@ -3855,7 +3850,7 @@ def _casos_ciclo5b() -> dict:
     add("K12-py-fatia-longa", "segredos", PK12('return v[:8] + "***"'), True)
     add("K12-py-ramo-devolve-valor", "segredos", PK12('return v[:2] + "***" if v else v'), True)
     add("K12-py-fatia-final-aberta", "segredos", PK12('return v[2:] + "***"'), True)
-    TK12 = lambda corpo: {"src/m.ts": D("""
+    TK12 = lambda body: {"src/m.ts": D("""
         function hide(v: string): string {
           %s
         }
@@ -3863,13 +3858,13 @@ def _casos_ciclo5b() -> dict:
         export function entrar(token: string) {
           console.log("token", hide(token));
         }
-    """) % corpo}
+    """) % body}
     add("K12+ts-slice", "segredos", TK12('return v ? v.slice(0, 4) + "***" : "";'), False)
     add("K12-ts-slice-longo", "segredos", TK12('return v.slice(0, 12) + "***";'), True)
     add("K12-ts-substring-aberto", "segredos", TK12('return v.substring(4) + "***";'), True)
 
     # ---- K10 validated argv for non-shell exec (+ aliases)
-    TK10 = lambda api, corpo: {"src/g.ts": D("""
+    TK10 = lambda api, body: {"src/g.ts": D("""
         import { execFile, exec } from "node:child_process";
         import { promisify } from "node:util";
 
@@ -3879,14 +3874,14 @@ def _casos_ciclo5b() -> dict:
         export async function historico(repo: string, d: string, userArg: string) {
         %s
         }
-    """) % (api, textwrap.indent(D(corpo), "  "))}
-    CHECA = 'if (!/^[a-z0-9-]{1,40}$/.test(repo)) return;\n'
-    add("K10+ts-alias-execfile", "injecao", TK10("execFile", CHECA + 'await run("git", ["log", `${DIR}/${repo}`]);'), False)
+    """) % (api, textwrap.indent(D(body), "  "))}
+    CHECKS = 'if (!/^[a-z0-9-]{1,40}$/.test(repo)) return;\n'
+    add("K10+ts-alias-execfile", "injecao", TK10("execFile", CHECKS + 'await run("git", ["log", `${DIR}/${repo}`]);'), False)
     add("K10+ts-prefixo-literal", "injecao", TK10("execFile", 'if (!/^[0-9-]{1,10}$/.test(d)) return;\nawait run("git", ["log", "--since=" + d]);'), False)
-    add("K10-ts-alias-shell", "injecao", TK10("exec", CHECA + "await run(`git log ${repo}`);"), True)
+    add("K10-ts-alias-shell", "injecao", TK10("exec", CHECKS + "await run(`git log ${repo}`);"), True)
     add("K10-ts-sem-checagem", "injecao", TK10("execFile", 'await run("git", [userArg]);'), True)
-    add("K10-ts-programa-dinamico", "injecao", TK10("execFile", CHECA + 'await run(repo, ["log"]);'), True)
-    add("K10-ts-checagem-outro", "injecao", TK10("execFile", CHECA + 'await run("git", ["log", userArg]);'), True)
+    add("K10-ts-programa-dinamico", "injecao", TK10("execFile", CHECKS + 'await run(repo, ["log"]);'), True)
+    add("K10-ts-checagem-outro", "injecao", TK10("execFile", CHECKS + 'await run("git", ["log", userArg]);'), True)
     add("K10-ts-traco-inicial", "injecao", TK10("execFile", 'await run("git", ["log", "-" + userArg]);'), True)
     K10D = lambda rx: {"src/g.ts": D("""
         import { execFile } from "node:child_process";
@@ -3917,7 +3912,7 @@ def _casos_ciclo5b() -> dict:
     """)}, True)
 
     # ---- K11 composed SQL: inline literal ranges, numeric helpers, helper bodies
-    GK11 = lambda lista: {"src/q.go": D("""
+    GK11 = lambda sequence: {"src/q.go": D("""
         package q
 
         import (
@@ -3938,10 +3933,10 @@ def _casos_ciclo5b() -> dict:
         \t}
         \tdb.Query("SELECT * FROM t WHERE "+strings.Join(where, " AND "), args...)
         }
-    """) % lista}
+    """) % sequence}
     add("K11+go-range-literal", "injecao", GK11('[]string{"state", "kind"}'), False)
     add("K11-go-range-requisicao", "injecao", GK11("keysFromRequest"), True)
-    PK11 = lambda lista: {"src/q.py": D("""
+    PK11 = lambda sequence: {"src/q.py": D("""
         def listar(cur, q, chaves):
             where, args = [], []
             for c in %s:
@@ -3949,25 +3944,25 @@ def _casos_ciclo5b() -> dict:
                     args.append(q[c])
                     where.append(c + " = %%s")
             cur.execute("SELECT * FROM t WHERE " + " AND ".join(where), args)
-    """) % lista}
+    """) % sequence}
     add("K11+py-for-tupla-literal", "injecao", PK11('("state", "kind")'), False)
     add("K11-py-for-parametro", "injecao", PK11("chaves"), True)
     add("K11-py-for-lista-mutavel-nomeada", "injecao", {"src/q.py": "COLS = [\"state\", \"kind\"]\n\n\n" + PK11("COLS")["src/q.py"]}, True)
-    PK11n = lambda corpo: {"src/q.py": D("""
+    PK11n = lambda body: {"src/q.py": D("""
         def _num(n):
             %s
 
 
         def listar(cur, n, args):
             cur.execute("SELECT * FROM t LIMIT " + _num(n), args)
-    """) % corpo}
+    """) % body}
     # C7-2: the receiver must be a proven handle (`cur = conn.cursor()`); a bare parameter receiver keeps the lens
     add("K11+py-ajudante-numerico", "injecao", {"src/q.py": PK11n("return str(int(n))")["src/q.py"].replace(
         "def listar(cur, n, args):\n", "def listar(conn, n, args):\n    cur = conn.cursor()\n")}, False)
     add("K11-py-ajudante-numerico-receptor-parametro", "injecao", PK11n("return str(int(n))"), True)
     add("K11-py-ajudante-texto", "injecao", PK11n("return str(n)"), True)
 
-    PK11h = lambda lista: {"src/q.py": D("""
+    PK11h = lambda sequence: {"src/q.py": D("""
         def _where(filtros, chaves):
             partes = []
             for c in %s:
@@ -3978,12 +3973,12 @@ def _casos_ciclo5b() -> dict:
 
         def listar(cur, filtros, chaves, args):
             cur.execute("SELECT * FROM t WHERE " + _where(filtros, chaves), args)
-    """) % lista}
+    """) % sequence}
     add("K11+py-ajudante-composto", "injecao", PK11h('("state", "kind")'), False)
     add("K11-py-ajudante-composto-parametro", "injecao", PK11h("chaves"), True)
 
     # ---- K13 redacting custom formatters (segredos, Rust Debug)
-    RK13 = lambda derive, campo, uso='let config = Conf::from_env();\n    println!("{:?}", config);': {"src/c.rs": D("""
+    RK13 = lambda derive, field, usage='let config = Conf::from_env();\n    println!("{:?}", config);': {"src/c.rs": D("""
         use std::fmt;
 
         %sstruct Conf {
@@ -4006,26 +4001,26 @@ def _casos_ciclo5b() -> dict:
         pub fn run() {
             %s
         }
-    """) % (derive, campo, uso)}
+    """) % (derive, field, usage)}
     add("K13+rust-debug-redigido", "segredos", RK13("", '&"<hidden>"'), False)
     add("K13-rust-debug-le-segredo", "segredos", RK13("", "&self.api_key"), True)
     add("K13-rust-derive", "segredos", RK13("#[derive(Clone)]\n#[derive(Debug)]\n", '&"<hidden>"'), True)
     add("K13-rust-tipo-desconhecido", "segredos", RK13("", '&"<hidden>"', 'let config = load();\n    println!("{:?}", config);'), True)
 
     # ---- K14 projection vs whole-record serialization (segredos)
-    TK14 = lambda saida: {"src/u.ts": D("""
+    TK14 = lambda output: {"src/u.ts": D("""
         import { ServerResponse } from "http";
 
         export function perfil(res: ServerResponse, user: { id: string; name: string; passwordHash: string }) {
           %s
         }
-    """) % saida}
+    """) % output}
     add("K14+ts-projecao", "segredos", TK14("res.end(JSON.stringify({ id: user.id, name: user.name }));"), False)
     add("K14-ts-registro-inteiro", "segredos", TK14("res.end(JSON.stringify(user));"), True)
     add("K14-ts-espalhamento", "segredos", TK14("res.end(JSON.stringify({ ...user, extra: 1 }));"), True)
     add("K14-ts-json-espalhamento", "segredos", TK14("res.json({ ...user, extra: 1 });"), True)
 
-    TK14b = lambda saida: {"src/m.ts": D("""
+    TK14b = lambda output: {"src/m.ts": D("""
         interface Conta {
           id: string;
           apiKey: string;
@@ -4034,13 +4029,13 @@ def _casos_ciclo5b() -> dict:
         export function mostrar(res: any, c: Conta) {
           %s
         }
-    """) % saida}
+    """) % output}
     add("K14+ts-tipo-projecao", "segredos", TK14b("res.json({ id: c.id });"), False)
     add("K14-ts-tipo-inteiro", "segredos", TK14b("res.json(c);"), True)
     add("K14-ts-tipo-espalhado", "segredos", TK14b("res.json({ ...c, ok: true });"), True)
 
     # ---- K15 benign call statements before the guard exit
-    GK15 = lambda corpo: {"src/h.go": D("""
+    GK15 = lambda body: {"src/h.go": D("""
         package h
 
         import (
@@ -4056,12 +4051,12 @@ def _casos_ciclo5b() -> dict:
         \t}
         \tos.ReadFile(filepath.Join("/srv/data", name))
         }
-    """) % textwrap.indent(D(corpo), "\t\t")}
+    """) % textwrap.indent(D(body), "\t\t")}
     add("K15+go-notfound-return", "caminho", GK15("http.NotFound(w, r)\nreturn"), False)
     add("K15-go-sem-saida", "caminho", GK15("http.NotFound(w, r)"), True)
     add("K15-go-atribuicao", "caminho", GK15("name = defaultName\nreturn"), True)
     add("K15-go-laco", "caminho", GK15("for i := 0; i < 1; i++ {\n\thttp.NotFound(w, r)\n}\nreturn"), True)
-    TK15 = lambda corpo: {"src/h.ts": D("""
+    TK15 = lambda body: {"src/h.ts": D("""
         import * as fs from "fs";
         import * as path from "path";
 
@@ -4069,17 +4064,17 @@ def _casos_ciclo5b() -> dict:
           if (!/^[a-z0-9]{1,20}$/.test(t)) { %s }
           return fs.readFileSync(path.join("/srv/data", t));
         }
-    """) % corpo}
+    """) % body}
     add("K15+ts-writehead-end-return", "caminho", TK15('res.writeHead(400).end("denied"); return;'), False)
     add("K15-ts-sem-saida", "caminho", TK15('res.writeHead(400).end("denied");'), True)
     add("K15-ts-break", "caminho", TK15('res.writeHead(400).end("denied"); break;'), True)
 
     # ---- K16 same-file helpers in test-named files (never across files)
-    AJ16 = 'def clean(name):\n    if "/" in name or ".." in name:\n        raise ValueError(name)\n    return name\n'
-    USO16 = 'def ler(name):\n    n = clean(name)\n    return open(os.path.join("/srv/data", n), "rb")\n'
-    add("K16+py-mesmo-arquivo-teste", "caminho", {"src/test_h.py": "import os\n\n\n" + AJ16 + "\n\n" + USO16}, False)
-    add("K16-py-ajudante-so-no-teste", "caminho", {"src/h.py": "import os\nfrom test_h import clean\n\n\n" + USO16,
-                                                   "src/test_h.py": "import os\n\n\n" + AJ16}, True)
+    HELPER16 = 'def clean(name):\n    if "/" in name or ".." in name:\n        raise ValueError(name)\n    return name\n'
+    USAGE16 = 'def ler(name):\n    n = clean(name)\n    return open(os.path.join("/srv/data", n), "rb")\n'
+    add("K16+py-mesmo-arquivo-teste", "caminho", {"src/test_h.py": "import os\n\n\n" + HELPER16 + "\n\n" + USAGE16}, False)
+    add("K16-py-ajudante-so-no-teste", "caminho", {"src/h.py": "import os\nfrom test_h import clean\n\n\n" + USAGE16,
+                                                   "src/test_h.py": "import os\n\n\n" + HELPER16}, True)
 
     # ---- K17 borrow/view adapters in membership checks
     RK17 = lambda arg: {"src/k.rs": D("""
@@ -4137,7 +4132,7 @@ def _casos_ciclo5b() -> dict:
             }
         }
     """)}, True)
-    GL1 = lambda corpo: {"src/r.go": D("""
+    GL1 = lambda body: {"src/r.go": D("""
         package r
 
         import (
@@ -4155,7 +4150,7 @@ def _casos_ciclo5b() -> dict:
         \tdb.Query("SELECT * FROM t ORDER BY " + col)
         \treturn nil
         }
-    """) % corpo}
+    """) % body}
     add("L1-go-sink-no-ramo", "injecao", GL1('\t\tdb.Query("SELECT * FROM t ORDER BY " + col)'), True)
     add("L1+go-guarda-depois", "injecao", GL1('\t\tlog.Println("rejected")'), False)
     add("L1-ts-sink-no-ramo-mesma-linha", "injecao", {"src/r.ts": D("""
@@ -4179,7 +4174,7 @@ def _casos_ciclo5b() -> dict:
     """)}, False)
 
     # ---- recall: .request( on HTTP-client receivers (name part, or bound in the file to a client constructor)
-    RQ2 = lambda corpo: {"src/c.py": "import requests\nimport httpx\nimport urllib3\n\n\n" + D(corpo)}
+    RQ2 = lambda body: {"src/c.py": "import requests\nimport httpx\nimport urllib3\n\n\n" + D(body)}
     add("R-sessao-ligada", "ssrf_xxe_redirect", RQ2("""
         def f(m, target):
             s = requests.Session()
@@ -4244,7 +4239,7 @@ def _casos_ciclo5b() -> dict:
             }
         }
     """)}, True)
-    JF = lambda filtro: {"src/D.java": D("""
+    JF = lambda pattern_filter: {"src/D.java": D("""
         import java.io.*;
 
         class D {
@@ -4254,7 +4249,7 @@ def _casos_ciclo5b() -> dict:
                 return in.readObject();
             }
         }
-    """) % filtro}
+    """) % pattern_filter}
     add("L2-ois-com-duplo", "desserializacao", JF("com.**;!*"), True)
     add("L2-ois-gadget", "desserializacao", JF("org.apache.commons.collections.**;!*"), True)
     add("L2-ois-java-tudo", "desserializacao", JF("java.**;!*"), True)
@@ -4266,7 +4261,7 @@ def _casos_ciclo5b() -> dict:
     add("L2+ois-classe-e-limite", "desserializacao", JF("maxdepth=5;com.example.Order;java.lang.String;!*"), False)
 
     # ---- K3 conjunctive predicate helpers
-    RK3 = lambda corpo: {"src/f.rs": D("""
+    RK3 = lambda body: {"src/f.rs": D("""
         use std::fs;
         use std::path::Path;
 
@@ -4280,13 +4275,13 @@ def _casos_ciclo5b() -> dict:
             }
             fs::read_to_string(Path::new("/srv/tags").join(tag)).map_err(|e| e.to_string())
         }
-    """) % corpo}
+    """) % body}
     add("K3+rust-conjuncao", "caminho", RK3("!s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric())"), False)
     add("K3-rust-disjuncao", "caminho", RK3("s.is_empty() || s.chars().all(|c| c.is_ascii_alphanumeric())"), True)
     add("K3-rust-negacao", "caminho", RK3("!(s.contains(\"..\"))"), True)
     add("K3-rust-negacao-conjunto", "caminho", RK3("!(s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric()))"), True)
     add("K3-rust-sem-checagem", "caminho", RK3("!s.is_empty() && s.len() <= 40"), True)
-    PK3 = lambda corpo, lista='frozenset({"a.example.test", "b.example.test"})': {"src/h.py": D("""
+    PK3 = lambda body, sequence='frozenset({"a.example.test", "b.example.test"})': {"src/h.py": D("""
         import requests
         from urllib.parse import urlparse
 
@@ -4302,7 +4297,7 @@ def _casos_ciclo5b() -> dict:
             if not _host_ok(u):
                 raise ValueError(u)
             return requests.get(u, timeout=5)
-    """) % (lista, corpo)}
+    """) % (sequence, body)}
     add("K3+py-conjuncao", "ssrf_xxe_redirect", PK3('(p.scheme == "https" and p.hostname in _PERMITTED)'), False)
     add("K3-py-disjuncao", "ssrf_xxe_redirect", PK3('(p.scheme == "https" or p.hostname in _PERMITTED)'), True)
     add("K3-py-lista-mutavel", "ssrf_xxe_redirect", PK3('(p.scheme == "https" and p.hostname in _PERMITTED)', '{"a.example.test"}'), True)
@@ -4366,11 +4361,11 @@ def _casos_ciclo5b() -> dict:
     return C
 
 
-def _casos_ciclo6() -> dict:
+def _cycle6_cases() -> dict:
     D = textwrap.dedent
     C = {}
 
-    def add(n, lente, arquivos, kept): C[n] = (lente, arquivos, kept)
+    def add(n, lens, files, kept): C[n] = (lens, files, kept)
 
     # ---- M1a/M1c: file-level facts inside helper summaries
     TM1 = lambda base="const ROOT = resolve(\"/srv/files\");", extra="": {"src/f.ts": D("""
@@ -4401,7 +4396,7 @@ def _casos_ciclo6() -> dict:
     add("M1c-ts-base-let-var-no-texto", "caminho", TM1('let ROOT = resolve("/var/lib/app");'), True)
 
     # ---- M1b: brace-less returns in helpers
-    TM1b = lambda cedo="return null": {"src/v.ts": D("""
+    TM1b = lambda early="return null": {"src/v.ts": D("""
         const HOSTS = new Set(["a.example.test", "b.example.test"]);
         const FALLBACK = "https://a.example.test/";
 
@@ -4421,12 +4416,12 @@ def _casos_ciclo6() -> dict:
           if (!t) return;
           return fetch(t);
         }
-    """) % cedo}
+    """) % early}
     add("M1b+ts-retornos-sem-chaves", "ssrf_xxe_redirect", TM1b(), False)
     add("M1b-ts-retorno-cedo-de-dado", "ssrf_xxe_redirect", TM1b("return new URL(FALLBACK + s)"), True)
 
     # ---- M1d: extra disjuncts in JSON GUARD lines
-    GM1 = lambda guarda: {"src/v.go": D("""
+    GM1 = lambda guard: {"src/v.go": D("""
         package v
 
         import (
@@ -4454,11 +4449,11 @@ def _casos_ciclo6() -> dict:
         \t}
         \thttp.Get(t.String())
         }
-    """) % guarda}
+    """) % guard}
     add("M1d+go-disjuncao", "ssrf_xxe_redirect", GM1('if u.Hostname() != apiHost || (u.Port() != "" && u.Port() != "443")'), False)
     add("M1d-go-conjuncao-topo", "ssrf_xxe_redirect", GM1("if u.Hostname() != apiHost && strict"), True)
     add("M1d-go-atribuicao", "ssrf_xxe_redirect", GM1("if u.Hostname() != apiHost || (u = other) == nil"), True)
-    PM1 = lambda guarda: {"src/s.py": D("""
+    PM1 = lambda guard: {"src/s.py": D("""
         import hashlib
         import hmac
         import pickle
@@ -4472,7 +4467,7 @@ def _casos_ciclo6() -> dict:
             if %s:
                 raise PermissionError()
             return pickle.loads(body)
-    """) % guarda}
+    """) % guard}
     add("M1d+py-mac-disjuncao", "desserializacao", PM1("not ok or not hmac.compare_digest(sig, _mac(key, body))"), False)
     add("M1d-py-mac-conjuncao", "desserializacao", PM1("not ok and not hmac.compare_digest(sig, _mac(key, body))"), True)
     add("M1d-go-mac-sem-saida", "desserializacao", {"src/s.go": D("""
@@ -4542,17 +4537,17 @@ def _casos_ciclo6() -> dict:
     add("M2a-go-var", "caminho", GM2('var outDir = "/var/out"'), True)
 
     # ---- M2a (L1): a binding between the top level and the sink shadows the constant
-    GS = lambda corpo: {"src/s.go": "package s\n\nimport \"database/sql\"\n\nconst col = \"id\"\n\n" + corpo}
+    GS = lambda body: {"src/s.go": "package s\n\nimport \"database/sql\"\n\nconst col = \"id\"\n\n" + body}
     add("M2a+go-const-sql", "injecao", GS('func handler(db *sql.DB) { db.Query("SELECT * FROM t ORDER BY " + col) }\n'), False)
     add("M2a-go-parametro-sombra", "injecao", GS('func handler(db *sql.DB, col string) { db.Query("SELECT * FROM t ORDER BY " + col) }\n'), True)
-    TS = lambda assinatura, corpo='return db.query("SELECT * FROM t ORDER BY " + name);': {"src/s.ts": (
-        'import { Pool } from "pg";\n\nconst name = "id";\n\nexport async function handler(' + assinatura + ') {\n  '
-        + corpo + '\n}\n')}
+    TS = lambda signature, body='return db.query("SELECT * FROM t ORDER BY " + name);': {"src/s.ts": (
+        'import { Pool } from "pg";\n\nconst name = "id";\n\nexport async function handler(' + signature + ') {\n  '
+        + body + '\n}\n')}
     add("M2a+ts-const-sql", "injecao", TS("db: Pool"), False)
     add("M2a-ts-parametro-sombra", "injecao", TS("db: Pool, name: string"), True)
     add("M2a-ts-desestruturado-sombra", "injecao", TS("db: Pool, { name }: any"), True)
     add("M2a-ts-catch-sombra", "injecao", TS("db: Pool", 'try { await db.query("SELECT 1"); } catch (name) {\n    return db.query("SELECT * FROM t ORDER BY " + name);\n  }'), True)
-    JS = lambda corpo, assinatura="Statement st": {"src/S.java": D("""
+    JS = lambda body, signature="Statement st": {"src/S.java": D("""
         import java.sql.*;
         import java.util.*;
 
@@ -4563,12 +4558,12 @@ def _casos_ciclo6() -> dict:
         %s
             }
         }
-    """) % (assinatura, textwrap.indent(D(corpo), "        "))}
+    """) % (signature, textwrap.indent(D(body), "        "))}
     SQLJ = 'return st.executeQuery("SELECT * FROM t ORDER BY " + col);'
     add("M2a+java-const-sql", "injecao", JS(SQLJ), False)
     add("M2a-java-parametro-sombra", "injecao", JS(SQLJ, "Statement st, String col"), True)
     JSQ = JS(SQLJ, "Statement st, List<String> xs")["src/S.java"]
-    JV = lambda corpo: {"src/S.java": JSQ.replace(SQLJ, corpo)}
+    JV = lambda body: {"src/S.java": JSQ.replace(SQLJ, body)}
     add("M2a+java-local-outro-nome", "injecao", JV('String x = xs.get(0);\n        ' + SQLJ), False)
     add("M2a-java-local-sombra", "injecao", JV('String col = xs.get(0);\n        ' + SQLJ), True)
     LAMBDA = 'xs.forEach(%s -> { try { st.executeQuery("SELECT * FROM t ORDER BY " + col); } catch (SQLException e) { } });\n        return null;'
@@ -4592,7 +4587,7 @@ def _casos_ciclo6() -> dict:
     add("M2a-go-parametro-table", "injecao", {"src/t.go": 'package t\n\nimport "database/sql"\n\nconst table = "users"\n\n'
         'func q(db *sql.DB, table string) { db.Query("SELECT * FROM " + table) }\n'}, True)
     # ---- M2a (L1 round 2): parameter lists spanning lines; whole-file binding scan
-    TSN = lambda corpo: {"src/m.ts": 'import { Pool } from "pg";\n\nconst name = "id";\n\n' + D(corpo)}
+    TSN = lambda body: {"src/m.ts": 'import { Pool } from "pg";\n\nconst name = "id";\n\n' + D(body)}
     add("M2a-ts-assinatura-multilinha", "injecao", TSN("""
         export async function handler(
           db: Pool,
@@ -4645,13 +4640,13 @@ def _casos_ciclo6() -> dict:
         }
     """)}, True)
     # ---- M2a (L2 round 2): long signatures and Java binding forms
-    muitos = "".join("  a%d: string,\n" % k for k in range(11))
+    many = "".join("  a%d: string,\n" % k for k in range(11))
     add("M2a-ts-desestruturado-longo", "injecao", {"src/q.ts": 'import { Pool } from "pg";\n\nconst table = "users";\n\n'
         "interface Args { [k: string]: string }\n\nexport async function q(db: Pool, {\n"
         + "".join("  a%d,\n" % k for k in range(11)) + "  table,\n}: Args) {\n"
         '  return db.query("SELECT * FROM " + table);\n}\n'}, True)
     add("M2a-ts-arrow-longa", "injecao", {"src/q.ts": 'import { Pool } from "pg";\n\nconst table = "users";\n\n'
-        "export const q = async (\n  db: Pool,\n" + muitos + "  table: string,\n) => {\n"
+        "export const q = async (\n  db: Pool,\n" + many + "  table: string,\n) => {\n"
         '  return db.query("SELECT * FROM " + table);\n};\n'}, True)
     add("M2a-go-assinatura-longa", "injecao", {"src/q.go": 'package q\n\nimport "database/sql"\n\nconst table = "users"\n\n'
         "func Q(\n\tdb *sql.DB,\n" + "".join("\ta%d string,\n" % k for k in range(12)) + "\ttable string,\n) {\n"
@@ -4663,7 +4658,7 @@ def _casos_ciclo6() -> dict:
     add("M2a-go-generica-multilinha", "injecao", GG('func Q[T ~string](\n\tdb *sql.DB,\n\ttable T,\n) {\n\tdb.Query("SELECT * FROM " + string(table))\n}'), True)
     add("M2a-go-generica-colchetes-aninhados", "injecao", GG('func Q[E any, T ~[]E](\n\tdb *sql.DB,\n\ttable string,\n\t_ T,\n) {\n\tdb.Query("SELECT * FROM " + table)\n}'), True)
     add("M2a-go-metodo-receptor-generico", "injecao", GG('func (s *S[K]) Q(\n\tdb *sql.DB,\n\ttable string,\n) {\n\tdb.Query("SELECT * FROM " + table)\n}'), True)
-    JB = lambda corpo: {"src/A.java": "import java.sql.*;\n\nclass A {\n    private static final String col = \"id\";\n\n" + D(corpo) + "}\n"}
+    JB = lambda body: {"src/A.java": "import java.sql.*;\n\nclass A {\n    private static final String col = \"id\";\n\n" + D(body) + "}\n"}
     add("M2a-java-instanceof-padrao", "injecao", JB("""
         ResultSet q(Statement st, Object o) throws SQLException {
             if (o instanceof String col && !col.isEmpty()) {
@@ -4695,14 +4690,14 @@ def _casos_ciclo6() -> dict:
         }
     """)}, True)
 
-    PS2 = lambda prog, uso: {"src/r2.py": "import subprocess\nfrom subprocess import PIPE, Popen\n\n\ndef rodar(user):\n    p = " + prog + "\n    p.wait\n    " + uso + "\n"}
+    PS2 = lambda prog, usage: {"src/r2.py": "import subprocess\nfrom subprocess import PIPE, Popen\n\n\ndef rodar(user):\n    p = " + prog + "\n    p.wait\n    " + usage + "\n"}
     add("STDIN+py-popen-duas-etapas", "injecao", PS2('subprocess.Popen(["bash"], stdin=PIPE)', "p.communicate(user)"), True)
     add("STDIN+py-popen-stdin-write", "injecao", PS2('Popen(["sh", "-s"], stdin=PIPE)', "p.stdin.write(user)"), True)
     add("STDIN-py-popen-sort", "injecao", PS2('Popen(["sort"], stdin=PIPE)', "p.communicate(user)"), False)
     add("STDIN-py-popen-literal", "injecao", PS2('Popen(["bash"], stdin=PIPE)', 'p.communicate(b"echo ok")'), False)
 
     # ---- L1: a shell/interpreter fed data through stdin is code injection
-    PS = lambda chamada: {"src/r.py": "import subprocess\nfrom subprocess import PIPE, Popen\n\n\ndef rodar(user, data):\n    " + chamada + "\n"}
+    PS = lambda call: {"src/r.py": "import subprocess\nfrom subprocess import PIPE, Popen\n\n\ndef rodar(user, data):\n    " + call + "\n"}
     add("STDIN+py-sh-input", "injecao", PS('subprocess.run(["sh"], input=user)'), True)
     add("STDIN+py-bash-s-input", "injecao", PS('subprocess.run(["bash", "-s"], input=data)'), True)
     add("STDIN+py-popen-communicate", "injecao", PS('Popen(["bash"], stdin=PIPE).communicate(user)'), True)
@@ -4711,7 +4706,7 @@ def _casos_ciclo6() -> dict:
     add("STDIN-py-sh-literal", "injecao", PS('subprocess.run(["sh"], input="echo ok")'), False)
 
     # ---- M2b: process-builder I/O redirection is not command text
-    RM2b = lambda cadeia: {"src/p.rs": D("""
+    RM2b = lambda chain: {"src/p.rs": D("""
         use std::fs::File;
         use std::process::{Command, Stdio};
 
@@ -4725,12 +4720,12 @@ def _casos_ciclo6() -> dict:
             %s.status()?;
             Ok(())
         }
-    """) % cadeia}
+    """) % chain}
     add("M2b+rust-stdout", "injecao", RM2b('Command::new("pg_dump").arg("--no-owner").arg(&db).stdout(Stdio::from(file))'), False)
     add("M2b-rust-shell", "injecao", RM2b('Command::new("sh").arg("-c").arg(cmd).stdout(Stdio::piped())'), True)
     add("M2b-rust-arg-cru", "injecao", RM2b('Command::new("tool").arg(&raw).stdout(Stdio::from(file))'), True)
     # ---- M3: K6 for returned values
-    RM3 = lambda ramo, ret="Ok(p)": {"src/w.rs": D("""
+    RM3 = lambda branch, ret="Ok(p)": {"src/w.rs": D("""
         use std::fs;
         use std::io;
         use std::path::PathBuf;
@@ -4757,19 +4752,19 @@ def _casos_ciclo6() -> dict:
             let p = locate(req, "")?;
             fs::read(p)
         }
-    """) % (textwrap.indent(D(ramo), "        "), ret)}
-    GUARDADO = """
+    """) % (textwrap.indent(D(branch), "        "), ret)}
+    GUARDED = """
         p = fs::canonicalize(p.join("index.html"))?;
         if !p.starts_with(&root) {
             return Err(denied());
         }
     """
-    add("M3+rust-toda-definicao", "caminho", RM3(GUARDADO), False)
+    add("M3+rust-toda-definicao", "caminho", RM3(GUARDED), False)
     add("M3-rust-definicao-sem-guarda", "caminho", RM3('p = p.join("index.html");'), True)
-    add("M3-rust-retorna-outra-expressao", "caminho", RM3(GUARDADO, "Ok(p.join(extra))"), True)
+    add("M3-rust-retorna-outra-expressao", "caminho", RM3(GUARDED, "Ok(p.join(extra))"), True)
 
     # ---- M4a: tuple returns (only the first name is credited)
-    PM4 = lambda ajudante, chamada: {"src/q.py": D("""
+    PM4 = lambda helper, call: {"src/q.py": D("""
         ALLOWED_COLS = ("state", "kind")
 
 
@@ -4778,7 +4773,7 @@ def _casos_ciclo6() -> dict:
 
         def listar(cur, filters):
             %s
-    """) % (D(ajudante).strip().replace("\n", "\n"), chamada)}
+    """) % (D(helper).strip().replace("\n", "\n"), call)}
     WHERE = """
         def _where(f):
             parts, params = [], []
@@ -4794,7 +4789,7 @@ def _casos_ciclo6() -> dict:
     add("M4a-py-primeiro-cru", "injecao", PM4('def _where(f):\n    return f.get("x"), "a"', 'where, params = _where(filters)\n    cur.execute("SELECT * FROM t" + where, params)'), True)
 
     # ---- M4b: conditional expressions in composed SQL
-    JM4 = lambda sufixo: {"src/Q.java": D("""
+    JM4 = lambda suffix: {"src/Q.java": D("""
         import java.sql.*;
         import java.util.*;
 
@@ -4807,11 +4802,11 @@ def _casos_ciclo6() -> dict:
                 return c.createStatement().executeQuery(sql);
             }
         }
-    """) % sufixo}
+    """) % suffix}
     add("M4b+java-ternario-literais", "injecao", JM4('(descending ? " DESC" : " ASC")'), False)
     add("M4b-java-ternario-dado", "injecao", JM4('(descending ? dir : " ASC")'), True)
     # ---- M5: origins across continuation lines and through private callees; immutable map lookups
-    JM5 = lambda chave, mod="private", extra="": {"src/S.java": D("""
+    JM5 = lambda key, mod="private", extra="": {"src/S.java": D("""
         import java.sql.*;
         import java.util.*;
 
@@ -4830,7 +4825,7 @@ def _casos_ciclo6() -> dict:
                 return List.of();
             }
         }
-    """) % (chave, textwrap.indent(D(extra), "    "), mod)}
+    """) % (key, textwrap.indent(D(extra), "    "), mod)}
     add("M5+java-privado-multilinha", "injecao", JM5('q.getOrDefault("s", "name")'), False)
     add("M5-java-publico", "injecao", JM5('q.getOrDefault("s", "name")', "public"), True)
     add("M5-java-segundo-chamador-cru", "injecao", JM5('q.getOrDefault("s", "name")', extra="""
@@ -4861,7 +4856,7 @@ def _casos_ciclo6() -> dict:
     add("M5-java-mapa-sombreado-parametro", "injecao", JM("Statement st, Map<String, String> q, Map<String, String> SORTS"), True)
 
     # ---- M7: MAC verification completed (disjuncts, method on the same receiver, encode-only package uses)
-    GM7 = lambda guarda, extra="": {"src/c.go": D("""
+    GM7 = lambda guard, extra="": {"src/c.go": D("""
         package c
 
         import (
@@ -4904,14 +4899,14 @@ def _casos_ciclo6() -> dict:
         \treturn &v, true
         }
         %s
-    """) % (guarda, extra)}
+    """) % (guard, extra)}
     add("M7+go-metodo-receptor", "desserializacao", GM7("if !ok || err != nil || !hmac.Equal(sig, c.mac(body))"), False)
     add("M7-go-outro-buffer", "desserializacao", GM7("if !hmac.Equal(sig, c.mac(other))"), True)
     add("M7-go-outro-tipo-receptor", "desserializacao", GM7("if !hmac.Equal(sig, o.mac(body))"), True)
     add("M7+go-so-codificacao", "desserializacao", {"src/e.go": 'package e\n\nimport (\n\t"bytes"\n\t"encoding/gob"\n)\n\nfunc Enc(v any) []byte {\n\tvar b bytes.Buffer\n\tgob.NewEncoder(&b).Encode(v)\n\treturn b.Bytes()\n}\n'}, False)
     add("M7-go-pacote-como-valor", "desserializacao", GM7("if !hmac.Equal(sig, c.mac(body))", "\nvar _ = gob.Register\n"), True)
     # ---- M8a (K14b): projection helpers (M8b NOT implemented: decision)
-    TM8 = lambda ajudante, uso="const body = toPublic(user, n);\n  res.end(JSON.stringify(body));": {"src/p.ts": D("""
+    TM8 = lambda helper, usage="const body = toPublic(user, n);\n  res.end(JSON.stringify(body));": {"src/p.ts": D("""
         import { ServerResponse } from "http";
 
         interface UserRow {
@@ -4925,7 +4920,7 @@ def _casos_ciclo6() -> dict:
         export function perfil(res: ServerResponse, user: UserRow, n: number) {
           %s
         }
-    """) % (ajudante, uso)}
+    """) % (helper, usage)}
     PUB = "function toPublic(u: UserRow, n: number) { return { name: u.name, bio: u.bio, followers: n }; }"
     add("M8a+ts-projecao", "segredos", TM8(PUB), False)
     add("M8a+ts-projecao-await", "segredos", TM8(PUB.replace("function", "async function"), "const body = await toPublic(user, n);\n  res.end(JSON.stringify(body));"), False)
@@ -4936,7 +4931,7 @@ def _casos_ciclo6() -> dict:
     add("M8a-ts-chave-secreta", "segredos", TM8("function toPublic(u: UserRow, n: number) { return { name: u.name, passwordHash: n }; }"), True)
     add("M8a-ts-sem-modulo", "segredos", {"src/p.ts": TM8(PUB)["src/p.ts"].replace('import { ServerResponse } from "http";', "").replace("export function", "function")}, True)
     # ---- M9: numeric helpers inside other calls; rune helper only with len(..) arguments
-    GM9 = lambda ajudante, arg="len(args)": {"src/q.go": D("""
+    GM9 = lambda helper, arg="len(args)": {"src/q.go": D("""
         package q
 
         import (
@@ -4958,10 +4953,10 @@ def _casos_ciclo6() -> dict:
         \t}
         \tdb.Query("SELECT * FROM t WHERE "+strings.Join(where, " AND "), args...)
         }
-    """) % (ajudante, arg)}
-    RUNA = "func h(n int) string { return string(rune('0' + n)) }"
-    add("M9+go-runa-len", "injecao", GM9(RUNA), False)
-    add("M9-go-runa-inteiro-qualquer", "injecao", GM9(RUNA, "userInt"), True)
+    """) % (helper, arg)}
+    RUNE = "func h(n int) string { return string(rune('0' + n)) }"
+    add("M9+go-runa-len", "injecao", GM9(RUNE), False)
+    add("M9-go-runa-inteiro-qualquer", "injecao", GM9(RUNE, "userInt"), True)
     add("M9-go-runa-sem-base", "injecao", GM9("func h(n int) string { return string(rune(n)) }"), True)
     add("M9+go-itoa-aninhado", "injecao", {"src/q.go": GM9("func h(n int) string { return strconv.Itoa(n) }", "userInt")["src/q.go"].replace('\t"strings"\n', '\t"strconv"\n\t"strings"\n')}, False)
     # ---- M10: TS argv held in a const array
@@ -4989,57 +4984,57 @@ def _casos_ciclo6() -> dict:
     add("M10-ts-argv-repassado", "injecao", TM10(ARGV, "console.log(argv);"), True)
     add("M10-ts-argv-sem-checagem", "injecao", TM10('["log", `--author=${extra}`]'), True)
     # ---- M10b: argv proof steps (options helper, numeric forms, disjunct guards, separated format regexes)
-    def TB(corpo, ajudante=""):
+    def TB(body, helper=""):
         return {"src/b.ts": (
             'import { execFile } from "node:child_process";\nimport { promisify } from "node:util";\n\n'
             'const run = promisify(execFile);\nconst BASE = "/srv/data";\nconst MAX_N = 200;\n'
-            'const DAY_RE = /^\\d{4}-\\d{2}-\\d{2}$/;\n\n' + ajudante + '\n\n'
+            'const DAY_RE = /^\\d{4}-\\d{2}-\\d{2}$/;\n\n' + helper + '\n\n'
             'export async function handler(res: any, url: URL, q: URLSearchParams, raw: string, strict: boolean) {\n'
-            + textwrap.indent(D(corpo).strip(), "  ") + '\n}\n')}
+            + textwrap.indent(D(body).strip(), "  ") + '\n}\n')}
     OPTS = ('function parseOpts(u: URL) { const tag = u.searchParams.get("t") ?? ""; '
             'const n = Math.min(Number(u.searchParams.get("n") ?? 10) || 10, MAX_N); return { tag, n }; }')
-    USO1 = """
+    USAGE1 = """
         const o = parseOpts(url);
         if (!/^[a-z0-9]+$/.test(o.tag)) return;
         %s
         const argv = ["show", `${BASE}/${o.tag}`, "-n", String(o.n)];
         await run("tool", argv);
     """
-    add("M10b1+ts-ajudante-opcoes", "injecao", TB(USO1 % "", OPTS), False)
-    add("M10b1-ts-ajudante-exportado", "injecao", TB(USO1 % "", "export " + OPTS), True)
-    add("M10b1-ts-ajudante-espalha", "injecao", TB(USO1 % "", 'const defaults = { n: 1 };\nfunction parseOpts(u: URL) { const tag = u.searchParams.get("t") ?? ""; return { ...defaults, tag }; }'), True)
-    add("M10b1-ts-campo-escrito", "injecao", TB(USO1 % "o.tag = raw;", OPTS), True)
-    add("M10b1-ts-objeto-repassado", "injecao", TB(USO1 % "mutate(o);", OPTS + "\nfunction mutate(x: any) { x.tag = \"-x\"; }"), True)
-    add("M10b1-ts-sem-guarda", "injecao", TB(USO1.replace("if (!/^[a-z0-9]+$/.test(o.tag)) return;", "") % "", OPTS), True)
+    add("M10b1+ts-ajudante-opcoes", "injecao", TB(USAGE1 % "", OPTS), False)
+    add("M10b1-ts-ajudante-exportado", "injecao", TB(USAGE1 % "", "export " + OPTS), True)
+    add("M10b1-ts-ajudante-espalha", "injecao", TB(USAGE1 % "", 'const defaults = { n: 1 };\nfunction parseOpts(u: URL) { const tag = u.searchParams.get("t") ?? ""; return { ...defaults, tag }; }'), True)
+    add("M10b1-ts-campo-escrito", "injecao", TB(USAGE1 % "o.tag = raw;", OPTS), True)
+    add("M10b1-ts-objeto-repassado", "injecao", TB(USAGE1 % "mutate(o);", OPTS + "\nfunction mutate(x: any) { x.tag = \"-x\"; }"), True)
+    add("M10b1-ts-sem-guarda", "injecao", TB(USAGE1.replace("if (!/^[a-z0-9]+$/.test(o.tag)) return;", "") % "", OPTS), True)
 
-    ARGV2 = lambda argv, antes="": TB(antes + "\nawait run(\"git\", " + argv + ");")
-    NUM = 'String(Math.min(Number(q.get("n") ?? 5) || 5, MAX_N))'
-    add("M10b2-ts-numero-posicional", "injecao", ARGV2('["log", ' + NUM + ']'), True)
+    ARGV2 = lambda argv, before="": TB(before + "\nawait run(\"git\", " + argv + ");")
+    NUMERIC = 'String(Math.min(Number(q.get("n") ?? 5) || 5, MAX_N))'
+    add("M10b2-ts-numero-posicional", "injecao", ARGV2('["log", ' + NUMERIC + ']'), True)
     add("M10b2-ts-number-posicional", "injecao", ARGV2('["log", String(Number(raw))]'), True)
     add("M10b2-ts-numero-primeiro", "injecao", ARGV2('[String(Number(raw)), "file"]'), True)
     add("M10b2-ts-min-com-dado", "injecao", ARGV2('["log", "-n", String(Math.min(Number(raw), raw))]'), True)
     add("M10b2-ts-nao-numerico", "injecao", ARGV2('["log", "-n", String(q.get("n") || 5)]'), True)
-    add("M10b2+ts-valor-de-opcao", "injecao", ARGV2('["log", "-n", ' + NUM + ']'), False)
+    add("M10b2+ts-valor-de-opcao", "injecao", ARGV2('["log", "-n", ' + NUMERIC + ']'), False)
     add("M10b2+ts-opcao-longa", "injecao", ARGV2('["log", `--max-count=${Math.min(Number(raw) || 5, MAX_N)}`]'), False)
     add("M10b2+ts-max-zero", "injecao", ARGV2('["log", String(Math.max(0, Number(raw) || 0))]'), False)
     add("M10b2+ts-guarda-nao-negativo", "injecao", ARGV2('["log", String(n)]', "const n = Number(raw);\nif (n < 1) return;"), False)
     add("M10b2-ts-sem-guarda-nao-negativo", "injecao", ARGV2('["log", String(n)]', "const n = Number(raw);"), True)
 
-    G3 = lambda guarda: TB("""
+    G3 = lambda guard: TB("""
         const o = { tag: String(q.get("t")), day: String(q.get("d")) };
         %s
         await run("git", ["log", `--tag=${o.tag}`, `--since=${o.day}`]);
-    """ % guarda)
+    """ % guard)
     add("M10b3+ts-disjuncao", "injecao", G3("if (!/^[a-z0-9]+$/.test(o.tag) || !DAY_RE.test(o.day)) { res.end(); return; }"), False)
     add("M10b3-ts-conjuncao", "injecao", G3("if (!/^[a-z0-9]+$/.test(o.tag) && strict) { return; }\nif (!DAY_RE.test(o.day)) return;"), True)
     add("M10b3-ts-atribuicao", "injecao", G3("if (!/^[a-z0-9]+$/.test(o.tag) || (o.day = raw)) { return; }\nif (!DAY_RE.test(o.day)) return;"), True)
     add("M10b3-ts-sem-saida", "injecao", G3("if (!/^[a-z0-9]+$/.test(o.tag) || strict) { res.end(); }\nif (!DAY_RE.test(o.day)) return;"), True)
 
-    G4 = lambda guarda, pre="": TB(pre + """
+    G4 = lambda guard, pre="": TB(pre + """
         const d = String(q.get("d"));
         %s
         await run("git", ["log", d]);
-    """ % guarda)
+    """ % guard)
     add("M10b4+ts-regex-nomeada", "injecao", G4("if (!DAY_RE.test(d)) return;"), False)
     add("M10b4+ts-regex-pontos", "injecao", G4("if (!/^[0-9]{1,3}\\.[0-9]{1,3}$/.test(d)) return;"), False)
     add("M10b4-ts-sem-ancora-final", "injecao", G4("if (!/^\\d{4}-\\d{2}-\\d{2}/.test(d)) return;"), True)
@@ -5047,22 +5042,22 @@ def _casos_ciclo6() -> dict:
     add("M10b4-ts-separador-fora", "injecao", G4("if (!/^\\d{4};\\d{2}$/.test(d)) return;"), True)
     add("M10b4-ts-regex-let", "injecao", {"src/b.ts": G4("if (!DAY_RE.test(d)) return;")["src/b.ts"].replace("const DAY_RE", "let DAY_RE")}, True)
     # ---- M10b-5: nested object literals in benign exit-block calls; destructured exec results
-    G5 = lambda guarda, extra="": TB("""
+    G5 = lambda guard, extra="": TB("""
         const o = { tag: String(q.get("t")), day: String(q.get("d")) };
         %s
         %s
         await run("git", ["log", `--tag=${o.tag}`, `--since=${o.day}`]);
-    """ % (guarda, extra))
+    """ % (guard, extra))
     add("M10b5a+ts-resposta-encadeada", "injecao", G5('if (!/^[a-z]+$/.test(o.tag) || !DAY_RE.test(o.day)) { res.writeHead(400).end(JSON.stringify({ error: "bad" })); return; }'), False)
     add("M10b5a-ts-sem-saida", "injecao", G5('if (!/^[a-z]+$/.test(o.tag)) { res.end(JSON.stringify({ got: o.tag })); }', "if (!DAY_RE.test(o.day)) return;"), True)
     add("M10b5a-ts-atribuicao", "injecao", G5('if (!/^[a-z]+$/.test(o.tag)) { o.tag = "x"; res.end(JSON.stringify({})); return; }', "if (!DAY_RE.test(o.day)) return;"), True)
-    D5 = lambda chamada, extra="": TB("""
+    D5 = lambda call, extra="": TB("""
         const o = { tag: String(q.get("t")) };
         if (!/^[a-z]+$/.test(o.tag)) return;
         const argv = ["show", `${BASE}/${o.tag}`];
         %s
         res.end(stdout);
-    """ % chamada, extra)
+    """ % call, extra)
     add("M10b5b+ts-desestruturado", "injecao", D5('const { stdout } = await run("tool", argv);'), False)
     add("M10b5b+ts-desestruturado-lista", "injecao", D5('const [stdout] = await run("tool", argv);'), False)
     add("M10b5b-ts-alias-shell", "injecao", {"src/b.ts": D5('const { stdout } = await sh(`tool ${raw}`);')["src/b.ts"].replace(
@@ -5071,116 +5066,116 @@ def _casos_ciclo6() -> dict:
     return C
 
 
-_CICLO5 = {**_casos_ciclo5(), **_casos_ciclo5b(), **_casos_ciclo6()}
-CETICO_5 = [(n, l, a) for n, (l, a, mantida) in _CICLO5.items() if mantida]
-CETICO_5_SEGUROS = [(n, l, a) for n, (l, a, mantida) in _CICLO5.items() if not mantida]
+_CYCLE5 = {**_cycle5_cases(), **_cycle5b_cases(), **_cycle6_cases()}
+SKEPTIC_5 = [(n, l, a) for n, (l, a, kept) in _CYCLE5.items() if kept]
+SKEPTIC_5_SAFE = [(n, l, a) for n, (l, a, kept) in _CYCLE5.items() if not kept]
 
 
-@pytest.mark.parametrize("nome,lente,arquivos", CETICO_5, ids=[c[0] for c in CETICO_5])
-def test_ciclo5_mantem_lente(nome, lente, arquivos):
-    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+@pytest.mark.parametrize("name,lens,files", SKEPTIC_5, ids=[c[0] for c in SKEPTIC_5])
+def test_cycle5_keeps_lens(name, lens, files):
+    assert lens in [l.id for l in lenses.select(files).lenses], name
 
 
-@pytest.mark.parametrize("nome,lente,arquivos", CETICO_5_SEGUROS, ids=[c[0] for c in CETICO_5_SEGUROS])
-def test_ciclo5_controle_reconhecido(nome, lente, arquivos):
-    assert lente not in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+@pytest.mark.parametrize("name,lens,files", SKEPTIC_5_SAFE, ids=[c[0] for c in SKEPTIC_5_SAFE])
+def test_cycle5_recognized_control(name, lens, files):
+    assert lens not in [l.id for l in lenses.select(files).lenses], name
 
 
-# --- Orçamento global: varredura limitada que falha aberta ---
+# Keep the selection conservative if the global scan budget is exhausted.
 
-def _java_grande(n: int) -> str:
-    corpo = [f"class C{n} {{", '    static final Set<String> ALLOWED = Set.of("a", "b");']
+def _java_large(n: int) -> str:
+    body = [f"class C{n} {{", '    static final Set<String> ALLOWED = Set.of("a", "b");']
     k = 0
-    while len(corpo) < 1995:
-        corpo += [f"    ResultSet m{k}(Statement st, String col, String raw) throws SQLException {{",
+    while len(body) < 1995:
+        body += [f"    ResultSet m{k}(Statement st, String col, String raw) throws SQLException {{",
                   "        String x = raw.trim();",
                   "        if (!ALLOWED.contains(col)) throw new IllegalArgumentException(col);",
                   '        log.info("consulta " + x);',
                   '        return st.executeQuery("SELECT * FROM t ORDER BY " + col);',
                   "    }"]
         k += 1
-    return "\n".join(corpo + ["}"]) + "\n"
+    return "\n".join(body + ["}"]) + "\n"
 
 
-def _rust_grande(n: int) -> str:
-    corpo = ['const ALLOWED: [&str; 2] = ["a", "b"];']
+def _rust_large(n: int) -> str:
+    body = ['const ALLOWED: [&str; 2] = ["a", "b"];']
     k = 0
-    while len(corpo) < 1995:
-        corpo += [f"fn m{k}(conn: &Connection, col: &str) -> Result<()> {{", "    if !ALLOWED.contains(&col) {",
+    while len(body) < 1995:
+        body += [f"fn m{k}(conn: &Connection, col: &str) -> Result<()> {{", "    if !ALLOWED.contains(&col) {",
                   '        bail!("x");', "    }", '    conn.execute(&format!("SELECT * FROM t ORDER BY {}", col), [])?;',
                   "    Ok(())", "}"]
         k += 1
-    return "\n".join(corpo) + "\n"
+    return "\n".join(body) + "\n"
 
 
-def _chaves_abertas(n: int) -> str:
+def _keys_open(n: int) -> str:
     return "".join(f"void m{k}(String a) {{\n  if (a.isEmpty()) {{\n    Runtime.getRuntime().exec(a);\n" for k in range(667))
 
 
-_PROJETOS_GRANDES = {
-    "java": lambda: {f"src/C{i}.java": _java_grande(i) for i in range(10)},
-    "rust": lambda: {f"src/m{i}.rs": _rust_grande(i) for i in range(10)},
-    "chaves-abertas": lambda: {f"src/A{i}.java": _chaves_abertas(i) for i in range(10)},
+_PROJECTS_LARGE = {
+    "java": lambda: {f"src/C{i}.java": _java_large(i) for i in range(10)},
+    "rust": lambda: {f"src/m{i}.rs": _rust_large(i) for i in range(10)},
+    "chaves-abertas": lambda: {f"src/A{i}.java": _keys_open(i) for i in range(10)},
     "indentacao-funda": lambda: {"src/a.py": "".join("    " * k + f"if x{k}:\n" for k in range(3000))
                                  + " " * 12000 + "os.system(x)\n"},
 }
 
 
-# deterministic work units measured per project (bounds ~1.4x, all below ORCAMENTO_TRABALHO)
-_TRABALHO_GRANDES = {"chaves-abertas": (570_270, 800_000), "indentacao-funda": (268_147, 400_000),
+# deterministic work units measured per project (bounds ~1.4x, all below WORK_BUDGET)
+_WORK_LARGE = {"chaves-abertas": (570_270, 800_000), "indentacao-funda": (268_147, 400_000),
                      "java": (444_940, 650_000), "rust": (324_190, 480_000)}
 
 
-@pytest.mark.parametrize("nome", sorted(_PROJETOS_GRANDES))
-def test_projeto_grande_termina_sem_esgotar_e_mantem_lentes(nome, monkeypatch):
-    escolha, gasto = _medido(_PROJETOS_GRANDES[nome](), monkeypatch)
-    assert not escolha.esgotado, nome
-    assert gasto <= _TRABALHO_GRANDES[nome][1] < lenses.ORCAMENTO_TRABALHO, (nome, gasto)
-    assert "injecao" in [l.id for l in escolha.lentes], nome
+@pytest.mark.parametrize("name", sorted(_PROJECTS_LARGE))
+def test_large_project_keeps_lenses_within_budget(name, monkeypatch):
+    choice, spent = _measured(_PROJECTS_LARGE[name](), monkeypatch)
+    assert not choice.exhausted, name
+    assert spent <= _WORK_LARGE[name][1] < lenses.WORK_BUDGET, (name, spent)
+    assert "injecao" in [l.id for l in choice.lenses], name
 
 
-def _trabalho(arquivos, monkeypatch) -> int:
-    escolha, gasto = _medido(arquivos, monkeypatch)
-    assert not escolha.esgotado
-    return gasto
+def _work(files, monkeypatch) -> int:
+    choice, spent = _measured(files, monkeypatch)
+    assert not choice.exhausted
+    return spent
 
 
-def test_orcamento_calibrado_capacidade_de_20_arquivos_de_2000_linhas(monkeypatch):
+def test_calibrated_budget_handles_20_files_of_2000_lines(monkeypatch):
     # Work units track regex calls (prefilter bytes, candidate lines x patterns), blanking, the constants and
     # definitions passes, brace walks and neutralization attempts. Calibrated on the (slow) reference machine
-    # at ~65-95k units/s at scale (idle): ORCAMENTO_TRABALHO trips at ~10-15 s idle and stays below the 120 s
+    # at ~65-95k units/s at scale (idle): WORK_BUDGET trips at ~10-15 s idle and stays below the 120 s
     # wall-clock cap even 4-5x slower under load. Expected capacity: >= 20 files x 2000 lines of
     # allowlist-guarded Java sinks; 60 such files exhaust it.
-    por_arquivo = _trabalho({f"src/C{i}.java": _java_grande(i) for i in range(2)}, monkeypatch) / 2
-    assert 20 * por_arquivo <= lenses.ORCAMENTO_TRABALHO < 60 * por_arquivo
-    assert lenses.ORCAMENTO_SEGUNDOS >= 4 * lenses.ORCAMENTO_TRABALHO / 100_000
-    assert _trabalho({f"src/C{i}.java": _java_grande(i) for i in range(2)}, monkeypatch) == 2 * por_arquivo
+    by_file = _work({f"src/C{i}.java": _java_large(i) for i in range(2)}, monkeypatch) / 2
+    assert 20 * by_file <= lenses.WORK_BUDGET < 60 * by_file
+    assert lenses.TIME_BUDGET_SECONDS >= 4 * lenses.WORK_BUDGET / 100_000
+    assert _work({f"src/C{i}.java": _java_large(i) for i in range(2)}, monkeypatch) == 2 * by_file
 
 
-def test_orcamento_esgotado_falha_aberto_e_e_deterministico(monkeypatch):
-    codigo = 'COLUNAS = frozenset({"nome"})\n\ndef soma(a, b):\n    return a + b\n'
-    normal = lenses.selecionar({"src/a.py": codigo})
-    assert normal.lentes == () and not normal.esgotado
-    monkeypatch.setattr(lenses, "ORCAMENTO_TRABALHO", 3)
-    escolhas = [lenses.selecionar({"src/a.py": codigo}) for _ in range(2)]
-    assert escolhas[0] == escolhas[1]
-    assert escolhas[0].esgotado
-    assert [l.id for l in escolhas[0].lentes] == [l.id for l in lenses.carregar()]
-    assert not lenses.selecionar({}).esgotado
+def test_exhausted_budget_fails_open_deterministically(monkeypatch):
+    code = 'COLUNAS = frozenset({"nome"})\n\ndef soma(a, b):\n    return a + b\n'
+    normal = lenses.select({"src/a.py": code})
+    assert normal.lenses == () and not normal.exhausted
+    monkeypatch.setattr(lenses, "WORK_BUDGET", 3)
+    choices = [lenses.select({"src/a.py": code}) for _ in range(2)]
+    assert choices[0] == choices[1]
+    assert choices[0].exhausted
+    assert [l.id for l in choices[0].lenses] == [l.id for l in lenses.load()]
+    assert not lenses.select({}).exhausted
 
 
-# --- Esquema dos neutralizadores ---
+# Neutralizer schema
 
-def _dados():
-    return json.loads(lenses.ARQUIVO.read_text(encoding="utf-8"))
-
-
-def test_neutralizadores_presentes_e_carregados():
-    for item in lenses.carregar():
-        assert any(n for _, n in item.neutralizadores), item.id
+def _data():
+    return json.loads(lenses.FILE.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("estragar", [
+def test_neutralizers_present_and_loaded():
+    for item in lenses.load():
+        assert any(n for _, n in item.neutralizers), item.id
+
+
+@pytest.mark.parametrize("corrupt", [
     lambda g: g.update(neutralizadores=[{"controle": ["x"]}]),
     lambda g: g.update(neutralizadores=[{"sink": "(sem fechar"}]),
     lambda g: g.update(neutralizadores=[{"sink": "x", "controle": "y"}]),
@@ -5190,23 +5185,23 @@ def test_neutralizadores_presentes_e_carregados():
     lambda g: g.update(neutralizadores=[{"sink": "x", "controle": ["@v@"]}]),
     lambda g: g.update(neutralizadores={"sink": "x"}),
 ])
-def test_neutralizadores_validados(estragar):
-    dados = copy.deepcopy(_dados())
-    estragar(dados["lentes"][0]["sinais"]["python"])
+def test_neutralizers_validated(corrupt):
+    data = copy.deepcopy(_data())
+    corrupt(data["lentes"][0]["sinais"]["python"])
     with pytest.raises(ValueError):
-        lenses.validar(dados)
+        lenses.validate(data)
 
 
-def test_config_so_aceita_sinks():
-    dados = copy.deepcopy(_dados())
-    dados["lentes"][0]["sinais"]["config"] = {"fontes": [], "sinks": ["x"]}
+def test_config_accepts_only_sinks():
+    data = copy.deepcopy(_data())
+    data["lentes"][0]["sinais"]["config"] = {"fontes": [], "sinks": ["x"]}
     with pytest.raises(ValueError):
-        lenses.validar(dados)
+        lenses.validate(data)
 
 
-# --- Segurança das regex: linhas adversariais longas terminam rápido ---
+# Check long input lines under a bounded runtime.
 
-ADVERSARIAIS = [
+ADVERSARIAL = [
     "a" * 100_000,
     "\"" * 100_000,
     "(" * 50_000 + ")" * 50_000,
@@ -5231,59 +5226,59 @@ ADVERSARIAIS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem", sorted(SUFIXOS) + ["config"])
-def test_linhas_adversariais_longas_terminam_rapido(linguagem, monkeypatch):
-    caminho = "c.properties" if linguagem == "config" else f"c.{SUFIXOS[linguagem]}"
-    texto = "\n".join(ADVERSARIAIS) + "\ndef f(x):\n    " + "\n    ".join(ADVERSARIAIS) + "\n"
-    lenses.carregar()
-    inicio = time.perf_counter()
-    escolha, gasto = _medido({caminho: texto}, monkeypatch)
-    assert not escolha.esgotado
-    assert gasto <= 20_000  # measured 13.5k-14.2k units per language
+@pytest.mark.parametrize("language", sorted(SUFFIXES) + ["config"])
+def test_long_adversarial_lines_finish_quickly(language, monkeypatch):
+    path = "c.properties" if language == "config" else f"c.{SUFFIXES[language]}"
+    text = "\n".join(ADVERSARIAL) + "\ndef f(x):\n    " + "\n    ".join(ADVERSARIAL) + "\n"
+    lenses.load()
+    start = time.perf_counter()
+    choice, spent = _measured({path: text}, monkeypatch)
+    assert not choice.exhausted
+    assert spent <= 20_000  # measured 13.5k-14.2k units per language
     # Backstop only: regex backtracking inside one long line is invisible to the work counter (2-7 s measured).
-    assert time.perf_counter() - inicio < 60.0
+    assert time.perf_counter() - start < 60.0
 
 
-def test_regex_sem_quantificadores_aninhados_ilimitados():
+def test_regex_has_no_nested_unbounded_quantifiers():
     import re
-    aninhado = re.compile(r"\((?:[^()\\]|\\.)*[+*]\)[+*]")
-    texto = lenses.ARQUIVO.read_text(encoding="utf-8")
-    for regex in re.findall(r'"((?:[^"\\]|\\.)*)"', texto):
-        assert not aninhado.search(json.loads(f'"{regex}"')), regex
+    nested = re.compile(r"\((?:[^()\\]|\\.)*[+*]\)[+*]")
+    text = lenses.FILE.read_text(encoding="utf-8")
+    for regex in re.findall(r'"((?:[^"\\]|\\.)*)"', text):
+        assert not nested.search(json.loads(f'"{regex}"')), regex
 
 
-def test_muitos_sinks_no_mesmo_arquivo_terminam_rapido(monkeypatch):
+def test_many_sinks_in_one_file_finish_quickly(monkeypatch):
     py = "".join(f"r{i} = requests.get(url{i}, timeout=5)\nlogger.info('x', mask(token{i}))\n" for i in range(3000))
     go = "func f() {\n" + "".join(f"\trows, _ := db.Query(q{i}, x)\n\tq{i} := \"SELECT 1 WHERE a = ?\"\n"
                                    for i in range(3000)) + "}\n"
-    escolha, gasto = _medido({"a.py": py, "b.go": go}, monkeypatch)
-    assert not escolha.esgotado
-    assert gasto <= 320_000  # measured 211_634 deterministic units (12k lines, 6000 sinks)
+    choice, spent = _measured({"a.py": py, "b.go": go}, monkeypatch)
+    assert not choice.exhausted
+    assert spent <= 320_000  # measured 211_634 deterministic units (12k lines, 6000 sinks)
 
 
-def test_ciclo6_varredura_de_ligacoes_e_deterministica_em_arquivo_patologico():
+def test_cycle6_deterministic_binding_scan_in_pathological_file():
     """L2: unbalanced `((((` lines plus many constant-concatenated sinks: the whole-file binding scan and the
     literal-constant check are cached and charged to the work budget, so two runs agree and finish fast."""
     import time
-    linhas = ["import java.sql.*;", "class P {", '    private static final String col = "id";']
-    linhas += ["((((((((((((((((((((" for _ in range(300)]
-    linhas += ["    void q(Statement st) throws SQLException {"]
-    linhas += ["        int x%d = ((((((((((1;" % k for k in range(300)]  # L2: unbalanced statements in the sink's method
-    linhas += ['        st.executeQuery("SELECT * FROM t ORDER BY " + col);' for _ in range(200)]
-    linhas += ["    }", "}"]
-    arquivos = {"src/P%d.java" % k: "\n".join(linhas).replace("class P {", "class P%d {" % k) + "\n" for k in range(3)}
-    inicio = time.monotonic()
-    primeira, segunda = lenses.selecionar(arquivos), lenses.selecionar(arquivos)
-    assert time.monotonic() - inicio < 60
-    assert primeira.esgotado == segunda.esgotado
-    assert [l.id for l in primeira.lentes] == [l.id for l in segunda.lentes]
+    lines = ["import java.sql.*;", "class P {", '    private static final String col = "id";']
+    lines += ["((((((((((((((((((((" for _ in range(300)]
+    lines += ["    void q(Statement st) throws SQLException {"]
+    lines += ["        int x%d = ((((((((((1;" % k for k in range(300)]  # L2: unbalanced statements in the sink's method
+    lines += ['        st.executeQuery("SELECT * FROM t ORDER BY " + col);' for _ in range(200)]
+    lines += ["    }", "}"]
+    files = {"src/P%d.java" % k: "\n".join(lines).replace("class P {", "class P%d {" % k) + "\n" for k in range(3)}
+    start = time.monotonic()
+    first, second = lenses.select(files), lenses.select(files)
+    assert time.monotonic() - start < 60
+    assert first.exhausted == second.exhausted
+    assert [l.id for l in first.lenses] == [l.id for l in second.lenses]
 
 
-def test_ciclo6_escala_com_constantes_nao_esgota_o_orcamento():
+def test_cycle6_constants_scale_within_budget():
     """30 files x ~800 lines, 5 distinct literal constants per file used in 50 sinks plus ordinary code: the new
     whole-file scans are charged like the existing ones (1/8 unit per line), so the budget is not exhausted and
     every constant sink is credited."""
-    arquivos = {}
+    files = {}
     for f in range(30):
         ls = ["import java.sql.*;", "import java.util.*;", "", "class R%d {" % f]
         ls += ['    private static final String col%d = "v%d";' % (c, c) for c in range(5)]
@@ -5298,15 +5293,15 @@ def test_ciclo6_escala_com_constantes_nao_esgota_o_orcamento():
                 ls += ['        st.executeQuery("SELECT * FROM t ORDER BY " + col%d);' % (m % 5)]
             ls += ["        return soma;", "    }", ""]
             m += 1
-        arquivos["src/R%d.java" % f] = "\n".join(ls + ["}"]) + "\n"
-    selecao = lenses.selecionar(arquivos)
-    assert not selecao.esgotado
-    assert [l.id for l in selecao.lentes] == []
+        files["src/R%d.java" % f] = "\n".join(ls + ["}"]) + "\n"
+    selection = lenses.select(files)
+    assert not selection.exhausted
+    assert [l.id for l in selection.lenses] == []
 
 
 # --- C7-1: whole-file prefilter per (file, lens) before the per-line scan ---
 
-def _java_sem_sink(f: int, n: int = 2000) -> str:
+def _java_without_sink(f: int, n: int = 2000) -> str:
     ls = ["package app.core;", "", "import java.util.*;", "", "public class Calc%d {" % f,
           "    private final List<Integer> itens = new ArrayList<>();", ""]
     m = 0
@@ -5320,11 +5315,11 @@ def _java_sem_sink(f: int, n: int = 2000) -> str:
     return "\n".join(ls + ["}"]) + "\n"
 
 
-def _enchimento(linguagem: str, f: int, n: int = 2000) -> str:
+def _padding(language: str, f: int, n: int = 2000) -> str:
     """Sink-free filler of about `n` lines in each language."""
-    if linguagem == "java":
-        return _java_sem_sink(f, n)
-    corpos = {
+    if language == "java":
+        return _java_without_sink(f, n)
+    bodies = {
         "python": (["def soma%d(n, rotulo):", "    total = 0", "    for i in range(n):", "        total += i * 2",
                     "        if total > 100:", "            total -= 7", "    itens.append(total)",
                     "    return len(rotulo) + total", ""], ["itens = []", ""], []),
@@ -5340,17 +5335,17 @@ def _enchimento(linguagem: str, f: int, n: int = 2000) -> str:
                   "    for i in 0..n {", "        total += i * 2;", "        if total > 100 {", "            total -= 7;",
                   "        }", "    }", "    itens.push(total);", "    rotulo.len() + total", "}", ""], [], []),
     }
-    corpo, ls, _ = corpos[linguagem]
+    body, ls, _ = bodies[language]
     ls, m = list(ls), 0
     while len(ls) < n:
-        ls += [corpo[0] % m] + corpo[1:]
+        ls += [body[0] % m] + body[1:]
         m += 1
     return "\n".join(ls) + "\n"
 
 
 _REPO_SQL = ('import java.sql.*;\nclass Repo {\n    ResultSet q(Statement st, String id) throws SQLException {\n'
              '        return st.executeQuery("SELECT * FROM t WHERE id=" + id);\n    }\n}\n')
-_SINK_POR_LENTE = {
+_SINK_BY_LENS = {
     "injecao": ("src/app/Repo.java", _REPO_SQL),
     "caminho": ("app/baixar.py", 'import os\nfrom flask import request\n\n\ndef baixar():\n    nome = request.args["f"]\n'
                 '    with open(os.path.join("/srv/dados", nome)) as f:\n        return f.read()\n'),
@@ -5362,84 +5357,84 @@ _SINK_POR_LENTE = {
 }
 
 
-@pytest.mark.parametrize("lente", sorted(_SINK_POR_LENTE))
-def test_ciclo7_sink_de_escala_seleciona_sozinho_a_sua_lente(lente):
-    caminho, codigo = _SINK_POR_LENTE[lente]
-    assert [l.id for l in lenses.selecionar({caminho: codigo}).lentes] == [lente]
+@pytest.mark.parametrize("lens", sorted(_SINK_BY_LENS))
+def test_cycle7_scale_sink_selects_only_its_lens(lens):
+    path, code = _SINK_BY_LENS[lens]
+    assert [l.id for l in lenses.select({path: code}).lenses] == [lens]
 
 
-def test_ciclo7_200_arquivos_java_sem_sink_nao_esgotam():
+def test_cycle7_200_java_files_without_sink_fit_budget():
     """200 sink-free Java files x 2000 lines: every (file, lens) is skipped by the whole-file prefilter, so the
     budget is not exhausted (it was at b9fa7ef: fail-open with all five lenses) and no lens is selected."""
-    arquivos = {"src/app/Calc%d.java" % f: _java_sem_sink(f) for f in range(200)}
-    selecao = lenses.selecionar(arquivos)
-    assert not selecao.esgotado
-    assert [l.id for l in selecao.lentes] == []
-    arquivos["src/app/Repo.java"] = _REPO_SQL  # one real SQL concatenation sink: injection only
-    selecao = lenses.selecionar(arquivos)
-    assert not selecao.esgotado
-    assert [l.id for l in selecao.lentes] == ["injecao"]
+    files = {"src/app/Calc%d.java" % f: _java_without_sink(f) for f in range(200)}
+    selection = lenses.select(files)
+    assert not selection.exhausted
+    assert [l.id for l in selection.lenses] == []
+    files["src/app/Repo.java"] = _REPO_SQL  # one real SQL concatenation sink: injection only
+    selection = lenses.select(files)
+    assert not selection.exhausted
+    assert [l.id for l in selection.lenses] == ["injecao"]
 
 
-def test_ciclo7_repositorio_misto_grande_seleciona_exatamente_as_lentes_dos_sinks():
+def test_cycle7_large_mixed_repo_selects_exact_sink_lenses():
     """Python/TS/Go/Rust/Java filler (200 files x 2000 lines) plus one sink per lens, each in a different file."""
-    sufixos = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java"}
-    arquivos = {f"src/{ling}/m{f}.{suf}": _enchimento(ling, f) for ling, suf in sufixos.items() for f in range(40)}
-    arquivos.update(_SINK_POR_LENTE.values())
-    selecao = lenses.selecionar(arquivos)
-    assert not selecao.esgotado
-    assert sorted(l.id for l in selecao.lentes) == sorted(_SINK_POR_LENTE)
-    for lente, (caminho, _) in _SINK_POR_LENTE.items():
-        assert {s.caminho for s in selecao.sinais_por_lente[lente] if s.papel == "sink"} == {caminho}, lente
+    suffixes = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java"}
+    files = {f"src/{lang}/m{f}.{suf}": _padding(lang, f) for lang, suf in suffixes.items() for f in range(40)}
+    files.update(_SINK_BY_LENS.values())
+    selection = lenses.select(files)
+    assert not selection.exhausted
+    assert sorted(l.id for l in selection.lenses) == sorted(_SINK_BY_LENS)
+    for lens, (path, _) in _SINK_BY_LENS.items():
+        assert {s.path for s in selection.signals_by_lens[lens] if s.role == "sink"} == {path}, lens
 
 
-def test_ciclo7_prefiltro_nao_muda_nenhuma_selecao(monkeypatch):
+def test_cycle7_prefilter_preserves_selection(monkeypatch):
     """The prefilter is a strict over-approximation: forcing it to 'may match' gives the same lenses and the same
     signals on a representative probe set (controls, ambiguous, recall, cycle-5/6 probes, the mixed repo sinks)."""
-    entradas = [{f"src/caso.{SUFIXOS[l]}": c} for grupo in (NEGATIVOS_COM_CONTROLE, AMBIGUOS, RECALL)
-                for (_, l), lista in sorted(grupo.items()) for c in lista]
-    entradas += [arquivos for _, (_, arquivos, _) in sorted(_CICLO5.items())]
-    entradas += [dict(_SINK_POR_LENTE.values())]
-    entradas += [a for _, a in MAIUSCULAS_COM_DADO.values()] + list(MAIUSCULAS_CONSTANTES.values())
-    entradas += [{"app/r.py": c} for c, _ in POPEN_C7.values()] + [{"q/q.go": c} for c, _ in GO_TIPOS_C7.values()]
-    entradas += [a for _, a, _ in globals().get("SONDAS_7B", {}).values()]
+    entries = [{f"src/caso.{SUFFIXES[l]}": c} for group in (NEGATIVES_WITH_CONTROL, AMBIGUOUS, RECALL)
+                for (_, l), sequence in sorted(group.items()) for c in sequence]
+    entries += [files for _, (_, files, _) in sorted(_CYCLE5.items())]
+    entries += [dict(_SINK_BY_LENS.values())]
+    entries += [a for _, a in UPPERCASE_WITH_DADO.values()] + list(UPPERCASE_CONSTANTS.values())
+    entries += [{"app/r.py": c} for c, _ in POPEN_C7.values()] + [{"q/q.go": c} for c, _ in GO_TYPES_C7.values()]
+    entries += [a for _, a, _ in globals().get("SONDAS_7B", {}).values()]
     # CI runs pytest with --import-mode=importlib, where test modules cannot import each other: load by path.
     spec = importlib.util.spec_from_file_location("_lenses_recall_7b_sondas",
                                                   Path(__file__).with_name("test_lenses_recall_7b.py"))
     recall_7b = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recall_7b)
-    entradas += recall_7b.sondas_7b()  # cycle 7b recall probes (code-defined sinks too)
+    entries += recall_7b.probes_7b()  # cycle 7b recall probes (code-defined sinks too)
 
-    def resumo(arquivos):
-        s = lenses.selecionar(arquivos)
-        return ([l.id for l in s.lentes], {k: sorted(map(repr, v)) for k, v in s.sinais_por_lente.items()},
-                s.esgotado)
-    com = [resumo(a) for a in entradas]
-    monkeypatch.setattr(lenses, "_pode_casar", lambda *a, **k: True)
-    assert [resumo(a) for a in entradas] == com
+    def summary(files):
+        s = lenses.select(files)
+        return ([l.id for l in s.lenses], {k: sorted(map(repr, v)) for k, v in s.signals_by_lens.items()},
+                s.exhausted)
+    com = [summary(a) for a in entries]
+    monkeypatch.setattr(lenses, "_can_match", lambda *a, **k: True)
+    assert [summary(a) for a in entries] == com
 
 
-def test_ciclo7_prefiltro_cobre_cada_padrao_das_lentes():
+def test_cycle7_prefilter_covers_every_lens_pattern():
     """Every sink/source/composite pattern of every lens yields a requirement, and a pattern match on a probe line
     always passes the prefilter (sampled on all probe lines)."""
-    linhas = {ln for grupo in (NEGATIVOS_COM_CONTROLE, AMBIGUOS, RECALL) for lista in grupo.values() for c in lista
+    lines = {ln for group in (NEGATIVES_WITH_CONTROL, AMBIGUOUS, RECALL) for sequence in group.values() for c in sequence
               for ln in c.splitlines()}
-    for lente_ in lenses.carregar():
-        for ling, padroes in lente_.sinks:
-            todos = tuple(padroes) + dict(lente_.fontes).get(ling, ()) + tuple(
-                p for p, _ in dict(lente_.compostos).get(ling, ()))
-            assert lenses._prefiltro(todos) is not None, (lente_.id, ling)
-            for p in todos:
-                for ln in linhas:
+    for lens_ in lenses.load():
+        for lang, patterns in lens_.sinks:
+            all_items = tuple(patterns) + dict(lens_.sources).get(lang, ()) + tuple(
+                p for p, _ in dict(lens_.compounds).get(lang, ()))
+            assert lenses._prefilter(all_items) is not None, (lens_.id, lang)
+            for p in all_items:
+                for ln in lines:
                     if p.search(ln.lstrip()):
-                        assert lenses._pode_casar((p,), ln), (lente_.id, ling, p.pattern[:60], ln)
+                        assert lenses._can_match((p,), ln), (lens_.id, lang, p.pattern[:60], ln)
 
 
 
 # --- C7-2: ALL-UPPERCASE names are data unless proven literal constants ---
 
 _JH = 'import java.sql.*;\nimport javax.servlet.http.*;\nclass R {\n'
-MAIUSCULAS_COM_DADO = {  # tainted uppercase locals/params: each was suppressed at b9fa7ef (realistic false negatives)
+UPPERCASE_WITH_DADO = {  # tainted uppercase locals/params: each was suppressed at b9fa7ef (realistic false negatives)
     "java-local": ("injecao", {"src/R.java": _JH + '    private static final String BASE = "SELECT * FROM t WHERE id=";\n'
                    '    void q(HttpServletRequest request, Statement st) throws Exception {\n'
                    '        String SQL = BASE + request.getParameter("id");\n        st.executeQuery(SQL);\n    }\n}\n'}),
@@ -5506,7 +5501,7 @@ MAIUSCULAS_COM_DADO = {  # tainted uppercase locals/params: each was suppressed 
     "py-url-nao-constante": ("ssrf_xxe_redirect", {"app/u.py": 'import requests\nfrom flask import request\n\n\n'
                              'def f():\n    API_URL = request.args["u"]\n    return requests.get(API_URL, timeout=5)\n'}),
 }
-MAIUSCULAS_CONSTANTES = {  # literal constants: credited exactly like lowercase ones
+UPPERCASE_CONSTANTS = {  # literal constants: credited exactly like lowercase ones
     "java": {"src/R.java": _JH + '    private static final String SQL = "SELECT * FROM t";\n'
              '    void q(Statement st) throws Exception {\n        st.executeQuery(SQL);\n    }\n}\n'},
     "java-handle-maiusculo": {"src/R.java": _JH + '    private static final String SQL = "SELECT * FROM t";\n'
@@ -5529,15 +5524,15 @@ MAIUSCULAS_CONSTANTES = {  # literal constants: credited exactly like lowercase 
 }
 
 
-@pytest.mark.parametrize("nome", sorted(MAIUSCULAS_COM_DADO))
-def test_ciclo7_maiuscula_com_dado_mantem_a_lente(nome):
-    lente, arquivos = MAIUSCULAS_COM_DADO[nome]
-    assert lente in [l.id for l in lenses.selecionar(arquivos).lentes], nome
+@pytest.mark.parametrize("name", sorted(UPPERCASE_WITH_DADO))
+def test_cycle7_uppercase_with_data_keeps_lens(name):
+    lens, files = UPPERCASE_WITH_DADO[name]
+    assert lens in [l.id for l in lenses.select(files).lenses], name
 
 
-@pytest.mark.parametrize("nome", sorted(MAIUSCULAS_CONSTANTES))
-def test_ciclo7_maiuscula_constante_literal_e_creditada(nome):
-    assert [l.id for l in lenses.selecionar(MAIUSCULAS_CONSTANTES[nome]).lentes] == [], nome
+@pytest.mark.parametrize("name", sorted(UPPERCASE_CONSTANTS))
+def test_cycle7_uppercase_constant_literal_credited(name):
+    assert [l.id for l in lenses.select(UPPERCASE_CONSTANTS[name]).lenses] == [], name
 
 
 # --- C7-3: Popen of an interpreter reading stdin, Black-formatted and `with ... as p:` ---
@@ -5559,36 +5554,36 @@ POPEN_C7 = {  # name: (code, lens kept?)
 }
 
 
-@pytest.mark.parametrize("nome", sorted(POPEN_C7))
-def test_ciclo7_popen_de_interpretador_em_varias_linhas(nome):
-    codigo, mantida = POPEN_C7[nome]
-    assert (_ids("python", codigo) == ["injecao"]) == mantida, nome
+@pytest.mark.parametrize("name", sorted(POPEN_C7))
+def test_cycle7_multiline_interpreter_popen(name):
+    code, kept = POPEN_C7[name]
+    assert (_ids("python", code) == ["injecao"]) == kept, name
 
 
 # --- C7-4 (adversarial): a Go type-parameter list split across lines still declares the parameters ---
 
-_GO_TIPOS = 'package q\n\nimport "database/sql"\n\nconst table = "itens"\n\n'
-GO_TIPOS_C7 = {  # name: (code, lens kept?)
-    "quebrado": (_GO_TIPOS + 'func Q[\n\tT ~string,\n](db *sql.DB, table T) {\n'
+_GO_TYPES = 'package q\n\nimport "database/sql"\n\nconst table = "itens"\n\n'
+GO_TYPES_C7 = {  # name: (code, lens kept?)
+    "quebrado": (_GO_TYPES + 'func Q[\n\tT ~string,\n](db *sql.DB, table T) {\n'
                  '\tdb.Query("SELECT * FROM " + string(table))\n}\n', True),
-    "quebrado-dois": (_GO_TIPOS + 'func Q[\n\tT ~string,\n\tU any,\n](\n\tdb *sql.DB,\n\ttable T,\n) {\n'
+    "quebrado-dois": (_GO_TYPES + 'func Q[\n\tT ~string,\n\tU any,\n](\n\tdb *sql.DB,\n\ttable T,\n) {\n'
                       '\tdb.Query("SELECT * FROM " + string(table))\n}\n', True),
-    "uma-linha": (_GO_TIPOS + 'func Q[T ~string](db *sql.DB, table T) {\n'
+    "uma-linha": (_GO_TYPES + 'func Q[T ~string](db *sql.DB, table T) {\n'
                   '\tdb.Query("SELECT * FROM " + string(table))\n}\n', True),
-    "sem-sombra": (_GO_TIPOS + 'func Q[\n\tT ~string,\n](db *sql.DB, x T) {\n\tdb.Query("SELECT * FROM " + table)\n}\n',
+    "sem-sombra": (_GO_TYPES + 'func Q[\n\tT ~string,\n](db *sql.DB, x T) {\n\tdb.Query("SELECT * FROM " + table)\n}\n',
                    False),
 }
 
 
-@pytest.mark.parametrize("nome", sorted(GO_TIPOS_C7))
-def test_ciclo7_parametros_de_tipo_go_em_varias_linhas(nome):
-    codigo, mantida = GO_TIPOS_C7[nome]
-    assert (_ids("go", codigo) == ["injecao"]) == mantida, nome
+@pytest.mark.parametrize("name", sorted(GO_TYPES_C7))
+def test_cycle7_multiline_go_type_parameters(name):
+    code, kept = GO_TYPES_C7[name]
+    assert (_ids("go", code) == ["injecao"]) == kept, name
 
 
 # --- Cycle 7b precision classes: P1 (whole statement), P7 (auth header), P6 (fixed origin), P2e/P2f ---
 
-SONDAS_7B = {  # name: (lens, files, lens kept?)
+PROBES_7B = {  # name: (lens, files, lens kept?)
     'P1+java-concat-continuacao': ('injecao', {'src/R.java': 'import java.sql.*;\nimport java.util.*;\n\nclass R {\n    private static final Map<String, String> SORTS = Map.of("a", "a", "b", "b");\n    ResultSet q(Connection conn, String k) throws SQLException {\n        String sql = "SELECT a FROM t "\n                + "WHERE b LIKE ? AND (? IS NULL OR c = ?) "\n                + "ORDER BY " + SORTS.getOrDefault(k, "a");\n        PreparedStatement ps = conn.prepareStatement(sql);\n        return ps.executeQuery();\n    }\n}\n'}, False),
     'P1+java-literal-proxima-linha': ('injecao', {'src/R.java': 'import java.sql.*;\nimport java.util.*;\n\nclass R {\n    void q(Connection conn, String a, String b) throws SQLException {\n        PreparedStatement ps = conn.prepareStatement(\n                "INSERT INTO t (a, b) VALUES (?, ?)");\n        ps.setString(1, a);\n        ps.setString(2, b);\n        ps.executeUpdate();\n    }\n}\n'}, False),
     'P1-java-dado-na-continuacao': ('injecao', {'src/R.java': 'import java.sql.*;\nimport java.util.*;\n\nclass R {\n    ResultSet q(Connection conn, String name) throws SQLException {\n        String sql = "SELECT a FROM t "\n                + "WHERE b = \'" + name + "\'";\n        return conn.createStatement().executeQuery(sql);\n    }\n}\n'}, True),
@@ -5643,14 +5638,14 @@ SONDAS_7B = {  # name: (lens, files, lens kept?)
 }
 
 
-@pytest.mark.parametrize("nome", sorted(SONDAS_7B))
-def test_ciclo7b_classes_de_precisao(nome):
-    lente, arquivos, mantida = SONDAS_7B[nome]
-    assert (lente in [l.id for l in lenses.selecionar(arquivos).lentes]) == mantida, nome
+@pytest.mark.parametrize("name", sorted(PROBES_7B))
+def test_cycle7b_precision_classes(name):
+    lens, files, kept = PROBES_7B[name]
+    assert (lens in [l.id for l in lenses.select(files).lenses]) == kept, name
 
 
 # ---- Cycle 8 fix round (synthetic, fake data, example.test). Each probe: (lens, files, kept). ----
-SONDAS_C8: dict = {}
+PROBES_C8: dict = {}
 
 # Items 1-3: Go helper FN (P1 statement), qualifier receivers, ssrf URL argument only
 GOH_I = 'package h\n\nimport (\n\t"database/sql"\n\t"fmt"\n\t"net/http"\n\t"strings"\n)\n\ntype H struct{ DB *sql.DB }\n\n'
@@ -5659,7 +5654,7 @@ GOF_I = ('func (h *H) Find(w http.ResponseWriter, r *http.Request) {\n\tv := r.U
          '\tq := "SELECT a FROM t WHERE d IS NULL AND " +\n\t\tclause("lower(b)", v)\n'
          '\trows, err := h.DB.QueryContext(r.Context(), q)\n\t_ = rows\n\t_ = err\n}\n')
 CL_I = 'func clause(col, v string) string { return fmt.Sprintf("%%s = \'%%s\'", col, %s) }\n\n'
-SONDAS_C8.update({
+PROBES_C8.update({
  "I1-go-helper-aspas": ("injecao", {"h/h.go": GOH_I + CL_I % "strings.ToLower(v)" + GOF_I % "Contains"}, True),
  "I1-go-helper-trimspace": ("injecao", {"h/h.go": GOH_I + CL_I % "strings.TrimSpace(v)" + GOF_I % "Contains"}, True),
  "I1-go-hassuffix": ("injecao", {"h/h.go": GOH_I + CL_I % "v" + GOF_I % "HasSuffix"}, True),
@@ -5706,7 +5701,7 @@ JUSE_X = 'package app;\n\nimport static app.config.Config.BASE_URL;\n\nclass C {
 JCFG_X = 'package app.config;\n\npublic class Config {\n    public static final String BASE_URL = "https://api.example.test";\n}\n'
 GOUSE_X = 'package svc\n\nimport (\n\t"net/http"\n\n\t"example.test/app/config"\n)\n\nfunc F(id string) (*http.Response, error) {\n\treturn http.Get(config.BaseURL + "/itens/" + id)\n}\n'
 RSUSE_X = 'use crate::config::ENDPOINT;\n\npub async fn f(client: &reqwest::Client, id: &str) -> reqwest::Result<String> {\n    client.get(format!("{}/itens/{}", ENDPOINT, id)).send().await?.text().await\n}\n'
-SONDAS_C8.update({
+PROBES_C8.update({
  "I5+ts": ("ssrf_xxe_redirect", {"src/perfil.ts": TSUSE_X, "src/config.ts": 'export const API_BASE = "https://api.example.test";\n'}, False),
  "I5+py": ("ssrf_xxe_redirect", {"app/perfil.py": PYUSE_X, "app/settings.py": 'BASE_URL = "https://api.example.test"\n'}, False),
  "I5+java": ("ssrf_xxe_redirect", {"src/app/C.java": JUSE_X, "src/app/config/Config.java": JCFG_X}, False),
@@ -5725,8 +5720,8 @@ SONDAS_C8.update({
  "I5-java-nao-final": ("ssrf_xxe_redirect", {"src/app/C.java": JUSE_X, "src/app/config/Config.java": JCFG_X.replace("static final", "static")}, True),
 })
 
-# P4: env/config reads are operator data (caminho/ssrf targets only; CETICO_3E "1-getenv" keeps SQL judged)
-SONDAS_C8.update({
+# P4: env/config reads are operator data (caminho/ssrf targets only; SKEPTIC_3E "1-getenv" keeps SQL judged)
+PROBES_C8.update({
  "P4+ts-const-env": ("caminho", {"src/f.ts": 'import fs from "fs";\nimport path from "path";\n\nconst ROOT = process.env.DATA_DIR ?? "/srv/dados";\n\n'
    'export function ler() {\n  return fs.readFileSync(ROOT);\n}\n'}, False),
  "P4+ts-fetch-env": ("ssrf_xxe_redirect", {"src/c.ts": 'const API = process.env.API_URL ?? "https://api.example.test";\n\nexport async function f() {\n  return fetch(API);\n}\n'}, False),
@@ -5748,28 +5743,28 @@ SONDAS_C8.update({
 
 # R-a: a statement longer than the join cap is never credited
 def _ts_ra(n: int) -> dict:
-    corpo = "".join(f'    + " AND a{k} = 1"\n' for k in range(n))
+    body = "".join(f'    + " AND a{k} = 1"\n' for k in range(n))
     return {"src/r.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n'
-            '  const sql = "SELECT * FROM t"\n    + " WHERE id = $1"\n' + corpo +
+            '  const sql = "SELECT * FROM t"\n    + " WHERE id = $1"\n' + body +
             '    + " AND name = \'"\n    + req.query.n\n    + "\'";\n  return pool.query(sql, [req.params.id]);\n}\n'}
 
 
 def _java_ra(n: int) -> dict:
-    corpo = "".join(f'            + " AND a{k} = 1"\n' for k in range(n))
+    body = "".join(f'            + " AND a{k} = 1"\n' for k in range(n))
     return {"src/R.java": 'import java.sql.*;\nimport javax.servlet.http.*;\n\nclass R {\n    ResultSet f(HttpServletRequest req, Connection conn) throws SQLException {\n'
-            '        String sql = "SELECT * FROM t"\n            + " WHERE id = ?"\n' + corpo +
+            '        String sql = "SELECT * FROM t"\n            + " WHERE id = ?"\n' + body +
             '            + " AND name = \'"\n            + req.getParameter("n")\n            + "\'";\n'
             '        PreparedStatement ps = conn.prepareStatement(sql);\n        return ps.executeQuery();\n    }\n}\n'}
 
 
-SONDAS_C8.update({f"Ra-{l}-{n}": ("injecao", f(n), True) for l, f in (("ts", _ts_ra), ("java", _java_ra)) for n in (11, 20, 40)})
-SONDAS_C8["Ra-ts-curto-seguro"] = ("injecao", {"src/r.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n'
+PROBES_C8.update({f"Ra-{l}-{n}": ("injecao", f(n), True) for l, f in (("ts", _ts_ra), ("java", _java_ra)) for n in (11, 20, 40)})
+PROBES_C8["Ra-ts-curto-seguro"] = ("injecao", {"src/r.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n'
   '  const sql = "SELECT * FROM t"\n' + "".join(f'    + " AND a{k} = 1"\n' for k in range(20)) + '    + " AND id = $1";\n  return pool.query(sql, [req.params.id]);\n}\n'}, False)
 
 # R-b: Go raw string / TS template constants spanning lines
 GO_RB = 'package u\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\nvar db *sql.DB\n\nconst %s = `\nSELECT *\nFROM users\nWHERE id = $1`\n\nfunc H(w http.ResponseWriter, r *http.Request) {\n\trows, err := db.Query(%s, r.URL.Query().Get("id"))\n\t_ = rows\n\t_ = err\n}\n'
 TS_RB = 'import { Pool } from "pg";\nconst pool = new Pool();\nconst %s = `\n  SELECT *\n  FROM users\n  WHERE id = $1`;\n\nexport async function h(req: any) {\n  return pool.query(%s, [req.query.id]);\n}\n'
-SONDAS_C8.update({
+PROBES_C8.update({
  "Rb+go-raw-maiusc": ("injecao", {"u/u.go": GO_RB % ("GET_USER", "GET_USER")}, False),
  "Rb+go-raw-minusc": ("injecao", {"u/u.go": GO_RB % ("getUser", "getUser")}, False),
  "Rb+ts-template-maiusc": ("injecao", {"src/u.ts": TS_RB % ("GET_USER", "GET_USER")}, False),
@@ -5778,7 +5773,7 @@ SONDAS_C8.update({
 })
 
 # FA1 location-derived constants (caminho), FA2 Python class-attribute literals
-SONDAS_C8.update({
+PROBES_C8.update({
  "FA1+py-path-file": ("caminho", {"app/v.py": 'from pathlib import Path\nimport os\n\nBASE_DIR = Path(__file__).resolve().parent.parent\n\n\ndef ler():\n    with open(os.path.join(BASE_DIR, "dados", "x.json")) as f:\n        return f.read()\n'}, False),
  "FA1+py-dirname": ("caminho", {"app/v.py": 'import os\n\nBASE_DIR = os.path.dirname(os.path.abspath(__file__))\n\n\ndef ler():\n    with open(os.path.join(BASE_DIR, "x.json")) as f:\n        return f.read()\n'}, False),
  "FA1+ts-dirname": ("caminho", {"src/s.ts": 'import fs from "fs";\nimport path from "path";\n\nconst STATIC_DIR = path.join(__dirname, "..", "public");\n\nexport function index() {\n  return fs.readFileSync(path.join(STATIC_DIR, "index.html"), "utf8");\n}\n'}, False),
@@ -5797,13 +5792,13 @@ SONDAS_C8.update({
 })
 
 # B-2: computed rebinding of Python module names denies the constant credit
-USO_B2 = 'from flask import request\nfrom app.a import TABLE\n\n\ndef f(cur):\n    cur.execute(f"SELECT * FROM {TABLE} WHERE id = %s", (request.args["id"],))\n'
-SONDAS_C8.update({
- "B2+py-const": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_B2}, False),
- "B2-py-setattr-computado": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_B2,
+USAGE_B2 = 'from flask import request\nfrom app.a import TABLE\n\n\ndef f(cur):\n    cur.execute(f"SELECT * FROM {TABLE} WHERE id = %s", (request.args["id"],))\n'
+PROBES_C8.update({
+ "B2+py-const": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USAGE_B2}, False),
+ "B2-py-setattr-computado": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USAGE_B2,
      "app/cfg.py": 'import os\nfrom app import a\n\nfor k, v in os.environ.items():\n    setattr(a, k[4:], v)\n'}, True),
- "B2-py-globals-update": ("injecao", {"app/a.py": 'import os\n\nTABLE = "users"\nglobals().update({k: v for k, v in os.environ.items()})\n', "app/u.py": USO_B2}, True),
- "B2-py-dict-update": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_B2,
+ "B2-py-globals-update": ("injecao", {"app/a.py": 'import os\n\nTABLE = "users"\nglobals().update({k: v for k, v in os.environ.items()})\n', "app/u.py": USAGE_B2}, True),
+ "B2-py-dict-update": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USAGE_B2,
      "app/cfg.py": 'import json\nimport app.a as a\n\na.__dict__.update(json.load(open("/etc/x.json")))\n'}, True),
 })
 
@@ -5811,7 +5806,7 @@ SONDAS_C8.update({
 # G1 C1: finite literal ranges
 PYH_G1 = 'from django.db import connection\n\nSORT = {\n    "name": "p.name",\n    "price": "p.price",\n}\n\n\ndef f(request):\n    k = request.GET.get("sort", "name")\n'
 PYS_G1 = '    sql = f"SELECT a FROM t ORDER BY {column}"\n    with connection.cursor() as cur:\n        cur.execute(sql)\n'
-SONDAS_C8.update({
+PROBES_C8.update({
  "C1+py-get-none": ("injecao", {"r/v.py": PYH_G1 + '    column = SORT.get(k)\n    if column is None:\n        return None\n' + PYS_G1}, False),
  "C1+py-indice": ("injecao", {"r/v.py": PYH_G1 + '    column = SORT[k]\n' + PYS_G1}, False),
  "C1+py-ternario": ("injecao", {"r/v.py": PYH_G1 + '    column = "DESC" if request.GET.get("d") == "1" else "ASC"\n' + PYS_G1}, False),
@@ -5852,7 +5847,7 @@ GO_G1 = ('package s\n\nimport (\n\t"database/sql"\n\t"fmt"\n\t"net/http"\n\t"str
       'func H(w http.ResponseWriter, r *http.Request) {\n\tskus := r.URL.Query()["sku"]\n\tmarks := make([]string, len(skus))\n'
       '\targs := make([]any, len(skus))\n\tfor i, s := range skus {\n\t\t%s\n\t}\n'
       '\tq := "SELECT a FROM t WHERE sku IN (" + strings.Join(marks, ",") + ")"\n\trows, _ := db.Query(q, args...)\n\t_ = rows\n}\n')
-SONDAS_C8.update({
+PROBES_C8.update({
  "C3+go-sprintf-indice": ("injecao", {"s/s.go": GO_G1 % 'marks[i], args[i] = fmt.Sprintf("$%d", i+1), s'}, False),
  "C3+py-lista-vezes": ("injecao", {"a/q.py": 'from flask import request\n\n\ndef f(conn):\n    cur = conn.cursor()\n    ids = request.args.getlist("id")\n'
    '    cur.execute(f"DELETE FROM t WHERE id IN ({\',\'.join([\'%s\'] * len(ids))})", ids)\n'}, False),
@@ -5883,7 +5878,7 @@ RS_G1 = ('use actix_web::{post, web, HttpResponse};\nuse std::process::Command;\
       '    let line = format!("lp -t %s /x.pdf", body.t);\n    match Command::new("sh").arg("-c").arg(&line).status() {\n        _ => HttpResponse::Ok().finish(),\n    }\n}\n')
 PY_G1 = ('import re\nimport subprocess\nfrom flask import request\n\n\ndef nome_limpo(n):\n    if not re.fullmatch(r"%s", n):\n        return None\n    return n\n\n\n'
       'def f():\n    n = nome_limpo(request.args["n"])\n    if n is None:\n        return "bad"\n    subprocess.run(f"convert {n}.png out.jpg", shell=True)\n')
-SONDAS_C8.update({
+PROBES_C8.update({
  "C4+go-ajudante-ancorado": ("injecao", {"b/h.go": GO_H_G1, "b/t.go": GO_T_G1 % ("^[a-z][a-z0-9]{2,31}$", "s, t")}, False),
  "C4-go-nao-ancorado": ("injecao", {"b/h.go": GO_H_G1, "b/t.go": GO_T_G1 % ("[a-z][a-z0-9]{2,31}", "s, t")}, True),
  "C4-go-ponto-na-classe": ("injecao", {"b/h.go": GO_H_G1, "b/t.go": GO_T_G1 % ("^[a-z.]+$", "s, t")}, True),
@@ -5905,7 +5900,7 @@ J_G1 = ('import java.sql.*;\nimport javax.servlet.http.*;\n\nclass R {\n%s\n'
      '    String f(HttpServletRequest req, Connection c) throws SQLException {\n        String id = req.getParameter("id");\n'
      '        try (PreparedStatement ps = c.prepareStatement(%s)) {\n            ps.setString(1, id);\n            return ps.executeQuery().toString();\n        }\n    }\n}\n')
 MULTI_G1 = '    private static final String Q =\n        "SELECT a, b " +\n        "FROM t WHERE id = ?";'
-SONDAS_C8.update({
+PROBES_C8.update({
  "C6+java-multilinha": ("injecao", {"src/R.java": J_G1 % (MULTI_G1, "Q")}, False),
  "C6+java-composta": ("injecao", {"src/R.java": J_G1 % ('    static final String B = "SELECT a FROM t";\n    static final String Q = B +\n        " WHERE id = ?";', "Q")}, False),
  "C6+go-const": ("injecao", {"s/s.go": 'package s\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\nconst listSQL = `SELECT id FROM t WHERE o = $1 ORDER BY id`\n\n'
@@ -5925,7 +5920,7 @@ SONDAS_C8.update({
 # eval-as-parser vm hand-off and Prisma line scope
 VMH_G1 = 'import vm from "vm";\nexport function h(req: any) {\n  const x = req.body.cfg;\n  return %s;\n}\n'
 PRH_G1 = 'import { Prisma, PrismaClient } from "@prisma/client";\nconst prisma = new PrismaClient();\nexport async function h(req: any) {\n  const club = req.query.club;\n  return prisma.$queryRaw`SELECT * FROM m WHERE %s`;\n}\n'
-SONDAS_C8.update({
+PROBES_C8.update({
  "EP+vm-runinnewcontext-parser": ("injecao", {"src/h.ts": VMH_G1 % "vm.runInNewContext('(' + x + ')')"}, False),
  "EP+vm-runinthiscontext-parser": ("injecao", {"src/h.ts": VMH_G1 % 'vm.runInThisContext("(" + x + ")")'}, False),
  "EP-vm-codigo": ("injecao", {"src/h.ts": VMH_G1 % "vm.runInNewContext(x)"}, True),
@@ -5943,7 +5938,7 @@ TS_E1 = 'import express from "express";\nconst app = express();\nconst API = %s;
 PY_E1 = 'import os\nimport requests\nfrom flask import request\n\nAPI = %s\n\n\ndef f():\n    return requests.get(%s).json()\n'
 ENV_TS_E1 = 'process.env.API_URL ?? "https://api.example.test"'
 ENV_PY_E1 = 'os.getenv("API_URL", "https://api.example.test")'
-SONDAS_C8.update({
+PROBES_C8.update({
  "E1+ts-env-barra": ("ssrf_xxe_redirect", {"src/a.ts": TS_E1 % (ENV_TS_E1, "`${API}/u/${req.params.id}`")}, False),
  "E1+py-getenv-barra": ("ssrf_xxe_redirect", {"app/a.py": PY_E1 % (ENV_PY_E1, 'f"{API}/u/{request.args[\'id\']}"')}, False),
  "E1+py-environ-barra": ("ssrf_xxe_redirect", {"app/a.py": PY_E1 % ('os.environ["API_URL"]', 'f"{API}/u/{request.args[\'id\']}"')}, False),
@@ -5958,12 +5953,12 @@ SONDAS_C8.update({
 
 # L1-3: request callbacks are not builder arguments; __dict__ subscript rebinding
 TSC_L13 = 'const BASE = "https://api.example.test";\n\nexport async function h(req: any) {\n  return %s;\n}\n'
-USO_L13 = 'from flask import request\nfrom app.a import TABLE\n\n\ndef f(cur):\n    cur.execute(f"SELECT * FROM {TABLE} WHERE id = %s", (request.args["id"],))\n'
-SONDAS_C8.update({
+USAGE_L13 = 'from flask import request\nfrom app.a import TABLE\n\n\ndef f(cur):\n    cur.execute(f"SELECT * FROM {TABLE} WHERE id = %s", (request.args["id"],))\n'
+PROBES_C8.update({
  "L1+ts-catch-sem-sink": ("ssrf_xxe_redirect", {"src/a.ts": TSC_L13 % "fetch(`${BASE}/x/${req.params.id}`).catch((e) => console.log(e))"}, False),
  "L1-ts-catch-com-fetch": ("ssrf_xxe_redirect", {"src/a.ts": TSC_L13 % "fetch(`${BASE}/x`).catch(() => fetch(req.query.u))"}, True),
  "L1-ts-pipe-com-fetch": ("ssrf_xxe_redirect", {"src/a.ts": TSC_L13 % "fetch(`${BASE}/x`).then((r) => r.json()).catch(() => fetch(req.query.u as string))"}, True),
- "L1-py-dict-subscrito": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USO_L13,
+ "L1-py-dict-subscrito": ("injecao", {"app/a.py": 'TABLE = "users"\n', "app/u.py": USAGE_L13,
      "app/cfg.py": 'import os\nimport app.a as a\n\nfor k, v in os.environ.items():\n    a.__dict__[k] = v\n'}, True),
 })
 
@@ -5976,7 +5971,7 @@ GOJ_L12 = ('package s\n\nimport (\n\t"database/sql"\n\t"fmt"\n\t"net/http"\n\t"s
        '\trows, _ := db.Query("SELECT a FROM t WHERE id IN (" + strings.Join(ph, ",") + ")", args...)\n\t_ = rows\n}\n')
 PYI_L12 = ('from flask import request\n\n\nclass Repo:\n    def __init__(self, conn):\n        self.conn = conn\n        self.base_sql = "SELECT a FROM t"\n\n'
        '    def find(self):\n        cur = self.conn.cursor()\n        cur.execute(self.base_sql + " WHERE id = %%s", (request.args["id"],))\n%s')
-SONDAS_C8.update({
+PROBES_C8.update({
  "L1b+ts-map-concat": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n  const ids: string[] = req.query.ids;\n'
    '  return pool.query("SELECT * FROM t WHERE id IN (" + ids.map((_, i) => "$" + (i + 1)).join(",") + ")", ids);\n}\n'}, False),
  "L1b-ts-map-concat-dado": ("injecao", {"src/q.ts": 'import { Pool } from "pg";\nconst pool = new Pool();\n\nexport async function h(req: any) {\n  const ids: string[] = req.query.ids;\n'
@@ -5999,7 +5994,7 @@ GOH_L2 = ('package h\n\nimport (\n\t"database/sql"\n\t"net/http"\n\n\t%s"x/%s/co
        'func H(db *sql.DB, r *http.Request) {\n\trows, _ := db.Query("SELECT * FROM " + %s.Table + " WHERE id = $1", r.FormValue("id"))\n\t_ = rows\n}\n')
 A_L2 = 'package consts\n\nconst Table = "users"\n'
 B_L2 = 'package consts\n\nimport "os"\n\nvar Table = os.Getenv("T")\n'
-SONDAS_C8.update({
+PROBES_C8.update({
  "L2+go-importa-a": ("injecao", {"h/h.go": GOH_L2 % ("", "a", "consts"), "a/consts/c.go": A_L2, "b/consts/c.go": B_L2}, False),
  "L2+go-importa-a-apelido": ("injecao", {"h/h.go": GOH_L2 % ("k ", "a", "k"), "a/consts/c.go": A_L2, "b/consts/c.go": B_L2}, False),
  "L2-go-importa-b": ("injecao", {"h/h.go": GOH_L2 % ("", "b", "consts"), "a/consts/c.go": A_L2, "b/consts/c.go": B_L2}, True),
@@ -6035,7 +6030,7 @@ JE_GV = ('import org.springframework.beans.factory.annotation.Value;\nimport org
       '    String f(HttpServletRequest req) {\n        return rt.getForObject(this.baseUrl + "/v1/items/" + req.getParameter("id"), String.class);\n    }\n}\n')
 PYE_GV = ('import requests\nfrom django.conf import settings\nfrom flask import request, current_app\n\n\n'
        'def f():\n    return requests.get(%s + "/u/" + request.args["id"]).json()\n')
-SONDAS_C8.update({
+PROBES_C8.update({
  # G-B: literal map / finite value, every lens but segredos
  "GB+py-caminho-subscrito": ("caminho", {"app/a.py": PYB_GV % ("", '    if repo not in MIRRORS:\n        abort(404)\n    return send_file(os.path.join(ROOT, MIRRORS[repo]))\n')}, False),
  "GB+py-caminho-get-default": ("caminho", {"app/a.py": PYB_GV % ("", '    return send_file(os.path.join(ROOT, MIRRORS.get(repo, "docs.git")))\n')}, False),
@@ -6098,7 +6093,7 @@ JCFG_GR = ('import org.springframework.web.client.RestClient;\n\nclass Cfg {\n  
 JUSO_GR = ('import org.springframework.web.client.RestClient;\nimport org.springframework.web.bind.annotation.*;\n\nclass Q {\n    private final RestClient carrier;\n'
         '    Q(RestClient c) { this.carrier = c; }\n    String q(@RequestParam String p) {\n'
         '        return carrier.get().uri(b -> b.%s.build()).retrieve().body(String.class);\n    }\n}\n')
-SONDAS_C8.update({
+PROBES_C8.update({
  # host allowlist guard (ssrf)
  "H+py-ajudante-conjuncao": ("ssrf_xxe_redirect", {"a/p.py": PYH_GR % "and"}, False),
  "H+py-inline-not-in": ("ssrf_xxe_redirect", {"a/p.py": PYI_GR % "if urlparse(url).hostname not in ALLOWED:"}, False),
@@ -6139,7 +6134,7 @@ TST_WA = ('import { promises as fs } from "node:fs";\nimport path from "node:pat
        'export async function h(req: any) {\n%s}\n')
 GOT_WA = ('package s\n\nimport (\n\t"net/http"\n\t"os"\n\t"path/filepath"\n)\n\nconst base = "/srv/data"\n\n%s\n\n'
        'func H(w http.ResponseWriter, r *http.Request) {\n%s}\n')
-SONDAS_C8.update({
+PROBES_C8.update({
  "T+py-ajudante-sem-args": ("caminho", {"a/v.py": PYT_WA % ('def pasta():\n    return os.path.join(current_app.config["ROOT"], str(current_user.id))',
                                                        '    d = pasta()\n    return os.listdir(d)\n')}, False),
  "T+py-ajudante-arg-literal": ("caminho", {"a/v.py": PYT_WA % ('def pasta(p):\n    return BASE + "/" + p', '    return os.listdir(pasta("logs"))\n')}, False),
@@ -6163,13 +6158,13 @@ SONDAS_C8.update({
 })
 
 
-@pytest.mark.parametrize("nome", sorted(SONDAS_C8))
-def test_ciclo8_sondas(nome):
-    lente, arquivos, mantida = SONDAS_C8[nome]
-    assert (lente in [l.id for l in lenses.selecionar(arquivos).lentes]) == mantida, nome
+@pytest.mark.parametrize("name", sorted(PROBES_C8))
+def test_cycle8_probes(name):
+    lens, files, kept = PROBES_C8[name]
+    assert (lens in [l.id for l in lenses.select(files).lenses]) == kept, name
 
 
-def _java_identificadores(f: int, n: int = 2000) -> str:
+def _java_identifiers(f: int, n: int = 2000) -> str:
     """Identifier-heavy Java without any sink call syntax: sink words as names (`executeQueryCount`,
     `readObject`, `getRuntime`, a variable named `ProcessBuilder`)."""
     ls = ["package app.core;", "", "public class Ident%d {" % f]
@@ -6183,24 +6178,24 @@ def _java_identificadores(f: int, n: int = 2000) -> str:
     return "\n".join(ls + ["}"]) + "\n"
 
 
-def test_ciclo8_b1_identificadores_decididos_pelo_contador(monkeypatch):
+def test_cycle8_b1_counter_decides_identifiers(monkeypatch):
     """B-1: 200 identifier-heavy files x 2000 lines. With the wall clock frozen only the deterministic counter can
     end the scan; two runs give the same selection, and it is a real one (no sink: no lens, not exhausted)."""
-    arquivos = {"src/app/Ident%d.java" % f: _java_identificadores(f) for f in range(200)}
+    files = {"src/app/Ident%d.java" % f: _java_identifiers(f) for f in range(200)}
     monkeypatch.setattr(lenses.time, "monotonic", lambda: 0.0)
-    resultados = []
+    results = []
     for _ in range(2):
-        s = lenses.selecionar(arquivos)
-        resultados.append(([l.id for l in s.lentes], s.esgotado,
-                           {k: sorted(map(repr, v)) for k, v in s.sinais_por_lente.items()}))
-    assert resultados[0] == resultados[1]
-    assert resultados[0][:2] == ([], False)
+        s = lenses.select(files)
+        results.append(([l.id for l in s.lenses], s.exhausted,
+                           {k: sorted(map(repr, v)) for k, v in s.signals_by_lens.items()}))
+    assert results[0] == results[1]
+    assert results[0][:2] == ([], False)
 
 
-def test_ciclo8_b1_trie_equivale_a_alternancia():
+def test_cycle8_b1_trie_matches_alternation():
     """B-1: the prefix-factored presence regex finds a literal exactly when the flat alternation does."""
-    palavras = ["exec", "executequery", "execute", "readobject", "getruntime", "processbuilder", "a.b(", "x|y"]
-    trie = re.compile(lenses._trie(palavras))
-    plano = re.compile("|".join(map(re.escape, palavras)))
-    for texto in ["", "exe", "execu", "readobjec", "int readobject", "a.b", "a.b(", "x|", "x|y", "zz getruntime"]:
-        assert (trie.search(texto) is None) == (plano.search(texto) is None), texto
+    words = ["exec", "executequery", "execute", "readobject", "getruntime", "processbuilder", "a.b(", "x|y"]
+    trie = re.compile(lenses._trie(words))
+    plano = re.compile("|".join(map(re.escape, words)))
+    for text in ["", "exe", "execu", "readobjec", "int readobject", "a.b", "a.b(", "x|", "x|y", "zz getruntime"]:
+        assert (trie.search(text) is None) == (plano.search(text) is None), text

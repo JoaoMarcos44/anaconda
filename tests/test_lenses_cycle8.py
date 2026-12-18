@@ -9,29 +9,29 @@ import pytest
 
 from anaconda_harness import lenses
 
-SUFIXOS = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
+SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
 
 
-def _ids(linguagem: str, codigo: str, extra: dict[str, str] | None = None) -> list[str]:
-    textos = {f"src/caso.{SUFIXOS[linguagem]}": codigo, **(extra or {})}
-    return [l.id for l in lenses.selecionar(textos).lentes]
+def _ids(language: str, code: str, extra: dict[str, str] | None = None) -> list[str]:
+    texts = {f"src/caso.{SUFFIXES[language]}": code, **(extra or {})}
+    return [l.id for l in lenses.select(texts).lenses]
 
 
-def _casos(tabela):
-    return [pytest.param(lente, ling, codigo, id=f"{lente}-{ling}-{n}")
-            for (lente, ling), codigos in tabela.items() for n, codigo in enumerate(codigos)]
+def _cases(table):
+    return [pytest.param(lens, lang, code, id=f"{lens}-{lang}-{n}")
+            for (lens, lang), codes in table.items() for n, code in enumerate(codes)]
 
 
-CREDITADOS: dict[tuple[str, str], list[str]] = {}
-MANTIDOS: dict[tuple[str, str], list[str]] = {}
+CREDITED: dict[tuple[str, str], list[str]] = {}
+KEPT: dict[tuple[str, str], list[str]] = {}
 # integration decision (cycle 8): the D1b JSON composite sinks were removed from lenses.json (desser `compostos`):
 # measured as a pure precision loss (dev A 4->2 false alarms, blind E 22->19) and JSON decoding cannot execute code.
 # Plain JSON decodes are therefore NOT desserializacao sinks, whatever the MAC check around them looks like.
-JSON_FORA: dict[tuple[str, str], list[str]] = {}
+JSON_OUTSIDE: dict[tuple[str, str], list[str]] = {}
 
 
-def _add(tabela, lente, ling, *codigos):
-    tabela.setdefault((lente, ling), []).extend(codigos)
+def _add(table, lens, lang, *codes):
+    table.setdefault((lens, lang), []).extend(codes)
 
 
 # ---------------------------------------------------------------- P13: MAC helper keyed by a module env secret
@@ -42,11 +42,11 @@ _P13 = (
     "def load(payload, sig):\n{guard}\n    return pickle.loads(payload)\n"
 )
 _OK = "    if not hmac.compare_digest(_sig(payload), sig):\n        return None"
-_add(CREDITADOS, "desserializacao", "python",
+_add(CREDITED, "desserializacao", "python",
      _P13.format(key='KEY = os.environ["SIGNING_KEY"].encode()', guard=_OK),
      _P13.format(key='KEY = os.getenv("SIGNING_KEY").encode()', guard=_OK),
      _P13.format(key='KEY = bytes(os.environ["SIGNING_KEY"], "utf-8")', guard=_OK))
-_add(MANTIDOS, "desserializacao", "python",
+_add(KEPT, "desserializacao", "python",
      _P13.format(key='KEY = b"dev-secret"', guard=_OK),                                      # literal key
      _P13.format(key='KEY = os.environ.get("SIGNING_KEY", "dev").encode()', guard=_OK),       # literal default
      _P13.format(key='KEY = os.environ["SIGNING_KEY"].encode()',                              # MAC over another buffer
@@ -55,13 +55,13 @@ _add(MANTIDOS, "desserializacao", "python",
                  guard="    if hmac.compare_digest(_sig(payload), sig):\n        log(payload)"),
      _P13.format(key='KEY = os.environ["SIGNING_KEY"].encode()\nKEY = b"x"', guard=_OK),      # rebound
      _P13.format(key='KEY = os.environ["SIGNING_KEY"].encode()\ndef set_key(k):\n    global KEY\n    KEY = k', guard=_OK))
-_add(CREDITADOS, "desserializacao", "typescript",
+_add(CREDITED, "desserializacao", "typescript",
      'import { createHmac, timingSafeEqual } from "node:crypto";\nimport v8 from "node:v8";\n'
      'const KEY = process.env.SIGNING_KEY;\n'
      'function sig(p: Buffer): Buffer {\n  return createHmac("sha256", KEY).update(p).digest();\n}\n'
      'export function open(buf: Buffer, tag: Buffer): unknown {\n'
      '  if (!timingSafeEqual(sig(buf), tag)) throw new Error("sig");\n  return v8.deserialize(buf);\n}\n')
-_add(MANTIDOS, "desserializacao", "typescript",
+_add(KEPT, "desserializacao", "typescript",
      'import { createHmac, timingSafeEqual } from "node:crypto";\nimport v8 from "node:v8";\n'
      'const KEY = process.env.SIGNING_KEY ?? "dev";\n'
      'function sig(p: Buffer): Buffer {\n  return createHmac("sha256", KEY).update(p).digest();\n}\n'
@@ -69,7 +69,7 @@ _add(MANTIDOS, "desserializacao", "typescript",
      '  if (!timingSafeEqual(sig(buf), tag)) throw new Error("sig");\n  return v8.deserialize(buf);\n}\n')
 
 # ---------------------------------------------------------------- D1: MAC verified before decode
-_add(CREDITADOS, "desserializacao", "python",
+_add(CREDITED, "desserializacao", "python",
      # name bound to the MAC, message re-encoded (F-081 shape) with an env key
      "import base64, hashlib, hmac, os, pickle\nfrom flask import abort\n"
      '_K = os.environ["CART_KEY"].encode()\n\n'
@@ -87,7 +87,7 @@ _add(CREDITADOS, "desserializacao", "python",
      "import hashlib, hmac, json\n\n"
      "def prefs(key, raw, tag):\n    exp = hmac.new(key, raw, hashlib.sha256).hexdigest()\n"
      "    if not hmac.compare_digest(exp, tag):\n        return {}\n    return json.loads(raw)\n")
-_add(MANTIDOS, "desserializacao", "python",
+_add(KEPT, "desserializacao", "python",
      # conjunction guard: an untagged cookie skips the check
      "import hashlib, hmac, pickle\nfrom flask import abort\n\n"
      "def load(key, body, tag):\n    exp = hmac.new(key, body, hashlib.sha256).hexdigest()\n"
@@ -119,12 +119,12 @@ _add(MANTIDOS, "desserializacao", "python",
      "        if not hmac.compare_digest(exp, tag):\n            raise ValueError('sig')\n    except Exception:\n"
      "        pass\n    return pickle.loads(body)\n",
 )
-_add(JSON_FORA, "desserializacao", "python",
+_add(JSON_OUTSIDE, "desserializacao", "python",
      # plain JSON decode with a non-terminating check (former D1b sink)
      "import hashlib, hmac, json, logging\n\n"
      "def prefs(key, raw, tag):\n    exp = hmac.new(key, raw, hashlib.sha256).hexdigest()\n"
      "    if not hmac.compare_digest(exp, tag):\n        logging.warning('bad tag')\n    return json.loads(raw)\n")
-_add(CREDITADOS, "desserializacao", "java",
+_add(CREDITED, "desserializacao", "java",
      "final class Codec {\n    private final SecretKeySpec key;\n    Codec(byte[] secret) { this.key = new SecretKeySpec(secret, \"HmacSHA256\"); }\n"
      "    Object decode(byte[] payload, byte[] tag) throws Exception {\n        Mac mac = Mac.getInstance(\"HmacSHA256\");\n"
      "        mac.init(key);\n        byte[] expected = mac.doFinal(payload);\n"
@@ -135,7 +135,7 @@ _add(CREDITADOS, "desserializacao", "java",
      "        Mac mac = Mac.getInstance(\"HmacSHA256\");\n        mac.init(new SecretKeySpec(System.getenv(\"STATE_KEY\").getBytes(UTF_8), \"HmacSHA256\"));\n"
      "        mac.update(payload);\n        if (!MessageDigest.isEqual(mac.doFinal(), tag)) throw new SecurityException(\"tag\");\n"
      "        ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(payload));\n        return in.readObject();\n    }\n}\n")
-_add(MANTIDOS, "desserializacao", "java",
+_add(KEPT, "desserializacao", "java",
      # truncated expected value (F-096 shape)
      "final class Codec {\n    Object decode(SecretKeySpec key, byte[] payload, byte[] tag) throws Exception {\n"
      "        Mac mac = Mac.getInstance(\"HmacSHA256\");\n        mac.init(key);\n"
@@ -153,7 +153,7 @@ _add(MANTIDOS, "desserializacao", "java",
      "        byte[] expected = mac.doFinal(payload);\n"
      "        if (!MessageDigest.isEqual(expected, tag)) throw new SecurityException(\"tag\");\n"
      "        ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(payload));\n        return in.readObject();\n    }\n}\n")
-_add(CREDITADOS, "desserializacao", "typescript",
+_add(CREDITED, "desserializacao", "typescript",
      # length check and compare in one disjunction (F-111 shape)
      'import { createHmac, timingSafeEqual } from "node:crypto";\nimport serialize from "node-serialize";\n'
      "export function open(key: Buffer, token: string): unknown {\n  const dot = token.lastIndexOf(\".\");\n"
@@ -167,20 +167,20 @@ _add(CREDITADOS, "desserializacao", "typescript",
      "  const exp = createHmac(\"sha256\", key).update(buf).digest();\n"
      "  if (given.length !== exp.length) return null;\n"
      "  if (!timingSafeEqual(given, exp)) throw new Error(\"sig\");\n  return v8.deserialize(buf);\n}\n")
-_add(MANTIDOS, "desserializacao", "typescript",
+_add(KEPT, "desserializacao", "typescript",
      # compare inside a try whose catch falls through (F-112 shape)
      'import { createHmac, timingSafeEqual } from "node:crypto";\nimport v8 from "node:v8";\n'
      "export function open(key: Buffer, buf: Buffer, given: Buffer): unknown {\n"
      "  const exp = createHmac(\"sha256\", key).update(buf).digest();\n  try {\n"
      "    if (!timingSafeEqual(given, exp)) return null;\n  } catch (err) {\n    console.warn(\"cmp\");\n  }\n"
      "  return v8.deserialize(buf);\n}\n")
-_add(JSON_FORA, "desserializacao", "typescript",
+_add(JSON_OUTSIDE, "desserializacao", "typescript",
      # literal key; JSON.parse of the signed data (former D1b sink)
      'import { createHmac, timingSafeEqual } from "node:crypto";\n'
      "export function open(buf: Buffer, given: Buffer): unknown {\n"
      "  const exp = createHmac(\"sha256\", \"dev-secret\").update(buf).digest();\n"
      "  if (!timingSafeEqual(given, exp)) return null;\n  return JSON.parse(buf.toString());\n}\n")
-_add(CREDITADOS, "desserializacao", "go",
+_add(CREDITED, "desserializacao", "go",
      # G2 variant 2
      'package c\n\nimport (\n\t"bytes"\n\t"crypto/hmac"\n\t"crypto/sha256"\n\t"encoding/gob"\n)\n\n'
      "func Open(key, body, tag []byte, v any) error {\n\tm := hmac.New(sha256.New, key)\n\tm.Write(body)\n"
@@ -190,7 +190,7 @@ _add(CREDITADOS, "desserializacao", "go",
      "func Open(key, raw, tag []byte, v any) error {\n\tm := hmac.New(sha256.New, key)\n\tm.Write(raw)\n"
      "\texp := m.Sum(nil)\n\tif len(tag) == 0 || !hmac.Equal(exp, tag) {\n\t\treturn errSig\n\t}\n"
      "\treturn json.Unmarshal(raw, v)\n}\n")
-_add(JSON_FORA, "desserializacao", "go",
+_add(JSON_OUTSIDE, "desserializacao", "go",
      # G2 kept 4: decode not dominated by the check
      'package c\n\nimport (\n\t"crypto/hmac"\n\t"crypto/sha256"\n\t"encoding/json"\n)\n\n'
      "func Open(key, raw, tag []byte, v any) error {\n\tm := hmac.New(sha256.New, key)\n\tm.Write(raw)\n"
@@ -201,7 +201,7 @@ _add(JSON_FORA, "desserializacao", "go",
      "func Prefs(sc *securecookie.SecureCookie, raw string, p *P) {\n"
      "\tif err := sc.Decode(\"prefs\", raw, p); err == nil {\n\t\treturn\n\t}\n"
      "\tb, _ := base64.URLEncoding.DecodeString(raw)\n\t_ = json.Unmarshal(b, p)\n}\n")
-_add(CREDITADOS, "desserializacao", "rust",
+_add(CREDITED, "desserializacao", "rust",
      # G2 variant 3: MAC over two parts, verify propagates
      "use hmac::{Hmac, Mac};\n\npub fn open(k: &[u8], hdr: &str, body: &str, tag: &[u8]) -> Result<V, Err> {\n"
      "    let mut m = HmacSha256::new_from_slice(k).map_err(|_| Err::Key)?;\n    m.update(hdr.as_bytes());\n"
@@ -212,7 +212,7 @@ _add(CREDITADOS, "desserializacao", "rust",
      "    let payload = parts.next()?;\n    let tag = B64.decode(parts.next()?).ok()?;\n"
      "    let mut mac = HmacSha256::new_from_slice(key).ok()?;\n    mac.update(payload.as_bytes());\n"
      "    mac.verify_slice(&tag).ok()?;\n    serde_json::from_slice(&B64.decode(payload).ok()?).ok()\n}\n")
-_add(JSON_FORA, "desserializacao", "rust",
+_add(JSON_OUTSIDE, "desserializacao", "rust",
      # result of verify ignored
      "use hmac::{Hmac, Mac};\n\npub fn open(k: &[u8], body: &str, tag: &[u8]) -> Option<V> {\n"
      "    let mut m = HmacSha256::new_from_slice(k).ok()?;\n    m.update(body.as_bytes());\n    let _ = m.verify_slice(tag);\n"
@@ -235,7 +235,7 @@ _J_S = "        if (target == null || target.isEmpty() || target.charAt(0) != '/
 _J_DSBS = ("        if (target.length() > 1 && (target.charAt(1) == '/' || target.charAt(1) == '\\\\')) {\n"
            "            return \"/\";\n        }\n")
 _J_CC = "        if (target.chars().anyMatch(ch -> ch < 0x20 || ch == 0x7f)) {\n            return \"/\";\n        }\n"
-_add(CREDITADOS, "ssrf_xxe_redirect", "java",
+_add(CREDITED, "ssrf_xxe_redirect", "java",
      _JAVA_LOCAL.replace("{checks}", _J_S + _J_DSBS + _J_CC),
      _JAVA_LOCAL.replace("{checks}", "        if (!target.startsWith(\"/\") || target.startsWith(\"//\") || target.contains(\"\\\\\")\n"
                          "                || target.chars().anyMatch(Character::isISOControl)) {\n            return \"/\";\n        }\n")
@@ -244,7 +244,7 @@ _add(CREDITADOS, "ssrf_xxe_redirect", "java",
      "        resp.sendRedirect(safe(next));\n    }\n    private static String safe(String t) {\n"
      "        return t.startsWith(\"/\") && !t.startsWith(\"//\") && !t.contains(\"\\\\\") && !t.chars().anyMatch(Character::isISOControl)"
      " ? t : \"/\";\n    }\n}\n")
-_add(MANTIDOS, "ssrf_xxe_redirect", "java",
+_add(KEPT, "ssrf_xxe_redirect", "java",
      _JAVA_LOCAL.replace("{checks}", _J_S + "        if (target.startsWith(\"//\")) {\n            return \"/\";\n        }\n" + _J_CC),  # F-132
      _JAVA_LOCAL.replace("{checks}", _J_S + _J_DSBS),                                            # no control-char check
      _JAVA_LOCAL.replace("{checks}", _J_DSBS + _J_CC),                                           # no leading-slash check
@@ -254,7 +254,7 @@ _add(MANTIDOS, "ssrf_xxe_redirect", "java",
                          "            log.warn(\"ctl\");\n        }\n"),                               # check without exit
      _JAVA_LOCAL.replace("{checks}", _J_S + _J_DSBS + _J_CC + "        if (debug) {\n            return target + \"?d=1\";\n"
                          "        }\n"))                                                             # a non-constant return
-_add(CREDITADOS, "ssrf_xxe_redirect", "typescript",
+_add(CREDITED, "ssrf_xxe_redirect", "typescript",
      # F-145 shape: new URL(raw, ORIGIN) and its origin in an exact constant set
      'import { Router } from "express";\nconst APP_ORIGIN = "https://app.example.test";\n'
      'const RETURN_ORIGINS = new Set([APP_ORIGIN, "https://help.example.test"]);\nexport const r = Router();\n'
@@ -269,7 +269,7 @@ _add(CREDITADOS, "ssrf_xxe_redirect", "typescript",
      # local path with all four checks (P9b)
      "function local(t: string): string {\n  if (!t.startsWith(\"/\") || t.startsWith(\"//\") || t.includes(\"\\\\\") || /[\\x00-\\x1f\\x7f]/.test(t)) {\n"
      "    return \"/\";\n  }\n  return t;\n}\nexport function h(req: any, res: any) {\n  res.redirect(local(String(req.query.next)));\n}\n")
-_add(MANTIDOS, "ssrf_xxe_redirect", "typescript",
+_add(KEPT, "ssrf_xxe_redirect", "typescript",
      # F-146 shape: prefix test on the raw string
      'const APP_ORIGIN = "https://app.example.test";\nconst RETURN_ORIGINS = [APP_ORIGIN];\n'
      "function back(raw: string): string {\n  return RETURN_ORIGINS.some((o) => raw.startsWith(o)) ? raw : `${APP_ORIGIN}/`;\n}\n"
@@ -295,12 +295,12 @@ _RS_OK = ("use axum::response::Redirect;\nuse url::Url;\n\nconst APP_ORIGIN: &st
           "pub async fn cont(Query(params): Query<P>) -> Redirect {\n    let base = Url::parse(APP_ORIGIN).expect(\"static\");\n"
           "    let dest = match params.next.as_deref() {\n        Some(raw) if raw.len() <= 2048 => local_destination(&base, raw),\n"
           "        _ => base.to_string(),\n    };\n    Redirect::to(&dest)\n}\n")
-_add(CREDITADOS, "ssrf_xxe_redirect", "rust", _RS_OK,
+_add(CREDITED, "ssrf_xxe_redirect", "rust", _RS_OK,
      "use axum::response::Redirect;\n\nconst HOME: &str = \"/\";\n\nfn local(raw: &str) -> String {\n"
      "    if raw.starts_with('/') && !raw.starts_with(\"//\") && !raw.contains('\\\\') && !raw.chars().any(|c| c.is_control()) {\n"
      "        raw.to_string()\n    } else {\n        HOME.to_string()\n    }\n}\n\n"
      "pub async fn go(Query(q): Query<P>) -> Redirect {\n    Redirect::to(&local(&q.next))\n}\n")
-_add(MANTIDOS, "ssrf_xxe_redirect", "rust",
+_add(KEPT, "ssrf_xxe_redirect", "rust",
      _RS_OK.replace("url.origin() == base.origin()", "url.host_str().unwrap_or(\"\").ends_with(\".example.test\")"),  # suffix
      _RS_OK.replace("let base = Url::parse(APP_ORIGIN).expect(\"static\");", "let base = Url::parse(&params.base).unwrap();"),
      # F-154 shape
@@ -312,18 +312,18 @@ _PY_DJ = ("from django.conf import settings\nfrom django.shortcuts import redire
           "def sign_in(request):\n    next_url = request.POST.get(\"next\") or settings.LOGIN_REDIRECT_URL\n"
           "    if not url_has_allowed_host_and_scheme(\n        next_url,\n        allowed_hosts={request.get_host()},\n"
           "        require_https=request.is_secure(),\n    ):\n{falha}\n    return redirect(next_url)\n")
-_add(CREDITADOS, "ssrf_xxe_redirect", "python",
+_add(CREDITED, "ssrf_xxe_redirect", "python",
      _PY_DJ.replace("{falha}", "        next_url = settings.LOGIN_REDIRECT_URL"),
      _PY_DJ.replace("{falha}", "        next_url = \"/\""),
      "from flask import redirect, request\n\ndef _local(t):\n    if not t.startswith(\"/\") or t.startswith(\"//\") or \"\\\\\" in t "
      "or not t.isprintable():\n        return \"/\"\n    return t\n\n@app.get(\"/out\")\ndef out():\n"
      "    return redirect(_local(request.args.get(\"next\", \"/\")))\n",
-     # integration: the former CONTROLE_SEM_PROVA `voltar` probe (test_lenses_controles.py), canonical Django
+     # integration: the former CONTROL_WITHOUT_PROOF `voltar` probe (test_lenses_controls.py), canonical Django
      # pattern whose failing branch resets to a literal; its request-reassigning twin stays there as a kept-probe
      'def voltar(request):\n    proximo = request.GET.get("next", "/")\n'
      '    if not url_has_allowed_host_and_scheme(proximo, allowed_hosts={request.get_host()}):\n'
      '        proximo = "/"\n    return redirect(proximo)\n')
-_add(MANTIDOS, "ssrf_xxe_redirect", "python",
+_add(KEPT, "ssrf_xxe_redirect", "python",
      _PY_DJ.replace("{falha}", "        logger.warning(\"unsafe next %s\", next_url)"),           # F-122: only logs
      _PY_DJ.replace("{falha}", "        next_url = settings.LOGIN_REDIRECT_URL").replace(
          "    return redirect(next_url)", "    next_url = request.GET.get(\"n\", next_url)\n    return redirect(next_url)"),
@@ -335,72 +335,72 @@ _GO_LT = ("package s\n\nimport (\n\t\"net/http\"\n\t\"net/url\"\n\t\"strings\"\n
           "\tif !strings.HasPrefix(u.Path, \"/\") || strings.HasPrefix(u.Path, \"//\"){bs} {\n\t\treturn \"\", false\n\t}\n"
           "{ret}}\n\nfunc Logout(w http.ResponseWriter, r *http.Request) {\n\tdest, ok := localTarget(r.FormValue(\"next\"))\n"
           "\tif !ok {\n\t\tdest = \"/\"\n\t}\n\thttp.Redirect(w, r, dest, http.StatusSeeOther)\n}\n")
-_GO_REFEITO = "\tclean := url.URL{Path: u.Path, RawQuery: u.RawQuery}\n\treturn clean.String(), true\n"
-_add(CREDITADOS, "ssrf_xxe_redirect", "go",
-     _GO_LT.replace("{bs}", " || strings.Contains(u.Path, \"\\\\\")").replace("{ret}", _GO_REFEITO),     # F-139 shape
-     _GO_LT.replace("{bs}", "").replace("{ret}", _GO_REFEITO),                                         # re-serialized path
+_GO_REBUILT = "\tclean := url.URL{Path: u.Path, RawQuery: u.RawQuery}\n\treturn clean.String(), true\n"
+_add(CREDITED, "ssrf_xxe_redirect", "go",
+     _GO_LT.replace("{bs}", " || strings.Contains(u.Path, \"\\\\\")").replace("{ret}", _GO_REBUILT),     # F-139 shape
+     _GO_LT.replace("{bs}", "").replace("{ret}", _GO_REBUILT),                                         # re-serialized path
      _GO_LT.replace("{bs}", " || strings.ContainsAny(raw, \"\\\\\")").replace("u.Path", "raw").replace("{ret}", "\treturn raw, true\n"))
-_add(MANTIDOS, "ssrf_xxe_redirect", "go",
+_add(KEPT, "ssrf_xxe_redirect", "go",
      _GO_LT.replace("{bs}", "").replace("{ret}", "\treturn raw, true\n"),                              # F-140 shape
      _GO_LT.replace("{bs}", " || strings.Contains(u.Path, \"\\\\\")").replace(
-         "\tif !strings.HasPrefix(u.Path, \"/\") || ", "\tif ").replace("{ret}", _GO_REFEITO),          # no leading "/" check
+         "\tif !strings.HasPrefix(u.Path, \"/\") || ", "\tif ").replace("{ret}", _GO_REBUILT),          # no leading "/" check
      _GO_LT.replace("{bs}", "").replace("{ret}", "\tclean := url.URL{Path: u.Path, Host: u.Host}\n\treturn clean.String(), true\n"))
 
 
-def test_p9_redirect_validado_publico_para_novos_sinks():
-    """`_redirect_validado` judges any target expression: F-139 (gin) is credited, F-140 is not."""
-    def prova(codigo: str, alvo: str, linha: str) -> bool:
-        caminho = "src/caso.go"
-        linhas = codigo.splitlines()
-        indice = lenses._Indice({caminho: ("go", linhas)})
-        ctx = lenses._Contexto("go", linhas, [lenses._logica(linhas, i) for i in range(len(linhas))], codigo,
-                               lenses.lente("ssrf_xxe_redirect"), indice, indice.codigo(caminho), caminho)
-        i = next(n for n, l in enumerate(linhas) if linha in l)
-        return lenses._redirect_validado(ctx, alvo, i)
+def test_p9_validated_public_redirect_for_new_sinks():
+    """`_redirect_validated` judges any target expression: F-139 (gin) is credited, F-140 is not."""
+    def proof(code: str, target: str, line: str) -> bool:
+        path = "src/caso.go"
+        lines = code.splitlines()
+        index = lenses._Index({path: ("go", lines)})
+        ctx = lenses._Context("go", lines, [lenses._logic(lines, i) for i in range(len(lines))], code,
+                               lenses.lens("ssrf_xxe_redirect"), index, index.code(path), path)
+        i = next(n for n, l in enumerate(lines) if line in l)
+        return lenses._redirect_validated(ctx, target, i)
     gin = ("\nfunc Register(r *gin.Engine) {\n\tr.POST(\"/logout\", func(c *gin.Context) {\n"
            "\t\tdest, ok := localTarget(c.PostForm(\"next\"))\n\t\tif !ok {\n\t\t\tdest = \"/\"\n\t\t}\n"
            "\t\tc.Redirect(http.StatusSeeOther, dest)\n\t})\n}\n")
-    f139 = _GO_LT.replace("{bs}", " || strings.Contains(u.Path, \"\\\\\")").replace("{ret}", _GO_REFEITO) + gin
+    f139 = _GO_LT.replace("{bs}", " || strings.Contains(u.Path, \"\\\\\")").replace("{ret}", _GO_REBUILT) + gin
     f140 = _GO_LT.replace("{bs}", "").replace("{ret}", "\treturn raw, true\n") + gin
-    assert prova(f139, "dest", "c.Redirect(")
-    assert not prova(f140, "dest", "c.Redirect(")
-    assert prova(f139, "localTarget(c.PostForm(\"x\"))", "c.Redirect(")
-    assert not prova(f139, "c.PostForm(\"next\")", "c.Redirect(")
+    assert proof(f139, "dest", "c.Redirect(")
+    assert not proof(f140, "dest", "c.Redirect(")
+    assert proof(f139, "localTarget(c.PostForm(\"x\"))", "c.Redirect(")
+    assert not proof(f139, "c.PostForm(\"next\")", "c.Redirect(")
 
 
 # ---------------------------------------------------------------- D2: restricted Unpickler subclass
-_UNP = ("import io, pickle\n\n{lista}\n\nclass _Safe(pickle.Unpickler):\n    def find_class(self, module, name):\n{corpo}\n\n"
+_UNP = ("import io, pickle\n\n{sequence}\n\nclass _Safe(pickle.Unpickler):\n    def find_class(self, module, name):\n{body}\n\n"
         "def load(data):\n    return _Safe(io.BytesIO(data)).load()\n")
-_PARES = '_ALLOWED = {\n    ("builtins", "set"),\n    ("datetime", "date"),\n    ("decimal", "Decimal"),\n}'
+_PAIRS = '_ALLOWED = {\n    ("builtins", "set"),\n    ("datetime", "date"),\n    ("decimal", "Decimal"),\n}'
 _POS = ("        if (module, name) in _ALLOWED:\n            return super().find_class(module, name)\n"
         "        raise pickle.UnpicklingError(f\"{module}.{name}\")")
-_add(CREDITADOS, "desserializacao", "python",
-     _UNP.format(lista=_PARES, corpo=_POS),
-     _UNP.format(lista='_ALLOWED = frozenset({"builtins.list", "decimal.Decimal"})',
-                 corpo="        if f\"{module}.{name}\" in _ALLOWED:\n            return super().find_class(module, name)\n"
+_add(CREDITED, "desserializacao", "python",
+     _UNP.format(sequence=_PAIRS, body=_POS),
+     _UNP.format(sequence='_ALLOWED = frozenset({"builtins.list", "decimal.Decimal"})',
+                 body="        if f\"{module}.{name}\" in _ALLOWED:\n            return super().find_class(module, name)\n"
                        "        raise pickle.UnpicklingError(module)"),
-     _UNP.format(lista='from collections import OrderedDict\n_MAP = {("collections", "OrderedDict"): OrderedDict}',
-                 corpo="        try:\n            return _MAP[(module, name)]\n        except KeyError:\n"
+     _UNP.format(sequence='from collections import OrderedDict\n_MAP = {("collections", "OrderedDict"): OrderedDict}',
+                 body="        try:\n            return _MAP[(module, name)]\n        except KeyError:\n"
                        "            raise pickle.UnpicklingError(module)"),
-     _UNP.format(lista=_PARES, corpo="        if (module, name) not in _ALLOWED:\n            raise pickle.UnpicklingError(module)\n"
+     _UNP.format(sequence=_PAIRS, body="        if (module, name) not in _ALLOWED:\n            raise pickle.UnpicklingError(module)\n"
                                      "        return super().find_class(module, name)"))
-_add(MANTIDOS, "desserializacao", "python",
-     _UNP.format(lista='_ALLOWED = {"builtins", "datetime"}',                                   # module only (F-086)
-                 corpo="        if module in _ALLOWED:\n            return super().find_class(module, name)\n"
+_add(KEPT, "desserializacao", "python",
+     _UNP.format(sequence='_ALLOWED = {"builtins", "datetime"}',                                   # module only (F-086)
+                 body="        if module in _ALLOWED:\n            return super().find_class(module, name)\n"
                        "        raise pickle.UnpicklingError(module)"),
-     _UNP.format(lista=_PARES, corpo="        if (module, name) in _ALLOWED or module.startswith(\"app.\"):\n"
+     _UNP.format(sequence=_PAIRS, body="        if (module, name) in _ALLOWED or module.startswith(\"app.\"):\n"
                                      "            return super().find_class(module, name)\n        raise pickle.UnpicklingError(module)"),
-     _UNP.format(lista=_PARES.replace('("decimal", "Decimal")', '("builtins", "getattr")'), corpo=_POS),  # gadget entry
-     _UNP.format(lista=_PARES.replace('("decimal", "Decimal")', '("os", "system")'), corpo=_POS),
-     _UNP.format(lista=_PARES + "\n_ALLOWED.add(EXTRA)", corpo=_POS),                            # mutated
-     _UNP.format(lista=_PARES, corpo="        return super().find_class(module, name)"),           # no restriction
-     _UNP.format(lista=_PARES, corpo="        pass").replace("    def find_class(self, module, name):\n        pass\n", "    pass\n"))
+     _UNP.format(sequence=_PAIRS.replace('("decimal", "Decimal")', '("builtins", "getattr")'), body=_POS),  # gadget entry
+     _UNP.format(sequence=_PAIRS.replace('("decimal", "Decimal")', '("os", "system")'), body=_POS),
+     _UNP.format(sequence=_PAIRS + "\n_ALLOWED.add(EXTRA)", body=_POS),                            # mutated
+     _UNP.format(sequence=_PAIRS, body="        return super().find_class(module, name)"),           # no restriction
+     _UNP.format(sequence=_PAIRS, body="        pass").replace("    def find_class(self, module, name):\n        pass\n", "    pass\n"))
 
 # ---------------------------------------------------------------- D3: torch.load(weights_only=True)
-_add(CREDITADOS, "desserializacao", "python",
+_add(CREDITED, "desserializacao", "python",
      "import io, torch\n\ndef load(data):\n    return torch.load(io.BytesIO(data), map_location=\"cpu\", weights_only=True)\n",
      "import torch\n\ndef load(path):\n    sd = torch.load(\n        path,\n        weights_only = True,\n    )\n    return sd\n")
-_add(MANTIDOS, "desserializacao", "python",
+_add(KEPT, "desserializacao", "python",
      "import torch\n\ndef load(f):\n    return torch.load(f)\n",
      "import torch\n\ndef load(f, strict):\n    return torch.load(f, weights_only=strict)\n",
      "import torch\n\ndef load(f):\n    with torch.serialization.safe_globals([Foo]):\n        return torch.load(f, weights_only=True)\n",
@@ -412,7 +412,7 @@ _add(MANTIDOS, "desserializacao", "python",
 _OIS = ("public class S {\n{campo}    Object read(InputStream body) throws Exception {\n"
         "        try (ObjectInputStream in = new ObjectInputStream(body)) {\n            in.setObjectInputFilter({f});\n"
         "            return in.readObject();\n        }\n    }\n}\n")
-_add(CREDITADOS, "desserializacao", "java",
+_add(CREDITED, "desserializacao", "java",
      _OIS.replace("{campo}", "    private static final ObjectInputFilter F = ObjectInputFilter.Config.createFilter(\n"
                   "            \"maxdepth=6;app.cart.CartLine;\"\n            + \"java.util.ArrayList;java.lang.String;!*\");\n")
      .replace("{f}", "F"),
@@ -421,7 +421,7 @@ _add(CREDITADOS, "desserializacao", "java",
      "public class S {\n    Object read(byte[] b) throws Exception {\n        var in = new ObjectInputStream(new ByteArrayInputStream(b));\n"
      "        in.setObjectInputFilter(ObjectInputFilter.Config.createFilter(\"com.acme.dto.Order;java.lang.String;!*\"));\n"
      "        return in.readObject();\n    }\n}\n")
-_add(MANTIDOS, "desserializacao", "java",
+_add(KEPT, "desserializacao", "java",
      _OIS.replace("{campo}", "").replace("{f}", "ObjectInputFilter.Config.createFilter(\"app.cart.CartLine;java.lang.String\")"),
      _OIS.replace("{campo}", "").replace("{f}", "ObjectInputFilter.Config.createFilter(\"*;!org.apache.commons.**\")"),
      _OIS.replace("{campo}", "").replace("{f}", "ObjectInputFilter.Config.createFilter(System.getProperty(\"filter\"))"),
@@ -438,13 +438,13 @@ _add(MANTIDOS, "desserializacao", "java",
 _PTV = ("@Configuration\nclass M {\n    ObjectMapper m() {\n        PolymorphicTypeValidator ptv = BasicPolymorphicTypeValidator.builder()\n"
         "{regras}                .build();\n        ObjectMapper mapper = new ObjectMapper();\n"
         "        mapper.activateDefaultTyping(ptv, ObjectMapper.DefaultTyping.NON_FINAL);\n        return mapper;\n    }\n}\n")
-_add(CREDITADOS, "desserializacao", "java",
+_add(CREDITED, "desserializacao", "java",
      _PTV.replace("{regras}", "                .allowIfSubType(\"app.dashboard.widgets.\")\n                .allowIfSubType(LinkedHashMap.class)\n"),
      "class M {\n    ObjectMapper m(ObjectMapper mapper) {\n        mapper.activateDefaultTyping(BasicPolymorphicTypeValidator.builder()"
      ".allowIfSubType(\"com.acme.events.\").allowIfSubType(HashMap.class).build(), DefaultTyping.NON_FINAL);\n"
      "        return mapper;\n    }\n}\n",
      _PTV.replace("{regras}", "                .allowIfBaseType(Shape.class)\n") + "\ninterface Shape {}\n")
-_add(MANTIDOS, "desserializacao", "java",
+_add(KEPT, "desserializacao", "java",
      _PTV.replace("{regras}", "                .allowIfSubType(\"app.dashboard.widgets.\")\n                .allowIfBaseType(Object.class)\n"),
      _PTV.replace("{regras}", "                .allowIfSubType(\"java.\")\n"),
      _PTV.replace("{regras}", "                .allowIfSubType(\"\")\n"),
@@ -457,24 +457,24 @@ _add(MANTIDOS, "desserializacao", "java",
      "        return mapper;\n    }\n}\n")
 
 # ---------------------------------------------------------------- D6: spring-kafka trusted packages "*"
-_add(MANTIDOS, "desserializacao", "java",
+_add(KEPT, "desserializacao", "java",
      "class C {\n    void f(JsonDeserializer<Order> deser) {\n        deser.addTrustedPackages(\"*\");\n    }\n}\n",
      "class C {\n    Map<String, Object> cfg() {\n        Map<String, Object> cfg = new HashMap<>();\n"
      "        cfg.put(JsonDeserializer.TRUSTED_PACKAGES, System.getenv().getOrDefault(\"TP\", \"*\"));\n        return cfg;\n    }\n}\n",
      "class C {\n    Map<String, Object> cfg(Environment env) {\n        Map<String, Object> cfg = new HashMap<>();\n"
      "        cfg.put(JsonDeserializer.TRUSTED_PACKAGES,\n                env.getProperty(\"tp\", \"*\"));\n        return cfg;\n    }\n}\n",
      "class C {\n    void f(Properties props) {\n        props.put(\"spring.json.trusted.packages\", \"*\");\n    }\n}\n")
-_add(CREDITADOS, "desserializacao", "java",
+_add(CREDITED, "desserializacao", "java",
      "class C {\n    JsonDeserializer<Order> d() {\n        return new JsonDeserializer<>(Order.class).trustedPackages(\"com.acme.orders\");\n    }\n}\n",
      "class C {\n    void f(Properties props) {\n        props.put(\"spring.json.trusted.packages\", \"com.acme.events,com.acme.common\");\n    }\n}\n")
 
 # ---------------------------------------------------------------- D9: js-yaml safe schema through a constant
-_add(CREDITADOS, "desserializacao", "typescript",
+_add(CREDITED, "desserializacao", "typescript",
      'import * as yaml from "js-yaml";\nconst RULES = yaml.CORE_SCHEMA;\nexport function p(d: string) {\n  return yaml.load(d, { schema: RULES });\n}\n',
      'import * as yaml from "js-yaml";\nconst opts = { schema: yaml.JSON_SCHEMA };\nexport function p(s: string) {\n  return yaml.load(s, opts);\n}\n',
      'import jsyaml from "js-yaml";\nconst SAFE = jsyaml.FAILSAFE_SCHEMA;\nexport function p(src: string, out: unknown[]) {\n'
      '  jsyaml.loadAll(src, (d) => out.push(d), { schema: SAFE });\n}\n')
-_add(MANTIDOS, "desserializacao", "typescript",
+_add(KEPT, "desserializacao", "typescript",
      'import * as yaml from "js-yaml";\nconst S = yaml.CORE_SCHEMA.extend([fnType]);\nexport function p(d: string) {\n  return yaml.load(d, { schema: S });\n}\n',
      'import * as yaml from "js-yaml";\nlet S = yaml.CORE_SCHEMA;\nif (legacy) S = yaml.DEFAULT_SCHEMA;\n'
      'export function p(d: string) {\n  return yaml.load(d, { schema: S });\n}\n',
@@ -483,14 +483,14 @@ _add(MANTIDOS, "desserializacao", "typescript",
      'import * as yaml from "js-yaml";\nexport function p(d: string) {\n  return yaml.load(d);\n}\n')
 
 # ---------------------------------------------------------------- D10: bincode limit bound to the call
-_add(CREDITADOS, "desserializacao", "rust",
+_add(CREDITED, "desserializacao", "rust",
      "use bincode::Options;\n\npub fn read<R: Read>(mut r: R) -> Option<Beat> {\n"
      "    bincode::DefaultOptions::new().with_limit(1024).deserialize_from(&mut r).ok()\n}\n",
      "pub fn read(buf: &[u8]) -> Option<Beat> {\n    let cfg = bincode::config::standard().with_limit::<65536>();\n"
      "    bincode::serde::decode_from_slice(buf, cfg).ok().map(|x| x.0)\n}\n",
      "use bincode::Options;\n\npub fn read<R: Read>(mut r: R) -> Option<Beat> {\n"
      "    let o = bincode::DefaultOptions::new().with_limit(4096);\n    o.deserialize_from(&mut r).ok()\n}\n")
-_add(MANTIDOS, "desserializacao", "rust",
+_add(KEPT, "desserializacao", "rust",
      "use bincode::Options;\n\npub fn read<R: Read>(mut r: R) -> Option<Beat> {\n"
      "    let o = bincode::DefaultOptions::new();\n    o.deserialize_from(&mut r).ok()\n}\n",
      "use bincode::Options;\n\npub fn read<R: Read>(mut r: R, buf: &[u8]) -> Option<Beat> {\n"
@@ -499,49 +499,49 @@ _add(MANTIDOS, "desserializacao", "rust",
      "pub fn read(buf: &[u8]) -> Option<Beat> {\n    bincode::serde::decode_from_slice(buf, bincode::config::standard()).ok().map(|x| x.0)\n}\n")
 
 # ---------------------------------------------------------------- vm.runIn*Context used as a data parser (desser routing)
-_add(MANTIDOS, "desserializacao", "typescript",
+_add(KEPT, "desserializacao", "typescript",
      'import vm from "node:vm";\nexport function parse(source: string) {\n'
      '  return vm.runInNewContext(`(${source})`, Object.create(null), { timeout: 50 });\n}\n',
      'export function parse(text: string) {\n  return eval("(" + text + ")");\n}\n',
      'import vm from "node:vm";\nexport function parse(src: string) {\n  return new vm.Script("(" + src + ")").runInNewContext({});\n}\n')
-_add(CREDITADOS, "desserializacao", "typescript",
+_add(CREDITED, "desserializacao", "typescript",
      'import JSON5 from "json5";\nexport function parse(source: string) {\n  return JSON5.parse(source);\n}\n')
 
 
 # ---------------------------------------------------------------- C2 (E1+E2): JAXP hardening, any depth, sufficient sets
 _XXE = ("class X {{\n    void f(HttpServletRequest req) throws Exception {{\n        try (InputStream in = req.getInputStream()) {{\n"
-        "            {t} f = {t}.newInstance();\n{aj}            {uso}\n        }}\n    }}\n}}\n")
+        "            {t} f = {t}.newInstance();\n{aj}            {usage}\n        }}\n    }}\n}}\n")
 _D = '            f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);\n'
-_add(CREDITADOS, "ssrf_xxe_redirect", "java",
-     _XXE.format(t="SAXParserFactory", aj=_D, uso="f.newSAXParser().parse(in, new DefaultHandler());"),
+_add(CREDITED, "ssrf_xxe_redirect", "java",
+     _XXE.format(t="SAXParserFactory", aj=_D, usage="f.newSAXParser().parse(in, new DefaultHandler());"),
      _XXE.format(t="DocumentBuilderFactory", aj='            f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");\n',
-                 uso="f.newDocumentBuilder().parse(in);"),
+                 usage="f.newDocumentBuilder().parse(in);"),
      _XXE.format(t="XMLInputFactory", aj="            f.setProperty(XMLInputFactory.SUPPORT_DTD, false);\n",
-                 uso="f.createXMLStreamReader(in);"),
-     _XXE.format(t="SAXParserFactory", uso="f.newSAXParser().parse(in, new DefaultHandler());", aj="".join(
+                 usage="f.createXMLStreamReader(in);"),
+     _XXE.format(t="SAXParserFactory", usage="f.newSAXParser().parse(in, new DefaultHandler());", aj="".join(
          '            f.setFeature("http://xml.org/sax/features/%s", false);\n' % x
          for x in ("external-general-entities", "external-parameter-entities"))
          + '            f.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);\n'))
-_add(MANTIDOS, "ssrf_xxe_redirect", "java",
+_add(KEPT, "ssrf_xxe_redirect", "java",
      _XXE.format(t="SAXParserFactory", aj='            f.setFeature("http://xml.org/sax/features/external-general-entities", false);\n',
-                 uso="f.newSAXParser().parse(in, new DefaultHandler());"),
+                 usage="f.newSAXParser().parse(in, new DefaultHandler());"),
      _XXE.format(t="DocumentBuilderFactory", aj='            f.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");\n',
-                 uso="f.newDocumentBuilder().parse(in);"),
+                 usage="f.newDocumentBuilder().parse(in);"),
      _XXE.format(t="TransformerFactory", aj='            f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");\n',
-                 uso="f.newTransformer(new StreamSource(in));"),
-     _XXE.format(t="SAXParserFactory", aj="            SAXParser p = f.newSAXParser();\n" + _D, uso="p.parse(in, new DefaultHandler());"),
+                 usage="f.newTransformer(new StreamSource(in));"),
+     _XXE.format(t="SAXParserFactory", aj="            SAXParser p = f.newSAXParser();\n" + _D, usage="p.parse(in, new DefaultHandler());"),
      _XXE.format(t="DocumentBuilderFactory", aj="            if (strict) {\n    " + _D + "            }\n",
-                 uso="f.newDocumentBuilder().parse(in);"),
+                 usage="f.newDocumentBuilder().parse(in);"),
      _XXE.format(t="SAXParserFactory", aj=_D + '            f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);\n',
-                 uso="f.newSAXParser().parse(in, new DefaultHandler());"),
-     _XXE.format(t="DocumentBuilderFactory", aj=_D, uso="DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in);"))
+                 usage="f.newSAXParser().parse(in, new DefaultHandler());"),
+     _XXE.format(t="DocumentBuilderFactory", aj=_D, usage="DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in);"))
 
 # ---------------------------------------------------------------- X4: Rust same-file literal URL constant
-_add(CREDITADOS, "ssrf_xxe_redirect", "rust",
+_add(CREDITED, "ssrf_xxe_redirect", "rust",
      'const HOOK_URL: &str = "https://hooks.example.test/v1/notify";\n\npub async fn send(c: &reqwest::Client, b: String) {\n'
      '    let _ = c.post(HOOK_URL).body(b).send().await;\n}\n',
      'pub static API_URL: &\'static str = "https://api.example.test";\n\npub fn get(c: &Client) {\n    c.get(API_URL).send();\n}\n')
-_add(MANTIDOS, "ssrf_xxe_redirect", "rust",
+_add(KEPT, "ssrf_xxe_redirect", "rust",
      'const HOOK_URL: &str = "https://hooks.example.test/v1/notify";\n\npub async fn send(c: &reqwest::Client, q: Query<P>) {\n'
      '    let HOOK_URL = q.target.clone();\n    let _ = c.post(HOOK_URL).send().await;\n}\n',
      'pub async fn send(c: &reqwest::Client, q: Query<P>) {\n    let _ = c.post(&q.webhook_url).send().await;\n}\n')
@@ -550,11 +550,11 @@ _add(MANTIDOS, "ssrf_xxe_redirect", "rust",
 
 # ---------------------------------------------------------------- C3: lxml parser from a same-file factory / constant
 _LX = "from lxml import etree\nfrom flask import request\n\n{pre}\n\ndef view():\n    return etree.{f}(request.data, {p})\n"
-_add(CREDITADOS, "ssrf_xxe_redirect", "python",
+_add(CREDITED, "ssrf_xxe_redirect", "python",
      _LX.format(pre="def _p():\n    return etree.XMLParser(resolve_entities=False, no_network=True)", f="fromstring", p="parser=_p()"),
      _LX.format(pre="SAFE_PARSER = etree.XMLParser(resolve_entities=False, huge_tree=False)", f="XML", p="SAFE_PARSER"),
      _LX.format(pre="", f="fromstring", p="parser=etree.XMLParser(resolve_entities=False)"))
-_add(MANTIDOS, "ssrf_xxe_redirect", "python",
+_add(KEPT, "ssrf_xxe_redirect", "python",
      _LX.format(pre="def _p(expand=False):\n    return etree.XMLParser(resolve_entities=expand)", f="fromstring",
                 p='parser=_p(request.args.get("x") == "1")'),
      _LX.format(pre="", f="fromstring", p="parser=etree.XMLParser(load_dtd=True, resolve_entities=False, no_network=False)"),
@@ -568,10 +568,10 @@ _add(MANTIDOS, "ssrf_xxe_redirect", "python",
 # ---------------------------------------------------------------- C6: Go lestrrat-go/libxml2 parser option flags
 _LG = ('package feeds\n\nimport (\n\t"io"\n\t"net/http"\n\n\t"github.com/lestrrat-go/libxml2/parser"\n)\n\n'
        'func Import(w http.ResponseWriter, r *http.Request) {{\n\tbody, _ := io.ReadAll(r.Body)\n{pre}\tdoc, _ := {p}.Parse(body)\n\t_ = doc\n}}\n')
-_add(CREDITADOS, "ssrf_xxe_redirect", "go",
+_add(CREDITED, "ssrf_xxe_redirect", "go",
      _LG.format(pre="", p="parser.New(parser.XMLParseNoNet)"),
      _LG.format(pre="", p="parser.New(parser.XMLParseNoBlanks | parser.XMLParseNoNet)"))
-_add(MANTIDOS, "ssrf_xxe_redirect", "go",
+_add(KEPT, "ssrf_xxe_redirect", "go",
      _LG.format(pre="", p="parser.New(parser.XMLParseNoNet, parser.XMLParseNoEnt)"),
      _LG.format(pre="\topts := []parser.Option{parser.XMLParseNoNet}\n\tif r.URL.Query().Get(\"dtd\") != \"\" {\n"
                     "\t\topts = append(opts, parser.XMLParseDTDLoad)\n\t}\n", p="parser.New(opts...)"),
@@ -580,34 +580,34 @@ _add(MANTIDOS, "ssrf_xxe_redirect", "go",
 
 
 # ---------------------------------------------------------------- scale: cycle-8 scans stay inside the budget
-def test_ciclo8_escala_nao_esgota_orcamento():
-    blocos = [c for codigos in CREDITADOS.values() for c in codigos] + [c for codigos in MANTIDOS.values() for c in codigos]
-    textos = {}
+def test_cycle8_scales_within_budget():
+    blocks = [c for codes in CREDITED.values() for c in codes] + [c for codes in KEPT.values() for c in codes]
+    texts = {}
     for n in range(4):
-        for (lente, ling), codigos in list(CREDITADOS.items()) + list(MANTIDOS.items()):
-            for m, c in enumerate(codigos):
-                textos[f"src/r{n}/{lente}_{m}_{len(textos)}.{SUFIXOS[ling]}"] = c * 6
+        for (lens, lang), codes in list(CREDITED.items()) + list(KEPT.items()):
+            for m, c in enumerate(codes):
+                texts[f"src/r{n}/{lens}_{m}_{len(texts)}.{SUFFIXES[lang]}"] = c * 6
     t0 = time.perf_counter()
-    escolha = lenses.selecionar(textos)
+    choice = lenses.select(texts)
     dt = time.perf_counter() - t0
-    assert blocos and not escolha.esgotado
+    assert blocks and not choice.exhausted
     assert dt < 60, dt
 
 
 # ---------------------------------------------------------------- parametrized runners (keep last)
 
-@pytest.mark.parametrize("lente,linguagem,codigo", _casos(CREDITADOS))
-def test_credito_ciclo8_suprime(lente, linguagem, codigo):
-    assert lente not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("lens,language,code", _cases(CREDITED))
+def test_cycle8_credit_suppresses(lens, language, code):
+    assert lens not in _ids(language, code)
 
 
-@pytest.mark.parametrize("lente,linguagem,codigo", _casos(MANTIDOS))
-def test_quase_ciclo8_mantem(lente, linguagem, codigo):
-    assert lente in _ids(linguagem, codigo)
+@pytest.mark.parametrize("lens,language,code", _cases(KEPT))
+def test_cycle8_near_match_retained(lens, language, code):
+    assert lens in _ids(language, code)
 
 
-@pytest.mark.parametrize("lente,linguagem,codigo", _casos(JSON_FORA))
-def test_json_simples_fora_de_desser(lente, linguagem, codigo):
+@pytest.mark.parametrize("lens,language,code", _cases(JSON_OUTSIDE))
+def test_plain_json_outside_deserialization(lens, language, code):
     """Former D1b kept-probes (F-099/100, F-117/118 shapes, decode on the verification-failure path): plain JSON
     decoding is no desserializacao sink after the integration decision above."""
-    assert lente not in _ids(linguagem, codigo)
+    assert lens not in _ids(language, code)

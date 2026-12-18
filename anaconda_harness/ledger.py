@@ -549,136 +549,136 @@ def load(data_dir: Path, audit_id: str) -> dict:
             conn.rollback()
 
 
-_TRANSICOES_PATCH = {
+_TRANSITIONS_PATCH = {
     "PROPOSTO": {"VALIDADO", "REJEITADO"},
     "VALIDADO": {"APLICADO", "DESCARTADO", "REJEITADO"},
 }
-_COLUNAS_JSON_PATCH = ("arquivos", "recibo_provedor", "desfechos", "transicoes", "selo")
-_FALHA_SELO_PATCH = "Falha de integridade no registro do patch."
+_COLUMNS_JSON_PATCH = ("arquivos", "recibo_provedor", "desfechos", "transicoes", "selo")
+_FAILURE_SEAL_PATCH = "Falha de integridade no registro do patch."
 
 
-def _agora() -> str:
+def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _hex(valor, nome: str, tamanhos=(64,)) -> str:
-    if not isinstance(valor, str) or len(valor) not in tamanhos or any(c not in "0123456789abcdef" for c in valor):
-        raise ValueError(f"{nome} deve ser hexadecimal minúsculo de {'/'.join(map(str, tamanhos))} caracteres.")
-    return valor
+def _hex(value, name: str, sizes=(64,)) -> str:
+    if not isinstance(value, str) or len(value) not in sizes or any(c not in "0123456789abcdef" for c in value):
+        raise ValueError(f"{name} deve ser hexadecimal minúsculo de {'/'.join(map(str, sizes))} caracteres.")
+    return value
 
 
-def _arquivos_patch(arquivos) -> list[str]:
-    if not isinstance(arquivos, (list, tuple)):
+def _patch_files(files) -> list[str]:
+    if not isinstance(files, (list, tuple)):
         raise ValueError("arquivos deve ser uma lista de caminhos relativos.")
-    for caminho in arquivos:
-        if (not isinstance(caminho, str) or not caminho.strip() or "\\" in caminho or "\x00" in caminho
-                or caminho.startswith("/") or ntpath.splitdrive(caminho)[0]
-                or any(parte in {"", ".", ".."} for parte in caminho.split("/"))):
+    for path in files:
+        if (not isinstance(path, str) or not path.strip() or "\\" in path or "\x00" in path
+                or path.startswith("/") or ntpath.splitdrive(path)[0]
+                or any(part in {"", ".", ".."} for part in path.split("/"))):
             raise ValueError("arquivos deve conter caminhos Git relativos sem travessia.")
-    return list(arquivos)
+    return list(files)
 
 
-def _json_opcional(valor, nome: str):
-    if valor is None:
+def _optional_json(value, name: str):
+    if value is None:
         return None
     try:
-        return json.loads(_json(valor))
+        return json.loads(_json(value))
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{nome} deve conter valores compatíveis com JSON.") from exc
+        raise ValueError(f"{name} deve conter valores compatíveis com JSON.") from exc
 
 
-def _patch_seal(registro: dict) -> dict:
-    cabecalho = {k: v for k, v in registro.items() if k not in {"selo", "transicoes"}}
-    return merkle([{"kind": "anaconda-patch-v1", **cabecalho}, *registro["transicoes"]])
+def _patch_seal(record: dict) -> dict:
+    header = {k: v for k, v in record.items() if k not in {"selo", "transicoes"}}
+    return merkle([{"kind": "anaconda-patch-v1", **header}, *record["transicoes"]])
 
 
-def verificar_patch(registro: dict) -> dict:
-    """Recalcula o selo Merkle do registro; diverge → ValueError."""
-    selo = registro.get("selo")
+def verify_patch(record: dict) -> dict:
+    """Recompute the record's Merkle seal and raise ValueError on mismatch."""
+    seal = record.get("selo")
     try:
-        esperado = _patch_seal(registro)
+        expected = _patch_seal(record)
     except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(_FALHA_SELO_PATCH) from exc
-    if (not isinstance(selo, dict) or not isinstance(selo.get("root"), str) or selo != esperado
-            or not hmac.compare_digest(selo["root"], esperado["root"])):
-        raise ValueError(_FALHA_SELO_PATCH)
-    return {"status": "verified", **esperado}
+        raise ValueError(_FAILURE_SEAL_PATCH) from exc
+    if (not isinstance(seal, dict) or not isinstance(seal.get("root"), str) or seal != expected
+            or not hmac.compare_digest(seal["root"], expected["root"])):
+        raise ValueError(_FAILURE_SEAL_PATCH)
+    return {"status": "verified", **expected}
 
 
-def _registro_patch(row) -> dict:
-    registro = dict(row)
+def _patch_record(row) -> dict:
+    record = dict(row)
     try:
-        for coluna in _COLUNAS_JSON_PATCH:
-            if registro[coluna] is not None:
-                registro[coluna] = json.loads(registro[coluna])
+        for column in _COLUMNS_JSON_PATCH:
+            if record[column] is not None:
+                record[column] = json.loads(record[column])
     except ValueError as exc:
-        raise ValueError(_FALHA_SELO_PATCH) from exc
-    verificar_patch(registro)
-    return registro
+        raise ValueError(_FAILURE_SEAL_PATCH) from exc
+    verify_patch(record)
+    return record
 
 
-def _gravar_patch(conn, registro: dict, *, novo: bool) -> dict:
-    registro = {**registro, "selo": None}
-    registro["selo"] = _patch_seal(registro)
-    valores = {k: (_json(v) if k in _COLUNAS_JSON_PATCH and v is not None else v) for k, v in registro.items()}
-    if novo:
-        colunas = ",".join(valores)
-        conn.execute(f"INSERT INTO anaconda_patches ({colunas}) VALUES ({','.join('?' for _ in valores)})",
-                     tuple(valores.values()))
+def _save_patch(conn, record: dict, *, new: bool) -> dict:
+    record = {**record, "selo": None}
+    record["selo"] = _patch_seal(record)
+    values = {k: (_json(v) if k in _COLUMNS_JSON_PATCH and v is not None else v) for k, v in record.items()}
+    if new:
+        columns = ",".join(values)
+        conn.execute(f"INSERT INTO anaconda_patches ({columns}) VALUES ({','.join('?' for _ in values)})",
+                     tuple(values.values()))
     else:
-        campos = [k for k in valores if k != "id"]
-        conn.execute(f"UPDATE anaconda_patches SET {','.join(f'{k}=?' for k in campos)} WHERE id=?",
-                     (*(valores[k] for k in campos), registro["id"]))
-    return registro
+        fields = [k for k in values if k != "id"]
+        conn.execute(f"UPDATE anaconda_patches SET {','.join(f'{k}=?' for k in fields)} WHERE id=?",
+                     (*(values[k] for k in fields), record["id"]))
+    return record
 
 
-def registrar_patch(data_dir: Path, *, commit_base: str, pedido_sha256: str, diff_sha256: str | None = None,
-                    arquivos=()) -> str:
-    """Grava a intenção (PROPOSTO) antes de qualquer ação e devolve o ID do patch."""
-    criado_em = _agora()
-    registro = {
-        "id": "patch_" + uuid4().hex, "criado_em": criado_em,
+def record_patch(data_dir: Path, *, commit_base: str, request_sha256: str, diff_sha256: str | None = None,
+                    files=()) -> str:
+    """Record the initial PROPOSTO state before any action and return the patch ID."""
+    created_at = _now()
+    record = {
+        "id": "patch_" + uuid4().hex, "criado_em": created_at,
         "commit_base": _hex(commit_base, "commit_base", (40, 64)),
-        "pedido_sha256": _hex(pedido_sha256, "pedido_sha256"),
+        "pedido_sha256": _hex(request_sha256, "pedido_sha256"),
         "diff_sha256": None if diff_sha256 is None else _hex(diff_sha256, "diff_sha256"),
-        "arquivos": _arquivos_patch(arquivos), "estado": "PROPOSTO",
+        "arquivos": _patch_files(files), "estado": "PROPOSTO",
         "recibo_provedor": None, "desfechos": None, "motivo": None,
-        "transicoes": [{"estado": "PROPOSTO", "em": criado_em}],
+        "transicoes": [{"estado": "PROPOSTO", "em": created_at}],
     }
     store = _store(data_dir)
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         _create_tables(conn)
-        _gravar_patch(conn, registro, novo=True)
-    return registro["id"]
+        _save_patch(conn, record, new=True)
+    return record["id"]
 
 
-def _transicao(atual: dict, estado: str, *, diff_sha256=None, arquivos=None, recibo_provedor=None,
-               desfechos=None, motivo=None) -> dict:
-    if estado not in _TRANSICOES_PATCH.get(atual["estado"], set()):
-        raise ValueError(f"Transição de patch inválida: {atual['estado']} → {estado}.")
-    if motivo is not None and not isinstance(motivo, str):
+def _transition(current: dict, state: str, *, diff_sha256=None, files=None, provider_receipt=None,
+               outcomes=None, reason=None) -> dict:
+    if state not in _TRANSITIONS_PATCH.get(current["estado"], set()):
+        raise ValueError(f"Transição de patch inválida: {current['estado']} → {state}.")
+    if reason is not None and not isinstance(reason, str):
         raise ValueError("motivo deve ser texto.")
-    novo = dict(atual)
+    new = dict(current)
     if diff_sha256 is not None:
-        if atual["diff_sha256"] not in (None, diff_sha256):
+        if current["diff_sha256"] not in (None, diff_sha256):
             raise ValueError("O diff do patch já foi registrado e não pode ser trocado.")
-        novo["diff_sha256"] = _hex(diff_sha256, "diff_sha256")
-    if arquivos is not None:
-        novo["arquivos"] = _arquivos_patch(arquivos)
-    for campo, valor in (("recibo_provedor", recibo_provedor), ("desfechos", desfechos)):
-        if valor is not None:
-            novo[campo] = _json_opcional(valor, campo)
-    if motivo is not None:
-        novo["motivo"] = motivo
-    novo["estado"] = estado
-    novo["transicoes"] = [*atual["transicoes"], {"estado": estado, "em": _agora()}]
-    return novo
+        new["diff_sha256"] = _hex(diff_sha256, "diff_sha256")
+    if files is not None:
+        new["arquivos"] = _patch_files(files)
+    for field, value in (("recibo_provedor", provider_receipt), ("desfechos", outcomes)):
+        if value is not None:
+            new[field] = _optional_json(value, field)
+    if reason is not None:
+        new["motivo"] = reason
+    new["estado"] = state
+    new["transicoes"] = [*current["transicoes"], {"estado": state, "em": _now()}]
+    return new
 
 
-def transicionar_patch(data_dir: Path, patch_id: str, estado: str, *, somente_de: str | None = None,
-                       **campos) -> dict | None:
-    """Aplica uma transição válida, grava data/hora e recalcula o selo; inválida → ValueError."""
+def transition_patch(data_dir: Path, patch_id: str, state: str, *, expected_state: str | None = None,
+                       **fields) -> dict | None:
+    """Timestamp and reseal a valid transition. Raise ValueError for an invalid transition."""
     store = _store(data_dir)
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
@@ -686,30 +686,30 @@ def transicionar_patch(data_dir: Path, patch_id: str, estado: str, *, somente_de
         row = conn.execute("SELECT * FROM anaconda_patches WHERE id=?", (patch_id,)).fetchone()
         if row is None:
             raise ValueError(f"Patch desconhecido: {patch_id}")
-        atual = _registro_patch(row)
-        if somente_de is not None and atual["estado"] != somente_de:
+        current = _patch_record(row)
+        if expected_state is not None and current["estado"] != expected_state:
             return None
-        return _gravar_patch(conn, _transicao(atual, estado, **campos), novo=False)
+        return _save_patch(conn, _transition(current, state, **fields), new=False)
 
 
 @contextmanager
-def patch_attempt(data_dir: Path, *, commit_base: str, pedido_sha256: str, diff_sha256: str | None = None,
-                  arquivos=()):
-    """Intenção gravada antes do corpo; queda abrupta deixa o patch PROPOSTO no ledger."""
-    patch_id = registrar_patch(data_dir, commit_base=commit_base, pedido_sha256=pedido_sha256,
-                               diff_sha256=diff_sha256, arquivos=arquivos)
+def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff_sha256: str | None = None,
+                  files=()):
+    """Record intent before entering the block so an abrupt exit leaves a PROPOSTO patch."""
+    patch_id = record_patch(data_dir, commit_base=commit_base, request_sha256=request_sha256,
+                               diff_sha256=diff_sha256, files=files)
     try:
         yield patch_id
     except BaseException as exc:
-        transicionar_patch(data_dir, patch_id, "REJEITADO", somente_de="PROPOSTO",
-                           motivo=f"erro: {type(exc).__name__}")
+        transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
+                           reason=f"erro: {type(exc).__name__}")
         raise
-    if transicionar_patch(data_dir, patch_id, "REJEITADO", somente_de="PROPOSTO",
-                          motivo="tentativa encerrada sem desfecho") is not None:
+    if transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
+                          reason="tentativa encerrada sem desfecho") is not None:
         raise RuntimeError("Tentativa de patch encerrada sem desfecho.")
 
 
-_ORIGENS_CLASSE = ("lente", "humano")
+_ORIGINS_CLASS = ("lente", "humano")
 
 
 def _create_class_table(conn) -> None:
@@ -730,12 +730,12 @@ def _finding_known(conn, finding_id: str) -> bool:
         "SELECT 1 FROM anaconda_findings WHERE finding_id = ?", (finding_id,)).fetchone() is not None
 
 
-def classificar_achado(data_dir: Path, finding_id: str, scheme: str, class_id: str, origin: str) -> dict:
+def classify_finding(data_dir: Path, finding_id: str, scheme: str, class_id: str, origin: str) -> dict:
     """Label a saved finding with a catalog class; repeating an existing label keeps the first record."""
-    from .classes import normalizar
-    if origin not in _ORIGENS_CLASSE:
+    from .classes import normalize
+    if origin not in _ORIGINS_CLASS:
         raise ValueError("A origem da classe deve ser lente ou humano.")
-    scheme, class_id = normalizar(class_id, scheme)
+    scheme, class_id = normalize(class_id, scheme)
     if not isinstance(finding_id, str) or not finding_id.startswith("finding_"):
         raise ValueError(f"Achado desconhecido: {str(finding_id)[:80]}")
     store = _store(data_dir)
@@ -747,13 +747,13 @@ def classificar_achado(data_dir: Path, finding_id: str, scheme: str, class_id: s
             raise ValueError(f"Achado desconhecido: {finding_id[:80]}")
         _create_class_table(conn)
         conn.execute("INSERT OR IGNORE INTO anaconda_finding_classes VALUES (?, ?, ?, ?, ?)",
-                     (finding_id, scheme, class_id, origin, _agora()))
+                     (finding_id, scheme, class_id, origin, _now()))
         row = conn.execute("""SELECT finding_id, scheme, class_id, origin, criado_em FROM anaconda_finding_classes
             WHERE finding_id = ? AND scheme = ? AND class_id = ?""", (finding_id, scheme, class_id)).fetchone()
     return dict(zip(("finding_id", "scheme", "class_id", "origin", "criado_em"), row))
 
 
-def _ler_classes(data_dir: Path, sql: str, parametros: tuple) -> list[tuple]:
+def _read_classes(data_dir: Path, sql: str, parameters: tuple) -> list[tuple]:
     store = _store(data_dir)
     if _missing(store):
         return []
@@ -763,37 +763,37 @@ def _ler_classes(data_dir: Path, sql: str, parametros: tuple) -> list[tuple]:
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_finding_classes"):
                 return []
-            return [tuple(row) for row in conn.execute(sql, parametros)]
+            return [tuple(row) for row in conn.execute(sql, parameters)]
         finally:
             conn.rollback()
 
 
-def classes_do_achado(data_dir: Path, finding_id: str) -> list[dict]:
+def finding_classes(data_dir: Path, finding_id: str) -> list[dict]:
     """Classes of one finding ordered by scheme and id, without initializing an empty profile."""
-    linhas = _ler_classes(data_dir, """SELECT finding_id, scheme, class_id, origin, criado_em
+    lines = _read_classes(data_dir, """SELECT finding_id, scheme, class_id, origin, criado_em
         FROM anaconda_finding_classes WHERE finding_id = ? ORDER BY scheme, class_id""", (finding_id,))
-    return [dict(zip(("finding_id", "scheme", "class_id", "origin", "criado_em"), row)) for row in linhas]
+    return [dict(zip(("finding_id", "scheme", "class_id", "origin", "criado_em"), row)) for row in lines]
 
 
-def classes_por_achado(data_dir: Path, finding_ids) -> dict[str, list[dict]]:
+def classes_by_finding(data_dir: Path, finding_ids) -> dict[str, list[dict]]:
     """Map each labeled finding among finding_ids to its classes; unlabeled findings are absent."""
-    resultado = {}
+    result = {}
     for finding_id in dict.fromkeys(finding_ids):
-        classes = classes_do_achado(data_dir, finding_id)
+        classes = finding_classes(data_dir, finding_id)
         if classes:
-            resultado[finding_id] = classes
-    return resultado
+            result[finding_id] = classes
+    return result
 
 
-def achados_da_classe(data_dir: Path, scheme: str, class_id: str) -> list[str]:
+def findings_for_class(data_dir: Path, scheme: str, class_id: str) -> list[str]:
     """Finding ids labeled with one catalog class."""
-    from .classes import normalizar
-    scheme, class_id = normalizar(class_id, scheme)
-    return [row[0] for row in _ler_classes(data_dir, """SELECT finding_id FROM anaconda_finding_classes
+    from .classes import normalize
+    scheme, class_id = normalize(class_id, scheme)
+    return [row[0] for row in _read_classes(data_dir, """SELECT finding_id FROM anaconda_finding_classes
         WHERE scheme = ? AND class_id = ? ORDER BY finding_id""", (scheme, class_id))]
 
 
-def _ler_patches(data_dir: Path, sql: str, parametros: tuple) -> list[dict] | None:
+def _read_patches(data_dir: Path, sql: str, parameters: tuple) -> list[dict] | None:
     store = _store(data_dir)
     if _missing(store):
         return None
@@ -803,21 +803,21 @@ def _ler_patches(data_dir: Path, sql: str, parametros: tuple) -> list[dict] | No
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_patches"):
                 return None
-            return [_registro_patch(row) for row in conn.execute(sql, parametros)]
+            return [_patch_record(row) for row in conn.execute(sql, parameters)]
         finally:
             conn.rollback()
 
 
 def patch_record(data_dir: Path, patch_id: str) -> dict:
-    """Consulta um patch pelo ID, verificando o selo."""
-    registros = _ler_patches(data_dir, "SELECT * FROM anaconda_patches WHERE id=?", (patch_id,))
-    if not registros:
+    """Look up a patch by ID and verify its seal."""
+    records = _read_patches(data_dir, "SELECT * FROM anaconda_patches WHERE id=?", (patch_id,))
+    if not records:
         raise ValueError(f"Patch desconhecido: {patch_id}")
-    return registros[0]
+    return records[0]
 
 
-def patches(data_dir: Path, limite: int = 100) -> list[dict]:
-    """Lista patches do mais recente ao mais antigo sem inicializar perfil vazio."""
-    if type(limite) is not int or limite < 1:
+def patches(data_dir: Path, limit: int = 100) -> list[dict]:
+    """List patches newest first without initializing an empty profile."""
+    if type(limit) is not int or limit < 1:
         raise ValueError("limite deve ser inteiro positivo.")
-    return _ler_patches(data_dir, "SELECT * FROM anaconda_patches ORDER BY rowid DESC LIMIT ?", (limite,)) or []
+    return _read_patches(data_dir, "SELECT * FROM anaconda_patches ORDER BY rowid DESC LIMIT ?", (limit,)) or []

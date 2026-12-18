@@ -1,4 +1,4 @@
-"""Ciclo 5 de UX da TUI/CLI: textos para pessoas mudam; JSON, códigos de saída e prompts ao modelo não."""
+"""Check round five of CLI presentation changes while preserving JSON and exit codes."""
 from __future__ import annotations
 
 import io
@@ -152,7 +152,7 @@ def test_cli_hints_use_the_form_without_slash():
     assert "anaconda achados ID_DA_ANÁLISE" in human_error("ID do achado não encontrado: x.", console=False)
 
 
-# ---------------------------------------------------------------- itens 2, 3 e 4: Git em português, pasta sem Git
+# Items 2 to 4 cover localized Git output and directories outside a repository.
 
 
 NOT_A_REPO = "Esta pasta não é um repositório Git. Use /repo CAMINHO ou rode git init."
@@ -238,7 +238,7 @@ def test_more_git_errors_are_portuguese(raised, console, expected):
     assert human_error(raised, console=console) == expected
 
 
-# ---------------------------------------------------------------- item 17: Codex ausente antes da confirmação
+# Item 17 checks for missing Codex before confirmation.
 
 
 def test_missing_codex_is_said_before_the_send_confirmation(project, monkeypatch, capsys):
@@ -261,7 +261,7 @@ def test_present_codex_keeps_the_flow(project, monkeypatch, capsys):
     assert asked == ["onde fica a busca?"]
 
 
-# ---------------------------------------------------------------- itens 5-11: teclado, prompt, histórico, Tab
+# Items 5 to 11 cover keys, prompts, history and completion.
 
 
 from contextlib import contextmanager  # noqa: E402
@@ -397,7 +397,7 @@ def test_toolbar_says_paths_come_after_indexing(typed):
         assert "depois de /indexar" not in _text(ui._toolbar())
 
 
-# ---------------------------------------------------------------- item 13: comando desconhecido na CLI
+# Item 13 covers unknown CLI commands.
 
 
 def test_unknown_command_in_the_cli_uses_shell_syntax(capsys, no_send):
@@ -419,7 +419,7 @@ def test_unknown_command_in_the_console_keeps_console_syntax():
     assert "Você quis" not in str(unknown_command("/teclas"))
 
 
-# ---------------------------------------------------------------- item 12: Git Bash/mintty sem TTY
+# Item 12 covers Git Bash and mintty without a TTY.
 
 
 class _Stream:
@@ -458,7 +458,7 @@ def test_outside_msys_nothing_changes(monkeypatch):
     assert out.calls == []
 
 
-# ---------------------------------------------------------------- item 16: ID da análise em linha própria
+# Item 16 puts the analysis ID on its own line.
 
 
 def test_analysis_id_has_its_own_line(project, monkeypatch, capsys):
@@ -493,7 +493,7 @@ def test_existing_gitignore_and_custom_folders_are_left_alone(tmp_path):
     assert not (tmp_path / "perfil" / ".gitignore").exists()
 
 
-# ---------------------------------------------------------------- E1 e E2: encantamento estático
+# E1 and E2 cover static presentation.
 
 
 class _Recording(_Output):

@@ -1,17 +1,4 @@
-"""Fuzzer com oráculo dinâmico para contract_source (revisão somente leitura do trabalho do Codex).
-
-Gera funções `calcular` com um corpo de classe aninhado. Sem --ext, só usa a gramática que
-_unbound_class_reads declara tratar (atribuição de nome/constante, del, if com nome, try/except/else,
-raise, expressão solta, def com default). Com --ext, mistura construções fora dela (aumentada, soma,
-anotação, for, with, try/finally), que caem no caminho de contingência.
-
-Verdade dinâmica (independente do seletor): depois de executar o módulo, os nomes de módulo saem de
-globals e vão para um mapeamento de builtins que registra cada consulta. LOAD_NAME e LOAD_GLOBAL só
-chegam aos builtins quando nem a classe, nem a função, nem globals satisfazem a leitura; logo todo
-nome registrado é uma leitura real do módulo em algum caminho. O oráculo só subestima.
-
-FN = nome lido do módulo em alguma execução e ausente dos nomes externos de contract_source.
-Uso: python -P fuzz_classe.py SAIDA.json [--n 4000] [--seed 1] [--ext 0.3]
+"""Compare class scope slicing with a dynamic name lookup oracle.
 """
 from __future__ import annotations
 
@@ -36,8 +23,8 @@ COMPOUND = ["if", "if", "try", "try", "try"]
 EXTENDED = ["aug", "binop", "ann", "for", "with", "finally"]
 
 
-class Registro(dict):
-    """Builtins que anotam cada nome consultado."""
+class Record(dict):
+    """Track each built-in name lookup."""
 
     def __init__(self, base):
         super().__init__(base)
@@ -142,19 +129,19 @@ def program(r: random.Random, ext: float) -> tuple[str, dict]:
 def dynamic_reads(body: str) -> tuple[set[str], set[str]]:
     reads, outcomes = set(), set()
     for a, b in itertools.product((True, False), repeat=2):
-        registro = Registro(vars(builtins))
-        scope = {"__builtins__": registro, "__name__": "fuzz", "__file__": __file__}
+        record = Record(vars(builtins))
+        scope = {"__builtins__": record, "__name__": "fuzz", "__file__": __file__}
         exec(compile(HEADER.format(a=a, b=b) + body, "<fuzz>", "exec", dont_inherit=True), scope)
         moved = [name for name in scope if name in POOL]
         for name in moved:
-            dict.__setitem__(registro, name, scope.pop(name))
-        registro.lidos.clear()
+            dict.__setitem__(record, name, scope.pop(name))
+        record.lidos.clear()
         try:
             scope["calcular"]()
             outcomes.add("ok")
-        except Exception as error:  # o corpo gerado pode levantar; as leituras anteriores continuam reais
+        except Exception as error:  # The generated body may raise after reading the values.
             outcomes.add(type(error).__name__)
-        reads.update(name for name in registro.lidos if name in moved)
+        reads.update(name for name in record.lidos if name in moved)
     return reads, outcomes
 
 

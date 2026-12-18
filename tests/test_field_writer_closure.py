@@ -1,4 +1,4 @@
-"""Recortes de método trazem os métodos do mesmo tipo que escrevem os campos lidos pelo alvo."""
+"""Include methods of the same type that write fields read by the selected method."""
 import shutil
 
 import pytest

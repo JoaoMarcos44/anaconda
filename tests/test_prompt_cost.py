@@ -6,7 +6,7 @@ from anaconda_harness import claude_code, conversation
 from anaconda_harness.commands import COMMANDS
 from anaconda_harness.review import INSTRUCTIONS, SCHEMA
 
-# Antes: guia 1929 B (lista de comandos 1205 B), INSTRUCTIONS 1210 B.
+# The original guide used 1,929 bytes, including 1,205 bytes of commands.
 GUIDE_CEILING = 1700
 INSTRUCTIONS_CEILING = 950
 OPAQUE = re.compile(r"\b(?:[A-Z]+_)?ID\b|JSON|\bARQUIVO\b")

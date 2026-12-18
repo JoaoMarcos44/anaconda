@@ -68,7 +68,7 @@ def test_full_catalog_and_every_existing_command_topic_remain_available(capsys):
         for topic in (name, name.lstrip("/")):
             session.execute(f"/ajuda {topic}")
             console = capsys.readouterr().out
-            assert terminal._usage(name)[0] in console and shown_description(name) in console  # ciclo 5: texto exibido
+            assert terminal._usage(name)[0] in console and shown_description(name) in console  # cycle 5: displayed text
             assert cli.main(["ajuda", topic]) == 0
             assert capsys.readouterr().out == console
 
@@ -133,7 +133,7 @@ def test_welcome_login_matches_selected_provider_without_extra_actions(provider,
 
 @pytest.mark.parametrize("width", [None, 24, 60, 100], ids=["text", "24", "60", "100"])
 def test_welcome_exposes_the_case_help_journey(width, monkeypatch, capsys):
-    # The welcome now points to /ajuda (simples e didático); its footer leads to /ajuda investigação.
+    # The welcome now points to /ajuda (simplified layout); its footer leads to /ajuda investigação.
     text = welcome("codex", width, monkeypatch, capsys)
     assert any(line.split()[:1] == ["/ajuda"] for line in text.splitlines())
     terminal.Session().execute("/ajuda")  # the screen the welcome points to leads to the case commands

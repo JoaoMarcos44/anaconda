@@ -16,7 +16,7 @@ import time
 
 from . import claude_code, codex, cross_file, envelope, question_focus
 from .commands import COMMANDS
-from .display import Cancelado, activity
+from .display import Cancelled, activity
 from .java_context import find_methods, is_java_identifier_part, is_java_identifier_start
 from .ledger import conversation_receipt
 from .locking import audit_lock
@@ -57,9 +57,9 @@ _JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
 _FULL_HEADER = "Fontes Git selecionadas em JSON (demais módulos omitidos)"
 _DEPENDENCY_SLACK = 1.25
 _DEPENDENCY_FLOOR = 8000
-# Ciclo C5 (experimental): fatia o corpo do alvo e as dependências pelo foco da pergunta. Único ponto de liga/desliga.
-# Desligado: no conjunto de desenvolvimento subiu a precisão de 0,51 para 0,58 mas derrubou casos completos de 25 para 21.
-FOCO_PERGUNTA = False
+# Experimental C5 switch for slicing targets and dependencies by question focus.
+# Disabled because development precision rose from 0.51 to 0.58 while complete cases fell from 25 to 21.
+QUESTION_FOCUS = False
 _TARGET_ROLE = "alvo"
 
 
@@ -1193,7 +1193,7 @@ def _runs(numbers, order):
 
 def _question_focus(context, index, path, source, name, question):
     """Keep the target statements the question points at; the context stays as is when nothing is proven."""
-    if not (FOCO_PERGUNTA and question) or context.reference_paths:
+    if not (QUESTION_FOCUS and question) or context.reference_paths:
         return context
     terms = question_focus.focus_terms(question, (name, *context.paths))
     text_lines = context.text.split("\n")
@@ -2271,7 +2271,7 @@ class Conversation:
         authorized = self.approved
         if (self.context or settings.provider == "claude-code") and not authorized:
             if confirm is None or not confirm(self.context):
-                raise Cancelado("Cancelado. Nada foi enviado.")
+                raise Cancelled("Cancelado. Nada foi enviado.")
             authorized = True
         with audit_lock(revision.profile) if revision else nullcontext():
             if source and source.revision() != revision:

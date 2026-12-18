@@ -114,7 +114,7 @@ def test_scope_missing_repository_preserves_active_case(selected_subdirectory_ca
 
 
 def test_scope_is_refused_before_selecting_a_git_repository(tmp_path, monkeypatch):
-    # Ciclo 5 (item 4): outside a repository /escopo accepted any text; now it says what is missing.
+    # Cycle 5 (item 4): outside a repository /escopo accepted any text; now it says what is missing.
     from anaconda_harness import terminal
 
     def no_repository(_):

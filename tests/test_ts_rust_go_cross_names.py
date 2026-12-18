@@ -1,4 +1,4 @@
-"""Recortes TS/Rust/Go informam os nomes que o fechamento não resolve no próprio arquivo."""
+"""Report unresolved names in TypeScript, Rust and Go selections."""
 
 import pytest
 

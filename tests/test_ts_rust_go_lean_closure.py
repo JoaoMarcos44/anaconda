@@ -1,4 +1,4 @@
-"""Fechamentos TS/Rust/Go enviam só os statements que explicam o estado lido pelo alvo."""
+"""Keep only relevant statements in TypeScript, Rust and Go closures."""
 
 import pytest
 

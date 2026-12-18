@@ -1,7 +1,5 @@
-"""Achados e relatórios na tela rica: severidade em português, IDs curtos, listas compactas e ordenadas.
-
-Só apresentação: o JSON, o Markdown exportado e o modo simples não passam por aqui.
-"""
+"""Render compact, ordered findings with localized severity and short IDs in rich mode. JSON, Markdown
+and plain output use separate renderers."""
 from __future__ import annotations
 
 import re
@@ -15,11 +13,11 @@ from .theme import Line, Spans, Title
 
 MORE = "… e mais {n} achados"  # the one wording of every cut list of findings
 
-LISTED = 15  # achados por lista (/achados, /analisar)
-REPORTED = 10  # achados detalhados no /relatorio rico
+LISTED = 15  # Findings per list in the console.
+REPORTED = 10  # Detailed findings in rich /relatorio output.
 _TITLE_CELLS = 60
 _ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
-# severidade -> (rótulo do achado, contagem no singular, no plural, tom)
+# Severity maps to the finding label, singular and plural counts, and tone.
 _SEVERITY = {"CRITICAL": ("crítica", "crítico", "críticos", "error"), "HIGH": ("alta", "alto", "altos", "error"),
              "MEDIUM": ("média", "médio", "médios", "warn"), "LOW": ("baixa", "baixo", "baixos", "muted")}
 STATES = {"HYPOTHESIS": "hipótese", "UNDER_REVIEW": "em revisão", "SUPPORTED": "sustentado",

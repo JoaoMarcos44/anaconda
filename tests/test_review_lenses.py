@@ -5,26 +5,26 @@ import pytest
 from anaconda_harness.review import render_prompt, submission_prompt
 
 FILES = {"a.py": "x = 1\n"}
-MARCA = "(a verificar): "
+MARKER = "(a verificar): "
 
 
-def test_lentes_saem_da_hipotese_do_operador_como_texto_puro():
+def test_lenses_separate_from_operator_hypothesis_as_plain_text():
     focus = {"hypothesis": "h", "contract": "c", "lentes": "L1\nL2"}
     prompt = render_prompt(FILES, case_focus=focus)
-    antes, depois = prompt.rsplit(MARCA, 1)
-    assert "L1\nL2" in antes
-    assert "Orientação de lentes do harness" in antes
-    assert json.loads(depois) == {"hypothesis": "h", "contract": "c"}
+    before, after = prompt.rsplit(MARKER, 1)
+    assert "L1\nL2" in before
+    assert "Orientação de lentes do harness" in before
+    assert json.loads(after) == {"hypothesis": "h", "contract": "c"}
     assert focus == {"hypothesis": "h", "contract": "c", "lentes": "L1\nL2"}
 
 
-def test_so_lentes_nao_emite_linha_do_operador():
+def test_lenses_alone_omit_operator_line():
     prompt = render_prompt(FILES, case_focus={"lentes": "L1\nL2"})
     assert "L1\nL2" in prompt
     assert "Hipótese e contrato" not in prompt
 
 
-def test_segredo_nas_lentes_continua_barrado_pela_privacidade():
-    segredo = "AKIA" + "ABCDEFGHIJKLMNOP"
+def test_privacy_still_blocks_secret_in_lenses():
+    secret = "AKIA" + "ABCDEFGHIJKLMNOP"
     with pytest.raises(ValueError, match="privacidade"):
-        submission_prompt(FILES, case_focus={"lentes": "L1\n" + segredo})
+        submission_prompt(FILES, case_focus={"lentes": "L1\n" + secret})

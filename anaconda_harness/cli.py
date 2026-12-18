@@ -254,7 +254,7 @@ def _lens_ids(values) -> list[str]:
         return []
     from . import lenses  # lazy: the lens catalog is large and most commands never read it
     try:
-        return list(dict.fromkeys(lenses.lente(value).id for value in values or ()))
+        return list(dict.fromkeys(lenses.lens(value).id for value in values or ()))
     except KeyError as exc:
         raise ValueError(exc.args[0]) from None
 
@@ -262,19 +262,19 @@ def _lens_ids(values) -> list[str]:
 def _lens_selection(index) -> tuple[list[str], dict, bool]:
     """Run lens selection over the already authorized inventory, read locally from HEAD."""
     from . import lenses
-    escolha = lenses.selecionar(read_inventory(index, list(index.entries)).files)
-    shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.caminho}:{s.linha} ({s.papel})"
-                                                     for s in escolha.sinais_por_lente[item.id]]}
-                        for item in escolha.lentes],
-             "omitidas": list(escolha.omitidas), "indice": escolha.indice}
-    return [item.id for item in escolha.lentes], shown, escolha.indice
+    choice = lenses.select(read_inventory(index, list(index.entries)).files)
+    shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.path}:{s.line} ({s.role})"
+                                                     for s in choice.signals_by_lens[item.id]]}
+                        for item in choice.lenses],
+             "omitidas": list(choice.omitted), "indice": choice.index}
+    return [item.id for item in choice.lenses], shown, choice.index
 
 
 def _prompt_focus(case_focus, lens_ids, use_index):
     text = ""
     if lens_ids or use_index:
         from . import lenses
-        text = lenses.foco([lenses.lente(i) for i in lens_ids], indice=use_index)
+        text = lenses.focus([lenses.lens(i) for i in lens_ids], index=use_index)
     focus = {**(case_focus or {}), **({"lentes": text} if text else {})}
     return focus or None
 
@@ -633,8 +633,8 @@ def _patch_command(args, command):
     if name == "/implementar" and not args.console:
         if not args.authorized or args.repo is None or not args.scope:
             raise ValueError("Para pedir um patch pela CLI, informe --repo, --scope e --authorized. Nada foi enviado.")
-        prefixo = " ".join(f"--testes={alvo}" for alvo in args.testes or ())
-        return name, f"{prefixo} {command[1]}".strip()
+        prefix = " ".join(f"--testes={target}" for target in args.testes or ())
+        return name, f"{prefix} {command[1]}".strip()
     return command
 
 
@@ -732,7 +732,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                            skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
                            command=command, keep_open=args.console, authorized=args.authorized,
                            include_config=args.include_config, case_id=args.case_id,
-                           revisado=args.yes_i_reviewed)
+                           reviewed=args.yes_i_reviewed)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")

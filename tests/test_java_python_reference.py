@@ -52,7 +52,7 @@ def test_mixed_reference_preview_and_exact_utf8_budget(mixed_repo, monkeypatch, 
     assert preview.revision.commit == commit
     assert preview.paths == (JAVA_PATH, PYTHON_PATH)
     assert preview.reference_paths == (PYTHON_PATH,)
-    assert preview.lines == (1, 2, 3, 4)  # C4: a `}` sozinha não vai
+    assert preview.lines == (1, 2, 3, 4)  # C4 omits standalone closing braces.
     assert objects == [{PYTHON_PATH: PYTHON}]
     assert envelope.blocks(preview.text, (JAVA_PATH,))[JAVA_PATH].rows == {
         n: JAVA.splitlines()[n - 1] for n in (1, 2, 3, 4)}

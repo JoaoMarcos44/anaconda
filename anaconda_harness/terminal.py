@@ -22,7 +22,7 @@ from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES
                        PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
                        shown_param, unknown_command)
 from .conversation import MAX_PAIRS, ChatSettings, Conversation, GitScope, SourceContext
-from .display import (Cancelado, ErrorContext, activity, human_error, kilobytes, print_answer, readable, repository_hint,
+from .display import (Cancelled, ErrorContext, activity, human_error, kilobytes, print_answer, readable, repository_hint,
                       safe_text as _safe)
 from .inspection import audit_markdown, export_report, history, inspect_report, repository_report, require_finding_directory
 from .local_tools import benchmark, benchmark_cases, doctor
@@ -30,7 +30,7 @@ from .locking import audit_lock
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .provider_usage import TOTAL_INPUT, token_counts
-from .ledger import classes_por_achado
+from .ledger import classes_by_finding
 from .reader import read_source
 from .reporting import classes_section
 from .review import (AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, SKILLS, ProviderError, provider_capabilities,
@@ -465,13 +465,13 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
 def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
     if _rich():
         emit(*_report_blocks(result, one_shot))
-        labels = classes_por_achado(data_dir, [f["finding_id"] for f in result.get("findings", [])])
+        labels = classes_by_finding(data_dir, [f["finding_id"] for f in result.get("findings", [])])
         if labels:
             print(_screen_markdown("\n".join(classes_section(result, labels))))
         return
     emit(Title(f"Relatório da análise {_safe(result['audit_id'])}"))
     print(_screen_report(audit_markdown(data_dir, result)))
-    labels = classes_por_achado(data_dir, [f["finding_id"] for f in result.get("findings", [])])
+    labels = classes_by_finding(data_dir, [f["finding_id"] for f in result.get("findings", [])])
     if labels:
         print(_screen_markdown("\n".join(classes_section(result, labels))))
 
@@ -927,14 +927,14 @@ class Session:
     blue: bool = False
     provider: str = "codex"
     skill: str | None = None
-    lentes: tuple[str, ...] = ()
+    lenses: tuple[str, ...] = ()
     use_sources: bool = False
     include_config: bool = False
     slice_line: int | None = None
     ast_cache: AstCache = field(default_factory=AstCache)
     chat: Conversation = field(default_factory=Conversation)
     clear_input_history: Callable[[], None] | None = None
-    revisado: str | None = None
+    reviewed: str | None = None
     last_ast_usage: dict | None = None
     one_shot: bool = False  # one command from the shell: hints name ``anaconda ...``, not session commands
     commands_run: int = 0
@@ -1160,7 +1160,7 @@ class Session:
         options = [f"--provider={self.provider}", f"--model={self.model}", f"--budget-tokens={self.budget}"]
         if self.skill:
             options.append(f"--skill={self.skill}")
-        options.extend(f"--lente={lente}" for lente in self.lentes)
+        options.extend(f"--lente={lens}" for lens in self.lenses)
         if self.blue:
             options.append("--blue")
         if use_case and self.investigation_id:
@@ -1282,14 +1282,14 @@ class Session:
                       _program(self.blue)]
             if self.skill:
                 blocks.append(Field("Foco", self.skill))
-            if self.lentes:
-                blocks.append(Field("Lentes", ", ".join(self.lentes)))
+            if self.lenses:
+                blocks.append(Field("Lentes", ", ".join(self.lenses)))
             emit(*blocks)
             _show_privacy(preview)
             if not preview["allowed_to_send"]:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
             if not authorized and _ask(_SEND_PROMPT).strip().casefold() not in {"enviar", "sim"}:
-                raise Cancelado(_NOTHING_SENT)
+                raise Cancelled(_NOTHING_SENT)
             with motion.Waiting(f"Auditando com {self.provider}"):
                 result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
             if result is not None:
@@ -2023,7 +2023,7 @@ _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Dig
 def _error_blocks(exc, repo: Path | None = None) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
     text = human_error(_safe(exc), console=True, repo=repo, context=ErrorContext.of(exc))
-    if isinstance(exc, Cancelado):  # the person said no: information, not a failure
+    if isinstance(exc, Cancelled):  # the person said no: information, not a failure
         return [Note(text, "info")]
     if not _rich():
         return [Note(f"ANACONDA: {text}", "error")]
@@ -2040,10 +2040,10 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
             authorized: bool = False, include_config: bool = False, case_id: str | None = None,
-            revisado: str | None = None) -> int:
+            reviewed: str | None = None) -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
     state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
-                    blue=blue, skill=skill, budget=budget, include_config=include_config, revisado=revisado)
+                    blue=blue, skill=skill, budget=budget, include_config=include_config, reviewed=reviewed)
     if scope is not None:
         scope = _scope(scope.replace("\\", "/"))
     if repo is not None:
@@ -2102,7 +2102,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                 except (LedgerError, ValueError, OSError, RuntimeError) as exc:
                     emit(*_error_blocks(exc, state.repo))
                     if console:
-                        console.mark_error(not isinstance(exc, Cancelado))
+                        console.mark_error(not isinstance(exc, Cancelled))
         except EOFError:
             emit(Line("\nSessão encerrada.", "muted"))
             return 0

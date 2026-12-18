@@ -38,10 +38,9 @@ def _full(context, path, source):
 
 
 def _lean_full(context, path, source):
-    """Recuo integral enxuto (C4): o arquivo inteiro, numerado, sem linhas só de estrutura e imports sem uso;
-    se nada sai, o JSON integral (mais barato) continua."""
+    """Build the compact full-file fallback with original line numbers."""
     lines = physical_lines(source)
-    # C4: recuo integral mantém comentários
+    # The full-file fallback retains comments.
     rows = cross_file.lean_rows(path, source, dict(enumerate(lines, 1)), keep_comments=True)
     if len(rows) == len(lines):
         _full(context, path, source)
@@ -147,7 +146,7 @@ def test_typescript_symbol_sends_excerpt_with_used_imports_under_a_loose_budget(
     if not _has_parser(revision):
         pytest.skip("Extra typescript indisponível")
     context = _excerpt(revision, path, f"Explique render() em `{path}`.")
-    # C4: `outro` não aparece nas linhas enviadas, então seu import não vai.
+    # Omit the import for outro because the selected lines never use it.
     assert context.lines == (1, 3) and context.lines_by_path == ((path, (1, 3)),)
     assert "formatar" in context.text and "FORA_DO_RECORTE" not in context.text and "vizinha" not in context.text
 
@@ -221,4 +220,4 @@ def test_benchmark_prefers_lines_by_path(tmp_path):
     revision = Revision(tmp_path, tmp_path, "0" * 40, ".", tmp_path, ScopePolicy())
     files = {"a.py": "um\ndois\ntrês\n", "b.py": "x\ny\n"}
     context = SourceContext(revision, ("a.py", "b.py"), "x", lines_by_path=(("a.py", (2,)), ("b.py", None)))
-    assert ab.linhas_do_contexto(context, files) == {("a.py", 2), ("b.py", 1), ("b.py", 2)}
+    assert ab.context_lines(context, files) == {("a.py", 2), ("b.py", 1), ("b.py", 2)}

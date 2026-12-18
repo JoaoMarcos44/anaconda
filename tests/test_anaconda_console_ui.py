@@ -178,8 +178,8 @@ class ConsoleDisplayTests(unittest.TestCase):
             console.read("repo", ".", "modelo", provider="codex", sources=False, blue=True)
             console._session.default_buffer.reset(document=Document(""))
             status = "".join(text for _, text in console._toolbar())
-            self.assertIn("fontes Git desativadas", status)  # P2-1: estado por extenso
-            self.assertIn("codex · Daybreak Blue", status)  # P2-1: destino primeiro, sem rótulo
+            self.assertIn("fontes Git desativadas", status)  # Spell out the state.
+            self.assertIn("codex · Daybreak Blue", status)  # Show the destination first without a label.
             self.assertIn("Tab completar · /ajuda", status)
             self.assertLessEqual(get_cwidth(status), 90)
             console._session.default_buffer.reset(document=Document("/ler "))
@@ -211,14 +211,14 @@ class ConsoleDisplayTests(unittest.TestCase):
         with console_input(columns=100) as (console, _, _):
             console._context = ("C:/projetos/repo", "src", "modelo")
             message = "".join(text for _, text in console._message())
-        self.assertEqual(message, "◆ repo · src · modelo\n› ")  # P1-3: marca ◆ fixa
+        self.assertEqual(message, "◆ repo · src · modelo\n› ")  # P1-3: Fixed diamond marker
 
     def test_context_keeps_the_repository_cuts_model_then_scope_and_escapes_controls(self):
-        # E2E rodada 3: o nome do repositório tem prioridade; antes o corte pela esquerda o perdia.
+        # Prefer the repository name when space is limited.
         with console_input(columns=30) as (console, _, _):
             console._context = ("C:/x/repo\x1b[2J", "pasta/muito/longa/do/escopo", "modelo-final")
             first = "".join(text for _, text in console._message()).splitlines()[0]
-        self.assertTrue(first.startswith("◆ repo\\u001b[2J · …"))  # P1-3: a marca nunca é cortada
+        self.assertTrue(first.startswith("◆ repo\\u001b[2J · …"))  # Never truncate the brand name.
         self.assertTrue(first.endswith("escopo") and "modelo" not in first)
         self.assertLessEqual(get_cwidth(first), 26)
         self.assertNotIn("\x1b", first)
@@ -303,7 +303,7 @@ class ConsoleKeyboardTests(unittest.TestCase):
                 for item in ("ajuda", "pergunta privada", "/perguntar texto", "/ler pasta/privada", "/plano"):
                     history.append_string(item)
             self.assertEqual(len(history.get_strings()), 64)
-            # Ciclo 5: /ler keeps its path argument; questions and /perguntar stay out.
+            # Cycle 5: /ler keeps its path argument; questions and /perguntar stay out.
             self.assertEqual(set(history.get_strings()), {"ajuda", "/plano", "/ler pasta/privada"})
             self.assertEqual(list(history.load_history_strings()), history.get_strings()[::-1])
 
