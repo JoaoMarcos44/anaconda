@@ -12,6 +12,7 @@ ficam no guia.
 - [Nomes importados e reutilizados](#nomes-importados-e-reutilizados)
 - [Imports locais de origens diferentes](#imports-locais-de-origens-diferentes)
 - [Mudanças condicionais de nomes](#mudanças-condicionais-de-nomes)
+- [Chamadas antes do corpo de um bloco](#chamadas-antes-do-corpo-de-um-bloco)
 - [Retornos após vários textos](#retornos-após-vários-textos)
 - [Funções movidas para outro módulo](#funções-movidas-para-outro-módulo)
 - [Nomes publicados pelo pacote](#nomes-publicados-pelo-pacote)
@@ -124,6 +125,37 @@ catálogo que introduziu `branches` com o restante do código em `e1d8a5e`.
 Cada busca e orçamento recuperou quatro chamadas e eliminou quatro falsos
 positivos. As 16 prévias passaram de 10.080 para 10.110 tokens por orçamento
 com `cl100k_base`.
+
+## Chamadas antes do corpo de um bloco
+
+A suíte `headers` verifica qual função está disponível ao avaliar a condição
+de um `if`, o valor de um `match`, o iterável de um `for` ou a entrada de
+um `with`. Em `header-match`, a chamada acontece antes de o bloco substituir
+o nome que representa o módulo.
+
+```python
+def checkout():
+    from . import calc as rates
+    unit = rates
+    match unit.total():
+        case _: unit = None
+```
+
+O controle negativo troca o módulo importado. Nos pares `header-earlier` e
+`header-managers`, uma escrita anterior por outro nome pode ter substituído
+a função. A busca também trata com cautela expressões que podem se repetir,
+como a condição de um `while`, e chamadas adiadas dentro de geradores.
+
+```sh
+anaconda-experiment purple-team --suite headers --scenario header-match --format text
+anaconda-experiment purple-team --repeat benchmarks/purple-team-5c9b915.json --baseline benchmarks/purple-team-5c9b915.json --strict --format text
+```
+
+A [referência de 5c9b915](../benchmarks/purple-team-5c9b915.json) usa o novo
+catálogo com a busca e a prévia de `5c9b915`. Cada busca e orçamento recuperou
+sete chamadas e manteve os sete controles negativos de fora. A referência usa
+bytes. Em uma medição separada com `cl100k_base`, incluir as chamadas elevou
+o total das 14 prévias de 8.316 para 8.899 tokens por orçamento.
 
 ## Retornos após vários textos
 

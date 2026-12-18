@@ -283,3 +283,49 @@ _BRANCHES = {
         "seen = [0 for unit.total in (other.total,)]\nreturn calc.total()", (2,), "calc.total()", argument="flag",
     ),
 }
+
+
+_HEADERS = {
+    "header-import": _reuse_import(
+        "Replace a function import inside the block chosen by that function.",
+        "Resolve the condition against the import visible before entering the block.",
+        "from .{primary} import total as fee\nif fee():\n    from .{secondary} import total as fee", (2,),
+    ),
+    "header-delete": _reuse_import(
+        "Delete a module member in a branch that already called it.",
+        "Preserve the call made before the possible deletion.",
+        "from . import {primary} as rates\nif rates.total(): del rates.total", (2,), "rates.total()",
+    ),
+    "header-match": _reuse_import(
+        "Change a copied module name after evaluating a match subject.",
+        "Keep the earlier call with the import and copy that supplied the subject.",
+        "from . import {primary} as rates\nunit = rates\nmatch unit.total():\n    case _: unit = None",
+        (2, 3), "unit.total()",
+    ),
+    "header-iterable": _reuse_import(
+        "Replace a member in a loop whose iterable is built from its result.",
+        "Distinguish constructing a tuple once from evaluating the loop body repeatedly.",
+        "from . import {primary} as rates\nfor amount in (rates.total(),):\n    rates.total = None",
+        (2,), "rates.total()",
+    ),
+    "header-manager": _reuse_import(
+        "Rebind a function name in the body of a context manager.",
+        "Use the import in effect when evaluating the context expression.",
+        "from .{primary} import total as fee\nfrom contextlib import nullcontext\n"
+        "with nullcontext(fee()) as amount:\n    fee = None", (2,),
+    ),
+    "header-earlier": _reuse_import(
+        "Write through a second module name before evaluating the condition.",
+        "Honor the earlier write while delaying the change in the branch itself.",
+        "from . import calc as rates, other as spare\nfrom . import {secondary} as unit\n"
+        "unit.total = spare.total\nif rates.total(): rates.total = None", (2,), "rates.total()",
+    ),
+    "header-managers": _reuse_import(
+        "Bind a member in one context manager before another calls it.",
+        "Apply earlier context bindings in order and delay changes from the body.",
+        "from . import calc as rates, other as spare\nfrom . import {secondary} as unit\n"
+        "from contextlib import nullcontext as hold\n"
+        "with hold(spare.total) as unit.total, hold(rates.total()) as amount:\n    del rates.total",
+        (2,), "rates.total()",
+    ),
+}

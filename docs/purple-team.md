@@ -20,7 +20,8 @@ Consulte os [exemplos e as medições de cada conjunto](purple-scenarios.md) par
 | <a name="funções-movidas-para-outro-módulo"></a>[`facades`](purple-scenarios.md#funções-movidas-para-outro-módulo) | 7 | Uma função muda de arquivo e mantém o caminho de importação |
 | <a name="imports-locais-de-origens-diferentes"></a>[`reimports`](purple-scenarios.md#imports-locais-de-origens-diferentes) | 8 | Um nome local importado de módulos diferentes |
 | <a name="mudanças-condicionais-de-nomes"></a>[`branches`](purple-scenarios.md#mudanças-condicionais-de-nomes) | 8 | Cópias e substituições em caminhos alternativos |
-| `all` | 89 | União dos conjuntos anteriores |
+| [`headers`](purple-scenarios.md#chamadas-antes-do-corpo-de-um-bloco) | 7 | Ordem de avaliação em `if`, `match`, `for` e `with` |
+| `all` | 96 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
