@@ -138,6 +138,7 @@ anaconda-experiment purple-team --suite aliases --baseline benchmarks/purple-tea
 anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict
 anaconda-experiment purple-team --suite exports --baseline benchmarks/purple-team-84dbee7.json --strict
 anaconda-experiment purple-team --suite lifetime --baseline benchmarks/purple-team-2e0db54.json --breakdown --strict
+anaconda-experiment purple-team --suite locals --baseline benchmarks/purple-team-6cd5721.json --breakdown --strict
 anaconda-experiment purple-team --suite all --strict --count-tokens --format text
 ```
 

@@ -10,7 +10,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`labels`](#linhas-necessárias-e-dispensáveis) | 5 | Valores usados, solicitados ou dispensáveis |
 | [`exports`](#nomes-publicados-pelo-pacote) | 4 | Atribuições no inicializador do pacote |
 | [`lifetime`](#nomes-temporários) | 6 | Cópias e escritas antes da troca de um nome |
-| `all` | 35 | União dos conjuntos anteriores |
+| [`locals`](#nomes-locais-que-mudam-de-valor) | 6 | Reutilização de nomes dentro de uma função |
+| `all` | 41 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -150,6 +151,38 @@ anaconda-experiment purple-team --suite lifetime --scenario later-client-import
 ```
 
 A [referência de 2e0db54](../benchmarks/purple-team-2e0db54.json) registra quatro omissões e duas inclusões indevidas nos seis pares. Após a correção as três buscas e as prévias acertaram os seis positivos e os seis negativos nos orçamentos padrão. Com `cl100k_base`, as quatro recuperações acrescentaram 356 tokens e a retirada dos dois falsos positivos economizou 186. Os 12 prompts passaram de 7.500 para 7.670 tokens em cada orçamento.
+
+## Nomes locais que mudam de valor
+
+A suíte `locals` acompanha seis pares dentro de funções. Nos exemplos abaixo, a chamada usa o valor de `fee` no lado direito da atribuição. O resultado só substitui a função depois da chamada.
+
+```python
+from . import calc
+
+def checkout():
+    fee = calc
+    fee = fee.total
+    fee = fee()
+    return fee
+```
+
+| ID | O que muda entre os controles |
+| --- | --- |
+| `saved-local` | Origem da função guardada antes de apagar o nome temporário |
+| `last-local` | Ordem de duas atribuições à mesma variável |
+| `rename-local` | Módulo de onde vem a função atribuída ao próprio nome do módulo |
+| `result-local` | Função chamada antes de o resultado ocupar sua variável |
+| `released-write` | Atributo modificado por uma referência depois descartada |
+| `redirected-write` | Módulo que recebeu a escrita depois de uma troca de referência |
+
+```sh
+anaconda-experiment purple-team --suite locals --baseline benchmarks/purple-team-6cd5721.json --strict --breakdown --format text
+anaconda-experiment purple-team --suite locals --scenario last-local --format text
+```
+
+A [referência de 6cd5721](../benchmarks/purple-team-6cd5721.json) registra quatro omissões e duas inclusões indevidas nas três buscas e em cada orçamento padrão. Após a correção, os seis positivos e os seis negativos ficaram corretos. Na contagem com `cl100k_base`, incluir a evidência dos quatro positivos acrescentou 327 tokens. Remover as duas chamadas indevidas economizou 140. Os doze prompts passaram de 7.408 para 7.595 tokens por orçamento.
+
+A análise segue atribuições diretas em ordem. Uma escrita condicional, um alvo de iteração ou outra origem ambígua pode impedir que a análise confirme uma relação. Cada nova atribuição que integra a prova continua sujeita ao limite de 16 linhas.
 
 ## Linhas necessárias e dispensáveis
 

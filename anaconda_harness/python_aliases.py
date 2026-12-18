@@ -64,8 +64,8 @@ def _copy_name(node):
 
 
 def _assignments(block, statements, *bindings):
-    """Consider only direct, uniquely bound names with a simple name or member as the source."""
-    candidates = {}
+    """Index stores by target so the caller sees the old value throughout the right-hand side."""
+    candidates = set()
     earlier = set()
     for node in statements:
         target = _copy_name(node)
@@ -75,17 +75,31 @@ def _assignments(block, statements, *bindings):
         name = _dotted_name(node.value)
         parent = name.rpartition(".")[0]
         if name and (name in earlier or parent in earlier or any(name in b or parent in b for b in bindings)):
-            candidates[node] = target
+            candidates.add(node)
             earlier.add(target)
     if not candidates:
         return {}
     counts, external = _scope_binding_counts(block.body, [])
     if counts["*"]:
         return {}
+    # Track a name only if the ordered walk can account for every write. A loop,
+    # conditional assignment or other unresolved binding leaves a nonzero count.
+    stores = {}
     for node in block.body:
         if isinstance(node, ast.Nonlocal):
             external.update(node.names)
-    return {node: name for node, name in candidates.items() if counts[name] == 1 and name not in external}
+        if isinstance(node, (ast.Assign, ast.Delete)):
+            targets = node.targets
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            targets = (node.target,)
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in earlier:
+                counts[target.id] -= 1
+                stores[target] = node if node in candidates else None
+    return {target: source for target, source in stores.items()
+            if not counts[target.id] and target.id not in external}
 
 
 def _copy_value(statement, lookup):

@@ -1,0 +1,210 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "ee224bd3a89fac6de668c56350195b7e122f6c8b8da789f9c4f464dbf7fd2e3f",
+  "scenarios": [
+    "saved-local",
+    "last-local",
+    "rename-local",
+    "result-local",
+    "released-write",
+    "redirected-write"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "last-local",
+        "rename-local",
+        "result-local",
+        "saved-local"
+      ],
+      "false_positives": [
+        "redirected-write",
+        "released-write"
+      ]
+    },
+    "calls": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "last-local",
+        "rename-local",
+        "result-local",
+        "saved-local"
+      ],
+      "false_positives": [
+        "redirected-write",
+        "released-write"
+      ]
+    },
+    "callers": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "last-local",
+        "rename-local",
+        "result-local",
+        "saved-local"
+      ],
+      "false_positives": [
+        "redirected-write",
+        "released-write"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "last-local",
+        "rename-local",
+        "result-local",
+        "saved-local"
+      ],
+      "false_positives": [
+        "redirected-write",
+        "released-write"
+      ],
+      "prompt_bytes": 22844,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "last-local",
+        "rename-local",
+        "result-local",
+        "saved-local"
+      ],
+      "false_positives": [
+        "redirected-write",
+        "released-write"
+      ],
+      "prompt_bytes": 22844,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "last-local",
+        "rename-local",
+        "result-local",
+        "saved-local"
+      ],
+      "false_positives": [
+        "redirected-write",
+        "released-write"
+      ],
+      "prompt_bytes": 22844,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "last-local": "anaconda-experiment purple-team --suite locals --scenario last-local --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "redirected-write": "anaconda-experiment purple-team --suite locals --scenario redirected-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "released-write": "anaconda-experiment purple-team --suite locals --scenario released-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "rename-local": "anaconda-experiment purple-team --suite locals --scenario rename-local --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "result-local": "anaconda-experiment purple-team --suite locals --scenario result-local --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "saved-local": "anaconda-experiment purple-team --suite locals --scenario saved-local --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "locals",
+  "pair_costs": {
+    "prompt_2400": {
+      "saved-local": {
+        "prompt_bytes": 3664
+      },
+      "last-local": {
+        "prompt_bytes": 3664
+      },
+      "rename-local": {
+        "prompt_bytes": 3664
+      },
+      "result-local": {
+        "prompt_bytes": 3664
+      },
+      "released-write": {
+        "prompt_bytes": 4094
+      },
+      "redirected-write": {
+        "prompt_bytes": 4094
+      }
+    },
+    "prompt_3050": {
+      "saved-local": {
+        "prompt_bytes": 3664
+      },
+      "last-local": {
+        "prompt_bytes": 3664
+      },
+      "rename-local": {
+        "prompt_bytes": 3664
+      },
+      "result-local": {
+        "prompt_bytes": 3664
+      },
+      "released-write": {
+        "prompt_bytes": 4094
+      },
+      "redirected-write": {
+        "prompt_bytes": 4094
+      }
+    },
+    "prompt_5400": {
+      "saved-local": {
+        "prompt_bytes": 3664
+      },
+      "last-local": {
+        "prompt_bytes": 3664
+      },
+      "rename-local": {
+        "prompt_bytes": 3664
+      },
+      "result-local": {
+        "prompt_bytes": 3664
+      },
+      "released-write": {
+        "prompt_bytes": 4094
+      },
+      "redirected-write": {
+        "prompt_bytes": 4094
+      }
+    }
+  },
+  "report_sha256": "2a387c12ff327619818e9bb4148da17529682902b44443d57cb455f7e2017a18"
+}

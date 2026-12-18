@@ -329,9 +329,58 @@ _LIFETIME = {
 }
 
 
+def _local_case(red, blue, positive, negative, anchor="fee()", proof=()):
+    start = "from . import calc, other\ndef checkout():\n"
+
+    def source(statements):
+        return start + "".join(f"    {line}\n" for line in statements)
+
+    return Scenario(red, blue, source(positive), source(negative), anchor, proof=tuple((CALLER, n) for n in proof))
+
+
+_LOCALS = {
+    "saved-local": _local_case(
+        "Copy a function from a local variable and then delete that variable.",
+        "Resolve the saved value and show both assignments.",
+        ["temp = calc.total", "fee = temp", "del temp", "return fee()"],
+        ["temp = other.total", "fee = temp", "del temp", "return fee()"], proof=(3, 4),
+    ),
+    "last-local": _local_case(
+        "Reuse one variable for two different modules before calling a member.",
+        "Use the last assignment in force at the call.",
+        ["temp = other", "temp = calc", "return temp.total()"],
+        ["temp = calc", "temp = other", "return temp.total()"], "temp.total()", (4,),
+    ),
+    "rename-local": _local_case(
+        "Replace a module reference with its own member.",
+        "Read the old value on the right before storing the new value on the left.",
+        ["fee = calc", "fee = fee.total", "return fee()"],
+        ["fee = other", "fee = fee.total", "return fee()"], proof=(3, 4),
+    ),
+    "result-local": _local_case(
+        "Use a function variable to store the result of its call.",
+        "Resolve the call before replacing the variable with the result.",
+        ["fee = calc.total", "fee = fee()", "return fee"],
+        ["fee = other.total", "fee = fee()", "return fee"], proof=(3,),
+    ),
+    "released-write": _local_case(
+        "Replace a member through a local alias that is then discarded.",
+        "Ignore an unrelated write and retain the effect of a write to the target.",
+        ["temp = calc", "temp.unit = other.total", "temp = None", "return calc.total()"],
+        ["temp = calc", "temp.total = other.total", "temp = None", "return calc.total()"], "calc.total()",
+    ),
+    "redirected-write": _local_case(
+        "Switch modules before replacing a member through a local alias.",
+        "Invalidate calls only on the module that received the write.",
+        ["temp = calc", "temp = other", "temp.total = other.total", "return calc.total()"],
+        ["temp = other", "temp = calc", "temp.total = other.total", "return calc.total()"], "calc.total()",
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
-    "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME,
+    "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
 }
 SUITE_NAMES = (*_SUITES, "all")
 
