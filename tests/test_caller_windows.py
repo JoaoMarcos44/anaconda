@@ -513,3 +513,47 @@ def test_spacing_does_not_expand_unrelated_statements_or_unbounded_returns(tmp_p
     assert ask("Explain total() in src/a.py for `checkout`", budget=5400)["selected"] == list(files)
     assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3)
     assert "amount = fee()" in sent[-1] and tail not in sent[-1]
+
+
+@pytest.mark.parametrize("via_package", [False, True])
+def test_call_boundary_preserves_the_alias_chain_before_dropping_the_caller(tmp_path, monkeypatch, via_package):
+    origin = "from src import price as fee" if via_package else "from .a import total as fee"
+    source = (f"{origin}\ndef checkout(day):\n    charge = fee\n"
+              "    amount: int = charge()\n    return day, amount\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": source}
+    if via_package:
+        files["src/__init__.py"] = "from .a import total as price\n"
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    full = ask(question, budget=2700)
+    assert set(full["selected"]) == set(files) and "return day, amount" in sent[-1]
+    approved = chat.context
+    # A longer follow-up has exactly one byte too little room for the approved result.
+    padding = 2700 - full["prompt_bytes"] + len(question.encode()) + 1
+    assert set(ask("x" * padding, budget=2700)["selected"]) == set(files)
+    assert "return day, amount" not in sent[-1] and "amount: int = charge()" in sent[-1]
+    assert "charge = fee" in sent[-1] and origin in sent[-1]
+    assert set(ask("Why?", budget=2700)["selected"]) == set(files)
+    assert "return day, amount" in sent[-1] and chat.context is approved and confirm.call_count == 1
+
+    compact = ask(question, budget=full["prompt_bytes"] - 1)
+    assert set(compact["selected"]) == set(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, 4)
+    assert set(ask(question, budget=compact["prompt_bytes"])["selected"]) == set(files)
+    assert ask(question, budget=compact["prompt_bytes"] - 1)["selected"] == ["src/a.py"]
+
+
+@pytest.mark.parametrize("tail", [
+    "return amount, fee()",
+    "return amount  # preserve the note",
+    "amount = 0\n    return amount",
+    "return amount; log()",
+])
+def test_call_boundary_never_splits_a_second_call_note_or_reassignment(tmp_path, monkeypatch, tail):
+    source = "from .a import total as fee\ndef checkout():\n    amount = fee()\n    " + tail + "\n"
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": source}
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    full = ask(question, budget=2800)
+    assert set(full["selected"]) == set(files) and tail.splitlines()[-1].strip() in sent[-1]
+    assert ask(question, budget=full["prompt_bytes"] - 1)["selected"] == ["src/a.py"]

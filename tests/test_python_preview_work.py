@@ -98,3 +98,36 @@ def test_parse_reuse_is_bounded_and_ends_even_for_a_copied_context():
 
     assert parse_source(code) is not parse_source(code)
     assert saved.run(parse_source, code) is not saved.run(parse_source, code)
+
+
+def test_source_check_is_shared_by_caller_choices_and_expires_between_previews(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from anaconda_harness import context_callers
+
+    package = "shop/__init__.py"
+    caller = ("from shop import price as fee\ndef checkout():\n    amount = fee()\n"
+              "    title = '" + "語" * 110 + "'\n    return amount, title\n"
+              "def invoice():\n    value = fee()\n    return value\n")
+    files = {TARGET: FILES[TARGET], package: "from .calc import total as price\n", CALLER: caller}
+    repo = tmp_path / "repo"
+    fixture_repository(repo, files, "Two ways to fit the same source [skip ci]")
+    scope = GitScope(repo, ".", tmp_path / "profile")
+    seen = Counter()
+    withheld = set()
+
+    def check(inputs):
+        assert all(files[path] == source for path, source in inputs.items())
+        seen.update(inputs.keys())
+        return list(withheld.intersection(inputs))
+
+    monkeypatch.setattr(context_callers, "privacy", SimpleNamespace(privacy_flags=check))
+    chat = Conversation()
+    settings = ChatSettings(budget=4200)
+    assert set(dict(chat.preview(QUESTION, settings, scope).lines_by_path)) == set(files)
+    assert seen == {CALLER: 1, package: 1}
+    for path in (package, CALLER):
+        seen.clear()
+        withheld.clear()
+        withheld.add(path)
+        assert set(dict(chat.preview(QUESTION, settings, scope).lines_by_path)) == {TARGET}
+        assert seen[path] == 1
