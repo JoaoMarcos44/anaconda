@@ -82,6 +82,7 @@ _SHOWN_PARAMS = {
 
 # What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
 _SHOWN_DESCRIPTIONS = {
+    "/buscar": "search text or Python calls with calls:NAME or callers:NAME (accepts prefix*)",
     "/limpar": "limpar a conversa ou manter os N turnos mais recentes com o contexto (0 mantém só as fontes)",
     "/orcamento": "limite em bytes UTF-8 ou /orcamento prever TEXTO para medir o prompt sem enviá-lo",
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
@@ -106,6 +107,7 @@ def shown_param(name: str) -> str:
 
 # One concrete example per main command: (in the console, from the shell).
 COMMAND_EXAMPLES = {
+    "/buscar": ("/search callers:total", "anaconda search calls:checkout --repo . --scope src"),
     "/orcamento": ("/orcamento prever Como funciona a soma?", 'anaconda orcamento prever "Como funciona a soma?"'),
     "/analisar": ("/analisar src", "anaconda analisar ."),
     "/lentes": ("/lentes auto", "anaconda lentes auto"),
@@ -178,6 +180,7 @@ def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
 PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 
 _ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",
+            "/search": "/buscar",
             "/exit": "/sair", "--doctor": "/doctor", "/diagnóstico": "/doctor",
             **{alias: name for name, alias in PORTUGUESE_NAMES.items()}}
 

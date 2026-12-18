@@ -751,6 +751,12 @@ def _search_hint(one_shot: bool) -> Line:
     return Line(f"Para ler a linha completa, use {action}.", "muted")
 
 
+def _unresolved_label(found: dict) -> str:
+    if found.get("direction") == "callers":
+        return "Unresolved calls in the batch"
+    return "Unresolved calls" if found.get("direction") else "Chamadas sem resolução"
+
+
 def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> list:
     """Rich /buscar: a summary on top, ``caminho:linha`` in accent, the code below, then relations."""
     m = theme.mode()
@@ -781,10 +787,12 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
         fragments += theme.render([_search_hint(one_shot)], m)
     if not found["results"]:
         fragments += theme.render([_none(), Line("  " + _cli(_HUNT, one_shot), "muted")], m)
+    if "matched_functions" in coverage:
+        fragments += theme.render([Field("Matching functions", coverage["matched_functions"])], m)
     fragments += theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
                                Field("Relações confirmadas", coverage["relations"]),
                                Field("Chamadas exibidas", f"{shown} de {coverage['relations']}"),
-                               Field("Chamadas sem resolução", coverage["unresolved_calls"])], m)
+                               Field(_unresolved_label(found), coverage["unresolved_calls"])], m)
     return fragments
 
 
@@ -1844,9 +1852,11 @@ class Session:
                     shown += 1
             if any(hit.get("snippet_truncated") for hit in found["results"]):
                 blocks.append(_search_hint(self.one_shot))
+            if "matched_functions" in coverage:
+                blocks.append(Line(f"Matching functions: {coverage['matched_functions']}", "muted"))
             blocks.append(Line(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
                                f"Omitidas: {coverage['relations'] - shown} · "
-                               f"Chamadas sem resolução: {coverage['unresolved_calls']}", "muted"))
+                               f"{_unresolved_label(found)}: {coverage['unresolved_calls']}", "muted"))
             emit(*blocks)
         elif command in {"/plano", "/auditar", "/comparar"}:
             self.audit(command, arg, authorized=authorized)

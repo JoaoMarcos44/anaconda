@@ -81,7 +81,7 @@ def _build_parser() -> Parser:
     action.add_argument("--privacy", action="store_true", help="avaliar localmente o lote que seria enviado")
     action.add_argument("--analyze", action="store_true", help="registrar uma análise AST local pelo catálogo de regras")
     action.add_argument("--index", action="store_true", help="listar o inventário autorizado sem ler o conteúdo")
-    action.add_argument("--search", metavar="CONSULTA", help="buscar texto e definições relacionadas no commit local")
+    action.add_argument("--search", metavar="CONSULTA", help="search text, calls:NAME or callers:NAME in the local commit")
     action.add_argument("--compare", metavar="AUDIT_ID", help="conferir citações salvas contra HEAD")
     action.add_argument("--policy", action="store_true", help="consultar política de escopo do perfil")
     action.add_argument("--set-policy", action="store_true", help="substituir política de escopo do repositório")
