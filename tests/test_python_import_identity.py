@@ -266,3 +266,28 @@ def test_global_refers_to_the_root_bound_by_a_dotted_import(tmp_path):
     source = ("import loja.calculo\ndef fechar_caixa(other):\n    global loja\n"
               "    value = loja.calculo.total()\n    loja = other\n    return value\n")
     assert _observe(tmp_path, source)
+
+
+@pytest.mark.parametrize("statement, expected", [
+    ("with manager(fee()) as fee: pass", True),
+    ("with manager() as fee: return fee()", False),
+    ("with manager(fee()) as (_, fee): pass", True),
+    ("with manager() as fee, manager(fee()): pass", False),
+    ("async with manager(prices.total()) as alias.total: pass", True),
+    ("async with manager() as alias.total: return prices.total()", False),
+])
+def test_context_manager_binds_its_target_after_the_input(tmp_path, statement, expected):
+    repo = tmp_path / "repo"
+    source = ("from . import calc as prices, calc as alias\n"
+              "async def checkout(manager):\n    from .calc import total as fee\n"
+              f"    {statement}\n")
+    fixture_repository(repo, {"shop/calc.py": "def total(): return 17\n", "shop/cart.py": source},
+                       "Context manager binding [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        result = search_index(index, query)
+        sites = {(e["source_line"], e["target_path"]) for row in result["results"] for e in row["relations"]}
+        assert sites == ({(4, "shop/calc.py")} if expected else set())
+    view = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                  GitScope(repo, ".", tmp_path / "profile"))
+    assert ("shop/cart.py" in dict(view.lines_by_path)) is expected
