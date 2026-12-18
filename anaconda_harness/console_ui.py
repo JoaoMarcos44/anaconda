@@ -196,11 +196,11 @@ class _ConsoleCompleter(Completer):
             command, argument = "investigar CLASSE", argument.split(maxsplit=1)[1] if len(argument.split()) > 1 else ""
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
                    "contexto": ("on", "off"), "config": ("on", "off"), "lentes": ("auto", "off", "cobertura"),
-                   "orcamento": ("prever",), "limpar": ("manter",), "checkpoint": ("objetivo", "sem-objetivo"),
+                   "orcamento": ("prever", "tokens"), "limpar": ("manter",), "checkpoint": ("objetivo", "sem-objetivo"),
                    "fatiar": ("off",), "caso": ("off",), "investigar": ("off",),
                    "investigar CLASSE": ("criar", "detalhes")}
         if alias:
-            choices.update(orcamento=("preview",), limpar=("keep",), lentes=("auto", "off", "coverage"))
+            choices.update(orcamento=("preview", "tokens"), limpar=("keep",), lentes=("auto", "off", "coverage"))
             choices["investigar CLASSE"] = ("create", "details")
         if command in choices:
             for option in choices[command]:

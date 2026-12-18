@@ -63,7 +63,8 @@ def test_completion_uses_the_language_of_the_alias_and_the_same_inventory():
     for prefix, expected in (("/budget ", "preview"), ("/clear ", "keep"), ("/orcamento ", "prever"),
                              ("/read src/sh:2", "src/shop.py:2"), ("/help eng", "english")):
         choices = completer.get_completions(Document(prefix), CompleteEvent(completion_requested=True))
-        assert [c.text for c in choices] == [expected]
+        expected_choices = [expected, "tokens"] if prefix in {"/budget ", "/orcamento "} else [expected]
+        assert [c.text for c in choices] == expected_choices
 
 
 def test_rsi_cycle_alias_requires_the_same_explicit_authorization(tmp_path, capsys):
@@ -107,9 +108,25 @@ def test_english_options_select_the_same_lenses_and_patch_tests():
 @pytest.mark.parametrize(("words", "command"), [
     (["raed", "src/shop.py"], "read"),
     (["buget", "preview", "Where is price calculated?"], "budget"),
+    (["buget", "tokens", "Where is price calculated?"], "budget"),
+    (["orcament", "tokens", "Onde está o preço?"], "orcamento"),
 ])
 def test_mistyped_local_shell_commands_do_not_send_arguments(words, command, capsys):
     assert cli.main(words) == 2
     err = capsys.readouterr().err
     assert "anaconda " + command in err
     assert words[-1] not in err
+
+
+@pytest.mark.parametrize("command", ["ask", "/perguntar"])
+def test_explicit_question_can_discuss_a_mistyped_command(command, monkeypatch):
+    captured = []
+
+    def answer(self, question, *args, **kwargs):
+        captured.append(question)
+        return {"answer": "OK"}
+
+    monkeypatch.setattr(Conversation, "ask", answer)
+    question = "buget preview example"
+    assert cli.main([command, question]) == 0
+    assert captured == [question]

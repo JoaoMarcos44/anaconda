@@ -516,10 +516,10 @@ def _command_typo(text: str) -> str | None:
     if not words or words[0].startswith(("/", "-")):
         return None
     word = words[0].casefold()
-    if len(words) >= 2 and words[1].casefold() in {"preview", "prever"}:
-        expected = "budget" if words[1].casefold() == "preview" else "orcamento"
-        if word != expected and get_close_matches(word, [expected], cutoff=0.8):
-            return expected
+    if len(words) >= 2 and words[1].casefold() in {"preview", "prever", "tokens"}:
+        expected = get_close_matches(word, ["budget", "orcamento"], n=1, cutoff=0.8)
+        if expected and word != expected[0]:
+            return expected[0]
     if len(words) > TYPO_MAX_WORDS or "?" in text:
         return None
     if not all(_argument_like(word) for word in words[1:]):
@@ -717,6 +717,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             if not command[1].strip():
                 raise ValueError("Use /perguntar TEXTO.")
             question, command = command[1], None
+            args.prompt = question  # Explicit questions may discuss a misspelled command.
         command = _patch_command(args, command)
         if args.console or command is not None:
             if (other_mode or repo_action

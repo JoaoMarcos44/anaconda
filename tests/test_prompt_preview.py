@@ -150,7 +150,7 @@ def test_history_can_be_dropped_without_losing_git_context(project, monkeypatch,
 
 
 @pytest.mark.parametrize("command", [
-    "/orcamento prever", "/limpar manter -1", "/limpar manter 9", "/limpar manter 00",
+    "/orcamento prever", "/orcamento tokens", "/budget tokens", "/limpar manter -1", "/limpar manter 9", "/limpar manter 00",
 ])
 def test_incomplete_budget_commands_do_not_change_state(command):
     session = Session()
@@ -177,3 +177,41 @@ def test_token_counter_receives_the_exact_serialized_prompt_after_fitting(projec
     assert settings.instructions in wire and "src/loja.py" in wire and question in wire
     assert chat.preview(question, settings, project).prompt_tokens is None
     assert not chat.history and chat.context is None and not project.profile.exists()
+
+
+@pytest.mark.parametrize("command", ["budget", "orcamento"])
+@pytest.mark.parametrize("method", ["tiktoken:cl100k_base", "bytes/4"])
+def test_local_token_preview_respects_the_budget_and_does_not_print_the_question(
+    project, command, method, monkeypatch, capsys
+):
+    from anaconda_harness import experiment_tokens
+
+    question = "Explain total() in src/loja.py with 🍏"
+    count = Mock(return_value=612)
+    monkeypatch.setattr(experiment_tokens, "token_counter", lambda: (count, method))
+    args = ["--repo", str(project.location), "--scope", project.scope, "--ledger-dir", str(project.profile)]
+    assert cli.main([*args, command, "tokens", question]) == 0
+    output = capsys.readouterr().out
+    assert "612" in output and method in output and "bytes UTF-8" in output
+    assert ("estimativa" in output.casefold()) is (method == "bytes/4")
+    assert "Nada foi enviado" in output and "src/loja.py" in output
+    assert "return 17" not in output and question not in output
+    count.assert_called_once()
+    wire, = count.call_args.args
+    assert question in wire and "return 17" in wire and str(len(wire.encode())) in output
+    assert not project.profile.exists() and console_ui._history_line(f"/{command} tokens {question}") is None
+
+
+def test_token_preview_never_counts_a_rejected_prompt(monkeypatch):
+    from anaconda_harness import experiment_tokens
+
+    counter = Mock(return_value=1)
+    loader = Mock(return_value=(counter, "bytes/4"))
+    monkeypatch.setattr(experiment_tokens, "token_counter", loader)
+    session = Session()
+    session.budget = 150
+    with pytest.raises(ValueError, match="orçamento"):
+        session.execute("/budget tokens Why?")
+    loader.assert_not_called()
+    counter.assert_not_called()
+    assert session.budget == 150 and not session.chat.history
