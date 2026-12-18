@@ -215,3 +215,54 @@ def test_only_calls_before_the_member_change_reach_the_original_definition(tmp_p
         result = search_index(index, query)
         sites = {(e["source_line"], e["target_path"]) for row in result["results"] for e in row["relations"]}
         assert sites == {(3, "shop/pricing.py")}
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("value = f()\nf = other\nreturn value", True),
+    ("f = other\nreturn f()", False),
+    ("f = f()\nreturn f", True),
+    ("_, f = (0, f())\nreturn f", True),
+    ("for f in (f(),):\n    return f", True),
+    ("for f in (other,):\n    return f()", False),
+    ("value = f(); del f\nreturn value", True),
+    ("if flag: f = other\nreturn f()", False),
+    ("return [f() for f in (other,)]", False),
+])
+@pytest.mark.parametrize("scope", ["import", "global"])
+def test_tracked_name_changes_only_after_the_write(tmp_path, scope, body, expected):
+    source = (_DIRECT + "\n" if scope == "global" else "") + "def fechar_caixa(other, flag):\n    "
+    source += ("global f" if scope == "global" else _DIRECT) + "\n    " + body.replace("\n", "\n    ") + "\n"
+    assert _observe(tmp_path, source) is expected
+
+
+def test_reimport_keeps_only_the_binding_in_force_at_each_call(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {
+        "shop/calc.py": "def total(): return 17\n",
+        "shop/cart.py": ("def checkout(other):\n    from . import calc as fee\n"
+                         "    first = fee.total()\n    fee = other\n    second = fee.total()\n"
+                         "    from . import calc as fee\n    return first, second, fee.total()\n"),
+    }, "Local alias order [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        result = search_index(index, query)
+        sites = {e["source_line"] for row in result["results"] for e in row["relations"]}
+        assert sites == {3, 7}
+        assert result["coverage"]["unresolved_calls"] == 1
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("value = f()\nf = other\nreturn value", False),
+    ("f: object\nreturn f()", False),
+    ("from .calculo import total as f\nf: object\nreturn f()", True),
+    ("f = other\nfrom .calculo import total as f\nreturn f()", True),
+])
+def test_ordinary_local_still_shadows_the_module_before_assignment(tmp_path, body, expected):
+    source = _DIRECT + "\ndef fechar_caixa(other):\n    " + body.replace("\n", "\n    ") + "\n"
+    assert _observe(tmp_path, source) is expected
+
+
+def test_global_refers_to_the_root_bound_by_a_dotted_import(tmp_path):
+    source = ("import loja.calculo\ndef fechar_caixa(other):\n    global loja\n"
+              "    value = loja.calculo.total()\n    loja = other\n    return value\n")
+    assert _observe(tmp_path, source)
