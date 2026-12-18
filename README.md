@@ -130,9 +130,9 @@ Para medir falsos positivos e omissões usando casos positivos e controles negat
 Para investigar regressões de contexto, execute o [Purple Team local](docs/experimentos.md#purple-team-para-investigar-a-seleção-de-contexto). São oito desafios padrão e quatro regressões históricas, com controles positivos e negativos, comparação de orçamentos e repetição por ID. Os exemplos são sintéticos e a execução dispensa provedores.
 
 ```sh
-anaconda-experiment purple-team --list
+anaconda-experiment purple-team --list --format text
 anaconda-experiment purple-team --baseline benchmarks/purple-team-5de9aa7.json --strict
-anaconda-experiment purple-team --scenario two-callers --count-tokens
+anaconda-experiment purple-team --scenario two-callers --count-tokens --format text
 anaconda-experiment purple-team --suite regressions --baseline benchmarks/purple-team-04f459c.json --strict
 ```
 
