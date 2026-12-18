@@ -181,3 +181,37 @@ def test_top_level_comprehension_can_write_through_an_import(tmp_path, target, e
     source = ("from . import calculo as billing\nfrom . import calculo as alias\n"
               f"values = [0 for {target} in rows]\ndef fechar_caixa(): return billing.total()\n")
     assert _observe(tmp_path, source) is expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("value = billing.total(); alias.total = replacement\nreturn value", True),
+    ("value = billing.total()\ndel alias.total\nreturn value", True),
+    ("alias.total = billing.total()\nreturn alias.total", True),
+    ("values[billing.total()] += [0 for alias.total in (replacement,)]", True),
+    ("alias.total: int = billing.total()\nreturn alias.total", True),
+    ("for alias.total in (billing.total(),):\n    return alias.total", True),
+    ("for alias.total in values:\n    return billing.total()", False),
+    ("alias.total = replacement\nalias.total = billing.total()", False),
+    ("del alias.total\nreturn billing.total()", False),
+    ("for again in (False, True):\n    if again: return billing.total()\n    alias.total = replacement", False),
+    ("_, alias.total = (0, billing.total())\nreturn alias.total", True),
+])
+def test_member_write_occurs_after_its_input_is_evaluated(tmp_path, body, expected):
+    source = ("from . import calculo as billing\ndef fechar_caixa(values, replacement):\n"
+              "    from . import calculo as alias\n    " + body.replace("\n", "\n    ") + "\n")
+    assert _observe(tmp_path, source) is expected
+
+
+def test_only_calls_before_the_member_change_reach_the_original_definition(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {
+        "shop/pricing.py": "def total(): return 17\n",
+        "shop/cart.py": ("from . import pricing\ndef checkout(other):\n"
+                         "    value = pricing.total()\n    pricing.total = other\n"
+                         "    return value, pricing.total()\n"),
+    }, "Member evaluation order [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        result = search_index(index, query)
+        sites = {(e["source_line"], e["target_path"]) for row in result["results"] for e in row["relations"]}
+        assert sites == {(3, "shop/pricing.py")}

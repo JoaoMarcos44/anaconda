@@ -130,6 +130,13 @@ reexportação acompanha a chamada. Se as duas não couberem juntas no orçament
 a seleção preserva o alvo principal. Cadeias de reexportações, nomes ambíguos
 e importações dinâmicas podem ficar sem resolução.
 
+Dentro de uma função, a busca distingue chamadas feitas antes e depois de
+uma troca de atributo. Se `pricing.total()` aparece antes de
+`pricing.total = replacement`, a primeira chamada ainda aponta para a função
+importada. Uma chamada posterior perde esse vínculo. Isso vale também quando
+a troca usa outro nome do mesmo módulo. A análise considera a ordem direta
+das instruções e pode deixar uma ligação sem resposta em desvios ou laços.
+
 Ao mostrar o chamador Python, o ANACONDA prioriza a linha da chamada e as
 linhas que usam o resultado. Se uma atribuição local de texto ou bytes em uma
 linha vizinha custar mais que o restante do código do chamador, um valor sem
