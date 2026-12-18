@@ -465,11 +465,11 @@ _CHAINS = {
 }
 
 
-def _reuse_import(red, blue, body, lines, anchor="fee()"):
+def _reuse_import(red, blue, body, lines, anchor="fee()", *, argument=""):
     """Switch the provider while keeping the same local statements and call site."""
     def source(primary, secondary):
         statements = body.format(primary=primary, secondary=secondary)
-        return "def checkout():\n    " + statements.replace("\n", "\n    ") + "\n"
+        return f"def checkout({argument}):\n    " + statements.replace("\n", "\n    ") + "\n"
 
     return Scenario(red, blue, source("calc", "other"), source("other", "calc"), anchor=anchor,
                     proof=tuple((CALLER, line) for line in lines))
@@ -675,11 +675,63 @@ _REIMPORTS = {
 }
 
 
+_BRANCHES = {
+    "branch-before": _reuse_import(
+        "Conditionally change a local import after the call.",
+        "Resolve the earlier call from the first import.",
+        "from . import {primary} as unit\nvalue = unit.total()\nif flag: unit = None\nreturn value",
+        (2,), "unit.total()", argument="flag",
+    ),
+    "branch-capture": _reuse_import(
+        "Copy a member before a conditional change to its module name.",
+        "Retain the original capture even if a later import is uncertain.",
+        "from . import {primary} as unit\nfee = unit.total\nif flag: from . import {secondary} as unit\nreturn fee()",
+        (2, 3), argument="flag",
+    ),
+    "branch-import": _reuse_import(
+        "Import a module directly after a conditional alternative.",
+        "Use the new direct import at the call.",
+        "from . import {secondary} as unit\nif flag: unit = None\nfrom . import {primary} as unit\nreturn unit.total()",
+        (4,), "unit.total()", argument="flag",
+    ),
+    "branch-reset": _reuse_import(
+        "Set the module explicitly after a conditional import.",
+        "Show the direct assignment and its source.",
+        "from . import calc, other\nfrom . import {secondary} as unit\nif flag: unit = other\n"
+        "unit = {primary}\nreturn unit.total()", (2, 5), "unit.total()", argument="flag",
+    ),
+    "branch-write": _reuse_import(
+        "Change an attribute before a conditional assignment to the local module name.",
+        "Remember the change when reading the original module through a second name.",
+        "from . import calc, other\nfrom . import {secondary} as unit\nunit.total = other.total\n"
+        "if flag: unit = calc\nreturn calc.total()", (2,), "calc.total()", argument="flag",
+    ),
+    "branch-copy": _reuse_import(
+        "Copy a possible module through a chained assignment before changing its attribute.",
+        "Exclude a call whose destination depends on a previous branch.",
+        "from . import calc, other\nfrom . import {secondary} as unit\nif flag: unit = other\n"
+        "unit = copy = unit\ncopy.total = other.total\nreturn calc.total()", (2,), "calc.total()", argument="flag",
+    ),
+    "branch-temp": _reuse_import(
+        "Change a module name through a temporary import in one branch.",
+        "Carry the imported module through the possible assignment and subsequent write.",
+        "from . import calc, other\nfrom . import other as unit\nif flag:\n    from . import {secondary} as temp\n"
+        "    unit = temp\nunit.total = other.total\nreturn calc.total()", (2,), "calc.total()", argument="flag",
+    ),
+    "branch-iteration": _reuse_import(
+        "Use a module attribute as an iteration target after a conditional import.",
+        "Check each possible receiver before including another call to that member.",
+        "from . import calc, other\nfrom . import {secondary} as unit\nif flag: unit = other\n"
+        "seen = [0 for unit.total in (other.total,)]\nreturn calc.total()", (2,), "calc.total()", argument="flag",
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
     "spacing": _SPACING, "chains": _CHAINS, "imports": _IMPORTS, "returns": _RETURNS,
-    "facades": _FACADES, "reimports": _REIMPORTS,
+    "facades": _FACADES, "reimports": _REIMPORTS, "branches": _BRANCHES,
 }
 SUITE_NAMES = (*_SUITES, "all")
 

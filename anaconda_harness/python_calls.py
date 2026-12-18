@@ -10,14 +10,15 @@ from typing import NamedTuple
 
 from .architecture import _lookup_module, _module, _relative_base
 from .python_aliases import (
-    _MAX_ALIAS_LINES, _Bindings, _Copy, _Import, _ModuleStep, _assignments, _copy_names, _copy_value,
-    _dotted_name, _first_write, _written_member,
+    _MAX_ALIAS_LINES, _Bindings, _BranchImports, _Copy, _Import, _ModuleStep, _assignments,
+    _copy_candidates, _copy_names, _copy_value, _dotted_name, _first_write, _written_member,
 )
 
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda)
 _CALL_LEAVES = (*_SCOPE, ast.Name, ast.Constant)
 _COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_COMPOUND = (ast.If, ast.Match, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.With, ast.AsyncWith)
 
 
 def _unpacked_targets(targets):
@@ -47,10 +48,24 @@ def _ordered_targets(function):
     return set(_unpacked_targets(targets))
 
 
+class _IterationScope:
+    """Keep iteration variables separate from names hidden by the containing function."""
+
+    def __init__(self, outer, targets):
+        self.variables = {target.id for target in targets if isinstance(target, ast.Name)}
+        if isinstance(outer, _IterationScope):
+            self.variables.update(outer.variables)
+            outer = outer.outer
+        self.outer = outer
+
+    def __contains__(self, name):
+        return name in self.variables or name in self.outer
+
+
 def _comprehension_steps(node, outer):
     """The first iterable runs outside the loop scope. Each target is assigned before filters and the body."""
     targets = _unpacked_targets(g.target for g in node.generators)
-    inner = outer | {target.id for target in targets if isinstance(target, ast.Name)}
+    inner = _IterationScope(outer, targets)
     for i, generator in enumerate(node.generators):
         yield generator.iter, inner if i else outer
         yield generator.target, inner
@@ -126,8 +141,23 @@ def _imported_module(name, targets, *, relative=False):
     return path
 
 
-def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, pending_writes=None, tracked=()) -> set[str]:
-    """With import tracking, collect attribute writes separately and leave direct imports to the resolver."""
+def _branch_imports(scope, statement, item):
+    """An import inside a branch can supply a temporary name used later in that branch."""
+    resolved = None
+    for part in item.names:
+        name = part.asname or part.name
+        if "." not in name and name != "*":
+            if resolved is None:
+                resolved = scope.index.bindings(scope.path, ast.Module(body=[item], type_ignores=[])).names
+            target = part if name in scope.branches.watched else None
+            scope.branches.add(statement, target, name, resolved.get(name))
+
+
+def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, scope=None) -> set[str]:
+    """Collect lexical bindings and the stores that need processing in statement order."""
+    tracked = scope.rebindings if scope else ()
+    branches = scope.branches if scope else None
+    conditional = branches.stores if branches else ()
     args = node.args
     names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
     if args.vararg:
@@ -142,30 +172,41 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, pending_wr
     # Ordinary local names shadow the module throughout a function, including before assignment.
     # Direct imports and explicit globals have an independent binding that we can follow in order.
     for statement in node.body:
-        if pending_writes is not None and isinstance(statement, (ast.Import, ast.ImportFrom)):
+        if scope and isinstance(statement, (ast.Import, ast.ImportFrom)):
             continue
+        branch = branches and isinstance(statement, _COMPOUND)
         for item in _statement_nodes(statement, skip_comprehension_targets=True):
-            if binding := _named_binding(item):
+            if branch and isinstance(item, (ast.Assign, ast.AnnAssign)) and item.value is not None:
+                targets = item.targets if isinstance(item, ast.Assign) else (item.target,)
+                source = _dotted_name(item.value)
+                for target in targets:
+                    if not isinstance(target, ast.Name):
+                        continue
+                    if target.id in branches.watched:
+                        branches.add(statement, target, target.id, source or None)
+                    elif source and (source in branches.watched or scope.module._binding(source)):
+                        branches.add(statement, None, target.id, source)
+            elif binding := _named_binding(item):
                 names.add(binding)
             elif isinstance(item, (ast.Name, ast.Attribute)) and isinstance(item.ctx, (ast.Store, ast.Del)):
                 member = isinstance(item, ast.Attribute)
-                if pending_writes is not None and (member or item.id in tracked):
+                if scope and (member or item.id in tracked):
                     if ordered is None:
                         ordered = _ordered_targets(node)
-                    if item in ordered:
+                    if item in ordered or item in conditional:
                         continue
                     if member:
-                        pending_writes.setdefault(statement, []).append(item)
+                        scope.pending_writes.setdefault(statement, []).append(item)
                         continue
                 names.add(_dotted_name(item) if member else item.id)
             elif isinstance(item, (*_FUNCTION, ast.ClassDef)):
                 names.add(item.name)
             elif isinstance(item, ast.Nonlocal):
                 names.update(item.names)
-            elif isinstance(item, ast.Import):
-                names.update(alias.asname or alias.name.split(".")[0] for alias in item.names)
-            elif isinstance(item, ast.ImportFrom):
-                names.update(alias.asname or alias.name for alias in item.names)
+            elif isinstance(item, (ast.Import, ast.ImportFrom)):
+                if branch:
+                    _branch_imports(scope, statement, item)
+                names.update(alias.asname or alias.name.partition(".")[0] for alias in item.names if alias not in conditional)
     return names
 
 
@@ -182,6 +223,10 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
             if scope.assignments and current in scope.assignments:
                 scope.record_assignment(current)
                 continue
+            if scope.branches and current in scope.branches.changes:
+                for name in scope.branches.enter(current, scope.visible_binding):
+                    scope.copies.pop(name, None)
+                    local.add(name)
             # A loop may revisit an earlier call. Invalidate possible writes for
             # the whole compound statement, using the bindings at its entry.
             if scope.pending_writes and current in scope.pending_writes:
@@ -195,8 +240,10 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
                 # A later direct import rebinds its own name, without restoring changed attributes.
                 for alias in current.names:
                     name = alias.asname or alias.name.partition(".")[0]
-                    if name in tracked:
+                    if name in tracked and (not scope.branches or alias not in scope.branches.stores):
                         scope.copies.pop(name, None)
+                        if scope.branches:
+                            scope.branches.possible.pop(name, None)
                         local.discard(name)
         # Names, constants and operators cannot contain a call or a member write.
         if not current._fields or isinstance(current, _CALL_LEAVES):
@@ -416,19 +463,26 @@ class _CallScope:
         local = index.bindings(path, function) if has_import else None
         self.imports = local.imports if local else {}
         self.first_load = local.first_load if local else None
-        self.assignments = (_assignments(function, assignments, self.imports, module.names, module.copies)
-                            if assignments else {})
-        self.reused_imports = set()
+        self.path = path
+        self.rebindings.update(self.imports)
+        self.changed = {}
+        self.pending_writes = {}
+        candidates, aliases = (_copy_candidates(assignments, self.imports, module.names, module.copies)
+                               if assignments else ((), ()))
+        self.branches = _BranchImports(self.imports.keys() | aliases) if self.imports or aliases else None
+        self.locals = _function_locals(function, scope=self)
+        if self.branches and not self.branches.changes:
+            self.branches = None
+        conditional = self.branches.stores if self.branches else {}
+        self.assignments = (_assignments(function, candidates, aliases, self.imports, conditional.values())
+                            if candidates else {})
+        self.reused_imports = set(conditional.values())
         if self.imports:
             self.reused_imports.update(t.id for t in self.assignments if t.id in self.imports)
             for name, origins in self.imports.items():
                 if len(origins) > 1 and any(o.binding != origins[0].binding for o in origins[1:]):
                     self.reused_imports.add(name)
-        self._last_assignment = self._last_value = None
-        self.rebindings.update(self.imports)
-        self.changed = {}
-        self.pending_writes = {}
-        self.locals = _function_locals(function, pending_writes=self.pending_writes, tracked=self.rebindings)
+        self._last_assignment = self._last_value = self._last_possible = None
         self.rebindings.difference_update(self.locals)
         # Until the first import, even an attribute write on a parameter belongs
         # to the argument. The import statement releases its root in _function_calls.
@@ -439,6 +493,11 @@ class _CallScope:
             return self.copies[name]
         if name not in self.imports and name not in self.locals:
             return self.module.copies.get(name)
+        return None
+
+    def visible_binding(self, name, statement):
+        if not self.shadowed(name, self.locals, statement):
+            return self._binding(name, statement)
         return None
 
     def record_assignment(self, target):
@@ -459,8 +518,15 @@ class _CallScope:
         # the first store, even when that store replaces a name used on the right.
         if statement is not self._last_assignment:
             self._last_value = _copy_value(statement, lookup) if statement else None
+            if self.branches:
+                self._last_possible = self.branches.possible.get(_dotted_name(statement.value)) if statement else None
             self._last_assignment = statement
         value = self._last_value
+        if self.branches:
+            if self._last_possible:
+                self.branches.possible[name] = self._last_possible.copy()
+            else:
+                self.branches.possible.pop(name, None)
         if not value or (value.member_at is statement and self.overwritten(*value.binding[1:])):
             self.copies.pop(name, None)
             self.locals.add(name)
@@ -471,7 +537,14 @@ class _CallScope:
     def record_member(self, target, shadowed):
         member = _dotted_name(target)
         root = member.partition(".")[0]
-        if not member or member in self.locals or root in shadowed:
+        if not member or member in self.locals:
+            return
+        if root in shadowed:
+            if self.branches and not (isinstance(shadowed, _IterationScope) and root in shadowed.variables):
+                for binding in self.branches.possible.get(root, ()):
+                    key = _written_member(member, lambda name: binding if name == root else None)
+                    if key:
+                        _first_write(self.changed, key, (target.lineno, target.col_offset))
             return
         # A copied name can refer to a different module at the next statement.
         # Track the change by object identity across later uses of the same spelling.

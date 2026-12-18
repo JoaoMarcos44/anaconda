@@ -17,7 +17,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`returns`](#retornos-após-vários-textos) | 6 | Retorno direto depois de várias atribuições de texto |
 | [`facades`](#funções-movidas-para-outro-módulo) | 7 | Uma função muda de arquivo e mantém o caminho de importação |
 | [`reimports`](#imports-locais-de-origens-diferentes) | 8 | Um nome local importado de módulos diferentes |
-| `all` | 81 | União dos conjuntos anteriores |
+| [`branches`](#mudanças-condicionais-de-nomes) | 8 | Cópias e substituições em caminhos alternativos |
+| `all` | 89 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -330,6 +331,38 @@ As 16 prévias de cada orçamento passaram de 9.788 para 10.099 tokens
 com `cl100k_base`. Para medir a referência, use o catálogo que introduziu
 `reimports` com o restante do código em `448ae0f` e execute
 `anaconda-experiment purple-team --suite reimports --breakdown`.
+
+## Mudanças condicionais de nomes
+
+A suíte `branches` verifica chamadas feitas antes de uma condição e depois
+de um novo vínculo explícito. Também confere alterações feitas por outro
+nome que pode representar o mesmo módulo.
+
+```python
+def checkout(flag):
+    from . import calc, other
+    unit = calc
+    if flag:
+        unit = other
+    unit.total = other.total
+    return calc.total()
+```
+
+Com `flag` falso, a atribuição substitui `calc.total`. A busca deixa a
+chamada sem destino confirmado porque o resultado depende do caminho.
+Uma cópia de `unit` também pode alterar o mesmo módulo. Uma variável de
+iteração com o mesmo nome tem escopo próprio.
+
+```sh
+anaconda-experiment purple-team --repeat benchmarks/purple-team-e1d8a5e.json --baseline benchmarks/purple-team-e1d8a5e.json --format text --strict
+anaconda-experiment purple-team --suite branches --scenario branch-copy --format text
+```
+
+A [referência de e1d8a5e](../benchmarks/purple-team-e1d8a5e.json) usa o
+catálogo que introduziu `branches` com o restante do código em `e1d8a5e`.
+Cada busca e orçamento recuperou quatro chamadas e eliminou quatro falsos
+positivos. As 16 prévias passaram de 10.080 para 10.110 tokens por orçamento
+com `cl100k_base`.
 
 ## Retornos após vários textos
 

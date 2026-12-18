@@ -609,3 +609,53 @@ def test_member_change_stays_on_the_plain_module_import_that_received_it(tmp_pat
     view = Conversation().preview("Explain total() in price.py for `checkout`", ChatSettings(),
                                   GitScope(repo, ".", tmp_path / "profile"))
     assert ("cart.py" in dict(view.lines_by_path)) is expected
+
+
+@pytest.mark.parametrize("change", ["import spare as unit", "unit = fallback", "unit = None"])
+@pytest.mark.parametrize("body, expected", [
+    ("unit.total = other\nif flag: {change}\nreturn original.total()", False),
+    ("if flag: {change}\nunit.total = other\nreturn original.total()", False),
+    ("amount = unit.total()\nif flag: {change}\nreturn amount", True),
+    ("if flag: {change}\nreturn unit.total()", False),
+    ("if flag: {change}\nimport price as unit\nreturn unit.total()", True),
+    ("if flag: {change}\nunit = original\nreturn unit.total()", True),
+    ("if flag: {change}\nunit = fallback\nunit.total = other\nreturn original.total()", True),
+])
+def test_conditional_rebinding_has_a_start_and_a_direct_reset(tmp_path, body, change, expected):
+    source = ("def checkout(other, flag):\n    import price as original, spare as fallback\n"
+              "    import price as unit\n    " + body.format(change=change).replace("\n", "\n    ") + "\n")
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {
+        "price.py": "def total(): return 17\n", "spare.py": "def total(): return 99\n", "cart.py": source,
+    }, "Conditional local source [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        links = [e["target_path"] for row in search_index(index, query)["results"] for e in row["relations"]]
+        assert links == (["price.py"] if expected else [])
+    view = Conversation().preview("Explain total() in price.py for `checkout`", ChatSettings(),
+                                  GitScope(repo, ".", tmp_path / "profile"))
+    assert ("cart.py" in dict(view.lines_by_path)) is expected
+
+
+@pytest.mark.parametrize("target, expected", [
+    ("unit.total in (other,)", False),
+    ("unit in others for unit.total in (other,)", True),
+    ("unit.value in (other,)", True),
+])
+def test_comprehension_distinguishes_possible_modules_from_iteration_names(tmp_path, target, expected):
+    source = ("def fechar_caixa(flag, others, other):\n    from . import calculo as source, outro as unit\n"
+              "    if flag: unit = source\n"
+              f"    changed = [1 for {target}]\n    return source.total()\n")
+    assert _observe(tmp_path, source) is expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("value = unit.total()\nif flag: unit = spare\nreturn value", True),
+    ("if flag: unit = spare\ncopy = unit\ncopy.total = changed\nreturn prices.total()", False),
+    ("if flag: unit = spare\nunit = spare\nunit.total = changed\nreturn prices.total()", True),
+    ("unit = spare\nif flag: temp = prices; unit = temp\nunit.total = changed\nreturn prices.total()", False),
+])
+def test_conditional_changes_to_a_copy_of_a_module_level_import(tmp_path, body, expected):
+    caller = ("from . import calculo as prices, outro as spare\ndef fechar_caixa(flag, changed):\n"
+              "    unit = prices\n    " + body.replace("\n", "\n    ") + "\n")
+    assert _observe(tmp_path, caller) is expected
