@@ -266,3 +266,93 @@ def test_assignment_suite_recovers_missing_calls_and_excludes_changed_members(ca
     assert not preview["missing_lines"] and not pair["negative"]["previews"]["2400"]["caller"]
     assert set(preview["selected_lines"]["shop/app.py"]) >= {1, 2, 3, 5}
     assert 1 in preview["selected_lines"]["shop/__init__.py"]
+
+
+def test_growth_limit_checks_each_budget_and_allows_the_exact_increase(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-04f459c.json"
+    args = ["--suite", "regressions", "--baseline", str(reference), "--strict"]
+    measured = _run(capsys, *args)
+    delta = measured["comparison"]["cost_delta"]
+    growth = max(row["prompt_bytes"] for row in delta.values())
+    assert growth > 0 and min(row["prompt_bytes"] for row in delta.values()) < 0
+    exact = _run(capsys, *args, "--max-byte-growth", str(growth))
+    assert exact["status"] == "passed" and exact["comparison"]["exceeded"] == {}
+    limited = _run(capsys, *args, "--max-byte-growth", str(growth - 1), code=3)
+    assert limited["status"] == "failed" and limited["groups"] == measured["groups"]
+    assert limited["comparison"]["exceeded"] == {
+        budget: ["prompt_bytes"] for budget, row in delta.items() if row["prompt_bytes"] == growth
+    }
+    summary = _output(capsys, *args, "--max-byte-growth", "0", "--format", "text", code=3)
+    assert "Over limit" in summary and "bytes" in summary
+
+
+def test_token_growth_is_independent_of_bytes_and_refuses_estimates(tmp_path, capsys, monkeypatch):
+    from anaconda_harness import experiment_tokens
+
+    args = ["--scenario", "alias-switch", "--budget-bytes", "3050", "--strict"]
+    path = tmp_path / "reference.json"
+    monkeypatch.setattr(experiment_tokens, "token_counter", lambda: (lambda text: len(text.split()), "test:words"))
+    path.write_text(json.dumps(_run(capsys, *args, "--count-tokens")), encoding="utf-8")
+    compare = [*args, "--baseline", str(path), "--max-token-growth", "1", "--max-byte-growth", "0"]
+    # Two controls at this budget. One additional token per prompt exceeds the group limit by one.
+    monkeypatch.setattr(experiment_tokens, "token_counter", lambda: (lambda text: len(text.split()) + 1, "test:words"))
+    report = _run(capsys, *compare, code=3)
+    assert report["comparison"]["cost_delta"]["prompt_3050"] == {"prompt_bytes": 0, "prompt_tokens": 2}
+    assert report["comparison"]["exceeded"] == {"prompt_3050": ["prompt_tokens"]}
+    monkeypatch.setattr(experiment_tokens, "token_counter", lambda: (lambda text: len(text) // 4, "bytes/4"))
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        assert experiment.main(["purple-team", *compare]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "--max-byte-growth" in err
+
+
+@pytest.mark.parametrize("options", [
+    ("--max-byte-growth", "0"),
+    ("--max-token-growth", "-1", "--baseline", "unread.json"),
+    ("--list", "--max-byte-growth", "10"),
+])
+def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        assert experiment.main(["purple-team", *options]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "growth" in err
+
+
+def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
+                  for name in ("core", "regressions", "aliases")]
+        combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
+        assert sum(map(len, suites)) == len(combined)
+        assert combined == {key: value for suite in suites for key, value in suite.items()}
+
+    result = _run(capsys, "--suite", "all", "--scenario", "copy-local", "--budget-bytes", "1960")
+    replay = result["replay"]["copy-local"].split()
+    assert _run(capsys, *replay[2:]) == result
+
+
+@pytest.mark.parametrize("override", [
+    ["--suite", "aliases"], ["--budget-bytes", "2400"], ["--count-tokens"],
+])
+def test_incompatible_growth_reference_stops_before_creating_repos(capsys, override):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-04f459c.json"
+    with patch("anaconda_harness.experiment_purple.fixture_repository", side_effect=AssertionError("fixture")):
+        assert experiment.main(["purple-team", "--suite", "regressions", "--baseline", str(reference),
+                                "--max-byte-growth", "0", *override]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "incompatível" in err
+
+
+def test_growth_comparison_still_checks_fixture_identity_after_settings_match(tmp_path, capsys):
+    from anaconda_harness.integrity import digest
+
+    args = ["--scenario", "alias-switch", "--budget-bytes", "2400"]
+    report = _run(capsys, *args)
+    report.pop("report_sha256")
+    report["inputs_sha256"] = "0" * 64
+    report["report_sha256"] = digest(report)
+    path = tmp_path / "different-inputs.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    assert experiment.main(["purple-team", *args, "--baseline", str(path), "--max-byte-growth", "0"]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "incompatível" in err

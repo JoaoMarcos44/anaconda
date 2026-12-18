@@ -203,14 +203,20 @@ _ALIASES = {
 }
 
 
+_SUITES = {"core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES}
+
+
 def _suite(name):
-    if name == "core":
-        return _SCENARIOS
-    if name == "aliases":
-        return _ALIASES
-    if name == "regressions":
-        return _REGRESSIONS
-    raise ValueError("Conjunto Purple Team desconhecido.")
+    if name == "all":
+        scenarios = {}
+        for suite in _SUITES.values():
+            if scenarios.keys() & suite.keys():
+                raise ValueError("Identificador repetido entre conjuntos Purple Team.")
+            scenarios.update(suite)
+        return scenarios
+    if name not in _SUITES:
+        raise ValueError("Conjunto Purple Team desconhecido.")
+    return _SUITES[name]
 
 
 def catalog(suite="core") -> dict:
@@ -284,6 +290,9 @@ def format_text(report: dict) -> str:
     comparison = report.get("comparison", {})
     if comparison:
         lines.append("Baseline  " + comparison["baseline_sha256"][:12])
+        if limits := comparison.get("limits"):
+            lines.append("Allowed growth per budget  " + "  ".join(
+                f"{n} {k.removeprefix('prompt_')}" for k, n in limits.items()))
     lines.append("Check          TP  FP  FN  TN  Incomplete   Bytes" + ("  Tokens" if "token_method" in report else ""))
     for name, group in report["groups"].items():
         lines.extend(_text_group(name, group, comparison))
@@ -309,6 +318,8 @@ def _text_group(name, group, comparison):
             yield f"  {action} {_SIGNALS[key]}  {', '.join(ids)}"
     if delta := comparison.get("cost_delta", {}).get(name):
         yield "  change  " + "  ".join(f"{n:+} {k.removeprefix('prompt_')}" for k, n in delta.items())
+    if exceeded := comparison.get("exceeded", {}).get(name):
+        yield "  Over limit  " + ", ".join(k.removeprefix("prompt_") for k in exceeded)
 
 
 def _changes(before, after):
@@ -422,12 +433,23 @@ def _reference(path):
         raise ValueError("Relatório de referência inválido ou alterado.") from None
 
 
-def _compare(saved, report):
-    fixed = ("protocol", "mode", "suite", "inputs_sha256", "scenarios", "budgets", "token_method", "tokens_estimated")
-    groups = saved.get("groups")
-    if (any(saved.get(k) != report.get(k) for k in fixed) or not isinstance(groups, dict)
-            or groups.keys() != report["groups"].keys()):
+def _check_settings(saved, suite, scenarios, budgets, method):
+    """Check the run settings before creating temporary repositories."""
+    estimated = None if method is None else method == "bytes/4"
+    if (saved.get("protocol") != PROTOCOL or saved.get("mode") != "offline_context"
+            or saved.get("suite") != (None if suite == "core" else suite)
+            or saved.get("scenarios") != list(scenarios) or saved.get("budgets") != budgets
+            or saved.get("token_method") != method
+            or saved.get("tokens_estimated") is not estimated):
         raise ValueError("Referência incompatível. Confira o protocolo, cenários, orçamentos e método de contagem.")
+
+
+def _compare(saved, report):
+    # The input digest includes the actual fixture commits and cannot be checked in advance.
+    groups = saved.get("groups")
+    if (saved.get("inputs_sha256") != report["inputs_sha256"] or not isinstance(groups, dict)
+            or groups.keys() != report["groups"].keys()):
+        raise ValueError("Referência incompatível. Confira as entradas e os grupos de comparação.")
 
     changes, delta = {}, {}
     for name, current in report["groups"].items():
@@ -449,7 +471,25 @@ def _compare(saved, report):
     return {"baseline_sha256": saved["report_sha256"], "changes": changes, "cost_delta": delta}
 
 
-def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None, *, suite="core"):
+def _check_growth(report, limits):
+    """Savings at one budget must not hide excess cost at a different budget."""
+    comparison = report["comparison"]
+    exceeded = {}
+    for budget, delta in comparison["cost_delta"].items():
+        over = [key for key, limit in limits.items() if delta[key] > limit]
+        if over:
+            exceeded[budget] = over
+    comparison.update(limits=limits, exceeded=exceeded)
+    if exceeded:
+        report["status"] = "failed"
+
+
+def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None, *, suite="core",
+        max_byte_growth=None, max_token_growth=None):
+    limits = {key: n for key, n in (("prompt_bytes", max_byte_growth), ("prompt_tokens", max_token_growth))
+              if n is not None}
+    if limits and (baseline is None or any(type(n) is not int or n < 0 for n in limits.values())):
+        raise ValueError("--max-byte-growth e --max-token-growth exigem --baseline e limites inteiros não negativos.")
     scenarios = _suite(suite)
     if scenario is not None:
         if scenario not in scenarios:
@@ -460,13 +500,19 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
         raise ValueError("Use de um a oito orçamentos distintos.")
     previous = _reference(baseline) if baseline is not None else None
     counter = method = None
-    if count_tokens:
+    if count_tokens or max_token_growth is not None:
         from .experiment_tokens import token_counter
 
         counter, method = token_counter()
+        if max_token_growth is not None and method == "bytes/4":
+            raise ValueError("--max-token-growth exige contagem local de tokens. Use --max-byte-growth para bytes.")
+    if previous is not None:
+        _check_settings(previous, suite, scenarios, budgets, method)
     with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
         report = _evaluate(Path(tmp), suite, scenarios, budgets, counter, method)
     if previous is not None:
         report["comparison"] = _compare(previous, report)
+        if limits:
+            _check_growth(report, limits)
     report["report_sha256"] = digest(report)
     return report
