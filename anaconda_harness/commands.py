@@ -84,7 +84,7 @@ _SHOWN_PARAMS = {
 _SHOWN_DESCRIPTIONS = {
     "/buscar": "search text or Python calls with calls:NAME or callers:NAME (accepts prefix*)",
     "/limpar": "limpar a conversa ou manter os N turnos mais recentes com o contexto (0 mantém só as fontes)",
-    "/orcamento": "limite em bytes UTF-8 ou /orcamento prever TEXTO para medir o prompt sem enviá-lo",
+    "/orcamento": "limite em bytes UTF-8 ou /orcamento prever TEXTO para medir o prompt sem enviá-lo. Use /orcamento tokens TEXTO para incluir tokens",
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho, com objetivo local opcional para /retomar",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
@@ -184,7 +184,7 @@ PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 ENGLISH_COMMANDS = {
     "/ask": ("/perguntar", "TEXT", "Send an explicit question, even if it starts with a command."),
     "/context": ("/contexto", "[on|off]", "Show or change whether chat uses Git sources."),
-    "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT to check a prompt locally."),
+    "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT for a local preview or /budget tokens TEXT to include a token count."),
     "/clear": ("/limpar", "[keep N]", "Clear the chat. In a session, /clear keep N retains the latest N turns and the context."),
     "/scope": ("/escopo", "PATH", "Select a file or directory in the repository."),
     "/index": ("/indexar", "", "List eligible files and enable path completion."),
@@ -231,7 +231,7 @@ ENGLISH_COMMANDS = {
 }
 
 _ENGLISH_ARGUMENTS = {
-    "/budget": {"preview": "prever"},
+    "/budget": {"preview": "prever", "tokens": "tokens"},
     "/clear": {"keep": "manter"},
     "/lenses": {"coverage": "cobertura"},
 }

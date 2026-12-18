@@ -22,9 +22,12 @@ anaconda analyze .
 anaconda read src/shop.py:20
 anaconda search callers:total
 anaconda budget preview "How is total() calculated in src/shop.py?"
+anaconda budget tokens "How is total() calculated in src/shop.py?"
 ```
 
-In the console, `/budget preview TEXT` shows the serialized request size and selected locations without contacting a provider. Use `/clear keep 2` to keep two complete turns and the current context. Use `/clear keep 0` to remove all turns while preserving the context. Use `/clear` to reset both.
+In the console, `/budget preview TEXT` shows the serialized request size and selected locations without contacting a provider. Use `/budget tokens TEXT` to count the fitted prompt with a cached `cl100k_base` vocabulary. Without that vocabulary, the preview labels its estimate of one token per four UTF-8 bytes. The provider may use a different tokenizer. Use `/tokens` to see reported usage.
+
+Use `/clear keep 2` to keep two complete turns and the current context. Use `/clear keep 0` to remove all turns while preserving the context. Use `/clear` to reset both.
 
 Use `/ask TEXT` or `anaconda --prompt "TEXT"` for a question that starts with a command. These routes can contact the configured provider. Commands such as `/implement` and `/apply` keep the review and authorization requirements of their Portuguese equivalents.
 

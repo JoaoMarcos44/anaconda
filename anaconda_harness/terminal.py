@@ -962,8 +962,19 @@ class Session:
             return GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config)
         return None
 
-    def preview_prompt(self, question: str) -> None:
-        preview = self.chat.preview(question, self.chat_settings(), self.chat_source())
+    def preview_prompt(self, question: str, *, include_tokens: bool = False) -> None:
+        method = None
+
+        def count(text):
+            # Only load the optional tokenizer once the fitted prompt passes local checks.
+            nonlocal method
+            from .experiment_tokens import token_counter
+
+            counter, method = token_counter()
+            return counter(text)
+
+        preview = self.chat.preview(question, self.chat_settings(), self.chat_source(),
+                                    count_tokens=count if include_tokens else None)
         required = preview.prompt_bytes - preview.source_bytes - preview.history_bytes
         blocks = [
             Title("Prévia local do prompt"),
@@ -973,6 +984,9 @@ class Session:
             Field("Histórico", f"{preview.history_bytes} bytes UTF-8 · "
                   f"{preview.turns} de {len(self.chat.history)} turnos"),
         ]
+        if preview.prompt_tokens is not None:
+            label = "Tokens (estimativa)" if method == "bytes/4" else "Tokens locais"
+            blocks.append(Field(label, f"{preview.prompt_tokens} · {method}"))
         if preview.commit:
             blocks.append(Field("Commit", preview.commit))
             for path, lines in preview.lines_by_path:
@@ -1688,10 +1702,11 @@ class Session:
         param, _ = COMMANDS[command]
         if command == "/orcamento" and value:
             action, *rest = value.split(maxsplit=1)
-            if action.casefold() == "prever":
+            action = action.casefold()
+            if action in {"prever", "tokens"}:
                 if not rest:
-                    raise ValueError("Use /orcamento prever TEXTO.")
-                self.preview_prompt(rest[0])
+                    raise ValueError(f"Use /orcamento {action} TEXTO.")
+                self.preview_prompt(rest[0], include_tokens=action == "tokens")
                 return
         if command == "/limpar" and value:
             if self.one_shot:
