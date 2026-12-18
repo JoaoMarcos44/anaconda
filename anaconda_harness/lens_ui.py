@@ -68,11 +68,11 @@ def _list(session) -> None:
 _SLASH = 10  # cells of the rich coverage bar
 
 
-def _slash(com: int, total: int, m) -> tuple:
+def _slash(covered: int, total: int, m) -> tuple:
     """Rich only: the share with a lens as a short bar, its filled cells in the ``scales`` gradient."""
-    full = round(_SLASH * com / total) if total else 0
-    cores = theme.scales(_SLASH)
-    return (*((cores[i], theme.glyph("meter.full", m)) for i in range(full)),
+    full = round(_SLASH * covered / total) if total else 0
+    colors = theme.scales(_SLASH)
+    return (*((colors[i], theme.glyph("meter.full", m)) for i in range(full)),
             ("muted", theme.glyph("meter.empty", m) * (_SLASH - full)))
 
 

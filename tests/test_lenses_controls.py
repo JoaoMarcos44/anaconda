@@ -826,7 +826,7 @@ IMPORTS_WITHOUT_USAGE = {
     "python": 'import pickle\n\ndef versao():\n    return "1"\n',
 }
 
-MAC_IN_OTHER_DADO = {
+MAC_IN_OTHER_DATA = {
     "go": 'func ler(corpo, outro, assinatura []byte) (*Pedido, error) {\n\tmac := hmac.New(sha256.New, chave)\n'
           '\tmac.Write(outro)\n\tif !hmac.Equal(mac.Sum(nil), assinatura) {\n\t\treturn nil, errors.New("assinatura")\n\t}\n'
           '\tvar p Pedido\n\terr := gob.NewDecoder(bytes.NewReader(corpo)).Decode(&p)\n\treturn &p, err\n}\n',
@@ -904,9 +904,9 @@ def test_import_with_call_remains_sink():
     assert _ids("python", code) == ["desserializacao"]
 
 
-@pytest.mark.parametrize("language", sorted(MAC_IN_OTHER_DADO))
+@pytest.mark.parametrize("language", sorted(MAC_IN_OTHER_DATA))
 def test_mac_on_other_data_retained(language):
-    assert "desserializacao" in _ids(language, MAC_IN_OTHER_DADO[language])
+    assert "desserializacao" in _ids(language, MAC_IN_OTHER_DATA[language])
 
 
 @pytest.mark.parametrize("language", sorted(SQL_COMPOUND_SAFE))
@@ -955,7 +955,7 @@ def _measured(files, monkeypatch):
 
 # Round 3b checks for regressions in recall.
 
-INJECTION_THAT_CONTINUA = {
+INJECTION_RETAINED = {
     ("injecao", "python"): [
         'def f(cur):\n    col = request.args.get("c")\n    if col not in request.args:\n        raise ValueError()\n'
         '    cur.execute(f"SELECT {col} FROM t")\n',
@@ -1001,7 +1001,7 @@ INJECTION_THAT_CONTINUA = {
 }
 
 
-@pytest.mark.parametrize("family,language,index,code", _cases(INJECTION_THAT_CONTINUA))
+@pytest.mark.parametrize("family,language,index,code", _cases(INJECTION_RETAINED))
 def test_injection_recall_preserved(family, language, index, code):
     assert family in _ids(language, code), (family, language, index)
 
@@ -1015,7 +1015,7 @@ def test_unused_import_appears_as_guard():
 
 # Round 3c covers aliased calls.
 
-ALIAS_THAT_CONTINUA = {
+ALIAS_RETAINED = {
     "typescript": [
         'import { exec } from "node:child_process";\nimport { promisify } from "node:util";\n\n'
         'const run = promisify(exec);\n\nexport async function log(opts: Opts) {\n'
@@ -1052,7 +1052,7 @@ ALIAS_SAFE = {
 }
 
 
-@pytest.mark.parametrize("language,index,code", [(l, i, c) for l, cs in sorted(ALIAS_THAT_CONTINUA.items())
+@pytest.mark.parametrize("language,index,code", [(l, i, c) for l, cs in sorted(ALIAS_RETAINED.items())
                                                       for i, c in enumerate(cs)])
 def test_function_alias_retains_injection(language, index, code):
     assert "injecao" in _ids(language, code), (language, index)
@@ -1542,7 +1542,7 @@ def test_skeptic_3d_keeps_lens(name, language, lens, code):
 
 
 def _j(body: str, head: str = "") -> str:
-    """A Java class around `corpo` (methods), with optional members in `cabeca`."""
+    """A Java class around `body` (methods), with optional members in `head`."""
     return "class Rel {\n" + textwrap.indent(_D(head), "    ") + textwrap.indent(_D(body), "    ") + "}\n"
 
 
@@ -2571,7 +2571,7 @@ _G3_SAFE = lambda pkg: (f"package {pkg};\n\n" if pkg else "") + _D('''
         }
     }
 ''')
-_G3_JAPP = lambda cab: cab + _D('''
+_G3_JAPP = lambda header: header + _D('''
 
     class App {
         ResultSet q(Statement st, String raw) throws SQLException {
@@ -2603,7 +2603,7 @@ _G3_TSLOOP = lambda after: _D(f'''
       }}
     }}
 ''')
-_G3_PYPATH = lambda junta: _D(f'''
+_G3_PYPATH = lambda join_args: _D(f'''
     import os
     from werkzeug.utils import secure_filename
 
@@ -2611,19 +2611,19 @@ _G3_PYPATH = lambda junta: _D(f'''
     def baixar(req):
         name = secure_filename(req.args["n"])
         folder = req.args["f"]
-        return open(os.path.join({junta})).read()
+        return open(os.path.join({join_args})).read()
 ''')
-_G3_TSPATH = lambda junta: _D(f'''
+_G3_TSPATH = lambda join_args: _D(f'''
     import * as fs from "fs";
     import * as path from "path";
 
     export function baixar(req: Req) {{
       const name = path.basename(String(req.query.n));
       const dir = String(req.query.d);
-      return fs.readFileSync(path.join({junta}));
+      return fs.readFileSync(path.join({join_args}));
     }}
 ''')
-_G3_GOPATH = lambda junta: _D(f'''
+_G3_GOPATH = lambda join_args: _D(f'''
     package main
 
     import (
@@ -2635,7 +2635,7 @@ _G3_GOPATH = lambda junta: _D(f'''
     func baixar(w http.ResponseWriter, r *http.Request) {{
     \tnome := filepath.Base(r.URL.Query().Get("n"))
     \tdir := r.URL.Query().Get("d")
-    \tdados, _ := os.ReadFile(filepath.Join({junta}))
+    \tdados, _ := os.ReadFile(filepath.Join({join_args}))
     \tw.Write(dados)
     }}
 ''')
@@ -5395,7 +5395,7 @@ def test_cycle7_prefilter_preserves_selection(monkeypatch):
                 for (_, l), sequence in sorted(group.items()) for c in sequence]
     entries += [files for _, (_, files, _) in sorted(_CYCLE5.items())]
     entries += [dict(_SINK_BY_LENS.values())]
-    entries += [a for _, a in UPPERCASE_WITH_DADO.values()] + list(UPPERCASE_CONSTANTS.values())
+    entries += [a for _, a in UPPERCASE_WITH_DATA.values()] + list(UPPERCASE_CONSTANTS.values())
     entries += [{"app/r.py": c} for c, _ in POPEN_C7.values()] + [{"q/q.go": c} for c, _ in GO_TYPES_C7.values()]
     entries += [a for _, a, _ in globals().get("SONDAS_7B", {}).values()]
     # CI runs pytest with --import-mode=importlib, where test modules cannot import each other: load by path.
@@ -5409,9 +5409,9 @@ def test_cycle7_prefilter_preserves_selection(monkeypatch):
         s = lenses.select(files)
         return ([l.id for l in s.lenses], {k: sorted(map(repr, v)) for k, v in s.signals_by_lens.items()},
                 s.exhausted)
-    com = [summary(a) for a in entries]
+    with_prefilter = [summary(a) for a in entries]
     monkeypatch.setattr(lenses, "_can_match", lambda *a, **k: True)
-    assert [summary(a) for a in entries] == com
+    assert [summary(a) for a in entries] == with_prefilter
 
 
 def test_cycle7_prefilter_covers_every_lens_pattern():
@@ -5434,7 +5434,7 @@ def test_cycle7_prefilter_covers_every_lens_pattern():
 # --- C7-2: ALL-UPPERCASE names are data unless proven literal constants ---
 
 _JH = 'import java.sql.*;\nimport javax.servlet.http.*;\nclass R {\n'
-UPPERCASE_WITH_DADO = {  # tainted uppercase locals/params: each was suppressed at b9fa7ef (realistic false negatives)
+UPPERCASE_WITH_DATA = {  # tainted uppercase locals/params: each was suppressed at b9fa7ef (realistic false negatives)
     "java-local": ("injecao", {"src/R.java": _JH + '    private static final String BASE = "SELECT * FROM t WHERE id=";\n'
                    '    void q(HttpServletRequest request, Statement st) throws Exception {\n'
                    '        String SQL = BASE + request.getParameter("id");\n        st.executeQuery(SQL);\n    }\n}\n'}),
@@ -5524,9 +5524,9 @@ UPPERCASE_CONSTANTS = {  # literal constants: credited exactly like lowercase on
 }
 
 
-@pytest.mark.parametrize("name", sorted(UPPERCASE_WITH_DADO))
+@pytest.mark.parametrize("name", sorted(UPPERCASE_WITH_DATA))
 def test_cycle7_uppercase_with_data_keeps_lens(name):
-    lens, files = UPPERCASE_WITH_DADO[name]
+    lens, files = UPPERCASE_WITH_DATA[name]
     assert lens in [l.id for l in lenses.select(files).lenses], name
 
 
@@ -6090,7 +6090,7 @@ JI_GR = ('import java.nio.file.*;\nimport javax.servlet.http.*;\n\nclass S {\n  
 PYO_GR = ('import os\nfrom flask import request, send_file\nfrom .models import Report\n\nROOT = os.environ.get("R", "/srv/r")\n\n\n'
        'def f(report_id):\n    report = %s\n    target = os.path.join(ROOT, f"{report.id}.pdf")\n    return send_file(target)\n')
 JCFG_GR = ('import org.springframework.web.client.RestClient;\n\nclass Cfg {\n    RestClient c() {\n        return RestClient.builder().baseUrl("https://api.example.test").build();\n    }\n}\n')
-JUSO_GR = ('import org.springframework.web.client.RestClient;\nimport org.springframework.web.bind.annotation.*;\n\nclass Q {\n    private final RestClient carrier;\n'
+JUSE_GR = ('import org.springframework.web.client.RestClient;\nimport org.springframework.web.bind.annotation.*;\n\nclass Q {\n    private final RestClient carrier;\n'
         '    Q(RestClient c) { this.carrier = c; }\n    String q(@RequestParam String p) {\n'
         '        return carrier.get().uri(b -> b.%s.build()).retrieve().body(String.class);\n    }\n}\n')
 PROBES_C8.update({
@@ -6120,9 +6120,9 @@ PROBES_C8.update({
  "O-py-nome-da-entidade": ("caminho", {"a/v.py": (PYO_GR % "Report.query.filter_by(id=report_id).first()").replace("{report.id}", "{report.name}")}, True),
  "O-py-join-com-dado": ("caminho", {"a/v.py": (PYO_GR % "Report.query.filter_by(id=report_id).first()").replace('f"{report.id}.pdf"', 'f"{report.id}.pdf", request.args["x"]')}, True),
  # P6b URI builder with the base URL configured in another analysed file
- "U+java-baseurl-outro-arquivo": ("ssrf_xxe_redirect", {"src/Q.java": JUSO_GR % 'path("/q").queryParam("p", p)', "src/Cfg.java": JCFG_GR}, False),
- "U-java-host-outro-arquivo": ("ssrf_xxe_redirect", {"src/Q.java": JUSO_GR % 'host(p).path("/q")', "src/Cfg.java": JCFG_GR}, True),
- "U-java-sem-baseurl": ("ssrf_xxe_redirect", {"src/Q.java": JUSO_GR % 'path("/q").queryParam("p", p)'}, True),
+ "U+java-baseurl-outro-arquivo": ("ssrf_xxe_redirect", {"src/Q.java": JUSE_GR % 'path("/q").queryParam("p", p)', "src/Cfg.java": JCFG_GR}, False),
+ "U-java-host-outro-arquivo": ("ssrf_xxe_redirect", {"src/Q.java": JUSE_GR % 'host(p).path("/q")', "src/Cfg.java": JCFG_GR}, True),
+ "U-java-sem-baseurl": ("ssrf_xxe_redirect", {"src/Q.java": JUSE_GR % 'path("/q").queryParam("p", p)'}, True),
 })
 
 # Cycle 8 whole-argument / trusted-helper return: a sink argument built only from trusted parts (literals,
@@ -6196,6 +6196,6 @@ def test_cycle8_b1_trie_matches_alternation():
     """B-1: the prefix-factored presence regex finds a literal exactly when the flat alternation does."""
     words = ["exec", "executequery", "execute", "readobject", "getruntime", "processbuilder", "a.b(", "x|y"]
     trie = re.compile(lenses._trie(words))
-    plano = re.compile("|".join(map(re.escape, words)))
+    flat = re.compile("|".join(map(re.escape, words)))
     for text in ["", "exe", "execu", "readobjec", "int readobject", "a.b", "a.b(", "x|", "x|y", "zz getruntime"]:
-        assert (trie.search(text) is None) == (plano.search(text) is None), text
+        assert (trie.search(text) is None) == (flat.search(text) is None), text

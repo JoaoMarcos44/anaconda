@@ -54,11 +54,11 @@ def git(repo, *args) -> str:
 
 def run_fixture(args, entries=(), *, text=GOOD, interactive=True):
     sends, output, error = [], io.StringIO(), io.StringIO()
-    fila = iter(entries)
+    queued = iter(entries)
 
     def entry(_prompt):
         try:
-            return next(fila)
+            return next(queued)
         except StopIteration:
             raise EOFError from None
 

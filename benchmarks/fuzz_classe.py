@@ -28,10 +28,10 @@ class Record(dict):
 
     def __init__(self, base):
         super().__init__(base)
-        self.lidos = []
+        self.recorded_reads = []
 
     def __getitem__(self, key):
-        self.lidos.append(key)
+        self.recorded_reads.append(key)
         return super().__getitem__(key)
 
 
@@ -135,13 +135,13 @@ def dynamic_reads(body: str) -> tuple[set[str], set[str]]:
         moved = [name for name in scope if name in POOL]
         for name in moved:
             dict.__setitem__(record, name, scope.pop(name))
-        record.lidos.clear()
+        record.recorded_reads.clear()
         try:
             scope["calcular"]()
             outcomes.add("ok")
         except Exception as error:  # The generated body may raise after reading the values.
             outcomes.add(type(error).__name__)
-        reads.update(name for name in record.lidos if name in moved)
+        reads.update(name for name in record.recorded_reads if name in moved)
     return reads, outcomes
 
 

@@ -804,7 +804,7 @@ def _declared_member(text):
 
 @dataclass(frozen=True)
 class Definition:
-    """A function or method: `name` routes it (`Tipo.metodo` or `funcao`), lines are 1-based and inclusive."""
+    """A function or method: `name` routes it (`Class.method` or `function`), lines are 1-based and inclusive."""
     path: str
     name: str
     owner: str
@@ -975,7 +975,7 @@ def _code_like(word, quoted):
 
 
 def _mentions(question, suffixes):
-    """(position, owner, leaf, fuzzy) mentions: `Tipo.metodo`/`Tipo::metodo`, then names that look like code.
+    """(position, owner, leaf, fuzzy) mentions: `Class.method`/`Class::method`, then names that look like code.
 
     Only qualified or backquoted mentions may match a near spelling; a bare word must match exactly.
     """
@@ -1011,7 +1011,7 @@ def _callee_mention(mention, callee):
 
 
 def mentions_code(question, suffixes=frozenset(), *, callee=None):
-    """Whether the question writes any `Tipo.metodo` or code-like name worth looking up."""
+    """Whether the question writes any `Class.method` or code-like name worth looking up."""
     target = (callee or "").replace("::", ".").rpartition(".")
     return any(not _callee_mention(mention, target) for mention in _mentions(question, suffixes))
 

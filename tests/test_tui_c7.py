@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import subprocess
 import sys
@@ -65,8 +64,8 @@ def environment(tmp_path):
 
 
 def responses(monkeypatch, values):
-    fila = iter(values)
-    monkeypatch.setattr("builtins.input", lambda prompt: next(fila))
+    queued = iter(values)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(queued))
     monkeypatch.setattr(patch_ui, "_interactive", lambda: True)
 
 
@@ -128,8 +127,8 @@ def test_rejected_apply_shows_situation_output_and_next_step(environment, monkey
 def test_apply_runs_the_reviewed_tests_under_the_snake_after_confirming(environment, monkeypatch, snake):
     session, patch_id = environment
     order = []
-    fila = iter(["sim", implementation.short_id(patch_id)])
-    monkeypatch.setattr("builtins.input", lambda prompt: order.append("input") or next(fila))
+    queued = iter(["sim", implementation.short_id(patch_id)])
+    monkeypatch.setattr("builtins.input", lambda prompt: order.append("input") or next(queued))
     monkeypatch.setattr(patch_ui, "_interactive", lambda: True)
     monkeypatch.setattr(implementation, "verify_after_review",
                         lambda *a: (order.append(("testes", list(snake))), ([], {}))[1])
@@ -261,7 +260,7 @@ def test_case_scope_mismatch_from_the_shell_names_the_cli_form(case_repo, capsys
     repo, profile, case_id = case_repo
     assert cli.main(["caso", case_id, "--repo", str(repo), "--scope", "src/app.py", "--ledger-dir", str(profile)]) == 1
     err = capsys.readouterr().err
-    assert f'Este caso usa o escopo "src"; a sessão está em "src/app.py".' in err
+    assert 'Este caso usa o escopo "src"; a sessão está em "src/app.py".' in err
     assert f"Use anaconda caso {case_id} --repo CAMINHO --scope src." in err and "/escopo" not in err
 
 

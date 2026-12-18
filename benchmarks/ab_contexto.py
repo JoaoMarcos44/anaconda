@@ -89,7 +89,7 @@ def _file_lines(file, text):
 
 def _lines_text(lines, files):
     output = []
-    for file, group in groupby(sorted(lines), key=lambda par: par[0]):
+    for file, group in groupby(sorted(lines), key=lambda pair: pair[0]):
         physical = physical_lines(files[file])
         output.extend(physical[number - 1] for _, number in group)
     return "\n".join(output)

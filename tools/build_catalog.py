@@ -246,8 +246,8 @@ def extract_entries(text: str) -> list[dict]:
     return sorted(cwe + capec + _entries_vrt(text), key=lambda e: sort_key((e["fonte"], e["id"])))
 
 
-def sort_key(par: tuple[str, str]) -> tuple[int, int, str]:
-    source, ident = par
+def sort_key(pair: tuple[str, str]) -> tuple[int, int, str]:
+    source, ident = pair
     number = int(ident.split("-")[1]) if source in {"cwe", "capec"} else 0
     return ORDER_SOURCES[source], number, ident
 

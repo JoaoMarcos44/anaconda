@@ -153,7 +153,7 @@ def _scan_orphans(repo: Path) -> None:
         _git(repo, ["worktree", "prune"])
 
 
-def _remover_worktree(repo: Path, destination: Path) -> None:
+def _remove_worktree(repo: Path, destination: Path) -> None:
     in_course = sys.exc_info()[1]
     try:
         removed = _git(repo, ["worktree", "remove", "--force", str(destination)])
@@ -217,7 +217,7 @@ def with_worktree(repo: Path, commit: str) -> Iterator[Path]:
                 _materialize_commit(repo, destination, commit, Path(base))
                 yield destination
             finally:
-                _remover_worktree(repo, destination)
+                _remove_worktree(repo, destination)
     finally:
         # After directory removal, prune also cleans up .git/worktrees if removal failed.
         in_course = sys.exc_info()[1]
@@ -238,12 +238,12 @@ def apply_patch(worktree: Path, diff: str) -> Outcome:
 
 
 def _read_bounded(stream, parts: list[bytes]) -> None:
-    lidos = 0
+    bytes_read = 0
     while block := stream.read(65536):
-        if lidos < OUTPUT_LIMIT:
-            parts.append(block[:OUTPUT_LIMIT - lidos])
-        lidos += len(block)
-    if lidos > OUTPUT_LIMIT:
+        if bytes_read < OUTPUT_LIMIT:
+            parts.append(block[:OUTPUT_LIMIT - bytes_read])
+        bytes_read += len(block)
+    if bytes_read > OUTPUT_LIMIT:
         parts.append(_TRUNCATION_MARKER.encode())
 
 

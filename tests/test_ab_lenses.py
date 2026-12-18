@@ -243,6 +243,6 @@ def test_exhaustion_reported_per_case_and_overall_without_changing_metrics(tmp_p
     assert [c["esgotado"] for c in exhausted["casos"]] == [True, True]
     assert exhausted["agregados"]["geral"]["esgotado"] == 2
     assert exhausted["agregados"]["por_familia"]["injecao"]["esgotado"] == 2
-    sem = {k: v for k, v in exhausted["agregados"]["geral"].items() if k != "esgotado"}
+    without_exhaustion = {k: v for k, v in exhausted["agregados"]["geral"].items() if k != "esgotado"}
     rebuilt = ab.metrics([{**c, "esgotado": False} for c in exhausted["casos"]])
-    assert sem == {k: v for k, v in rebuilt.items() if k != "esgotado"}
+    assert without_exhaustion == {k: v for k, v in rebuilt.items() if k != "esgotado"}

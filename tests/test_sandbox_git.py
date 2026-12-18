@@ -30,7 +30,7 @@ PATCH_INVALID = PATCH_VALID.replace("-VALOR = 1", "-VALOR = 99")
 
 
 @pytest.fixture
-def repositorio(tmp_path):
+def repository(tmp_path):
     repo = tmp_path / "repo"
     commit = fixture_repository(repo, {"valor.py": "VALOR = 1\n"}, "base")
     return repo, commit
@@ -43,8 +43,8 @@ def _worktrees(repo):
     return [Path(line[len("worktree "):]).resolve() for line in output.splitlines() if line.startswith("worktree ")]
 
 
-def test_valid_patch_and_command_run_in_worktree(repositorio):
-    repo, commit = repositorio
+def test_valid_patch_and_command_run_in_worktree(repository):
+    repo, commit = repository
     with with_worktree(repo, commit) as worktree:
         assert not worktree.resolve().is_relative_to(repo.resolve())
         applied = apply_patch(worktree, PATCH_VALID)
@@ -54,8 +54,8 @@ def test_valid_patch_and_command_run_in_worktree(repositorio):
     assert (repo / "valor.py").read_text() == "VALOR = 1\n"
 
 
-def test_invalid_patch_fails_check_without_changes(repositorio):
-    repo, commit = repositorio
+def test_invalid_patch_fails_check_without_changes(repository):
+    repo, commit = repository
     with with_worktree(repo, commit) as worktree:
         outcome = apply_patch(worktree, PATCH_INVALID)
         content = (worktree / "valor.py").read_text()
@@ -88,14 +88,14 @@ def test_worktree_skips_local_filter(tmp_path, kind):
         assert (worktree / "payload.txt").read_text() == "conteudo original\n"
 
 
-def test_worktree_preserves_symbolic_revision(repositorio):
-    repo, _ = repositorio
+def test_worktree_preserves_symbolic_revision(repository):
+    repo, _ = repository
     with with_worktree(repo, "HEAD") as worktree:
         assert (worktree / "valor.py").read_text() == "VALOR = 1\n"
 
 
-def test_worktree_removed_on_exception(repositorio):
-    repo, commit = repositorio
+def test_worktree_removed_on_exception(repository):
+    repo, commit = repository
     with pytest.raises(RuntimeError):
         with with_worktree(repo, commit) as worktree:
             created = worktree
@@ -105,8 +105,8 @@ def test_worktree_removed_on_exception(repositorio):
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_reject_option_like_commit(repositorio):
-    repo, _ = repositorio
+def test_reject_option_like_commit(repository):
+    repo, _ = repository
     with pytest.raises(ValueError):
         with with_worktree(repo, "--orphan"):
             pass
@@ -142,15 +142,15 @@ def _exits_within(pid, timeout_s):
 
 def test_timeout_terminates_process_tree(tmp_path):
     marker = tmp_path / "neto.pid"
-    provisorio = tmp_path / "neto.pid.tmp"
+    pending_marker = tmp_path / "neto.pid.tmp"
     grandchild = "import time; time.sleep(30)"
     child = (
         "import os, subprocess, sys, time; "
         # Avoid inheriting the output pipe so the check below is decisive.
         f"p = subprocess.Popen([sys.executable, '-c', {grandchild!r}], stdout=subprocess.DEVNULL, "
         "stderr=subprocess.DEVNULL); "
-        f"open({str(provisorio)!r}, 'w').write(str(p.pid)); "
-        f"os.replace({str(provisorio)!r}, {str(marker)!r}); time.sleep(60)"
+        f"open({str(pending_marker)!r}, 'w').write(str(p.pid)); "
+        f"os.replace({str(pending_marker)!r}, {str(marker)!r}); time.sleep(60)"
     )
     start = time.monotonic()
     outcome = execute([PYTHON_BASE, "-c", child], tmp_path, 1.5)
@@ -249,8 +249,8 @@ def _git_with_remove(monkeypatch, calls, remove):
     monkeypatch.setattr(sandbox_git, "_git", fake)
 
 
-def test_prune_runs_when_remove_raises(repositorio, monkeypatch):
-    repo, commit = repositorio
+def test_prune_runs_when_remove_raises(repository, monkeypatch):
+    repo, commit = repository
     calls = []
 
     def raises():
@@ -264,8 +264,8 @@ def test_prune_runs_when_remove_raises(repositorio, monkeypatch):
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_failed_removal_preserves_original_error(repositorio, monkeypatch):
-    repo, commit = repositorio
+def test_failed_removal_preserves_original_error(repository, monkeypatch):
+    repo, commit = repository
     calls = []
     _git_with_remove(monkeypatch, calls, lambda: Outcome(1, "locked", 0, False))
     with pytest.raises(RuntimeError, match="não foi removido"):
@@ -279,8 +279,8 @@ def test_failed_removal_preserves_original_error(repositorio, monkeypatch):
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_remove_worktree_of_dead_process(repositorio, tmp_path, monkeypatch):
-    repo, commit = repositorio
+def test_remove_worktree_of_dead_process(repository, tmp_path, monkeypatch):
+    repo, commit = repository
     temporary = tmp_path / "tempdir"
     temporary.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temporary))
@@ -294,8 +294,8 @@ def test_remove_worktree_of_dead_process(repositorio, tmp_path, monkeypatch):
     assert not orphan.parent.exists()
 
 
-def test_preserve_worktree_of_live_process(repositorio, tmp_path, monkeypatch):
-    repo, commit = repositorio
+def test_preserve_worktree_of_live_process(repository, tmp_path, monkeypatch):
+    repo, commit = repository
     temporary = tmp_path / "tempdir"
     temporary.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temporary))
@@ -314,8 +314,8 @@ def test_preserve_worktree_of_live_process(repositorio, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not Path("/proc/self/stat").is_file(),
                     reason="O estado do processo depende de /proc no Linux.")
-def test_remove_worktree_of_zombie_process(repositorio, tmp_path, monkeypatch):
-    repo, commit = repositorio
+def test_remove_worktree_of_zombie_process(repository, tmp_path, monkeypatch):
+    repo, commit = repository
     temporary = tmp_path / "tempdir"
     temporary.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temporary))
@@ -330,16 +330,16 @@ def test_remove_worktree_of_zombie_process(repositorio, tmp_path, monkeypatch):
         assert not orphan.parent.exists()
 
 
-def test_worktree_add_failure_includes_git_message(repositorio):
-    repo, _ = repositorio
+def test_worktree_add_failure_includes_git_message(repository):
+    repo, _ = repository
     with pytest.raises(ValueError, match="deadbeef"):
         with with_worktree(repo, "deadbeef" * 5):
             pass
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_worktree_add_timeout_reports_deadline(repositorio, monkeypatch):
-    repo, commit = repositorio
+def test_worktree_add_timeout_reports_deadline(repository, monkeypatch):
+    repo, commit = repository
     real = sandbox_git._git
 
     def fake(repo, args, stdin=None):
@@ -353,8 +353,8 @@ def test_worktree_add_timeout_reports_deadline(repositorio, monkeypatch):
             pass
 
 
-def test_prune_failure_preserves_block_exception(repositorio, monkeypatch):
-    repo, commit = repositorio
+def test_prune_failure_preserves_block_exception(repository, monkeypatch):
+    repo, commit = repository
     real = sandbox_git._git
 
     def fake(repo, args, stdin=None):

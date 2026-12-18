@@ -5,7 +5,6 @@ from hashlib import sha256
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 from unittest.mock import Mock

@@ -656,14 +656,14 @@ def _set_fake(root):
     """Build one positive case and one negative control in the benchmark format."""
     cases = {"caso-secreto-1": ("app.py", INJECTION_GUARD, {"positivo": True, "familia": "injecao"}),
              "caso-secreto-2": ("app.py", INJECTION, {"positivo": False, "familia_isca": "injecao"})}
-    lines_cases, lines_gab = [], []
-    for ident, (name, text, gab) in cases.items():
+    case_lines, label_lines = [], []
+    for ident, (name, text, case_label) in cases.items():
         (root / "casos" / ident).mkdir(parents=True)
         (root / "casos" / ident / name).write_text(text, encoding="utf-8")
-        lines_cases.append({"id": ident, "linguagem": "python", "arquivos": [f"casos/{ident}/{name}"]})
-        lines_gab.append({"id": ident, "dificil": False, **gab})
-    (root / "casos.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines_cases), encoding="utf-8")
-    (root / "gabarito.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines_gab), encoding="utf-8")
+        case_lines.append({"id": ident, "linguagem": "python", "arquivos": [f"casos/{ident}/{name}"]})
+        label_lines.append({"id": ident, "dificil": False, **case_label})
+    (root / "casos.jsonl").write_text("".join(json.dumps(l) + "\n" for l in case_lines), encoding="utf-8")
+    (root / "gabarito.jsonl").write_text("".join(json.dumps(l) + "\n" for l in label_lines), encoding="utf-8")
     return root
 
 

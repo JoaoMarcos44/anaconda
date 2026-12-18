@@ -386,12 +386,12 @@ def test_missing_journal_entry_fails(environment):
 
 def call(args, entries=()):
     output, error, seen = io.StringIO(), io.StringIO(), []
-    fila = iter(entries)
+    queued = iter(entries)
 
     def entry(prompt):
         seen.append(output.getvalue())
         try:
-            return next(fila)
+            return next(queued)
         except StopIteration:
             raise EOFError from None
 

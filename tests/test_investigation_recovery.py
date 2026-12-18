@@ -1,7 +1,6 @@
 """Investigation accounting survives interruption without inventing remote usage."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import json
 import socket

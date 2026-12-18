@@ -407,11 +407,11 @@ def _repository_action(args):
         exhausted = []
         if case is not None:
             planned_bytes = {"source_bytes": source_bytes, "prompt_bytes": selection["planning"]["prompt_reserve_bytes"]}
-            for metric, status in case["budget_status"].items():
-                if status["limit"] is None or metric == "analyzed_bytes":
+            for metric, budget_state in case["budget_status"].items():
+                if budget_state["limit"] is None or metric == "analyzed_bytes":
                     continue
                 required = planned_bytes.get(metric, 1)
-                if status["remaining"] is None or status["remaining"] < required:
+                if budget_state["remaining"] is None or budget_state["remaining"] < required:
                     exhausted.append(metric)
             base["investigation_budget"] = case["budget_status"]
         if args.plan:

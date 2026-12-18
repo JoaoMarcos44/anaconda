@@ -450,7 +450,7 @@ def test_analysis_summary_becomes_fields_and_a_meter(rich, monkeypatch, tmp_path
 
 
 def test_read_gutter_has_continuation_marker_and_no_trailing_space(rich, monkeypatch):
-    out = rich(40)
+    rich(40)
     monkeypatch.setattr(terminal, "_rich", lambda: True)
     fragments = terminal._numbered_fragments([(1, ""), (2, "y" * 50)])
     text = _text(fragments)

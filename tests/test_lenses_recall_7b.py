@@ -613,10 +613,10 @@ def test_r4_java_jsonignoreproperties_naming_field_credited():
 
 
 def test_r4_java_char_array_and_instant():
-    com = '@Data\npublic class Conta {\n    private String nome;\n    private char[] password;\n}\n'
-    sem = '@Data\npublic class Conta {\n    private String nome;\n    private Instant passwordChangedAt;\n    private boolean passwordExpired;\n}\n'
-    assert "segredos" in _ids_multiple({"src/Conta.java": com, "src/ContaController.java": JAVA_CONTROLLER})
-    assert "segredos" not in _ids_multiple({"src/Conta.java": sem, "src/ContaController.java": JAVA_CONTROLLER})
+    with_password = '@Data\npublic class Conta {\n    private String nome;\n    private char[] password;\n}\n'
+    without_password = '@Data\npublic class Conta {\n    private String nome;\n    private Instant passwordChangedAt;\n    private boolean passwordExpired;\n}\n'
+    assert "segredos" in _ids_multiple({"src/Conta.java": with_password, "src/ContaController.java": JAVA_CONTROLLER})
+    assert "segredos" not in _ids_multiple({"src/Conta.java": without_password, "src/ContaController.java": JAVA_CONTROLLER})
 
 
 GO_MODELS = 'package models\n\ntype User struct {\n\tNome string\n\tPassword string\n}\n'
@@ -635,7 +635,7 @@ def test_r4_go_explicit_qualifier_resolves_package():
     assert "segredos" in _ids_multiple(files)
 
 
-JAVA_DOMINIO = 'package app.domain;\n\n@Data\npublic class User {\n    private String nome;\n    private String password;\n}\n'
+JAVA_DOMAIN = 'package app.domain;\n\n@Data\npublic class User {\n    private String nome;\n    private String password;\n}\n'
 JAVA_API = 'package app.api;\n\n@Data\npublic class User {\n    private String nome;\n}\n'
 
 
@@ -645,7 +645,7 @@ def _java_handler(imported: str) -> str:
 
 
 def test_r4_java_resolves_same_package_and_import():
-    base = {"src/app/domain/User.java": JAVA_DOMINIO, "src/app/api/User.java": JAVA_API}
+    base = {"src/app/domain/User.java": JAVA_DOMAIN, "src/app/api/User.java": JAVA_API}
     assert "segredos" not in _ids_multiple({**base, "src/app/api/EuController.java": _java_handler("")})
     assert "segredos" in _ids_multiple({**base, "src/app/api/EuController.java": _java_handler("import app.domain.User;\n\n")})
 
@@ -710,9 +710,9 @@ def test_r4_inert_fields_do_not_count_as_secrets():
     lines = code.splitlines()
     index = lenses._Index({"src/caso.go": ("go", lines)})
     assert lenses._recall_7b_sinks(lenses.lens("segredos"), "go", "src/caso.go", lines, index) == {}
-    com = code.replace("\tTokenCount int\n", "\tAPIToken string\n")
-    index = lenses._Index({"src/caso.go": ("go", com.splitlines())})
-    assert lenses._recall_7b_sinks(lenses.lens("segredos"), "go", "src/caso.go", com.splitlines(), index) != {}
+    with_token = code.replace("\tTokenCount int\n", "\tAPIToken string\n")
+    index = lenses._Index({"src/caso.go": ("go", with_token.splitlines())})
+    assert lenses._recall_7b_sinks(lenses.lens("segredos"), "go", "src/caso.go", with_token.splitlines(), index) != {}
 
 
 # --- R6b: redirects of the raw frameworks (Location header + 30x status) ---
@@ -931,8 +931,8 @@ EXPRESS_VALIDATOR = (
 
 
 def test_r2_express_validator_with_abort_credited():
-    com = EXPRESS_VALIDATOR.replace("ABORTA", "  if (!erros.isEmpty()) {\n    return res.status(400).end();\n  }\n")
-    assert "injecao" not in _ids("typescript", com)
+    with_return = EXPRESS_VALIDATOR.replace("ABORTA", "  if (!erros.isEmpty()) {\n    return res.status(400).end();\n  }\n")
+    assert "injecao" not in _ids("typescript", with_return)
     assert "injecao" in _ids("typescript", EXPRESS_VALIDATOR.replace("ABORTA", ""))
 
 
@@ -952,7 +952,7 @@ def test_r2_go_decoded_map_selected_and_typed_struct_excluded():
 
 
 def probes_7b() -> list[dict[str, str]]:
-    """Every `selecionar` input of this module's probes (each test run once with a recording `selecionar`), for the
+    """Every `select` input of this module's probes (each test run once with a recording `select`), for the
     C7-1 prefilter equivalence test in test_lenses_controls.py."""
     import inspect
     saved, original = [], lenses.select
@@ -992,10 +992,10 @@ def test_c7_prefilter_preserves_cycle7b_sinks(monkeypatch):
     def summary(files):
         s = lenses.select(files)
         return [l.id for l in s.lenses], {k: sorted(map(repr, v)) for k, v in s.signals_by_lens.items()}, s.exhausted
-    com = [summary(a) for a in entries]
+    with_prefilter = [summary(a) for a in entries]
     monkeypatch.setattr(lenses, "_no_possible_signal", lambda *a, **k: False)
     monkeypatch.setattr(lenses, "_can_match", lambda *a, **k: True)
-    assert [summary(a) for a in entries] == com
+    assert [summary(a) for a in entries] == with_prefilter
 
 
 def _units_selection(files: dict[str, str], monkeypatch) -> tuple[int, bool]:

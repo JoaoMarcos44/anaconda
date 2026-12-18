@@ -144,11 +144,11 @@ def _blocks_of(diff: str, paths) -> str:
     return "".join(parts)
 
 
-def _red_on_base(root: Path, commit: str, diff: str, testes_novos: list[str]) -> tuple[list[str], dict]:
+def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str]) -> tuple[list[str], dict]:
     """New tests alone must fail on the baseline (exit 1) or fail collection (exit 2)."""
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *testes_novos]
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *new_tests]
     with with_worktree(root, commit) as worktree:
-        applied = apply_patch(worktree, _blocks_of(diff, testes_novos))
+        applied = apply_patch(worktree, _blocks_of(diff, new_tests))
         if applied.code != 0 or applied.timed_out:
             return ["git apply dos testes novos falhou no worktree da base"], {"aplicacao_base": _outcome(applied)}
         base = execute(command, worktree, TEST_TIMEOUT_S)
@@ -169,12 +169,12 @@ def _verification_targets(tests, new: list[str]) -> tuple[list[str], list[str]]:
 
 def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
                             new: list[str]) -> tuple[list[str], dict]:
-    targets, testes_novos = _verification_targets(tests, new)
+    targets, new_tests = _verification_targets(tests, new)
     if not targets:
         return ["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"], {}
     extras_base: dict = {}
-    if testes_novos:
-        reasons, extras_base = _red_on_base(root, commit, diff, testes_novos)
+    if new_tests:
+        reasons, extras_base = _red_on_base(root, commit, diff, new_tests)
         if reasons:
             return reasons, extras_base
     reasons, extras = _green_on_candidate(root, commit, diff, targets)

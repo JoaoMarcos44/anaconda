@@ -92,20 +92,20 @@ def test_criterion_inside_multi_line_header_selects_case():
     assert _slice(MULTILINE, 4) == ([1, 2, 3, 4, 5], [])
 
 
-TRES = ("def f(cmd):\n    match cmd:\n        case 1:\n            r = 1\n        case 2:\n            r = 2\n"
+THREE_CASES = ("def f(cmd):\n    match cmd:\n        case 1:\n            r = 1\n        case 2:\n            r = 2\n"
         "        case 3:\n            r = 3\n    return 0\n")
 
 
 def test_second_case_is_controlled_by_first():
-    assert _slice(TRES, 6) == ([1, 2, 3, 5, 6], [])
+    assert _slice(THREE_CASES, 6) == ([1, 2, 3, 5, 6], [])
 
 
 def test_third_case_is_controlled_by_both_earlier_cases():
-    assert _slice(TRES, 8) == ([1, 2, 3, 5, 7, 8], [])
+    assert _slice(THREE_CASES, 8) == ([1, 2, 3, 5, 7, 8], [])
 
 
 def test_criterion_on_case_line_selects_case_and_earlier_cases():
-    assert _slice(TRES, 5) == ([1, 2, 3, 5], [])
+    assert _slice(THREE_CASES, 5) == ([1, 2, 3, 5], [])
 
 
 def test_capture_used_after_match_with_irrefutable_wildcard():
@@ -149,7 +149,7 @@ def test_case_is_a_graph_node():
 
 
 def test_each_case_is_controlled_by_the_immediately_preceding_case():
-    graph = _graph(TRES, 8)
+    graph = _graph(THREE_CASES, 8)
     cases = sorted(node["id"] for node in graph["nodes"] if node["type"] == "match_case")
     assert len(cases) == 3
     between = {(edge["from"], edge["to"]) for edge in graph["edges"]

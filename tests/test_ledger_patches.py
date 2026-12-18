@@ -125,10 +125,10 @@ def test_recorded_diff_cannot_be_replaced(tmp_path):
 
 def test_newest_first_and_unknown_lookup(tmp_path):
     assert patches(tmp_path / "vazio") == []
-    first, segundo = new(tmp_path), new(tmp_path)
+    first, second = new(tmp_path), new(tmp_path)
 
-    assert [item["id"] for item in patches(tmp_path)] == [segundo, first]
-    assert [item["id"] for item in patches(tmp_path, limit=1)] == [segundo]
+    assert [item["id"] for item in patches(tmp_path)] == [second, first]
+    assert [item["id"] for item in patches(tmp_path, limit=1)] == [second]
     with pytest.raises(ValueError, match="desconhecido"):
         patch_record(tmp_path, "patch_" + "0" * 32)
 
@@ -167,7 +167,7 @@ def test_invalid_input_rejected(tmp_path, field, value):
 def test_additive_migration_with_existing_audit(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    salvo = save(tmp_path / "perfil", {"repository": str(repo), "commit": "a" * 40, "scope": "repository",
+    saved_report = save(tmp_path / "perfil", {"repository": str(repo), "commit": "a" * 40, "scope": "repository",
                                        "model": "sintetico", "findings": []})
     store = _store(tmp_path / "perfil")
     with store.connect() as conn, store.transaction(conn):
@@ -176,7 +176,7 @@ def test_additive_migration_with_existing_audit(tmp_path):
     patch_id = new(tmp_path / "perfil")
 
     assert patch_record(tmp_path / "perfil", patch_id)["estado"] == "PROPOSTO"
-    assert load(tmp_path / "perfil", salvo["audit_id"]) == salvo
+    assert load(tmp_path / "perfil", saved_report["audit_id"]) == saved_report
 
 
 def test_database_rejects_invalid_state(tmp_path):

@@ -22,7 +22,7 @@ def _nameless(revision, question, budget=16_000):
     return conversation._build_context(revision, budget, ((), ()), question=question)
 
 
-PLANO = ("class Plano:\n    def __init__(self, contas):\n        self._contas = contas\n\n"
+PLAN = ("class Plano:\n    def __init__(self, contas):\n        self._contas = contas\n\n"
          "    def obter(self, codigo):\n        return self._contas[codigo.strip()]\n")
 BALANCE = "def saldo_conta(plano, codigo):\n    conta = plano.obter(codigo)\n    return conta\n"
 TRACE = """fechamento quebrou:
@@ -45,7 +45,7 @@ def test_name_inside_trace_source_line_is_not_a_named_target():
 
 
 def test_python_trace_reaches_innermost_frame_function(tmp_path):
-    revision = _revision(tmp_path, {"razao/plano.py": PLANO, "razao/saldo.py": BALANCE, "razao/util.py": FILLER})
+    revision = _revision(tmp_path, {"razao/plano.py": PLAN, "razao/saldo.py": BALANCE, "razao/util.py": FILLER})
     context = _context(revision, TRACE)
     assert "razao/plano.py" in context.paths
     assert "def obter(self, codigo):" in context.text

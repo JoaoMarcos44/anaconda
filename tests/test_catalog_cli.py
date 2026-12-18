@@ -167,11 +167,11 @@ class CatalogCliTests(unittest.TestCase):
         self.assertEqual(self.sends, [])
 
     def test_privacy_preview_binds_lens(self):
-        sem = json.loads(self.cli(self.base("--authorized", "--privacy"))[1])
-        com = json.loads(self.cli(self.base("--authorized", "--privacy", "--lente", "injecao"))[1])
-        self.assertNotEqual(sem["selection_id"], com["selection_id"])
+        without_lens = json.loads(self.cli(self.base("--authorized", "--privacy"))[1])
+        with_lens = json.loads(self.cli(self.base("--authorized", "--privacy", "--lente", "injecao"))[1])
+        self.assertNotEqual(without_lens["selection_id"], with_lens["selection_id"])
         code, _, err = self.cli(self.base("--authorized", "--lente", "caminho",
-                                          f"--expect-selection={com['selection_id']}"))
+                                          f"--expect-selection={with_lens['selection_id']}"))
         self.assertEqual(code, 1)
         self.assertIn("mudou", err)
         self.assertEqual(self.sends, [])

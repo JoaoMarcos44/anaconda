@@ -36,11 +36,11 @@ def environment(tmp_path):
 
 def count_inputs(monkeypatch, responses=()):
     calls = []
-    fila = iter(responses)
+    queued = iter(responses)
 
     def entry(prompt):
         calls.append(prompt)
-        return next(fila)
+        return next(queued)
 
     monkeypatch.setattr("builtins.input", entry)
     monkeypatch.setattr(patch_ui, "_interactive", lambda: True)

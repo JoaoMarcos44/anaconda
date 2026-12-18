@@ -38,7 +38,7 @@ def test_lexicon_rejects_near_matches(name):
 
 # --- S1: literal fallback for a secret-named env/config read ------------------------------------------------------
 
-S1_MANTEM = [
+S1_RETAINED = [
     ("python", 'import os\napp.config["CHAVE"] = os.environ.get("CHAVE_ASSINATURA_JWT", "SENTINELA")\n'),
     ("python", 'import os\nSENHA_BANCO = os.getenv("DB_PASSWORD") or "postgres"\n'),
     ("java", 'class C {\n  String chave = System.getenv().getOrDefault("WEBHOOK_HMAC_CHAVE", "local");\n}\n'),
@@ -66,7 +66,7 @@ S1_SILENCE = [
 ]
 
 
-@pytest.mark.parametrize("case", S1_MANTEM)
+@pytest.mark.parametrize("case", S1_RETAINED)
 def test_s1_literal_fallback_retained(case):
     assert _secrets(case)
 
@@ -80,7 +80,7 @@ def test_s1_missing_fallback_or_common_name_excluded(case):
 
 GO_SECRET = ('package config\ntype Segredo string\nfunc (Segredo) String() string { return "[oculto]" }\n'
               'func (Segredo) GoString() string { return "[oculto]" }\n')
-S2_MANTEM = [
+S2_RETAINED = [
     ("go", 'package main\nimport "log"\ntype DB struct {\n\tUser, Password string\n}\nfunc main() {\n'
            '\tdb := DB{User: "u", Password: load()}\n\tlog.Printf("%+v", db)\n}\n'),
     {"config/config.go": GO_SECRET + 'type Config struct {\n\tHost string\n\tapiKey Segredo\n}\n'
@@ -131,13 +131,13 @@ S2_SILENCE = [
                    '  public record Job(String nome, Conn credencial) {\n    @Override\n    public String toString() {\n'
                    '      return "Job[nome=" + nome + ", credencial=" + credencial + "]";\n    }\n  }\n}\n'},
 ]
-S2C_MANTEM = {"Tipos.java": 'final class Tipos {\n  public record Conn(String host, String senha) {}\n'
+S2C_RETAINED = {"Tipos.java": 'final class Tipos {\n  public record Conn(String host, String senha) {}\n'
                             '  public record Job(String nome, Conn credencial) {\n    @Override\n'
                             '    public String toString() {\n'
                             '      return "Job[nome=" + nome + ", credencial=" + credencial + "]";\n    }\n  }\n}\n'}
 
 
-@pytest.mark.parametrize("case", S2_MANTEM)
+@pytest.mark.parametrize("case", S2_RETAINED)
 def test_s2_logged_plain_secret_type_retained(case):
     assert _secrets(case)
 
@@ -148,7 +148,7 @@ def test_s2_redacted_deleted_or_overwritten_excluded(case):
 
 
 def test_s2c_nonredacting_field_retained():
-    assert _secrets(S2C_MANTEM)
+    assert _secrets(S2C_RETAINED)
 
 
 # --- S3: auth-header credit (python dicts, Go/Rust builders) ------------------------------------------------------
@@ -161,7 +161,7 @@ S3_SILENCE = [
     ("go", 'package c\nfunc (c *C) f(req *http.Request) {\n\treq.Header.Set("Authorization", "Bearer "+c.Token)\n}\n'),
     ("rust", 'async fn f(&self) {\n    let r = self.http.post(URL).bearer_auth(&self.token).send().await;\n}\n'),
 ]
-S3_MANTEM = [
+S3_RETAINED = [
     ("python", 'import requests\ndef f(u, settings):\n    return requests.get(u, params={"token": settings.API_TOKEN},\n'
                '        headers={"Authorization": f"Bearer {settings.API_TOKEN}"})\n'),
     ("python", 'def f(logger, settings):\n    logger.info(f"calling with Bearer {settings.API_TOKEN}")\n'),
@@ -175,14 +175,14 @@ def test_s3_authorization_header_excluded(case):
     assert not _secrets(case)
 
 
-@pytest.mark.parametrize("case", S3_MANTEM)
+@pytest.mark.parametrize("case", S3_RETAINED)
 def test_s3_secret_outside_header_retained(case):
     assert _secrets(case)
 
 
 # --- S4 (inbound): credential read from the URL query --------------------------------------------------------------
 
-S4_MANTEM = [
+S4_RETAINED = [
     ("typescript", 'import jwt from "jsonwebtoken";\napp.get("/r", (req, res) => {\n  const t = String(req.query.access_token);\n'
                    '  res.json(jwt.verify(t, pub));\n});\n'),
     ("typescript", 'function auth(req) {\n  const { access_token } = req.query;\n  return access_token;\n}\n'),
@@ -202,7 +202,7 @@ S4_SILENCE = [
 ]
 
 
-@pytest.mark.parametrize("case", S4_MANTEM)
+@pytest.mark.parametrize("case", S4_RETAINED)
 def test_s4_incoming_query_credential_retained(case):
     assert _secrets(case)
 
@@ -214,7 +214,7 @@ def test_s4_common_parameter_or_post_excluded(case):
 
 # --- S5: exception/error text sent to the client ------------------------------------------------------------------
 
-S5_MANTEM = [
+S5_RETAINED = [
     ("typescript", 'app.use((err, req, res, next) => {\n  res.status(500).json({ error: err.message });\n});\n'),
     ("typescript", 'app.setErrorHandler((error, request, reply) => {\n  return reply\n    .status(500)\n'
                    '    .send({ erro: "interno", causa: error.message });\n});\n'),
@@ -245,7 +245,7 @@ S5_SILENCE = [
 ]
 
 
-@pytest.mark.parametrize("case", S5_MANTEM)
+@pytest.mark.parametrize("case", S5_RETAINED)
 def test_s5_response_error_text_retained(case):
     assert _secrets(case)
 
@@ -261,7 +261,7 @@ S7_SILENCE = [
     ("go", 'package main\nfunc main() {\n\tr := chi.NewRouter()\n\tlog.Fatal(http.ListenAndServe(addr, r))\n}\n'),
     ("go", 'package main\nfunc main() {\n\treq := buildReq()\n\tlog.Println(client.Do(req))\n}\n'),
 ]
-S7_MANTEM = [
+S7_RETAINED = [
     ("go", 'package h\nfunc H(w http.ResponseWriter, r *http.Request) {\n\tlog.Printf("in %+v", r)\n}\n'),
     ("go", 'package h\nfunc H(w http.ResponseWriter, req *http.Request) {\n\tlog.Println("hdr", req.Header)\n}\n'),
 ]
@@ -272,7 +272,7 @@ def test_s7_router_or_nested_request_excluded(case):
     assert not _secrets(case)
 
 
-@pytest.mark.parametrize("case", S7_MANTEM)
+@pytest.mark.parametrize("case", S7_RETAINED)
 def test_s7_logged_http_request_retained(case):
     assert _secrets(case)
 
@@ -285,7 +285,7 @@ S8_SILENCE = [
     ("typescript", 'app.use(\n  session({\n    name: "sid",\n    secret: config.segredoSessao,\n    resave: false,\n'
                    '  }),\n);\n'),
 ]
-S8_MANTEM = [
+S8_RETAINED = [
     ("typescript", 'app.get("/me", (req, res) => {\n  res.json({ apiKey: user.apiKey });\n});\n'),
     ("typescript", 'function f(body) {\n  logger.info({ password: body.password });\n}\n'),
     ("typescript", 'app.use(session({ secret: cfg.sessionSecret ?? "dev-secret" }));\n'),
@@ -298,7 +298,7 @@ def test_s8_consumed_secret_excluded(case):
     assert not _secrets(case)
 
 
-@pytest.mark.parametrize("case", S8_MANTEM)
+@pytest.mark.parametrize("case", S8_RETAINED)
 def test_s8_exposed_or_fallback_secret_retained(case):
     assert _secrets(case)
 
@@ -311,7 +311,7 @@ X2_SILENCE = [
                '        password=request.POST.get("password", ""),\n    )\n    return user\n'),
     ("python", 'def f(request, user):\n    return user.check_password(password=request.form["pw"])\n'),
 ]
-X2_MANTEM = [
+X2_RETAINED = [
     ("python", 'def f(request):\n    return User(password=request.form["pw"])\n'),
     ("python", 'def f(request, user):\n    user.password = request.json["p"]\n'),
     ("python", 'import psycopg2\nconn = psycopg2.connect("host=db user=app password=s3cr3t")\n'),
@@ -323,7 +323,7 @@ def test_x2_credential_check_excluded(case):
     assert not _secrets(case)
 
 
-@pytest.mark.parametrize("case", X2_MANTEM)
+@pytest.mark.parametrize("case", X2_RETAINED)
 def test_x2_storage_or_literal_retained(case):
     assert _secrets(case)
 
@@ -371,7 +371,7 @@ FIELD_SILENCE = [
     ("rust", 'use secrecy::SecretString;\n#[derive(Debug)]\nstruct Creds {\n    user: String,\n    token: SecretString,\n}\n'
              'fn f(c: Creds) {\n    println!("{:?}", c);\n}\n'),
 ]
-FIELD_MANTEM = [
+FIELD_RETAINED = [
     ("go", 'package main\nimport ("encoding/json"; "log")\ntype Segredo string\n'
            'func (Segredo) String() string { return "***" }\ntype Cfg struct {\n\tHost string\n\tTokenWebhook Segredo\n}\n'
            'func main() {\n\tcfg := Cfg{}\n\tb, _ := json.Marshal(cfg)\n\tlog.Printf("%+v %s", cfg, b)\n}\n'),
@@ -388,14 +388,14 @@ def test_s2_redacting_field_excluded(case):
     assert not _secrets(case)
 
 
-@pytest.mark.parametrize("case", FIELD_MANTEM)
+@pytest.mark.parametrize("case", FIELD_RETAINED)
 def test_s2_unexported_or_plain_serialized_field_retained(case):
     assert _secrets(case)
 
 
 # --- Review round (cycle 8b): R1-R3 false negatives, F1-F4 false alarms ------------------------------------------
 
-REVIEW_MANTEM = [
+REVIEW_RETAINED = [
     # R1: a literal password in a login/verification call is a hardcoded credential
     ("python", 'def f(client):\n    client.login(username="svc-bot", password="Pr0d-S3cret!")\n'),
     ("python", 'from django.contrib.auth import authenticate\nu = authenticate(username="admin", password="admin12345")\n'),
@@ -455,7 +455,7 @@ REVIEW_SILENCE = [
 ]
 
 
-@pytest.mark.parametrize("case", REVIEW_MANTEM)
+@pytest.mark.parametrize("case", REVIEW_RETAINED)
 def test_review_actual_exposure_retained(case):
     assert _secrets(case)
 
@@ -467,7 +467,7 @@ def test_review_false_alarm_excluded(case):
 
 # g8c part 1: Go plain error text in a response is a sink only in a 5xx response
 GO_5XX = 'package h\nfunc (h *H) Get(c *gin.Context) {\n\tif err := h.g(); err != nil {\n\t\t%s\n\t\treturn\n\t}\n}\n'
-GO5XX_MANTEM = [
+GO5XX_RETAINED = [
     ("go", GO_5XX % 'c.JSON(http.StatusInternalServerError, gin.H{"erro": "erro interno: " + err.Error()})'),
     ("go", GO_5XX % 'http.Error(w, err.Error(), http.StatusInternalServerError)'),
     ("go", GO_5XX % 'return ctx.Status(500).SendString(err.Error())'),
@@ -486,7 +486,7 @@ GO5XX_SILENCE = [
 ]
 
 
-@pytest.mark.parametrize("case", GO5XX_MANTEM)
+@pytest.mark.parametrize("case", GO5XX_RETAINED)
 def test_go_5xx_error_text_or_stack_retained(case):
     assert _secrets(case)
 
