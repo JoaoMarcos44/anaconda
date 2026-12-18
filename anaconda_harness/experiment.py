@@ -30,6 +30,7 @@ from .bounded_io import regular_input
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
 from .provenance import Reply, begin, failure_category, finish, identity, require_identity
 from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS
+from . import purple_cli
 from .purple_scenarios import SUITE_NAMES as PURPLE_SUITES
 from .review import AUDIT_PROVIDERS, ProviderError, unique_object
 
@@ -443,40 +444,14 @@ def main(argv=None):
     detail.add_argument("--list-pairs", action="store_true", help="listar os pares disponíveis sem executar a medição")
     detail.add_argument("--pair", metavar="ID", help="repetir um par e mostrar fontes, relações e linhas da prévia")
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
-    p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
-    p.add_argument("--suite", choices=PURPLE_SUITES, help="conjunto de cenários (padrão: core)")
-    p.add_argument("--format", choices=("json", "text", "html", "compact"), default="json",
-                   help="JSON completo, texto, HTML local ou JSON compacto com custos e falhas")
-    pick = p.add_mutually_exclusive_group()
-    pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
-    pick.add_argument("--scenario", action="append", metavar="ID",
-                      help="selecionar um ou mais cenários, repetível. Um único ID mostra as linhas por orçamento")
-    pick.add_argument("--from-report", type=Path, metavar="JSON",
-                      help="consultar ou comparar uma medição original salva, sem Git ou nova execução")
-    p.add_argument("--report-sha256", metavar="SHA256",
-                   help="conferir o report_sha256 da medição salva com um valor externo")
-    p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
-    p.add_argument("--count-tokens", action="store_true", help="contar tokens localmente ou estimar por bytes")
-    p.add_argument("--baseline", type=Path, help="comparar com um relatório anterior dos mesmos controles")
-    p.add_argument("--baseline-sha256", metavar="SHA256",
-                   help="conferir o report_sha256 da referência com um valor externo")
-    p.add_argument("--breakdown", action="store_true", help="detalhar custos por par e orçamento")
-    p.add_argument("--max-pair-byte-growth", type=int, metavar="N",
-                   help="limitar o aumento em bytes de cada par frente a uma referência com --breakdown")
-    p.add_argument("--max-pair-token-growth", type=int, metavar="N",
-                   help="limitar o aumento em tokens medidos de cada par frente a uma referência com --breakdown")
-    p.add_argument("--max-byte-growth", type=int, metavar="N",
-                   help="limitar o aumento total em bytes por orçamento frente a --baseline")
-    p.add_argument("--max-token-growth", type=int, metavar="N",
-                   help="limitar o aumento total em tokens medidos por orçamento frente a --baseline")
-    p.add_argument("--strict", action="store_true", help="retornar código 3 se algum controle ou limite falhar")
+    purple_cli.add_parser(sub, PURPLE_SUITES)
     p = sub.add_parser("audit-fixture", help="criar revisões sintéticas para a auditoria normal")
     p.add_argument("--output", type=Path, required=True, help="novo diretório do repositório Git")
     p = sub.add_parser("audit-evaluate", help="consolidar julgamentos vinculados a auditorias do perfil")
     p.add_argument("--profile", type=Path, required=True, help="diretório do Ledger")
     p.add_argument("--input", type=Path, required=True, help="arquivo JSON de julgamentos e tentativas")
-    args = parser.parse_args(argv)
     try:
+        args = parser.parse_args(argv)
         if args.operation == "verify":
             value = verify_journal(args.journal, args.expected_root, max_bytes=args.max_bytes)
         elif args.operation == "audit-fixture":
@@ -486,28 +461,7 @@ def main(argv=None):
         elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "purple-team":
-            from . import experiment_purple
-
-            if args.list:
-                if args.format == "compact":
-                    raise ValueError("--format compact exige uma medição. Use --list com json, text ou html.")
-                if args.baseline is not None or args.count_tokens or args.budget_bytes is not None:
-                    raise ValueError("--list não executa medições. Remova --baseline, --count-tokens e --budget-bytes.")
-                if args.baseline_sha256 is not None or args.report_sha256 is not None:
-                    raise ValueError("--list não aceita --baseline-sha256 ou --report-sha256.")
-                if args.breakdown or any(n is not None for n in (
-                    args.max_byte_growth, args.max_token_growth, args.max_pair_byte_growth, args.max_pair_token_growth,
-                )):
-                    raise ValueError("--list não aceita --breakdown ou limites de custo (--max-...-growth).")
-                value = experiment_purple.catalog(args.suite or "core")
-            else:
-                value = experiment_purple.run(
-                    args.scenario, args.budget_bytes, args.count_tokens, args.baseline, suite=args.suite,
-                    baseline_sha256=args.baseline_sha256, from_report=args.from_report, report_sha256=args.report_sha256,
-                    max_byte_growth=args.max_byte_growth, max_token_growth=args.max_token_growth,
-                    breakdown=args.breakdown, max_pair_byte_growth=args.max_pair_byte_growth,
-                    max_pair_token_growth=args.max_pair_token_growth,
-                )
+            return purple_cli.run(args)
         elif args.operation == "context-check":
             from .experiment_calls import check_callers, list_pairs
 
@@ -541,20 +495,7 @@ def main(argv=None):
             if args.operation == "run":
                 with tempfile.TemporaryDirectory(prefix="anaconda-experiment-") as tmp:
                     value = run(value, Path(tmp), args.output, args.max_calls)
-        if args.operation == "purple-team" and args.format == "html":
-            from .purple_html import format_html
-
-            print(format_html(value, suite=args.suite or "core"))
-        elif args.operation == "purple-team" and args.format == "compact":
-            from .purple_summary import compact
-
-            print(json.dumps(compact(value), ensure_ascii=True, separators=(",", ":"), allow_nan=False))
-        elif args.operation == "purple-team" and args.format == "text":
-            print(experiment_purple.format_text(value))
-        else:
-            print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
-        if args.operation == "purple-team" and args.strict and value.get("status") == "failed":
-            return 3
+        print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
         return int(args.operation == "run" and value["state"].startswith("stopped_"))
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         print(f"ANACONDA: {exc}", file=sys.stderr)

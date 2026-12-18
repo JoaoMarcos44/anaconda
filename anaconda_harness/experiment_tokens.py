@@ -33,6 +33,11 @@ def _read_cached_vocabulary(blobpath: str, expected_hash: str | None = None) -> 
     return data
 
 
+def estimate_tokens(text: str) -> int:
+    """Preserve the original byte estimate when replaying without a vocabulary."""
+    return -(-len(text.encode("utf-8")) // 4)
+
+
 def token_counter():
     """Use a cached cl100k_base vocabulary or estimate one token per four UTF-8 bytes."""
     if importlib.util.find_spec("tiktoken") is not None:
@@ -51,4 +56,4 @@ def token_counter():
             pass
         else:
             return (lambda text: len(encoding.encode_ordinary(text))), "tiktoken:cl100k_base"
-    return (lambda text: -(-len(text.encode("utf-8")) // 4)), "bytes/4"
+    return estimate_tokens, "bytes/4"

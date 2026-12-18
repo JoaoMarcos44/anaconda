@@ -148,33 +148,70 @@ def _check_evidence(report, suite, scenarios, budgets, method):
         raise ValueError("Evidência incompatível com os controles do relatório salvo.") from None
 
 
+def _repeat_counter(method):
+    """A different vocabulary would make the new measurement incomparable."""
+    if method is None:
+        return None
+    from .experiment_tokens import estimate_tokens, token_counter
+
+    if method == "bytes/4":
+        return estimate_tokens
+    counter, actual = token_counter()
+    if actual != method:
+        raise ValueError("--repeat exige tiktoken e o vocabulário cl100k_base no cache local para repetir esta contagem.")
+    return counter
+
+
+def _restore_selection(saved, source, breakdown, failed_only):
+    """Validate all original controls before focusing on any subset. Never run saved command text."""
+    suite, scenarios, budgets, method = purple_reference.settings(
+        saved, breakdown and source == "--from-report", source=source,
+    )
+    if len(scenarios) == 1:
+        _check_evidence(saved, suite, scenarios, budgets, method)
+    if failed_only:
+        failures = purple_reference.failed_scenarios(saved["groups"])
+        if not failures:
+            raise ValueError("Nenhum cenário com falha para repetir. Remova --failed-only para medir todos.")
+        scenarios = select_scenarios(suite, failures)
+    return suite, scenarios, budgets, method
+
+
 def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None, *, suite=None,
         max_byte_growth=None, max_token_growth=None, breakdown=False,
         max_pair_byte_growth=None, max_pair_token_growth=None, baseline_sha256=None,
-        from_report: Path | None = None, report_sha256=None):
+        from_report: Path | None = None, report_sha256=None, repeat: Path | None = None, failed_only=False):
     limits = purple_costs.limits(max_byte_growth, max_token_growth, baseline)
     pairs = purple_costs.limits(max_pair_byte_growth, max_pair_token_growth, baseline, pair=True)
     breakdown = breakdown or bool(pairs)
     needs_tokens = max_token_growth is not None or max_pair_token_growth is not None
-    if from_report is not None and (suite is not None or scenario is not None or budgets is not None or count_tokens):
-        raise ValueError("--from-report já define o conjunto, os cenários, os orçamentos e a contagem de tokens.")
-    report = purple_reference.read(from_report, report_sha256, candidate=True)
+    if failed_only and repeat is None:
+        raise ValueError("--failed-only exige --repeat.")
+    if repeat is not None and from_report is not None:
+        raise ValueError("Escolha --from-report ou --repeat.")
+    source, path = ("--repeat", repeat) if repeat is not None else ("--from-report", from_report)
+    if path is not None and (suite is not None or scenario is not None or budgets is not None or count_tokens):
+        raise ValueError(f"{source} já define o conjunto, os cenários, os orçamentos e a contagem de tokens.")
+    saved = purple_reference.read(path, report_sha256, source=source)
     previous = purple_reference.read(baseline, baseline_sha256)
-    counter = method = None
-    if report is not None:
-        suite, scenarios, budgets, method = purple_reference.settings(report, breakdown)
-        breakdown = "pair_costs" in report
-        if len(scenarios) == 1:
-            _check_evidence(report, suite, scenarios, budgets, method)
-        report.pop("report_sha256")
+    counter = method = report = None
+    if saved is not None:
+        suite, scenarios, budgets, method = _restore_selection(saved, source, breakdown, failed_only)
+        breakdown = breakdown or "pair_costs" in saved
+        if from_report is not None:
+            report = saved
+            report.pop("report_sha256")
     else:
         suite = "core" if suite is None else suite
         scenarios = select_scenarios(suite, scenario)
         budgets = sorted(_BUDGETS if budgets is None else budgets)
         if not 1 <= len(budgets) <= 8 or len(set(budgets)) != len(budgets):
             raise ValueError("Use de um a oito orçamentos distintos.")
+    if report is None:
         settings = _settings(scenarios, budgets)
-        if count_tokens or needs_tokens:
+        if repeat is not None:
+            counter = _repeat_counter(method)
+        elif count_tokens or needs_tokens:
             from .experiment_tokens import token_counter
 
             counter, method = token_counter()
@@ -189,6 +226,10 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
         with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
             measured = _measure(Path(tmp), scenarios, settings, counter)
         report = _summarize(measured, suite, scenarios, budgets, method, breakdown)
+        # A subset has a new digest. The original only records a combined digest for the full selection.
+        if (saved is not None and report["scenarios"] == saved["scenarios"]
+                and report["inputs_sha256"] != saved["inputs_sha256"]):
+            raise ValueError("As entradas de --repeat mudaram desde a medição salva.")
     if previous is not None:
         report["comparison"] = purple_reference.compare(previous, report)
         purple_costs.check_growth(report, limits, pairs)
