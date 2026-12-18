@@ -945,3 +945,31 @@ def test_compact_caller_does_not_hide_shared_state_or_partial_statements(tmp_pat
     _, ask, _, sent = _session(tmp_path, monkeypatch, files)
     assert ask("Explain total() in src/a.py for `checkout`", budget=4500)["selected"] == list(files)
     assert value in sent[-1]
+
+
+@pytest.mark.parametrize("order", ["`checkout` and `invoice`", "`invoice` and `checkout`"])
+def test_budget_growth_never_trades_a_named_caller_for_an_optional_literal(tmp_path, monkeypatch, order):
+    label = "行" * 300
+    files = {
+        "src/a.py": "def total(): return 17\n",
+        "src/b.py": ("from .a import total as fee\ndef checkout():\n    value = fee()\n"
+                     f"    label = '{label}'\n    return value, label\n"),
+        "src/c.py": "from src import price\ndef invoice(): return price() * 2\n",
+        "src/__init__.py": "from .a import total as price\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = f"Explain total() in src/a.py for {order}"
+    assert set(ask(question, budget=2500)["selected"]) == set(files)
+    assert label not in sent[-1]
+    full = ask(question, budget=4400)
+    assert set(full["selected"]) == set(files) and label in sent[-1]
+    approved = chat.context
+    padding = 4400 - full["prompt_bytes"] + len(question.encode()) + 1
+    assert set(ask("x" * padding, budget=4400)["selected"]) == set(files)
+    assert label not in sent[-1] and "price() * 2" in sent[-1] and "total as price" in sent[-1]
+    assert "value = fee()" in sent[-1] and "return value, label" in sent[-1]
+    assert set(ask("Why?", budget=4400)["selected"]) == set(files)
+    assert label in sent[-1] and chat.context is approved
+    assert set(ask(question, budget=full["prompt_bytes"] - 1)["selected"]) == set(files)
+    assert label not in sent[-1]
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, 5)

@@ -1312,15 +1312,15 @@ def _caller_literals(function, rows):
 
 @dataclass(frozen=True)
 class CallSite:
-    """The caller and its evidence, with smaller choices tried first as fallback selections."""
+    """The caller, its import evidence and rows that may be dropped together."""
     rows: dict[int, str]
     exports: dict[str, tuple[dict[int, str], str]]
     optional: frozenset[int]
 
-    def choices(self):
-        if self.optional:
-            yield {n: text for n, text in self.rows.items() if n not in self.optional}
-        yield self.rows
+    def required_rows(self):
+        if not self.optional:
+            return self.rows
+        return {n: text for n, text in self.rows.items() if n not in self.optional}
 
 
 def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None):
