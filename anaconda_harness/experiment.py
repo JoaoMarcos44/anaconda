@@ -443,7 +443,7 @@ def main(argv=None):
     detail.add_argument("--pair", metavar="ID", help="repetir um par e mostrar fontes, relações e linhas da prévia")
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
     p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
-    p.add_argument("--suite", choices=("core", "regressions"), default="core", help="conjunto de cenários")
+    p.add_argument("--suite", choices=("core", "regressions", "aliases"), default="core", help="conjunto de cenários")
     p.add_argument("--format", choices=("json", "text"), default="json", help="JSON completo ou resumo de texto")
     pick = p.add_mutually_exclusive_group()
     pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")

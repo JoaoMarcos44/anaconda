@@ -79,3 +79,9 @@ When changing selection, compare the final prompt at several budgets. Include a 
 | Format shared labels, help, completion and diagnostics | `terminal_views.py` |
 
 The reader test checks the size of each shipped Python module, including subpackages, against the regular source limit. This is a file-size check. Source type, scope and privacy decisions still apply independently. The Java parser is a single-file Java 17 source program with separate packaging requirements.
+
+## Python calls and their evidence
+
+`retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit package export and simple assignments to a unique name. Copying a module preserves its identity. Capturing a member preserves its value at that statement. A later member write affects a call through the module, while an earlier capture remains valid.
+
+`caller_evidence.py` collects the lines that justify the link, including assignments and import statements. For changes to binding rules, check both search directions and the actual lines in a budgeted preview. The `aliases` suite includes negative controls for shadowing, iteration variables and changed members.

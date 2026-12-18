@@ -245,3 +245,24 @@ def test_text_catalog_and_comparison_show_the_paired_challenge_and_its_recovery(
     assert "passed" in text and "0 model calls" in text
     assert any("Fixed incomplete evidence" in line and "clipped-result" in line for line in text.splitlines())
     assert "bytes" in text and "tokens" not in text.lower()
+
+
+def test_assignment_suite_recovers_missing_calls_and_excludes_changed_members(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-1c4574c.json"
+    options = ["--suite", "aliases"]
+    report = _run(capsys, *options, "--baseline", str(reference), "--strict")
+    assert report["suite"] == "aliases" and len(report["scenarios"]) == 8
+    for name, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 8
+        changes = report["comparison"]["changes"][name]
+        assert changes == {"recoveries": {
+            "missed": sorted(set(report["scenarios"]) - {"write-through-copy"}),
+            "false_positives": ["write-through-copy"],
+        }}
+
+    detail = _run(capsys, *options, "--scenario", "copy-reexport", "--budget-bytes", "2400", "--strict")
+    pair = detail["evidence"]["controls"]
+    preview = pair["positive"]["previews"]["2400"]
+    assert not preview["missing_lines"] and not pair["negative"]["previews"]["2400"]["caller"]
+    assert set(preview["selected_lines"]["shop/app.py"]) >= {1, 2, 3, 5}
+    assert 1 in preview["selected_lines"]["shop/__init__.py"]
