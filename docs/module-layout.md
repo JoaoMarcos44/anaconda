@@ -92,9 +92,19 @@ The reader test checks the size of each shipped Python module, including subpack
 
 ## Offline Purple Team exercises
 
-`purple_scenarios.py` holds synthetic Python text, stable IDs, expected supporting lines and explicit exclusions. Add a pair to the catalog once. Both the CLI and the combined suite use that registry. Keep the question and call site comparable across the two controls.
+| Task | Starting point |
+| --- | --- |
+| Define a pair, its stable ID, expected lines and exclusions | `purple_scenarios.py` |
+| Measure search and previews in temporary repositories | `experiment_purple.py` |
+| Reconstruct fixture files and check source ranges | `purple_evidence.py` |
+| Calculate precision, recall and paired errors | `paired_controls.py` |
+| Validate saved results, build replay commands and compare revisions | `purple_reference.py` |
+| Sum the two previews for each pair and check growth limits | `purple_costs.py` |
+| Show scores, costs and source ranges in the terminal or on a local page | `purple_report.py`, `purple_html.py` |
 
-`experiment_purple.py` creates temporary repositories, measures search and preview, scores the pairs and assembles reports. `purple_reference.py` verifies saved measurements before Git, reconstructs expected replay commands, and compares the input fingerprint once commits are known. `paired_controls.py` shares the same classification formulas between measurement and validation. `purple_costs.py` sums the two previews for each scenario, validates reference costs and checks growth by budget or pair. `purple_report.py` formats the catalog, group scores and per-control source ranges for the terminal. `purple_html.py` builds a standalone local report using the same source ranges. Formatting uses only the measured report. Scenario text is inspected as source. It is never executed. Check new pairs against a known revision before changing the selection logic. Run the existing suites separately to confirm that their input digests and results still match.
+Add a pair to the catalog once. Both the CLI and the combined suite use that registry. Keep the question and call site comparable across the two controls. Scenario text is inspected as source. It is never executed. Check new pairs against a known revision before changing the selection logic. Run the existing suites separately to confirm that their input digests and results still match.
+
+For a single saved pair, `--from-report` rebuilds the measurement from the recorded coordinates and costs. For multiple pairs it checks the stored aggregates. Only a fresh measurement exercises the current search code and recomputes the input fingerprint from Git commits. Presentation is independent of measurement.
 
 ## Focused regression tests
 

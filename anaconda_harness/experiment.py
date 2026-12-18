@@ -444,13 +444,17 @@ def main(argv=None):
     detail.add_argument("--pair", metavar="ID", help="repetir um par e mostrar fontes, relações e linhas da prévia")
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
     p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
-    p.add_argument("--suite", choices=PURPLE_SUITES, default="core", help="conjunto de cenários")
+    p.add_argument("--suite", choices=PURPLE_SUITES, help="conjunto de cenários (padrão: core)")
     p.add_argument("--format", choices=("json", "text", "html"), default="json",
                    help="JSON completo, resumo em texto ou relatório HTML local")
     pick = p.add_mutually_exclusive_group()
     pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
     pick.add_argument("--scenario", action="append", metavar="ID",
                       help="selecionar um ou mais cenários, repetível. Um único ID mostra as linhas por orçamento")
+    pick.add_argument("--from-report", type=Path, metavar="JSON",
+                      help="consultar ou comparar uma medição original salva, sem Git ou nova execução")
+    p.add_argument("--report-sha256", metavar="SHA256",
+                   help="conferir o report_sha256 da medição salva com um valor externo")
     p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
     p.add_argument("--count-tokens", action="store_true", help="contar tokens localmente ou estimar por bytes")
     p.add_argument("--baseline", type=Path, help="comparar com um relatório anterior dos mesmos controles")
@@ -485,17 +489,17 @@ def main(argv=None):
             from . import experiment_purple
 
             if args.list:
-                if args.baseline_sha256 is not None:
-                    raise ValueError("--list não aceita --baseline-sha256.")
+                if args.baseline_sha256 is not None or args.report_sha256 is not None:
+                    raise ValueError("--list não aceita --baseline-sha256 ou --report-sha256.")
                 if args.breakdown or any(n is not None for n in (
                     args.max_byte_growth, args.max_token_growth, args.max_pair_byte_growth, args.max_pair_token_growth,
                 )):
                     raise ValueError("--list não aceita --breakdown ou limites de custo (--max-...-growth).")
-                value = experiment_purple.catalog(args.suite)
+                value = experiment_purple.catalog(args.suite or "core")
             else:
                 value = experiment_purple.run(
                     args.scenario, args.budget_bytes, args.count_tokens, args.baseline, suite=args.suite,
-                    baseline_sha256=args.baseline_sha256,
+                    baseline_sha256=args.baseline_sha256, from_report=args.from_report, report_sha256=args.report_sha256,
                     max_byte_growth=args.max_byte_growth, max_token_growth=args.max_token_growth,
                     breakdown=args.breakdown, max_pair_byte_growth=args.max_pair_byte_growth,
                     max_pair_token_growth=args.max_pair_token_growth,
@@ -536,7 +540,7 @@ def main(argv=None):
         if args.operation == "purple-team" and args.format == "html":
             from .purple_html import format_html
 
-            print(format_html(value, suite=args.suite))
+            print(format_html(value, suite=args.suite or "core"))
         elif args.operation == "purple-team" and args.format == "text":
             print(experiment_purple.format_text(value))
         else:

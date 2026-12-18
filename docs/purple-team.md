@@ -107,6 +107,27 @@ Abra o arquivo localmente. O catálogo reúne a variação e o resultado esperad
 - A página contém apenas texto e estilos locais, dispensa JavaScript e não carrega recursos da internet. `--strict` continua retornando 3 para falhas mesmo quando o relatório foi escrito com sucesso.
 - O SHA-256 em **Scenarios and report identity** identifica o conteúdo medido no protocolo JSON. Para usar `--baseline`, guarde o relatório em JSON.
 
+## Reabrir uma medição salva
+
+Guarde o JSON original e use `--from-report` para gerar outra apresentação ou comparar custos. Só o primeiro comando abaixo mede as prévias. Os outros leem o arquivo sem Git, sem vocabulário local e sem consultar provedores.
+
+```sh
+anaconda-experiment purple-team --suite all --breakdown --count-tokens > measured.json
+anaconda-experiment purple-team --from-report measured.json --format text
+anaconda-experiment purple-team --from-report measured.json --format html > measured.html
+```
+
+Para aplicar outro limite aos mesmos dados, compare duas medições compatíveis. No exemplo abaixo, os pares da versão atual já foram medidos e a referência está no repositório. O último comando termina com código 3 porque o limite de 155 bytes por par é ultrapassado.
+
+```sh
+anaconda-experiment purple-team --suite labels --breakdown > receipts.json
+anaconda-experiment purple-team --from-report receipts.json --baseline benchmarks/purple-team-498584c-pairs.json --max-pair-byte-growth 155 --strict --format html > costs.html
+```
+
+- Para `--from-report`, use a saída original gerada sem `--baseline`. O arquivo define conjunto, cenários, orçamentos e método de contagem. Ao reabrir, omita `--suite`, `--scenario`, `--budget-bytes` e `--count-tokens`. Para outra seleção ou medição, execute novamente os cenários.
+- Se a medição inclui `--breakdown`, a referência para compará-la também precisa incluir o detalhamento. Custos que não foram registrados ficam indisponíveis. Uma estimativa de tokens continua sendo uma estimativa ao reabrir.
+- Com `--report-sha256` e `--baseline-sha256`, confira os dois identificadores registrados separadamente. Para um único cenário, o leitor confere as linhas e os destinos das chamadas e recalcula os indicadores a partir das observações salvas. Com vários cenários, o JSON permite conferir os totais, as listas de falhas e os custos registrados. Em ambos os casos, a comparação usa os identificadores de entrada salvos. A versão instalada da busca só é exercitada em uma nova medição.
+
 ## Comparar versões
 
 Na raiz do checkout, compare com a [referência de 5de9aa7](../benchmarks/purple-team-5de9aa7.json) sem a opção de contagem de tokens.
