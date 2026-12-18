@@ -168,8 +168,26 @@ def list_pairs(suite: str) -> dict:
     return {"protocol": protocol, "pairs": list(controls)}
 
 
-def _visible(selected, path, number):
+def line_selected(selected, path, number):
     return path in selected and (selected[path] is None or number in selected[path])
+
+
+def call_destinations(index, commit, file_count, caller, line, queries):
+    """Observe a specific call in each search direction, rejecting incomplete scans."""
+    destinations = {}
+    for group, query in queries.items():
+        found = search_index(index, query)
+        coverage = found["coverage"]
+        if (found["commit"] != commit or coverage["python_parsed"] != file_count
+                or not coverage["examined_calls"] or coverage["omitted_relations"]
+                or coverage["relations_limit_reached"]):
+            raise ValueError("Medição de chamadores inconclusiva por falta de cobertura.")
+        destinations[group] = [
+            (link["target_path"], link["target_line"])
+            for row in found["results"] for link in row["relations"]
+            if link["kind"] == "calls" and link["source_path"] == caller and link["source_line"] == line
+        ]
+    return destinations
 
 
 def _measure(folder, case, settings, message, queries, counter, *, explain):
@@ -184,33 +202,22 @@ def _measure(folder, case, settings, message, queries, counter, *, explain):
     index = inventory(repo, ".")
     preview = Conversation().preview(_QUESTION, settings, GitScope(repo, ".", folder / "profile"), count_tokens=counter)
     selected = dict(preview.lines_by_path)
-    if preview.commit != commit or not _visible(selected, _TARGET, 2):
+    if preview.commit != commit or not line_selected(selected, _TARGET, 2):
         raise ValueError("Medição de chamadores inconclusiva por falta de cobertura.")
     edge = {"kind": "calls", "source_path": _CALLER, "source_line": line, "target_path": _TARGET, "target_line": 1}
     trial = {
         "commit": commit, "prompt_bytes": preview.prompt_bytes, "source_bytes": preview.source_bytes,
-        "prompt": _visible(selected, _CALLER, line),
+        "prompt": line_selected(selected, _CALLER, line),
     }
     if preview.prompt_tokens is not None:
         trial["prompt_tokens"] = preview.prompt_tokens
+    destinations = call_destinations(index, commit, len(files), _CALLER, line, queries)
     if explain:
         trial["evidence"] = {
-            "files": files, "checked_relation": edge, "selected_lines": selected, "destinations": {},
+            "files": files, "checked_relation": edge, "selected_lines": selected, "destinations": destinations,
         }
-    for group, query in queries.items():
-        found = search_index(index, query)
-        coverage = found["coverage"]
-        if (found["commit"] != commit or coverage["python_parsed"] != len(files)
-                or not coverage["examined_calls"] or coverage["omitted_relations"]
-                or coverage["relations_limit_reached"]):
-            raise ValueError("Medição de chamadores inconclusiva por falta de cobertura.")
-        relations = [link for row in found["results"] for link in row["relations"]]
-        trial[group] = edge in relations
-        if explain:
-            trial["evidence"]["destinations"][group] = [
-                (link["target_path"], link["target_line"]) for link in relations
-                if link["source_path"] == _CALLER and link["source_line"] == line
-            ]
+    for group, targets in destinations.items():
+        trial[group] = (_TARGET, 1) in targets
     return trial
 
 

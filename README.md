@@ -127,6 +127,14 @@ O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A ins
 
 Para medir falsos positivos e omissões usando casos positivos e controles negativos, execute `anaconda --benchmark benchmarks/controles-pareados.json` na raiz do checkout. A comparação é offline e usa dados sintéticos. O foco opcional `/skill paired-evidence` ajuda a conferir as evidências na conversa. [Como definir e comparar os pares](docs/anaconda.md#controles-pareados)
 
+Para investigar regressões de contexto, execute o [Purple Team local](docs/experimentos.md#purple-team-para-investigar-a-seleção-de-contexto). São oito desafios com controles positivos e negativos, comparação de orçamentos e repetição por ID. Os exemplos são sintéticos e a execução dispensa provedores.
+
+```sh
+anaconda-experiment purple-team --list
+anaconda-experiment purple-team --baseline benchmarks/purple-team-5de9aa7.json --strict
+anaconda-experiment purple-team --scenario two-callers --count-tokens
+```
+
 A versão 1.3 inclui um experimento reproduzível com seis casos de desenvolvimento e dez casos de avaliação. Para consultar todos os modelos inventariados, ver o tamanho da comparação e medir os componentes localmente, use os comandos abaixo.
 
 ```shell

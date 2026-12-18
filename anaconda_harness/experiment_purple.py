@@ -1,0 +1,300 @@
+"""Offline red/blue exercises for Python context selection. All fixture text is static."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .conversation import ChatSettings, Conversation, GitScope
+from .experiment_calls import call_destinations, line_selected
+from .experiment_data import fixture_repository
+from .integrity import digest
+from .local_tools import _read_json
+from .paired_controls import score_controls
+from .snapshot import inventory
+
+PROTOCOL = "anaconda-python-purple-v1"
+_TARGET = "shop/calc.py"
+_CALLER = "shop/app.py"
+_QUESTION = "Explain total() in shop/calc.py for `checkout`"
+_QUERIES = {"search": "checkout", "calls": "calls:checkout", "callers": "callers:total"}
+_BUDGETS = (2400, 3050, 5400)
+_IMPORT = "from .calc import total as fee\n"
+_MODULES = "from . import calc as price\nfrom . import calc as alias\ndef checkout(other):\n"
+_LOCAL = "def checkout(other):\n    from .calc import total as fee\n"
+_UNICODE = "    value = fee()\n    label: str = '" + "京都" * 225 + "'\n    return value, label\n"
+
+
+@dataclass(frozen=True)
+class _Scenario:
+    red: str
+    blue: str
+    positive: str
+    negative: str
+    anchor: str = "fee()"
+    question: str = _QUESTION
+    extras: tuple[tuple[str, str], ...] = ()
+    proof: tuple[tuple[str, int], ...] = ()
+
+
+_SCENARIOS = {
+    "alias-switch": _Scenario(
+        "Point the same alias at a different function with the same name.",
+        "Resolve the call to the imported file and keep its import line.",
+        _IMPORT + "def checkout(): return fee()\n",
+        "from .other import total as fee\ndef checkout(): return fee()\n",
+    ),
+    "loop-shadow": _Scenario(
+        "Reuse an imported name as the loop variable of a comprehension.",
+        "Exclude calls to a loop variable from the imported function's callers.",
+        _IMPORT + "def checkout(rows): return [fee() for item in rows]\n",
+        _IMPORT + "def checkout(rows): return [fee() for fee in rows]\n",
+    ),
+    "member-order": _Scenario(
+        "Move a replacement through a second module alias across the call.",
+        "Resolve the original member only before the replacement.",
+        _MODULES + "    value = price.total()\n    alias.total = other\n    return value\n",
+        _MODULES + "    alias.total = other\n    value = price.total()\n    return value\n",
+        anchor="price.total()",
+    ),
+    "comprehension-write": _Scenario(
+        "Write a different attribute or replace the target through a comprehension variable.",
+        "Check both aliases before linking the comprehension body to the original function.",
+        _MODULES + "    return [price.total() for alias.unit in (other,)]\n",
+        _MODULES + "    return [price.total() for alias.total in (other,)]\n",
+        anchor="price.total()",
+    ),
+    "local-rebinding": _Scenario(
+        "Move a local reassignment across the imported call.",
+        "Keep the last active import and discard calls to its replacement.",
+        _LOCAL + "    value = fee()\n    fee = other\n    return value\n",
+        _LOCAL + "    fee = other\n    value = fee()\n    return value\n",
+        proof=((_CALLER, 2),),
+    ),
+    "package-export": _Scenario(
+        "Offer two package exports with the same original function name.",
+        "Require the matching package export alongside the correct caller.",
+        "from shop import fee\ndef checkout(): return fee()\n",
+        "from shop import tax as fee\ndef checkout(): return fee()\n",
+        extras=(("shop/__init__.py", "from .calc import total as fee\nfrom .other import total as tax\n"),),
+        proof=(("shop/__init__.py", 1),),
+    ),
+    "unicode-window": _Scenario(
+        "Put a large UTF-8 literal next to a real call and next to a parameter call.",
+        "Keep the imported call and its result inside the budget without selecting the parameter call.",
+        _IMPORT + "def checkout():\n" + _UNICODE,
+        _IMPORT + "def checkout(fee):\n" + _UNICODE,
+        proof=((_CALLER, 5),),
+    ),
+    "two-callers": _Scenario(
+        "Let optional text in the first caller compete with a second named caller.",
+        "Preserve both valid calls before expanding the optional text.",
+        _IMPORT + "def checkout(): return fee() * 2\n",
+        _IMPORT + "def checkout(fee): return fee() * 2\n",
+        question="Explain total() in shop/calc.py for `invoice` and `checkout`",
+        extras=(("shop/cart.py", _IMPORT + "def invoice():\n    value = fee()\n"
+                 + "    label = '" + "行" * 300 + "'\n    return value, label\n"),),
+        proof=(("shop/cart.py", 1), ("shop/cart.py", 3)),
+    ),
+}
+
+
+def catalog() -> dict:
+    return {
+        "protocol": PROTOCOL, "prerequisites": ["Git", "Anaconda"],
+        "cleanup": "Temporary repositories and profiles are removed after the exercise.",
+        "scenarios": {k: {"red": v.red, "blue": v.blue} for k, v in _SCENARIOS.items()},
+    }
+
+
+def _observe(folder, scenario, source, budgets, counter):
+    """Run the same read-only probes on each control, without seeing its expected outcome."""
+    files = {
+        _TARGET: "def total(): return 17\n", "shop/other.py": "def total(): return 99\n",
+        _CALLER: source, **dict(scenario.extras),
+    }
+    line, = (i for i, text in enumerate(source.splitlines(), 1) if scenario.anchor in text)
+    folder.mkdir()
+    repo = folder / "repo"
+    commit = fixture_repository(repo, files, PROTOCOL + " [skip ci]")
+    destinations = call_destinations(inventory(repo, "."), commit, len(files), _CALLER, line, _QUERIES)
+    previews = {}
+    required = ((_CALLER, 1), *scenario.proof)
+    for budget in budgets:
+        view = Conversation().preview(scenario.question, ChatSettings(budget=budget),
+                                      GitScope(repo, ".", folder / "profile"), count_tokens=counter)
+        selected = dict(view.lines_by_path)
+        if view.commit != commit or not line_selected(selected, _TARGET, 1) or view.prompt_bytes > budget:
+            raise ValueError("Medição inconclusiva por falta de cobertura da definição.")
+        visible = line_selected(selected, _CALLER, line)
+        row = {
+            "selected_lines": selected, "prompt_bytes": view.prompt_bytes, "caller": visible,
+            "missing_lines": [(p, n) for p, n in required if visible and not line_selected(selected, p, n)],
+        }
+        if counter:
+            row["prompt_tokens"] = view.prompt_tokens
+        previews[str(budget)] = row
+    return {
+        "commit": commit, "caller_line": line, "call": source.splitlines()[line - 1].strip(),
+        "required_lines": [{"path": p, "line": n, "text": files[p].splitlines()[n - 1]} for p, n in required],
+        "destinations": destinations, "previews": previews,
+    }
+
+
+_SIGNALS = ("missed", "false_positives", "incomplete_evidence")
+
+
+def _changes(before, after):
+    """Compare individual scenario IDs. Equal totals can hide a lost and a recovered case."""
+    changes = {}
+    for key, current, other in (("regressions", after, before), ("recoveries", before, after)):
+        diff = {}
+        for signal in _SIGNALS:
+            ids = set(current.get(signal, ())) - set(other.get(signal, ()))
+            if signal == "incomplete_evidence":
+                # Losing the entire caller is not a recovery of its missing import.
+                ids.difference_update(other["missed"])
+            if ids:
+                diff[signal] = sorted(ids)
+        if diff:
+            changes[key] = diff
+    return changes
+
+
+def _measure(folder, scenarios, budgets, counter):
+    """Use distinct repositories for both variants, reusing each commit across budgets."""
+    measured, manifest = {}, {}
+    for i, (name, scenario) in enumerate(scenarios.items()):
+        controls = {
+            "positive": _observe(folder / str(i * 2), scenario, scenario.positive, budgets, counter),
+            "negative": _observe(folder / str(i * 2 + 1), scenario, scenario.negative, budgets, counter),
+        }
+        measured[name] = controls
+        manifest[name] = {"question": scenario.question, "proof": scenario.proof,
+                          "controls": {k: (v["commit"], v["caller_line"]) for k, v in controls.items()}}
+    return measured, digest({"queries": _QUERIES, "scenarios": manifest, "target": [_TARGET, 1]})
+
+
+def _score(measured, budgets, count_tokens):
+    expected, pairs = {}, {}
+    groups = {name: {} for name in _QUERIES}
+    costs, incomplete = {}, {}
+    for budget in budgets:
+        name = f"prompt_{budget}"
+        groups[name] = {}
+        incomplete[name] = set()
+        costs[name] = {"prompt_bytes": 0}
+        if count_tokens:
+            costs[name]["prompt_tokens"] = 0
+    for name, controls in measured.items():
+        pairs[name] = {"finding": "caller"}
+        for role, observed in controls.items():
+            key = f"{name}_{role}"
+            pairs[name][role] = key
+            expected[key] = {"caller"} if role == "positive" else set()
+            for group, destinations in observed["destinations"].items():
+                groups[group][key] = {"caller"} if (_TARGET, 1) in destinations else set()
+            for budget, preview in observed["previews"].items():
+                group = "prompt_" + budget
+                groups[group][key] = {"caller"} if preview["caller"] else set()
+                if role == "positive" and preview["missing_lines"]:
+                    incomplete[group].add(name)
+                for metric in costs[group]:
+                    costs[group][metric] += preview[metric]
+    scored = score_controls({"pairs": pairs}, expected, groups)
+    metrics = ("tp", "tn", "fp", "fn", "precision", "recall", "missed", "false_positives")
+    results = {name: {k: row[k] for k in metrics} for name, row in scored.items()}
+    for name, totals in costs.items():
+        results[name].update(totals, incomplete_evidence=sorted(incomplete[name]))
+    return results
+
+
+def _evaluate(folder, scenarios, budgets, counter, method):
+    measured, fingerprint = _measure(folder, scenarios, budgets, counter)
+    results = _score(measured, budgets, counter is not None)
+    changes = []
+    for a, b in zip(budgets, budgets[1:]):
+        diff = _changes(results[f"prompt_{a}"], results[f"prompt_{b}"])
+        if diff:
+            changes.append({"from_bytes": a, "to_bytes": b, **diff})
+    failing = {k for group in results.values() for field in _SIGNALS for k in group.get(field, ())}
+    options = "".join(f" --budget-bytes {n}" for n in budgets) + (" --count-tokens" if counter else "")
+    report = {
+        "protocol": PROTOCOL, "mode": "offline_context", "synthetic": True, "model_calls": 0,
+        "inputs_sha256": fingerprint,
+        "scenarios": list(scenarios), "budgets": budgets, "groups": results, "budget_changes": changes,
+        "status": "failed" if failing else "passed",
+        "replay": {k: f"anaconda-experiment purple-team --scenario {k}{options}" for k in sorted(failing)},
+    }
+    if counter:
+        report.update(token_method=method, tokens_estimated=method == "bytes/4")
+    if len(scenarios) == 1:
+        (name, scenario), = scenarios.items()
+        report["evidence"] = {
+            "red": scenario.red, "blue": scenario.blue, "question": scenario.question,
+            "queries": _QUERIES, "caller_path": _CALLER, "target": [_TARGET, 1], "controls": measured[name],
+        }
+    return report
+
+
+def _reference(path):
+    """Check the saved report before running any fixtures."""
+    try:
+        saved = _read_json(path)
+        if not isinstance(saved, dict):
+            raise ValueError
+        stamp = saved.pop("report_sha256")
+        if stamp != digest(saved):
+            raise ValueError
+        saved["report_sha256"] = stamp
+        return saved
+    except (KeyError, ValueError, RecursionError, OverflowError):
+        raise ValueError("Relatório de referência inválido ou alterado.") from None
+
+
+def _compare(saved, report):
+    fixed = ("protocol", "mode", "inputs_sha256", "scenarios", "budgets", "token_method", "tokens_estimated")
+    groups = saved.get("groups")
+    if (any(saved.get(k) != report.get(k) for k in fixed) or not isinstance(groups, dict)
+            or groups.keys() != report["groups"].keys()):
+        raise ValueError("Referência incompatível. Confira o protocolo, cenários, orçamentos e método de contagem.")
+
+    changes, delta = {}, {}
+    for name, current in report["groups"].items():
+        prior = groups[name]
+        if not isinstance(prior, dict) or prior.keys() != current.keys():
+            raise ValueError("Grupo de referência inválido.")
+        for key in _SIGNALS:
+            ids = prior.get(key, [])
+            if (not isinstance(ids, list) or any(i not in report["scenarios"] for i in ids)
+                    or sorted(set(ids)) != ids):
+                raise ValueError("Controles de referência inválidos.")
+        if diff := _changes(prior, current):
+            changes[name] = diff
+        for metric in ("prompt_bytes", "prompt_tokens"):
+            if metric in current:
+                if type(prior[metric]) is not int or prior[metric] < 0:
+                    raise ValueError("Custo de referência inválido.")
+                delta.setdefault(name, {})[metric] = current[metric] - prior[metric]
+    return {"baseline_sha256": saved["report_sha256"], "changes": changes, "cost_delta": delta}
+
+
+def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None):
+    if scenario is not None and scenario not in _SCENARIOS:
+        raise ValueError("Cenário desconhecido. Consulte purple-team --list.")
+    scenarios = _SCENARIOS if scenario is None else {scenario: _SCENARIOS[scenario]}
+    budgets = sorted(_BUDGETS if budgets is None else budgets)
+    if not 1 <= len(budgets) <= 8 or len(set(budgets)) != len(budgets):
+        raise ValueError("Use de um a oito orçamentos distintos.")
+    previous = _reference(baseline) if baseline is not None else None
+    counter = method = None
+    if count_tokens:
+        from .experiment_tokens import token_counter
+
+        counter, method = token_counter()
+    with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
+        report = _evaluate(Path(tmp), scenarios, budgets, counter, method)
+    if previous is not None:
+        report["comparison"] = _compare(previous, report)
+    report["report_sha256"] = digest(report)
+    return report

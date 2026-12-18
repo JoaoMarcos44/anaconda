@@ -120,6 +120,60 @@ anaconda-experiment context-check --suite order --pair reassignment --count-toke
 3. Use `--pair` com um desses identificadores e o mesmo orçamento. Confira se os dois commits coincidem com os da execução completa. Em cada caso, `expected` indica se o vínculo deveria existir. Em `evidence`, compare o trecho de `files` indicado por `checked_relation` com os destinos encontrados em `destinations` e as linhas da prévia em `selected_lines`. Uma lista de destinos vazia indica que a busca não resolveu a chamada naquela consulta. Um arquivo com valor `null` na prévia entrou inteiro.
 4. Repita com os 3.200 bytes padrão. No par `reassignment`, o caso positivo mantém a relação de busca nos dois orçamentos. A prévia recupera a chamada no orçamento maior. Se a análise atingir o limite de relações, a medição fica inconclusiva e termina sem pontuação.
 
+## Purple Team para investigar a seleção de contexto
+
+Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas enviadas ao modelo. Os [oito cenários](../anaconda_harness/experiment_purple.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças.
+
+Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
+
+```sh
+anaconda-experiment purple-team --list
+anaconda-experiment purple-team --strict --count-tokens
+anaconda-experiment purple-team --scenario two-callers --budget-bytes 2400 --budget-bytes 3050
+anaconda-experiment purple-team --scenario local-rebinding --budget-bytes 1960 --budget-bytes 3200
+```
+
+| ID | Variação do lado vermelho | Sinal verificado pelo lado azul |
+| --- | --- | --- |
+| `alias-switch` | Mesmo nome em dois módulos | Destino exato do import |
+| `loop-shadow` | Variável de laço com o nome do import | A chamada local fica fora das relações importadas |
+| `member-order` | Troca de atributo por outro alias | Somente a chamada anterior à troca aponta para o alvo |
+| `comprehension-write` | Atributo como alvo de uma compreensão | Escrita por outro nome do mesmo módulo invalida a relação |
+| `local-rebinding` | Atribuição antes ou depois da chamada | Import em vigor na linha chamada |
+| `package-export` | Dois nomes reexportados pelo pacote | Linha do import do pacote e do chamador |
+| `unicode-window` | Texto UTF-8 grande junto à chamada | Chamada e uso do resultado cabem juntos |
+| `two-callers` | Texto opcional disputa espaço com o segundo chamador | Presença das duas chamadas quando válidas |
+
+### Como ler e repetir um resultado
+
+Cada par tem uma ligação real com a função alvo e um controle negativo. A pergunta, a definição e a busca são fixas no par. `search`, `calls` e `callers` conferem as relações. Cada grupo `prompt_N` mede a prévia final no limite de N bytes UTF-8. Os orçamentos padrão são 2.400, 3.050 e 5.400 bytes. É possível passar de um a oito valores distintos, avaliados em ordem crescente.
+
+- Em `missed`, a relação ou a linha esperada faltou. Em `false_positives`, o controle negativo apareceu como se chamasse o alvo.
+- Em `incomplete_evidence`, a prévia mostra a chamada positiva mas omite uma linha necessária, como a reexportação. Isso pode ocorrer mesmo com recall de 100%.
+- `budget_changes` mostra as perdas e recuperações entre orçamentos consecutivos. Se um limite maior perde uma chamada, observe as linhas opcionais que entraram no lugar dela.
+- `replay` oferece um comando por cenário com falha. Ao usar `--scenario`, confira `evidence.controls.positive` e `negative`. Cada controle mostra o commit, a chamada, os destinos da busca, as linhas necessárias e a seleção por orçamento. Em `selected_lines`, um arquivo com valor `null` entrou inteiro.
+
+Use `--strict` para obter código de saída 3 quando um controle falhar. O JSON continua disponível. Uma entrada inválida ou uma medição inconclusiva, como um orçamento que nem comporta a definição, termina sem pontuação. O comando de listagem dispensa a criação de repositórios.
+
+### Comparar versões
+
+Na raiz do checkout, compare com a [referência de 5de9aa7](../benchmarks/purple-team-5de9aa7.json) sem a opção de contagem de tokens.
+
+```sh
+anaconda-experiment purple-team --baseline benchmarks/purple-team-5de9aa7.json --strict
+```
+
+Para medir versões próprias com o mesmo vocabulário, rode o primeiro comando na versão de referência e o segundo na candidata, mantendo o arquivo disponível.
+
+```sh
+anaconda-experiment purple-team --count-tokens > reference.json
+anaconda-experiment purple-team --count-tokens --baseline reference.json > candidate.json
+```
+
+`comparison.changes` identifica as regressões e recuperações por cenário, inclusive quando os totais coincidem. Em `cost_delta`, valores negativos indicam uma redução frente à referência. O comando recusa relatórios alterados ou incompatíveis em protocolo, entradas, cenários, orçamentos ou método de contagem. O hash SHA-256 permite detectar divergência do conteúdo guardado. Para confirmar a procedência, guarde o hash separadamente em um local de confiança.
+
+A referência usa o código de busca e prévia de `5de9aa71d9b926f274f3dd3690c4e588495a4909` com o mesmo medidor `anaconda-python-purple-v1`. A medição atual usa a revisão `d06ee14a02a53f2876652069e78f576d0ca9fb1e` desses componentes. Na rodada local com 3.050 bytes, a prévia passou de 3 para 8 acertos positivos, de 5 para 0 omissões e de 1 para 0 falsos positivos. Na rodada com `--count-tokens`, os 16 prompts somaram 10.581 e 10.568 tokens de `cl100k_base`. Os resultados medem a seleção local nesses exemplos sintéticos. A qualidade das respostas e o valor cobrado por um provedor dependem de uma avaliação separada.
+
 ## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)
