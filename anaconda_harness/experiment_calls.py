@@ -130,7 +130,7 @@ def _visible(selected, path, number):
     return path in selected and (selected[path] is None or number in selected[path])
 
 
-def _measure(folder, case, settings, protocol, queries):
+def _measure(folder, case, settings, protocol, queries, counter=None):
     files = {
         _TARGET: "def total():\n    return 17\n", "loja/outro.py": "def total():\n    return 99\n",
         _CALLER: case.source + "\n", **{name: "valor = 0\n" for name in case.extra},
@@ -140,7 +140,7 @@ def _measure(folder, case, settings, protocol, queries):
     repo = folder / "repo"
     commit = fixture_repository(repo, files, protocol)
     index = inventory(repo, ".")
-    preview = Conversation().preview(_QUESTION, settings, GitScope(repo, ".", folder / "profile"))
+    preview = Conversation().preview(_QUESTION, settings, GitScope(repo, ".", folder / "profile"), count_tokens=counter)
     selected = dict(preview.lines_by_path)
     if preview.commit != commit or not _visible(selected, _TARGET, 2):
         raise ValueError("Medição de chamadores inconclusiva por falta de cobertura.")
@@ -149,6 +149,8 @@ def _measure(folder, case, settings, protocol, queries):
         "commit": commit, "prompt_bytes": preview.prompt_bytes, "source_bytes": preview.source_bytes,
         "prompt": _visible(selected, _CALLER, line),
     }
+    if preview.prompt_tokens is not None:
+        trial["prompt_tokens"] = preview.prompt_tokens
     for group, query in queries.items():
         found = search_index(index, query)
         coverage = found["coverage"]
@@ -159,7 +161,7 @@ def _measure(folder, case, settings, protocol, queries):
     return trial
 
 
-def check_callers(folder: Path, budget: int, *, suite: str = "callers") -> dict:
+def check_callers(folder: Path, budget: int, *, suite: str = "callers", count_tokens: bool = False) -> dict:
     """Measure each surface independently. Only the scorer sees the expected labels."""
     if suite not in _SUITES:
         raise ValueError("Conjunto de controles de chamadas desconhecido.")
@@ -167,6 +169,11 @@ def check_callers(folder: Path, budget: int, *, suite: str = "callers") -> dict:
     queries = {"search": "fechar_caixa"}
     if suite == "bindings":
         queries.update(calls="calls:fechar_caixa", callers="callers:total")
+    counter = method = None
+    if count_tokens:
+        from .experiment_tokens import token_counter
+
+        counter, method = token_counter()
     settings = ChatSettings(budget=budget)
     cases, pairs, trials = {}, {}, {}
     groups = {name: {} for name in (*queries, "prompt")}
@@ -176,12 +183,16 @@ def check_callers(folder: Path, budget: int, *, suite: str = "callers") -> dict:
             key = f"{name}_{role}"
             pairs[name][role] = key
             cases[key] = {"expected_findings": ["caller"] if role == "positive" else []}
-            trials[key] = _measure(folder / str(len(trials)), case, settings, protocol, queries)
+            trials[key] = _measure(folder / str(len(trials)), case, settings, protocol, queries, counter)
             for group, observations in groups.items():
                 observations[key] = ["caller"] if trials[key][group] else []
     report = score({"cases": cases, "groups": groups, "paired_controls": {"pairs": pairs}})
-    return {
+    result = {
         "protocol": protocol, "mode": "offline_context", "synthetic": True, "model_calls": 0,
         "budget_bytes": budget, "prompt_bytes": sum(row["prompt_bytes"] for row in trials.values()),
         "groups": report["groups"], "cases": trials,
     }
+    if count_tokens:
+        result.update(token_method=method, tokens_estimated=method == "bytes/4",
+                      prompt_tokens=sum(row["prompt_tokens"] for row in trials.values()))
+    return result

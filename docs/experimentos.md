@@ -94,6 +94,14 @@ Além da busca comum e da prévia, os grupos `calls` e `callers` conferem a orig
 
 Com o orçamento de 3.200 bytes, os quatro grupos passaram de 6 para 10 acertos positivos e de 4 para 0 omissões nos mesmos 20 commits sintéticos. Cada grupo manteve 10 negativos corretos e nenhum falso positivo. A soma das prévias passou de 38.209 para 39.117 bytes. Só mudaram as quatro prévias que recuperaram a chamada. Esses resultados descrevem este conjunto de controle.
 
+Com `--count-tokens`, cada caso informa `prompt_tokens` para o texto completo da prévia, após o ajuste ao orçamento. O total aparece na raiz do relatório. O campo `token_method` distingue o vocabulário local `tiktoken:cl100k_base` da estimativa `bytes/4`. Sem a biblioteca opcional ou sem um vocabulário válido no cache, `tokens_estimated` fica verdadeiro e cada caso usa o arredondamento para cima. O comando não baixa nem altera o vocabulário.
+
+```sh
+anaconda-experiment context-check --suite bindings --count-tokens
+```
+
+Com `cl100k_base`, os mesmos 20 prompts passaram de 12.448 para 12.756 tokens. O aumento corresponde aos quatro chamadores recuperados. Essa contagem permite comparar as prévias com o mesmo vocabulário. A cobrança do provedor depende do modelo e dos dados de uso que ele devolve.
+
 ## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)

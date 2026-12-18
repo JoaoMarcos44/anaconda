@@ -74,3 +74,16 @@ def test_binding_controls_measure_both_search_directions_and_real_prompts(capsys
     for key, case in report["cases"].items():
         assert all(case[group] == key.endswith("_positive") for group in report["groups"]), key
         assert 0 < case["source_bytes"] < case["prompt_bytes"] <= report["budget_bytes"]
+
+
+def test_optional_token_measurement_distinguishes_per_prompt_estimates(capsys, monkeypatch):
+    from anaconda_harness import experiment_tokens
+
+    monkeypatch.setattr(experiment_tokens.importlib.util, "find_spec", lambda name: None)
+    with patch.object(Prompt, "submit", side_effect=AssertionError("transport")), \
+         patch("socket.socket", side_effect=AssertionError("network")):
+        assert experiment.main(["context-check", "--count-tokens"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["tokens_estimated"] is True and report["token_method"] == "bytes/4"
+    assert all(row["prompt_tokens"] == (row["prompt_bytes"] + 3) // 4 for row in report["cases"].values())
+    assert report["prompt_tokens"] == sum(row["prompt_tokens"] for row in report["cases"].values())

@@ -2122,6 +2122,7 @@ class PromptPreview:
     turns: int
     commit: str | None
     lines_by_path: tuple[tuple[str, tuple[int, ...] | None], ...]
+    prompt_tokens: int | None = None
 
 
 @dataclass
@@ -2255,14 +2256,16 @@ class Conversation:
             raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
         return revision, history, prompt, size
 
-    def preview(self, question: str, settings: ChatSettings, source: GitScope | None = None) -> PromptPreview:
+    def preview(self, question: str, settings: ChatSettings, source: GitScope | None = None,
+                *, count_tokens: Callable[[str], int] | None = None) -> PromptPreview:
         # Binding a different target clears history in place. Preserve the live turn, even on failure.
         trial = copy(self)
         trial.history = self.history.copy()
         revision, history, prompt, size = trial._prepare(question, settings, source)
         selected = prompt.sources
         return PromptPreview(size, selected.size_bytes if selected else 0, prompt.history_bytes, len(history),
-                             revision.commit if revision else None, selected.lines_by_path if selected else ())
+                             revision.commit if revision else None, selected.lines_by_path if selected else (),
+                             count_tokens(prompt.text) if count_tokens is not None else None)
 
     def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
             *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
