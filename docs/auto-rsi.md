@@ -23,6 +23,8 @@ O nome anterior `selar_conjunto` continua disponível. O comando grava `PASTA\MA
 
 ## Rodar o ciclo
 
+Também é possível usar `anaconda rsi cycle` com as mesmas opções e confirmações de `anaconda rsi ciclo`.
+
 ```shell
 anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness --authorized
 ```

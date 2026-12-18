@@ -24,8 +24,9 @@ import time
 from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
-from .commands import (COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name, first_steps, parse_command,
-                       rsi_shell_action, shown_description, shown_param)
+from .commands import (COMMANDS, ENGLISH_COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name,
+                       english_alias, first_steps, parse_command, rsi_shell_action, shown_description,
+                       shown_param)
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -144,6 +145,9 @@ class _ConsoleCompleter(Completer):
             for name, description in self.commands.items():
                 candidate = name if slash else name[1:]
                 if candidate.casefold().startswith(token.casefold()):
+                    # English verbs with arguments need a slash to distinguish them from prose.
+                    if name in ENGLISH_COMMANDS:
+                        candidate = name
                     yield Completion(candidate, start_position=-len(token),
                                      display=_safe(candidate), display_meta=_safe(description))
             return
@@ -162,6 +166,9 @@ class _ConsoleCompleter(Completer):
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or command_name(match.group(1)) not in self.commands:
             return
+        alias = english_alias(match.group(1))
+        if alias and not text.lstrip().startswith("/"):
+            return
         command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
         if command == "ajuda":
@@ -169,6 +176,8 @@ class _ConsoleCompleter(Completer):
                 candidate = name if argument.startswith("/") else name[1:]
                 if candidate.startswith(argument.casefold()):
                     yield Completion(candidate, start_position=-len(argument), display_meta=_safe(description))
+            if "english".startswith(argument.casefold()):
+                yield Completion("english", start_position=-len(argument), display_meta="English shortcuts")
             groups = set()
             for topic, group in HELP_GROUPS.items():
                 if topic.startswith(argument.casefold()) and group not in groups:
@@ -190,6 +199,9 @@ class _ConsoleCompleter(Completer):
                    "orcamento": ("prever",), "limpar": ("manter",), "checkpoint": ("objetivo", "sem-objetivo"),
                    "fatiar": ("off",), "caso": ("off",), "investigar": ("off",),
                    "investigar CLASSE": ("criar", "detalhes")}
+        if alias:
+            choices.update(orcamento=("preview",), limpar=("keep",), lentes=("auto", "off", "coverage"))
+            choices["investigar CLASSE"] = ("create", "details")
         if command in choices:
             for option in choices[command]:
                 if option.startswith(argument.casefold()):
@@ -405,7 +417,13 @@ class _ConsoleUI:
         if text:
             words = text.split(maxsplit=1)
             name = command_name(words[0])
-            if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
+            alias = english_alias(words[0])
+            if alias and parse_command(text) is None:
+                name = alias = None
+            if alias:
+                _, param, description = ENGLISH_COMMANDS[alias]
+                parts = [("", " "), ("class:bottom-toolbar.key", alias), ("", f" {param}"), sep, ("", description)]
+            elif name in _PATH_COMMANDS and not self._completer.paths and " " in text:
                 parts = [("", " "), ("class:bottom-toolbar.key", _safe(name)), ("", " " + _safe(shown_param(name))),
                          sep, ("", "Tab completa caminhos depois de /indexar ")]
             elif name in COMMANDS:

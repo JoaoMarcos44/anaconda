@@ -22,8 +22,8 @@ def _interactive() -> bool:
 
 def _split_tests(arg: str) -> tuple[tuple[str, ...], str]:
     parts, tests = arg.split(), []
-    while parts and parts[0].startswith("--testes="):
-        tests.extend(t for t in parts.pop(0)[len("--testes="):].split(",") if t)
+    while parts and parts[0].startswith(("--testes=", "--tests=")):
+        tests.extend(t for t in parts.pop(0).partition("=")[2].split(",") if t)
     if not parts:
         raise ValueError("Use /implementar [--testes=CAMINHO[,CAMINHO]] TEXTO.")
     return tuple(tests), " ".join(parts)

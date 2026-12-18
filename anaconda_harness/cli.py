@@ -24,7 +24,7 @@ from .static_rules import BY_ID, catalog
 from .triage import analyze
 from .validation import minimize, ochiai
 from .codex import review
-from .commands import COMMANDS, PORTUGUESE_NAMES, command_name, parse_command
+from .commands import COMMANDS, ENGLISH_COMMANDS, PORTUGUESE_NAMES, command_name, english_alias, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
 from .ledger import audit_attempt, load, recent_attempts, save
@@ -122,10 +122,11 @@ def _build_parser() -> Parser:
                           help="enviar somente o lote e destino identificados pela prévia --privacy")
 
     lens = parser.section("Lentes")
-    lens.add_argument("--lente", action="append", metavar="ID",
+    lens.add_argument("--lente", "--lens", action="append", metavar="ID",
                       help="aplicar a lente de uma família ou CWE à revisão, repetível")
-    lens.add_argument("--lentes-auto", action="store_true", help="selecionar lentes pelos sinais do inventário autorizado")
-    lens.add_argument("--cobertura", action="store_true", help="com lentes: mostrar a cobertura do catálogo")
+    lens.add_argument("--lentes-auto", "--auto-lenses", action="store_true",
+                      help="selecionar lentes pelos sinais do inventário autorizado")
+    lens.add_argument("--cobertura", "--coverage", action="store_true", help="com lentes: mostrar a cobertura do catálogo")
 
     policy = parser.section("Política de envio")
     policy.add_argument("--allow-path", action="append", metavar="CAMINHO", help="caminho relativo permitido na política, repetível")
@@ -136,7 +137,7 @@ def _build_parser() -> Parser:
     decisions = parser.section("Decisões e patches")
     decisions.add_argument("--to", metavar="ESTADO", help="estado solicitado pelo operador")
     decisions.add_argument("--note", metavar="NOTA", help="justificativa da transição")
-    decisions.add_argument("--testes", action="append", metavar="CAMINHO",
+    decisions.add_argument("--testes", "--tests", action="append", metavar="CAMINHO",
                            help="com implementar: alvo pytest extra a rodar após revisão em /aplicar, repetível")
     decisions.add_argument("--yes-i-reviewed", metavar="PATCH_ID",
                            help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
@@ -509,15 +510,22 @@ def _argument_like(word: str) -> bool:
 def _command_typo(text: str) -> str | None:
     """The CLI command a short line probably meant, so a typo is not sent to the model as a question.
 
-    Only one word, or a word followed by arguments only (``analizar .``); any ``?`` makes it a question.
+    Accept a short command with path-like arguments. A preview may contain a whole question.
     """
-    words = text.split()
-    if not words or len(words) > TYPO_MAX_WORDS or "?" in text or words[0].startswith(("/", "-")):
+    words = text.split(maxsplit=TYPO_MAX_WORDS)
+    if not words or words[0].startswith(("/", "-")):
+        return None
+    word = words[0].casefold()
+    if len(words) >= 2 and words[1].casefold() in {"preview", "prever"}:
+        expected = "budget" if words[1].casefold() == "preview" else "orcamento"
+        if word != expected and get_close_matches(word, [expected], cutoff=0.8):
+            return expected
+    if len(words) > TYPO_MAX_WORDS or "?" in text:
         return None
     if not all(_argument_like(word) for word in words[1:]):
         return None
-    word = words[0].casefold()
     names = [name[1:] for name in (*COMMANDS, *PORTUGUESE_NAMES.values())]
+    names.extend(alias[1:] for alias, (name, _, _) in ENGLISH_COMMANDS.items() if name[1:] not in _NOT_SUGGESTED)
     if command_name(word)[1:] in names:
         return None
     close = get_close_matches(word, [name for name in names if name not in _NOT_SUGGESTED], n=1,
@@ -595,10 +603,11 @@ def _undo_msys_words(words: list[str]) -> list[str]:
 
 
 def _cli_alias(words: list[str] | None) -> list[str] | None:
-    """``anaconda achados ID``: a Portuguese name followed only by arguments is the command, not a question."""
-    if words and len(words) > 1 and not words[0].startswith(("/", "-")) \
-            and command_name(words[0]) in COMMANDS and all(_argument_like(word) for word in words[1:]):
-        return ["/" + words[0], *words[1:]]
+    """Recognize an explicit shell verb. Leave quoted sentences and option values intact."""
+    if words and len(words) > 1 and not words[0].startswith(("/", "-")):
+        if english_alias(words[0]) or (command_name(words[0]) in COMMANDS and all(
+                _argument_like(word) for word in words[1:])):
+            return ["/" + words[0], *words[1:]]
     return words
 
 
@@ -614,12 +623,13 @@ def _command_help(argv: list[str]) -> list[str]:
     try:
         with contextlib.redirect_stderr(io.StringIO()):
             words = _build_parser().parse_known_intermixed_args(rest)[0].words
-        command = parse_command(" ".join(_undo_msys_words(words))) if words else None
+        restored = _cli_alias(_undo_msys_words(words))
+        command = parse_command(" ".join(restored)) if restored else None
     except (SystemExit, ValueError):
         return argv
     if command is None or argv.index(words[0]) > flags[-1]:
         return argv
-    return ["ajuda", command[0]]
+    return ["ajuda", english_alias(restored[0]) or command[0]]
 
 
 def _patch_command(args, command):

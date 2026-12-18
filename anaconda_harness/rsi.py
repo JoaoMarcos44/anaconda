@@ -695,7 +695,7 @@ def main_cli(argv: Sequence[str]) -> int:
     status = sub.add_parser("status", help="verificar o diário selado e mostrar as últimas entradas")
     status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
     status.add_argument("--format", choices=("text", "json"), default="text", help="formato da saída do diário")
-    cycle = sub.add_parser("ciclo", help="rodar ciclos com orçamento; exige --authorized e confirmação")
+    cycle = sub.add_parser("ciclo", aliases=["cycle"], help="rodar ciclos com orçamento; exige --authorized e confirmação")
     cycle.add_argument("--repo", type=Path)
     cycle.add_argument("--dev-set", type=Path)
     cycle.add_argument("--scope")

@@ -1,7 +1,7 @@
 """Presentation of the CLI: sectioned help, short errors and human views on a rich terminal.
 
 Plain output (pipes, capsys) and ``--format json`` keep the legacy bytes; the parse
-semantics are frozen against origin/main 715b809. Rich mode needs a real TTY (D1): tests
+semantics extend origin/main 715b809 with four English aliases. Rich mode needs a real TTY (D1): tests
 force it with the ``rich_tty`` fixture of ``conftest.py``; FORCE_COLOR changes nothing.
 """
 from __future__ import annotations
@@ -24,7 +24,8 @@ from anaconda_harness.static_rules import BY_ID
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _RULES, _SKILLS, _PROVIDERS = tuple(BY_ID), tuple(SKILLS), tuple(DEFAULT_MODELS)
 
-# Parser semantics of origin/main (715b809). Only metavars changed on purpose (presentation):
+# Parser semantics of origin/main (715b809) with English spellings for four existing flags.
+# The first option, destination, type, choices, default and action are unchanged. Metavars use
 # Portuguese names, and FOCO/PROVEDOR/REGRA/MODO/FORMATO instead of inline choices, which are
 # still validated and listed in the help text.
 FROZEN_ACTIONS = (
@@ -39,7 +40,7 @@ FROZEN_ACTIONS = (
     (('--budget-bytes', '--budget-tokens'), 'budget_tokens', 32000, None, None, None, 'int', '_StoreAction', 'BYTES'),
     (('--case-id',), 'case_id', None, None, None, None, None, '_StoreAction', 'ID'),
     (('--claims',), 'claims', None, None, None, None, None, '_StoreAction', 'AUDIT_ID'),
-    (('--cobertura',), 'cobertura', False, None, 0, True, None, '_StoreTrueAction', None),
+    (('--cobertura', '--coverage'), 'cobertura', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--compare',), 'compare', None, None, None, None, None, '_StoreAction', 'AUDIT_ID'),
     (('--config-path',), 'config_path', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
     (('--console',), 'console', False, None, 0, True, None, '_StoreTrueAction', None),
@@ -52,8 +53,8 @@ FROZEN_ACTIONS = (
     (('--include-config',), 'include_config', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--index',), 'index', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--ledger-dir',), 'ledger_dir', '.anaconda', None, None, None, 'Path', '_StoreAction', 'DIRETORIO'),
-    (('--lente',), 'lente', None, None, None, None, None, '_AppendAction', 'ID'),
-    (('--lentes-auto',), 'lentes_auto', False, None, 0, True, None, '_StoreTrueAction', None),
+    (('--lente', '--lens'), 'lente', None, None, None, None, None, '_AppendAction', 'ID'),
+    (('--lentes-auto', '--auto-lenses'), 'lentes_auto', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--minimize',), 'minimize', None, None, None, None, 'Path', '_StoreAction', 'JSON'),
     (('--model',), 'model', None, None, None, None, None, '_StoreAction', 'MODELO'),
     (('--note',), 'note', None, None, None, None, None, '_StoreAction', 'NOTA'),
@@ -78,7 +79,7 @@ FROZEN_ACTIONS = (
     (('--status',), 'status', None, None, None, None, None, '_StoreAction', 'FINDING_ID'),
     (('--target',), 'target', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
     (('--test-results',), 'test_results', None, None, None, None, 'Path', '_StoreAction', 'ARQUIVO_JSON'),
-    (('--testes',), 'testes', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
+    (('--testes', '--tests'), 'testes', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
     (('--to',), 'to', None, None, None, None, None, '_StoreAction', 'ESTADO'),
     (('--transition',), 'transition', None, None, None, None, None, '_StoreAction', 'FINDING_ID'),
     (('--verify-evidence',), 'verify_evidence', None, None, None, None, None, '_StoreAction', 'AUDIT_ID'),

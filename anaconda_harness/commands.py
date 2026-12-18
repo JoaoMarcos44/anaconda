@@ -179,10 +179,82 @@ def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
 # Portuguese names of English commands: help and completion show them first; both keep working.
 PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 
+# Keep aliases out of COMMANDS. The provider guide is built from the canonical
+# names and should not grow when a local shortcut is added.
+ENGLISH_COMMANDS = {
+    "/ask": ("/perguntar", "TEXT", "Send an explicit question, even if it starts with a command."),
+    "/context": ("/contexto", "[on|off]", "Show or change whether chat uses Git sources."),
+    "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT to check a prompt locally."),
+    "/clear": ("/limpar", "[keep N]", "Clear the chat. In a session, /clear keep N retains the latest N turns and the context."),
+    "/scope": ("/escopo", "PATH", "Select a file or directory in the repository."),
+    "/index": ("/indexar", "", "List eligible files and enable path completion."),
+    "/read": ("/ler", "PATH[:LINE]", "Read a file at HEAD, optionally starting at a line."),
+    "/more": ("/mais", "", "Read the next page of the current file."),
+    "/rules": ("/regras", "", "List local Python rules."),
+    "/analyze": ("/analisar", "[PATH|BYTES]", "Run the local Python analysis on a path or with a byte limit."),
+    "/slice": ("/fatiar", "[PATH:]LINE|off", "Select the lines needed to explain a source line."),
+    "/minimize": ("/minimizar", "JSON_FILE", "Reduce a case using recorded outcomes."),
+    "/cases": ("/casos", "", "List local investigations."),
+    "/case": ("/caso", "[ID|off]", "Show, select or detach an investigation."),
+    "/case-create": ("/caso-criar", "JSON_FILE", "Create an investigation."),
+    "/case-event": ("/caso-evento", "JSON_FILE", "Record progress, a pause or a review."),
+    "/case-resume": ("/caso-retomar", "[ID]", "Resume a local investigation."),
+    "/case-link": ("/caso-vincular", "AUDIT_ID", "Attach a local analysis to the current case."),
+    "/case-export": ("/caso-exportar", "[FILE]", "Export the current investigation."),
+    "/links": ("/vinculos", "[AUDIT_ID]", "Show the evidence and decisions behind a review."),
+    "/link": ("/vincular", "JSON_FILE", "Record evidence links for the selected review."),
+    "/integrity": ("/integridade", "[AUDIT_ID]", "Verify the evidence seal."),
+    "/architecture": ("/arquitetura", "", "Map directories and local Python imports."),
+    "/coverage": ("/cobertura", "", "Show files sent and changes since the last submission."),
+    "/provider": ("/provedor", "[codex|claude-code]", "Show or select the provider."),
+    "/model": ("/modelo", "NAME", "Select the provider model."),
+    "/plan": ("/plano", "", "Plan a review locally."),
+    "/policy": ("/politica", "", "Show the repository policy."),
+    "/privacy": ("/privacidade", "", "Check the selected batch locally for sensitive data."),
+    "/attempts": ("/tentativas", "[ID]", "Show review attempts and conversation receipts."),
+    "/audit": ("/auditar", "", "Request a model review of the selected sources."),
+    "/resume": ("/retomar", "", "Restore the repository checkpoint."),
+    "/history": ("/historico", "", "List saved analyses for this repository."),
+    "/status": ("/estado", "FINDING_ID", "Show the state of a finding and possible next steps."),
+    "/decide": ("/decidir", "FINDING_ID STATE NOTE", "Record a human decision and its reason."),
+    "/evidence": ("/evidencias", "[AUDIT_ID]", "Show citations and where they came from."),
+    "/critic": ("/critico", "[AUDIT_ID]", "Review the recorded evidence and limitations."),
+    "/compare": ("/comparar", "[AUDIT_ID]", "Compare citations with the current commit."),
+    "/report": ("/relatorio", "[AUDIT_ID]", "Read a saved report."),
+    "/export": ("/exportar", "[AUDIT_ID [FILE]]", "Export the report and decisions as Markdown."),
+    "/lenses": ("/lentes", "[auto|off|coverage]", "List review lenses or show catalog coverage."),
+    "/investigate": ("/investigar", "CLASS [create|details]", "Select a class or show its description."),
+    "/classify": ("/classificar", "FINDING_ID CLASS", "Label a saved finding with a catalog class."),
+    "/implement": ("/implementar", "[--tests=PATH] TEXT", "Request a patch for review without applying it."),
+    "/apply": ("/aplicar", "PATCH_ID", "Test and apply a validated patch after review."),
+    "/discard": ("/descartar", "PATCH_ID", "Discard a validated patch."),
+}
+
+_ENGLISH_ARGUMENTS = {
+    "/budget": {"preview": "prever"},
+    "/clear": {"keep": "manter"},
+    "/lenses": {"coverage": "cobertura"},
+}
+
+
+def english_alias(word: str) -> str | None:
+    key = "/" + word.removeprefix("/").casefold()
+    return key if key in ENGLISH_COMMANDS else None
+
+
+def _english_arguments(alias: str, value: str) -> str:
+    first, *rest = value.split(maxsplit=1)
+    if alias == "/investigate" and rest:
+        return first + " " + {"create": "criar", "details": "detalhes"}.get(rest[0].casefold(), rest[0])
+    action = _ENGLISH_ARGUMENTS.get(alias, {}).get(first.casefold())
+    return " ".join([action, *rest]) if action else value
+
+
 _ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",
             "/search": "/buscar",
             "/exit": "/sair", "--doctor": "/doctor", "/diagnóstico": "/doctor",
-            **{alias: name for name, alias in PORTUGUESE_NAMES.items()}}
+            **{alias: name for name, alias in PORTUGUESE_NAMES.items()},
+            **{alias: row[0] for alias, row in ENGLISH_COMMANDS.items()}}
 
 
 def command_name(word: str) -> str:
@@ -217,7 +289,7 @@ def rsi_shell_action(name: str, value: str) -> str | None:
         if not words or words[0] != "rsi":
             return None
         words = words[1:]
-    if words and words[0] in {"status", "ciclo"}:
+    if words and words[0] in {"status", "ciclo", "cycle"}:
         return words[0]
     return None
 
@@ -231,6 +303,10 @@ def parse_command(line: str) -> tuple[str, str] | None:
     value = parts[1] if len(parts) == 2 else ""
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
         return None  # "achados importantes no app.py?" is a question; only "/achados ..." or "achados" alone run
+    if value and (alias := english_alias(parts[0])):
+        if not parts[0].startswith("/") and value.split(maxsplit=1)[0].casefold() not in _ENGLISH_ARGUMENTS.get(alias, {}):
+            return None  # Keep sentences like "read the next file" as conversation.
+        value = _english_arguments(alias, value)
     if action := rsi_shell_action(name, value):
         raise ValueError(f"Use anaconda rsi {action} no terminal. Coloque as opções depois da ação.")
     codex_args = value.casefold().split() if name == "/codex" else []
