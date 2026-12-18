@@ -143,6 +143,7 @@ anaconda-experiment purple-team --suite imports --baseline benchmarks/purple-tea
 anaconda-experiment purple-team --suite chains --baseline benchmarks/purple-team-7d1de9a.json --breakdown --strict
 anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict
 anaconda-experiment purple-team --suite exports --baseline benchmarks/purple-team-84dbee7.json --strict
+anaconda-experiment purple-team --suite facades --scenario facade-load --format text
 anaconda-experiment purple-team --suite lifetime --baseline benchmarks/purple-team-2e0db54.json --breakdown --strict
 anaconda-experiment purple-team --suite locals --baseline benchmarks/purple-team-6cd5721.json --breakdown --strict
 anaconda-experiment purple-team --suite spacing --baseline benchmarks/purple-team-cec3587.json --breakdown --strict

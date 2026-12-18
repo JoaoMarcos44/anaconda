@@ -325,7 +325,7 @@ def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
                   for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime",
-                               "locals", "spacing", "chains", "imports", "returns")]
+                               "locals", "spacing", "chains", "imports", "returns", "facades")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -662,3 +662,15 @@ def test_returns_suite_recovers_line_evidence_at_unchanged_call_counts(capsys):
     used = _run(capsys, "--suite", "returns", "--scenario", "return-used", "--strict")
     for row in used["evidence"]["controls"]["positive"]["previews"].values():
         assert row["selected_lines"]["shop/app.py"] == [1, 2, 3, 5, 14]
+
+
+def test_facades_suite_records_the_public_import_without_siblings(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-7de3e7f.json"
+    report = _run(capsys, "--repeat", str(reference), "--baseline", str(reference), "--strict")
+    for key, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 7 and group["fp"] == group["fn"] == 0
+        assert report["comparison"]["changes"][key] == {"recoveries": {"missed": sorted(report["scenarios"])}}
+    split = _run(capsys, "--suite", "facades", "--scenario", "facade-split", "--strict")
+    for row in split["evidence"]["controls"]["positive"]["previews"].values():
+        assert row["selected_lines"]["shop/api.py"] == [1, 3, 4]
+        assert row["selected_lines"]["shop/app.py"] == [1, 2]

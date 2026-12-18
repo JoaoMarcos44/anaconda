@@ -1,0 +1,224 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "2b6a61fb333b917d1b48632818715760f312076dbf6f7501e716f2d261280f9e",
+  "scenarios": [
+    "facade-split",
+    "facade-renamed",
+    "facade-capture",
+    "facade-overwrite",
+    "facade-member",
+    "facade-local",
+    "facade-load"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "facade-capture",
+        "facade-load",
+        "facade-local",
+        "facade-member",
+        "facade-overwrite",
+        "facade-renamed",
+        "facade-split"
+      ],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "facade-capture",
+        "facade-load",
+        "facade-local",
+        "facade-member",
+        "facade-overwrite",
+        "facade-renamed",
+        "facade-split"
+      ],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "facade-capture",
+        "facade-load",
+        "facade-local",
+        "facade-member",
+        "facade-overwrite",
+        "facade-renamed",
+        "facade-split"
+      ],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "facade-capture",
+        "facade-load",
+        "facade-local",
+        "facade-member",
+        "facade-overwrite",
+        "facade-renamed",
+        "facade-split"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 25648,
+      "incomplete_evidence": [],
+      "extra_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "facade-capture",
+        "facade-load",
+        "facade-local",
+        "facade-member",
+        "facade-overwrite",
+        "facade-renamed",
+        "facade-split"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 25648,
+      "incomplete_evidence": [],
+      "extra_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "facade-capture",
+        "facade-load",
+        "facade-local",
+        "facade-member",
+        "facade-overwrite",
+        "facade-renamed",
+        "facade-split"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 25648,
+      "incomplete_evidence": [],
+      "extra_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "facade-capture": "anaconda-experiment purple-team --suite facades --scenario facade-capture --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "facade-load": "anaconda-experiment purple-team --suite facades --scenario facade-load --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "facade-local": "anaconda-experiment purple-team --suite facades --scenario facade-local --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "facade-member": "anaconda-experiment purple-team --suite facades --scenario facade-member --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "facade-overwrite": "anaconda-experiment purple-team --suite facades --scenario facade-overwrite --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "facade-renamed": "anaconda-experiment purple-team --suite facades --scenario facade-renamed --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "facade-split": "anaconda-experiment purple-team --suite facades --scenario facade-split --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "facades",
+  "pair_costs": {
+    "prompt_2400": {
+      "facade-split": {
+        "prompt_bytes": 3664
+      },
+      "facade-renamed": {
+        "prompt_bytes": 3664
+      },
+      "facade-capture": {
+        "prompt_bytes": 3664
+      },
+      "facade-overwrite": {
+        "prompt_bytes": 3664
+      },
+      "facade-member": {
+        "prompt_bytes": 3664
+      },
+      "facade-local": {
+        "prompt_bytes": 3664
+      },
+      "facade-load": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_3050": {
+      "facade-split": {
+        "prompt_bytes": 3664
+      },
+      "facade-renamed": {
+        "prompt_bytes": 3664
+      },
+      "facade-capture": {
+        "prompt_bytes": 3664
+      },
+      "facade-overwrite": {
+        "prompt_bytes": 3664
+      },
+      "facade-member": {
+        "prompt_bytes": 3664
+      },
+      "facade-local": {
+        "prompt_bytes": 3664
+      },
+      "facade-load": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_5400": {
+      "facade-split": {
+        "prompt_bytes": 3664
+      },
+      "facade-renamed": {
+        "prompt_bytes": 3664
+      },
+      "facade-capture": {
+        "prompt_bytes": 3664
+      },
+      "facade-overwrite": {
+        "prompt_bytes": 3664
+      },
+      "facade-member": {
+        "prompt_bytes": 3664
+      },
+      "facade-local": {
+        "prompt_bytes": 3664
+      },
+      "facade-load": {
+        "prompt_bytes": 3664
+      }
+    }
+  },
+  "report_sha256": "a8b51c5550d9d2bbff9d6f35459251a080e67f62850d4001ef0bd58988ff66cd"
+}

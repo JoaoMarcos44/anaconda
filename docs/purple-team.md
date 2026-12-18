@@ -15,7 +15,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`chains`](#atribuições-encadeadas) | 6 | Uma origem comum para dois ou mais nomes |
 | [`imports`](#nomes-importados-e-reutilizados) | 8 | Nomes importados que passam a guardar outros valores |
 | [`returns`](#retornos-após-vários-textos) | 6 | Retorno direto depois de várias atribuições de texto |
-| `all` | 66 | União dos conjuntos anteriores |
+| [`facades`](#funções-movidas-para-outro-módulo) | 7 | Uma função muda de arquivo e mantém o caminho de importação |
+| `all` | 73 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -172,7 +173,7 @@ anaconda-experiment purple-team --repeat benchmarks/purple-team-65c2652.json --b
 anaconda-experiment purple-team --repeat benchmarks/purple-team-65c2652.json --failed-only --format compact
 ```
 
-Para reproduzir uma triagem de orçamento, salve o relatório antes de restringir a seleção. No catálogo de 66 pares que inclui `returns`, quatro pares falharam em 2.210 bytes e passaram em 2.400. A segunda medição criou oito repositórios em vez de 132 e refez 16 prévias em vez de 264. Com `cl100k_base`, o total de tokens dessas prévias passou de 167.838 para 10.172 porque a seleção ficou menor. O custo por par repetido permaneceu igual. Nenhuma prévia foi enviada a um modelo.
+Para reproduzir uma triagem de orçamento, salve o relatório antes de restringir a seleção. No catálogo de 73 pares com `facades`, quatro pares falharam em 2.210 bytes e passaram em 2.400. A segunda medição criou oito repositórios em vez de 146 e refez 16 prévias em vez de 292. Com `cl100k_base`, o total de tokens dessas prévias passou de 185.738 para 10.172 porque a seleção ficou menor. O custo por par repetido permaneceu igual. Nenhuma prévia foi enviada a um modelo.
 
 ```sh
 anaconda-experiment purple-team --suite all --budget-bytes 2210 --budget-bytes 2400 --breakdown --count-tokens > run.json
@@ -269,6 +270,22 @@ anaconda-experiment purple-team --suite returns --scenario return-near --budget-
 A janela padrão considera até cinco instruções depois da chamada para recuperar um retorno direto. Pode atravessar até quatro atribuições de uma linha com constantes de texto ou bytes, sem contar comentários isolados e linhas vazias. A análise para se encontrar outra operação ou se o nome do resultado tiver sido sobrescrito. Um texto pedido na pergunta ou usado pelo código ainda pode ser incluído. Em um orçamento menor, a chamada e as linhas que explicam sua origem têm prioridade sobre um retorno simples.
 
 Na [referência de 17e5348](../benchmarks/purple-team-17e5348.json), todos os pares já tinham a ligação correta. Cinco dos seis positivos não mostravam o retorno. Com a correção os seis pares passaram e os 12 prompts passaram de 7.579 para 7.616 tokens de `cl100k_base` por orçamento. A métrica `incomplete_evidence` identifica uma linha necessária ausente mesmo com precisão e recall de 100%.
+
+## Funções movidas para outro módulo
+
+Um módulo público pode continuar importando uma função que passou para outro arquivo. Por exemplo, no Anaconda, `planning.py` usa `physical_lines` por meio de `slicing.py`, que importa a implementação de `python_bindings.py`. O conjunto `facades` verifica se a busca chega à definição e se a prévia mostra a origem da chamada.
+
+```sh
+anaconda-experiment purple-team --suite facades --scenario facade-split --format text
+anaconda-experiment purple-team --suite facades --scenario facade-load --format html > load.html
+anaconda-experiment purple-team --repeat benchmarks/purple-team-7de3e7f.json --baseline benchmarks/purple-team-7de3e7f.json --strict
+```
+
+Os sete pares verificam imports com vários nomes, renomeação, cópias, substituições, mudanças de atributo, imports locais e a primeira carga do módulo. Se o chamador altera a implementação, a ordem importa. Uma função que o módulo já capturou continua disponível. O par `facade-load` exige a linha da carga anterior que comprova essa ordem.
+
+A análise segue um único intermediário explícito e compartilha o limite de 16 linhas de atribuições com o chamador. Imports ambíguos, nomes instáveis e cadeias de dois intermediários continuam sem resolução. O harness lê apenas os arquivos autorizados e nunca importa o código do exemplo.
+
+Na [referência de 7de3e7f](../benchmarks/purple-team-7de3e7f.json), os sete chamadores positivos estavam ausentes. Após a correção, as três buscas e as prévias nos três orçamentos padrão identificaram os sete positivos e excluíram os sete negativos. Com as linhas recuperadas, os 14 prompts passaram de 8.316 para 8.950 tokens de `cl100k_base` por orçamento.
 
 ## Nomes publicados pelo pacote
 

@@ -157,6 +157,7 @@ class _Bindings:
     names: dict[str, tuple[str, str, str]]
     writes: dict[str, tuple[int, int]]
     imports: dict[str, list[_Import]]
+    first_load: dict[str, _Import] = field(default_factory=dict)
     copies: dict[str, _Copy] = field(default_factory=dict)
     changed: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
 

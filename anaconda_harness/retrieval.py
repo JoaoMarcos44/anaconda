@@ -116,8 +116,7 @@ def _parsed_python(files, scope):
     for path in trees:
         for alias in _aliases(_module(path), scope_directory):
             targets[alias].add(path)
-    packages = ((path, tree) for path, tree in trees.items() if path.endswith("/__init__.py"))
-    imports = _ImportIndex(targets, definitions, packages)
+    imports = _ImportIndex(targets, definitions, trees.get)
     bindings = {path: imports.bindings(path, tree) for path, tree in trees.items()}
     return functions, definitions, bindings, imports, counts
 
@@ -248,8 +247,6 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
                 break
             examined_calls += 1
             target = scope.function_target(item, local)
-            if export := imports.exports.get(target):
-                target = export.target
             if target and bindings[target[0]].names.get(target[1]) != ("definition", *target):
                 target = None
             definition = definitions.get(target) if target else None

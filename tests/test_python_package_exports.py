@@ -242,3 +242,10 @@ def test_long_module_chain_cannot_prove_a_call_but_can_disprove_one(tmp_path, la
     selected = check(project(tmp_path, package, "from shop import price\ndef checkout(): return price()\n"), expected)
     if expected:
         assert selected[PACKAGE] == (1, 20 if last.startswith("p17") else 19)
+
+
+def test_importing_a_child_already_loaded_its_package_export(tmp_path):
+    caller = ("import shop.calc\nshop.calc.total = None\nfrom shop import price\n"
+              "def checkout(): return price()\n")
+    selected = check(project(tmp_path, EXPORT, caller), True)
+    assert selected[PACKAGE] == (1,)

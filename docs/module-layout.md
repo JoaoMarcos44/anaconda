@@ -88,13 +88,17 @@ The reader test checks the size of each shipped Python module, including subpack
 
 ## Python calls and their evidence
 
-`retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit package export and simple assignments to one or more names.
+`retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit reexport and simple assignments to one or more names.
+
+When moving a function to another module, keep a stable import at the old public path. For example, `planning.py` reaches `physical_lines` in `python_bindings.py` through `slicing.py`. The `facades` suite covers this pattern. The search destination is the definition. The prompt also shows the specific lines forwarding that name.
+
+`_ImportIndex` inspects a potential forwarding module on demand and remembers its direct exports for one inventory. It checks those exports against the original definition set, so another reexport cannot extend the chain or create an import cycle. If the caller changes the original member, the first explicit load of the forwarding module can prove an earlier capture. A later import of the same public name then needs that earlier load as evidence.
 
 `python_aliases.py` tracks the values visible during module initialization and records the import and source lines behind each copy. The `lifetime` suite covers names that are deleted or rebound after use. Inside functions, the `locals` suite checks that each right-hand side sees the previous value until the store takes effect. The ordered walk tracks copies only when it can account for every binding of that local name. Copying a module preserves its identity. Capturing a member preserves its value at that statement. For the `chains` suite, check the right-hand side once before binding any target. The statement contributes its lines once to each proof, regardless of the number of targets. A later member write affects a call through the module, while an earlier capture remains valid.
 
 The `imports` suite follows local imports, copies and later imports of the same name in statement order. A direct import clears any copy held under its own name. For a conditional write, use the module in scope when the enclosing statement starts. This accounts for a later loop iteration without invalidating calls in preceding statements. Conflicting imports remain unresolved.
 
-`caller_evidence.py` collects the lines that justify the link, including assignments and import statements. For changes to binding rules, check both search directions and the actual lines in a budgeted preview. The `aliases` suite includes negative controls for shadowing, iteration variables and changed members. The `exports` suite holds the caller fixed and varies the package initializer. Assignments in the initializer and the caller share the same limit of 16 lines per chain. Beyond that limit the resolver can still track a member write by object identity. It cannot use the incomplete chain to establish a call or a package export.
+`caller_evidence.py` collects the lines that justify the link, including assignments and import statements. For changes to binding rules, check both search directions and the actual lines in a budgeted preview. The `aliases` suite includes negative controls for shadowing, iteration variables and changed members. The `exports` suite holds the caller fixed and varies the package initializer. Assignments in the forwarding module and the caller share the same limit of 16 lines per chain. Beyond that limit the resolver can still track a member write by object identity. It cannot use the incomplete chain to establish a call or a reexport.
 
 ## Offline Purple Team exercises
 
