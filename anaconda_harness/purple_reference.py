@@ -13,11 +13,12 @@ PROTOCOL = "anaconda-python-purple-v1"
 QUERIES = {"search": "checkout", "calls": "calls:checkout", "callers": "callers:total"}
 
 
-def read(path, expected=None, *, candidate=False):
-    flag, source = ("--report-sha256", "--from-report") if candidate else ("--baseline-sha256", "--baseline")
+def read(path, expected=None, *, source="--baseline"):
+    flag = "--baseline-sha256" if source == "--baseline" else "--report-sha256"
     if expected is not None and (path is None or not isinstance(expected, str)
                                  or not re.fullmatch("[a-fA-F0-9]{64}", expected)):
-        raise ValueError(f"{flag} exige {source} e 64 dígitos hexadecimais.")
+        required = "--from-report ou --repeat" if path is None and source != "--baseline" else source
+        raise ValueError(f"{flag} exige {required} e 64 dígitos hexadecimais.")
     if path is None:
         return None
     try:
@@ -35,10 +36,10 @@ def read(path, expected=None, *, candidate=False):
     return saved
 
 
-def settings(report, breakdown):
+def settings(report, breakdown, *, source="--from-report"):
     """A stored candidate must be an original measurement with known catalog IDs and options."""
     if "comparison" in report:
-        raise ValueError("--from-report exige uma medição original gerada sem --baseline.")
+        raise ValueError(f"{source} exige uma medição original gerada sem --baseline.")
     suite = report.get("suite", "core")
     names, budgets = report.get("scenarios"), report.get("budgets")
     method = report.get("token_method")
@@ -96,9 +97,13 @@ def _check_group(row, scenarios, budget, count_tokens, exclusions):
         raise ValueError(invalid)
 
 
+def failed_scenarios(results):
+    return {k for group in results.values() for field in SIGNALS for k in group.get(field, ())}
+
+
 def replay(results, suite, budgets, count_tokens, breakdown):
     """Build replay commands exclusively from catalog IDs, checked settings and failed signals."""
-    failing = {k for group in results.values() for field in SIGNALS for k in group.get(field, ())}
+    failing = failed_scenarios(results)
     command = "anaconda-experiment purple-team" + (f" --suite {suite}" if suite != "core" else "")
     options = "".join(f" --budget-bytes {n}" for n in budgets) + (" --count-tokens" if count_tokens else "")
     if breakdown:

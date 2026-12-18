@@ -126,3 +126,111 @@ def test_a_shorter_negative_control_does_not_require_nonexistent_positive_proof(
     invalid = replace(scenario, proof=((package, 3),))
     with patch.dict(catalog, {"assigned-export": invalid}):
         _read(capsys, *args, archived=True, code=1)
+
+
+def test_repeat_executes_exactly_the_saved_ids_and_can_focus_on_previous_failures(tmp_path, capsys):
+    from anaconda_harness.experiment_data import fixture_repository
+
+    path = tmp_path / "saved.json"
+    args = ["--suite", "all", "--budget-bytes", "2080", "--budget-bytes", "2400", "--breakdown", "--strict"]
+    original = _read(capsys, *args, "--scenario", "two-callers", "--scenario", "alias-switch", code=3)
+    path.write_text(original, encoding="utf-8")
+    source = json.loads(original)
+    assert list(source["replay"]) == ["two-callers"]
+    saved = ["--repeat", str(path), "--report-sha256", source["report_sha256"], "--strict"]
+    direct = _read(capsys, *args, "--scenario", "two-callers", code=3)
+    with patch("anaconda_harness.experiment_purple.fixture_repository", wraps=fixture_repository) as create:
+        assert _read(capsys, *saved, code=3) == original
+        assert create.call_count == 4
+        create.reset_mock()
+        assert _read(capsys, *saved, "--failed-only", code=3) == direct
+        assert create.call_count == 2
+        assert all(not call.args[0].parent.parent.exists() for call in create.call_args_list)
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_repeat_can_show_recoveries_without_reusing_historical_measurements(capsys):
+    path = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-65c2652.json"
+    result = json.loads(_read(capsys, "--repeat", str(path), "--baseline", str(path), "--strict"))
+    assert result["status"] == "passed"
+    assert result["inputs_sha256"] == json.loads(path.read_text(encoding="utf-8"))["inputs_sha256"]
+    assert result["comparison"]["changes"]["calls"]["recoveries"]["false_positives"] == [
+        "import-conditional", "import-write",
+    ]
+    subset = json.loads(_read(capsys, "--repeat", str(path), "--failed-only", "--strict"))
+    assert subset["status"] == "passed"
+    assert subset["scenarios"] == [n for n in result["scenarios"] if n != "import-restore"]
+    assert subset["groups"]["calls"]["tp"] == subset["groups"]["calls"]["tn"] == 7
+
+
+def test_repeat_rejects_empty_selection_conflicts_and_inconsistent_controls_before_git(tmp_path, capsys):
+    path = tmp_path / "saved.json"
+    raw = json.loads(_read(capsys, "--scenario", "alias-switch"))
+    _store(path, raw)
+    repeat = ["--repeat", str(path)]
+    for options in (["--failed-only"], ["--suite", "core"], ["--count-tokens"], ["--budget-bytes", "2400"],
+                    ["--report-sha256", "0" * 64]):
+        _read(capsys, *repeat, *options, code=1, archived=True)
+    for args in (["--failed-only"], ["--failed-only", "--list"], ["--failed-only", "--from-report", str(path)]):
+        _read(capsys, *args, code=1, archived=True)
+    raw["replay"] = {"alias-switch": "unexpected text"}
+    _store(path, raw)
+    _read(capsys, *repeat, code=1, archived=True)
+    raw["replay"] = {}
+    raw["evidence"]["controls"]["positive"]["previews"]["2400"]["selected_lines"] = {}
+    _store(path, raw)
+    _read(capsys, *repeat, code=1, archived=True)
+
+
+def test_repeat_preserves_the_saved_token_method_without_silent_fallback(tmp_path, capsys):
+    path = tmp_path / "tokens.json"
+    options = ["--scenario", "alias-switch", "--count-tokens", "--budget-bytes", "2400"]
+    with patch("anaconda_harness.experiment_tokens.importlib.util.find_spec", return_value=None):
+        estimated = _read(capsys, *options)
+    assert json.loads(estimated)["tokens_estimated"]
+    path.write_text(estimated, encoding="utf-8")
+    with patch("anaconda_harness.experiment_tokens.token_counter", side_effect=AssertionError("reselect")):
+        assert _read(capsys, "--repeat", str(path)) == estimated
+
+    with patch("anaconda_harness.experiment_tokens.token_counter",
+               return_value=(lambda s: len(s), "tiktoken:cl100k_base")):
+        path.write_text(_read(capsys, *options), encoding="utf-8")
+    with patch("anaconda_harness.experiment_tokens.token_counter", return_value=(len, "bytes/4")), \
+            patch("subprocess.Popen", side_effect=AssertionError("process")):
+        error = _read(capsys, "--repeat", str(path), code=1)
+    assert "cl100k_base" in error
+
+
+def test_repeat_checks_fixture_identity_on_a_full_rerun(tmp_path, capsys):
+    from dataclasses import replace
+    from anaconda_harness.purple_scenarios import scenarios_for
+
+    path = tmp_path / "saved.json"
+    path.write_text(_read(capsys, "--scenario", "alias-switch", "--scenario", "loop-shadow"), encoding="utf-8")
+    cases = scenarios_for("core")
+    updated = replace(cases["alias-switch"], positive=cases["alias-switch"].positive + "# updated\n")
+    with patch.dict(cases, {"alias-switch": updated}):
+        message = _read(capsys, "--repeat", str(path), code=1)
+        assert "entradas" in message
+
+
+def test_conflicting_sources_identities_and_limits_cannot_be_silently_replaced(tmp_path, capsys):
+    path = tmp_path / "passing.json"
+    report = _read(capsys, "--scenario", "alias-switch", "--budget-bytes", "2400")
+    path.write_text(report, encoding="utf-8")
+    stamp = json.loads(report)["report_sha256"]
+    failed = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-65c2652.json"
+    saved = ["--from-report", str(path)]
+    baseline = ["--baseline", str(path)]
+    for name, first, last, options in (
+        ("--from-report", str(failed), str(path), []),
+        ("--repeat", str(failed), str(path), []),
+        ("--baseline", str(failed), str(path), saved),
+        ("--report-sha256", "0" * 64, stamp, saved),
+        ("--baseline-sha256", "0" * 64, stamp, saved + baseline),
+        ("--max-byte-growth", "-1", "0", saved + baseline),
+        ("--suite", "chains", "core", ["--scenario", "alias-switch"]),
+    ):
+        error = _read(capsys, *options, name, first, name, last, "--strict", code=1, archived=True)
+        assert name in error and "incompatível" in error
+    assert _read(capsys, *saved, *saved, "--strict", archived=True) == report

@@ -122,7 +122,7 @@ anaconda-experiment context-check --suite order --pair reassignment --count-toke
 
 ## Purple Team para investigar a seleção de contexto
 
-O [guia do Purple Team local](purple-team.md) reúne os exemplos sintéticos, os controles por cenário e a medição offline de custos. Use `anaconda-experiment purple-team --suite all --list --format text` para conhecer os pares sem criar repositórios.
+O [guia do Purple Team local](purple-team.md) reúne os exemplos sintéticos, os controles por cenário e a medição offline de custos. Use `anaconda-experiment purple-team --suite all --list --format text` para conhecer os pares sem criar repositórios. Para medir outra vez os cenários de uma execução anterior, consulte [como repetir uma seleção e isolar as falhas](purple-team.md#medir-de-novo-os-mesmos-pares).
 
 - <a name="repetir-regressões-históricas"></a>[Repetir regressões históricas](purple-team.md#repetir-regressões-históricas)
 - <a name="como-ler-e-repetir-um-resultado"></a>[Como ler e repetir um resultado](purple-team.md#como-ler-e-repetir-um-resultado)

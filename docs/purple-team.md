@@ -153,6 +153,36 @@ anaconda-experiment purple-team --from-report receipts.json --baseline benchmark
 - Se a medição inclui `--breakdown`, a referência para compará-la também precisa incluir o detalhamento. Custos que não foram registrados ficam indisponíveis. Uma estimativa de tokens continua sendo uma estimativa ao reabrir.
 - Com `--report-sha256` e `--baseline-sha256`, confira os dois identificadores registrados separadamente. Para um único cenário, o leitor confere as linhas e os destinos das chamadas e recalcula os indicadores a partir das observações salvas. Com vários cenários, o JSON permite conferir os totais, as listas de falhas e os custos registrados. Em ambos os casos, a comparação usa os identificadores de entrada salvos. A versão instalada da busca só é exercitada em uma nova medição.
 
+## Medir de novo os mesmos pares
+
+Use `--repeat` com o JSON original de uma medição, gerado sem `--baseline`. O comando cria novos repositórios temporários e executa a versão instalada da busca e da prévia. Ele recupera os IDs na ordem do catálogo, os orçamentos e o método de contagem. Assim, uma seleção salva com `--suite all` pode ser repetida mesmo depois de o catálogo ganhar novos pares.
+
+| Objetivo | Opção | O que muda |
+| --- | --- | --- |
+| Consultar o resultado salvo | `--from-report run.json` | Sem Git ou nova medição |
+| Repetir os pares originais | `--repeat run.json` | Novas observações, com verificação das entradas originais |
+| Conferir o que melhorou ou piorou | `--repeat run.json --baseline run.json` | Compara a nova medição com a salva |
+| Investigar só as falhas anteriores | `--repeat run.json --failed-only` | Mede os pares afetados em todos os orçamentos originais |
+
+Experimente a [referência de imports](../benchmarks/purple-team-65c2652.json). A primeira linha mede oito pares e mostra as diferenças. A segunda mede os sete que falhavam. O par que acertou os dois controles na versão antiga fica de fora.
+
+```sh
+anaconda-experiment purple-team --repeat benchmarks/purple-team-65c2652.json --baseline benchmarks/purple-team-65c2652.json --strict --format text
+anaconda-experiment purple-team --repeat benchmarks/purple-team-65c2652.json --failed-only --format compact
+```
+
+Para reproduzir uma triagem de orçamento, salve o relatório antes de restringir a seleção. Com 60 pares e os orçamentos abaixo, três pares falharam em 2.210 bytes e passaram em 2.400. A segunda medição criou seis repositórios em vez de 120 e refez 12 prévias em vez de 240. Com `cl100k_base`, o total de tokens dessas prévias passou de 152.639 para 7.623 porque a seleção ficou menor. O custo por par repetido permaneceu igual. Nenhuma prévia foi enviada a um modelo.
+
+```sh
+anaconda-experiment purple-team --suite all --budget-bytes 2210 --budget-bytes 2400 --breakdown --count-tokens > run.json
+anaconda-experiment purple-team --repeat run.json --failed-only --format html > failures.html
+```
+
+- `--failed-only` seleciona a união das omissões, falsos positivos, evidências incompletas e linhas dispensáveis, sem duplicar pares. Os IDs vêm dos indicadores conferidos. A CLI nunca executa comandos gravados no relatório. Se todos passaram, a opção retorna código 1 sem iniciar Git. Use `--strict` para obter código 3 se a nova medição ainda apresentar falhas.
+- Uma repetição completa confere o hash de entrada depois de reconstruir os commits. O relatório original só contém o hash do conjunto inteiro. Quando a seleção diminui, a repetição usa os IDs correspondentes do catálogo instalado e produz seu próprio hash. Para comparar esse subconjunto, forneça uma referência dos mesmos pares e orçamentos. Confira `--report-sha256` e `--baseline-sha256` com valores guardados separadamente.
+- Para repetir, omita `--list`, `--scenario`, `--suite`, `--budget-bytes`, `--count-tokens` e `--from-report`. O detalhamento por par é preservado e pode ser acrescentado com `--breakdown`. Uma medição estimada continua usando `bytes/4`. Uma medição com `cl100k_base` exige o vocabulário local correspondente.
+- Valores conflitantes de conjunto, arquivo de medição, referência, hash esperado ou limite de crescimento retornam código 1 antes da medição. A seleção manual aceita vários IDs com `--scenario` e até oito valores distintos de `--budget-bytes`.
+
 ## Comparar versões
 
 Na raiz do checkout, compare com a [referência de 5de9aa7](../benchmarks/purple-team-5de9aa7.json) sem a opção de contagem de tokens.
