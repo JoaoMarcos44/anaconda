@@ -116,10 +116,22 @@ O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` o
 
 Ao buscar uma palavra, como em `/buscar saldo` ou `anaconda buscar saldo`,
 as linhas com a palavra inteira vêm antes de nomes como `saldo_mensal`.
-A comparação ignora maiúsculas e minúsculas. Dentro de cada grupo, a tela
-ordena por caminho e linha. O JSON de `--search` indica o grupo em
-`exact_match` e ordena por pontuação decrescente dentro dele. Uma ocorrência
-pode estar em um comentário, em uma definição ou em outro uso da palavra.
+A comparação ignora maiúsculas e minúsculas. Uma ocorrência pode estar em
+um comentário, em uma definição ou em outro uso da palavra.
+
+Se a consulta nomeia uma função Python, como `close_order` ou `close_order()`,
+a busca usa três grupos, nesta ordem.
+
+1. Linhas com o nome inteiro (`exact_match`).
+2. Definições que essa função chama diretamente (`called_by_match`).
+3. Demais resultados, incluindo nomes parecidos como `close_order_preview`.
+
+Dentro de cada grupo, a tela ordena por caminho e linha e o JSON de
+`--search` por pontuação decrescente. Cada destino lista primeiro as chamadas
+feitas pela função pedida. Os limites continuam em 20 resultados, 16 relações
+por resultado no JSON e duas na tela. Se o nome inteiro ocupar a página,
+use `/search calls:close_order` para ver apenas os destinos. Esse filtro
+distingue maiúsculas e minúsculas, conforme os nomes do Python.
 
 A busca de chamadas Python segue uma reexportação explícita de função em
 `__init__.py` ou em outro módulo. Por exemplo, se `shop/api.py` contém

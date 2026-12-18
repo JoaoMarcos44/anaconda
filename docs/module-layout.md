@@ -90,6 +90,8 @@ The reader test checks the size of each shipped Python module, including subpack
 
 `retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit reexport and simple assignments to one or more names.
 
+For a single Python function name, hybrid search processes that function before spending the relation limit on partial matches. Whole lexical hits keep priority. Destinations reached from the named function follow, with those origins first within each destination. Check both the bounded JSON output in `retrieval.py` and the two origins shown in the console by `terminal_reports.py` and `terminal_dispatch.py`.
+
 When moving a function to another module, keep a stable import at the old public path. For example, `planning.py` reaches `physical_lines` in `python_bindings.py` through `slicing.py`. The `facades` suite covers this pattern. The search destination is the definition. The prompt also shows the specific lines forwarding that name.
 
 `_ImportIndex` inspects a potential forwarding module on demand and remembers its direct exports for one inventory. It checks those exports against the original definition set, so another reexport cannot extend the chain or create an import cycle. If the caller changes the original member, the first explicit load of the forwarding module can prove an earlier capture. A later import of the same public name then needs that earlier load as evidence.
