@@ -136,7 +136,11 @@ anaconda-experiment plan --split controls --claude-model ID_EXATO --model ID_EXA
 anaconda-experiment offline
 anaconda-experiment context-check
 anaconda-experiment context-check --suite bindings --count-tokens
+anaconda-experiment context-check --suite order --summary
+anaconda-experiment context-check --suite order --pair reassignment
 ```
+
+Para investigar uma omissão, [repita o par com o mesmo orçamento](docs/experimentos.md#como-repetir-um-par-e-localizar-uma-omissão) e compare as relações encontradas com as linhas da prévia.
 
 A execução com modelos é explícita e registra cada tentativa em um diário local. A primeira chamada real ao Sol recebeu uma recusa de autenticação. A comparação de qualidade entre modelos continua sem resultados. [Protocolo e resultados da versão 1.3](docs/experimentos.md)
 

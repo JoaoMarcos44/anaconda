@@ -102,6 +102,24 @@ anaconda-experiment context-check --suite bindings --count-tokens
 
 Com `cl100k_base`, os mesmos 20 prompts passaram de 12.448 para 12.756 tokens. O aumento corresponde aos quatro chamadores recuperados. Essa contagem permite comparar as prévias com o mesmo vocabulário. A cobrança do provedor depende do modelo e dos dados de uso que ele devolve.
 
+### Como repetir um par e localizar uma omissão
+
+O protocolo `anaconda-python-order-v1` testa a ordem de avaliação de chamadas e alterações de atributos. Ele usa seis pares com atribuição, remoção, leitura no lado direito, anotação, desempacotamento e alvo de laço. Com a pergunta e a definição fixas, um caso chama a função original e o outro usa a substituta. A troca pode ocorrer por outro nome do mesmo módulo.
+
+A organização segue o [modelo de cenários do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) para identificar casos, explicitar os pré-requisitos e permitir uma repetição isolada. Basta ter o pacote instalado e Git local. O experimento cria repositórios temporários, analisa os exemplos estáticos e remove as pastas ao terminar. Não há leitura do projeto do usuário, execução dos exemplos nem chamadas a provedores.
+
+```sh
+anaconda-experiment context-check --suite order --list-pairs
+anaconda-experiment context-check --suite order --summary --budget-bytes 1960
+anaconda-experiment context-check --suite order --pair reassignment --budget-bytes 1960
+anaconda-experiment context-check --suite order --pair reassignment --count-tokens
+```
+
+1. Liste os identificadores sem criar repositórios. As opções de saída também funcionam com `callers` e `bindings`.
+2. No resumo, compare `groups.calls.paired_controls` e `groups.prompt.paired_controls`. O resumo conserva as métricas, os identificadores em `missed` e `false_positives` e os totais de bytes e tokens solicitados. Ele omite os casos individuais.
+3. Use `--pair` com um desses identificadores e o mesmo orçamento. Confira se os dois commits coincidem com os da execução completa. Em cada caso, `expected` indica se o vínculo deveria existir. Em `evidence`, compare o trecho de `files` indicado por `checked_relation` com os destinos encontrados em `destinations` e as linhas da prévia em `selected_lines`. Uma lista de destinos vazia indica que a busca não resolveu a chamada naquela consulta. Um arquivo com valor `null` na prévia entrou inteiro.
+4. Repita com os 3.200 bytes padrão. No par `reassignment`, o caso positivo mantém a relação de busca nos dois orçamentos. A prévia recupera a chamada no orçamento maior. Se a análise atingir o limite de relações, a medição fica inconclusiva e termina sem pontuação.
+
 ## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)
