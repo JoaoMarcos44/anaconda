@@ -5,6 +5,7 @@ from html import escape
 
 from .purple_report import preview_rows
 from .purple_scenarios import SIGNALS
+from .purple_summary import budget_notes
 
 
 _STYLE = """
@@ -243,6 +244,8 @@ def _run(report):
     if "token_method" in report:
         method = "Estimated tokens" if report["tokens_estimated"] else "Token count"
         yield f'<p><b>{method}</b> · {_e(report["token_method"])}</p>'
+    for note in budget_notes(report):
+        yield f'<p><b>{_e(note)}</b></p>'
     if comparison:
         yield '<p>Signed changes are relative to the saved baseline.</p>'
         yield from _limits(comparison)

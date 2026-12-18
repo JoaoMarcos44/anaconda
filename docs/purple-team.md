@@ -70,7 +70,7 @@ Cada par tem uma ligação real com a função alvo e um controle negativo. A pe
 - `budget_changes` mostra as perdas e recuperações entre orçamentos consecutivos. Se um limite maior perde uma chamada, observe as linhas opcionais que entraram no lugar dela.
 - `replay` oferece um comando por cenário com falha. Ao usar `--scenario`, confira `evidence.controls.positive` e `negative`. Cada controle mostra o commit, a chamada, os destinos da busca, as linhas necessárias e a seleção por orçamento. Em `selected_lines`, um arquivo com valor `null` entrou inteiro.
 
-Use `--strict` para obter código de saída 3 quando um controle falhar. O relatório continua disponível no formato escolhido. Uma entrada inválida ou uma medição inconclusiva, como um orçamento que nem comporta a definição, termina sem pontuação. O comando de listagem dispensa a criação de repositórios.
+Use `--strict` para obter código de saída 3 quando um controle falhar. O relatório continua disponível no formato escolhido. Uma entrada inválida ou uma medição inconclusiva, como um orçamento que nem comporta a definição, termina sem pontuação. A listagem dispensa a criação de repositórios. Use `--list` com `--suite` e saída `json`, `text` ou `html`. Opções que exigem uma medição, como `--baseline`, `--count-tokens` ou `--budget-bytes`, geram erro com `--list`.
 
 ## Repetir parte do catálogo
 
@@ -89,6 +89,28 @@ anaconda-experiment purple-team --scenario two-callers --budget-bytes 2080 --bud
 ```
 
 Neste exemplo, a pergunta cita primeiro `invoice` e depois `checkout`. No controle positivo, com 2.080 bytes só cabe a chamada de `checkout`. Com 2.100, a chamada de `invoice` passa a caber e tem prioridade. Com 2.208, as duas aparecem. Um orçamento maior pode trocar as linhas selecionadas. Confira a evidência de cada prévia antes de interpretar a mudança de pontuação.
+
+## Comparar orçamentos em pouco espaço
+
+Salve a medição completa em JSON. Depois use `--format compact` para consultar o resultado em uma linha sem repetir os testes.
+
+```sh
+anaconda-experiment purple-team --suite all --breakdown --count-tokens > measured.json
+anaconda-experiment purple-team --from-report measured.json --format compact --strict
+```
+
+- `passing_budgets` reúne os limites em bytes por prompt que passaram em todas as verificações. Uma falha de busca afeta todos os orçamentos. Uma falha de seleção, evidência ou custo afeta o orçamento correspondente.
+- `lowest_cost_budget` é o orçamento aprovado de menor custo total em `totals`. Cada total cobre as duas prévias de cada par. O critério `cost_metric` usa tokens medidos localmente quando disponíveis e bytes UTF-8 nos demais casos, inclusive com estimativas por `bytes/4`. Em caso de empate, vence o menor orçamento. Sem orçamento aprovado, o valor é `null`.
+- `issues` conserva os IDs com falha. Em comparações, `comparison` mantém as diferenças de seleção, os totais e os limites excedidos. `over_limit_deltas` mostra os aumentos dos pares que ultrapassaram limites individuais. `--strict` devolve 3 se qualquer verificação falhar, mesmo quando outro orçamento passa.
+- `source_report_sha256` identifica o relatório completo. Use o JSON original para `--baseline` e `--from-report`. O resumo omite trechos, comandos de repetição e o detalhamento dos pares aprovados.
+
+Os formatos de texto e HTML também mostram a comparação quando há vários orçamentos. Ela se limita aos valores testados e aos critérios de cada par. Para ver como a decisão muda com pouco espaço, experimente o comando abaixo. A chamada aparece nos dois orçamentos. O retorno exigido só cabe no maior.
+
+```sh
+anaconda-experiment purple-team --suite spacing --scenario comment-weight --budget-bytes 2050 --budget-bytes 2400 --format compact
+```
+
+Em uma medição com 46 pares e os três orçamentos padrão, `cl100k_base` contou 4.690 tokens no relatório com `--breakdown` e 168 no resumo da mesma medição. A diferença só se aplica a quem usa a saída como contexto. Os 92 prompts de cada orçamento custaram 58.739, 59.182 e 60.415 tokens, respectivamente. O menor total aprovado ocorreu com 2.400 bytes por prompt. A qualidade de uma resposta real pode depender de linhas opcionais presentes apenas com mais espaço.
 
 ## Ler o relatório sem rede
 

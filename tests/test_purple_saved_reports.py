@@ -43,7 +43,7 @@ def test_reopen_single_scenario_reproduces_all_formats_without_git_or_counter(tm
     path.write_text(original, encoding="utf-8")
     stamp = json.loads(original)["report_sha256"]
     saved = ["--from-report", str(path), "--report-sha256", stamp, "--strict"]
-    for mode in ("json", "text", "html"):
+    for mode in ("json", "text", "html", "compact"):
         actual = _read(capsys, *saved, "--format", mode, code=code, archived=True)
         assert actual == (original if mode == "json" else _read(capsys, *args, "--format", mode, code=code))
 

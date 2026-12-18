@@ -462,6 +462,11 @@ class Prompt:
         return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
 
 
+def source_budget(settings: ChatSettings, question: str) -> int:
+    """Bytes left for source after instructions, the serialized question and one separator."""
+    return settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
+
+
 @dataclass(frozen=True)
 class PromptPreview:
     """Local wire sizes and selected locations, without any message or file contents."""
@@ -565,7 +570,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ):
-            remaining = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
+            remaining = source_budget(settings, question)
             # Keep the usual half-budget ceiling for untargeted sources.
             available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:

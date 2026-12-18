@@ -5,6 +5,7 @@ from itertools import groupby
 
 from . import purple_costs
 from .purple_scenarios import SIGNALS
+from .purple_summary import budget_notes
 
 
 def format_text(report: dict) -> str:
@@ -43,6 +44,7 @@ def format_text(report: dict) -> str:
             lines.extend(_preview_lines(report["evidence"], name.removeprefix("prompt_")))
         if "pair_costs" in report:
             lines.extend(purple_costs.text_rows(report, name))
+    lines.extend(budget_notes(report))
     if report["replay"]:
         lines.extend(["Replay with full evidence", *report["replay"].values()])
     return "\n".join(lines)
