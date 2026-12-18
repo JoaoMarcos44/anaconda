@@ -13,6 +13,21 @@ anaconda ajuda analisar
 
 O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da análise. `anaconda` abre o console interativo. A barra inicial é opcional no console; no shell, escreva o comando sem a barra.
 
+## English command shortcuts
+
+Run `anaconda help english` for a local reference or `anaconda help budget` for a single command. Use a slash in the console. Press Tab to complete commands and indexed paths. The existing Portuguese commands and messages stay available. The shell also accepts `--lens`, `--auto-lenses`, `--coverage` and `--tests` as equivalents of `--lente`, `--lentes-auto`, `--cobertura` and `--testes`.
+
+```shell
+anaconda analyze .
+anaconda read src/shop.py:20
+anaconda search callers:total
+anaconda budget preview "How is total() calculated in src/shop.py?"
+```
+
+In the console, `/budget preview TEXT` shows the serialized request size and selected locations without contacting a provider. Use `/clear keep 2` to keep two complete turns and the current context. Use `/clear keep 0` to remove all turns while preserving the context. Use `/clear` to reset both.
+
+Use `/ask TEXT` or `anaconda --prompt "TEXT"` for a question that starts with a command. These routes can contact the configured provider. Commands such as `/implement` and `/apply` keep the review and authorization requirements of their Portuguese equivalents.
+
 ## Começar no PowerShell
 
 Use Python 3.12 a 3.14 e Git. Na raiz deste repositório, instale o projeto em um ambiente virtual e abra a sessão. A instalação inclui `prompt-toolkit` para o console interativo e o Hermes Review Ledger para persistência local.

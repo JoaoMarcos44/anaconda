@@ -18,9 +18,9 @@ from . import claude_code, cli, cli_views, codex, motion, report_ui, theme
 from .architecture import module_graph
 from .claims import claim_graph
 from .triage import AstCache
-from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP, KEYS_TOPIC,
-                       PORTUGUESE_NAMES, command_name, first_steps, parse_command, shown_description,
-                       shown_param, unknown_command)
+from .commands import (COMMAND_EXAMPLES, COMMAND_GROUPS, COMMANDS, ENGLISH_COMMANDS, HELP_EXAMPLES,
+                       HELP_GROUPS, KEYS_HELP, KEYS_TOPIC, PORTUGUESE_NAMES, command_name, english_alias,
+                       first_steps, parse_command, shown_description, shown_param, unknown_command)
 from .conversation import MAX_PAIRS, ChatSettings, Conversation, GitScope, SourceContext
 from .display import (Cancelled, ErrorContext, activity, human_error, kilobytes, print_answer, readable, repository_hint,
                       safe_text as _safe)
@@ -567,10 +567,23 @@ def completion_commands() -> dict[str, str]:
         if name in PORTUGUESE_NAMES:
             names[PORTUGUESE_NAMES[name]] = description
         names[name] = description
+    names.update({alias: row[2] for alias, row in ENGLISH_COMMANDS.items()})
     return names
 
 
 def _help(topic: str | None = None) -> None:
+    alias = english_alias(topic) if topic else None
+    if alias or (topic and topic.casefold() == "english"):
+        rows = tuple((f"{key} {usage}".rstrip(), f"{description} ({name})")
+                     for key, (name, usage, description) in ENGLISH_COMMANDS.items() if not alias or key == alias)
+        if alias:
+            emit(Commands(rows, fixed=True))
+        else:
+            emit(Title("English shortcuts"),
+                 Line("Use / in the console. In the shell, try anaconda read src/shop.py."),
+                 Line("Use /search calls:checkout or /search callers:total to follow Python calls."),
+                 Commands(rows, stack=True, fixed=True))
+        return
     group = HELP_GROUPS.get(topic.casefold()) if topic else None
     if group == KEYS_TOPIC:
         emit(Title(KEYS_TOPIC), *(Line(line) for line in KEYS_HELP))
