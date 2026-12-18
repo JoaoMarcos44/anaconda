@@ -310,6 +310,9 @@ def test_token_growth_is_independent_of_bytes_and_refuses_estimates(tmp_path, ca
     ("--max-byte-growth", "0"),
     ("--max-token-growth", "-1", "--baseline", "unread.json"),
     ("--list", "--max-byte-growth", "10"),
+    ("--max-pair-byte-growth", "0"),
+    ("--max-pair-token-growth", "-1", "--baseline", "unread.json"),
+    ("--list", "--max-pair-token-growth", "10"),
 ])
 def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
@@ -416,3 +419,84 @@ def test_export_suite_varies_only_the_package_and_checks_all_binding_lines(capsy
     for budget, row in positive["previews"].items():
         assert row["selected_lines"]["shop/__init__.py"] == [1, 2, 4, 5, 6]
         assert "shop/__init__.py" not in negative["previews"][budget]["selected_lines"]
+
+
+def test_pair_costs_locate_the_growing_receipt_inside_a_cheaper_budget(capsys):
+    path = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-498584c-pairs.json"
+    args = ["--suite", "labels", "--baseline", str(path), "--max-pair-byte-growth", "155", "--strict"]
+    report = _run(capsys, *args, code=3)
+    comparison = report["comparison"]
+    for name, pairs in report["pair_costs"].items():
+        assert sum(p["prompt_bytes"] for p in pairs.values()) == report["groups"][name]["prompt_bytes"]
+        assert list(pairs) == report["scenarios"]
+    assert comparison["cost_delta"]["prompt_3050"]["prompt_bytes"] < 0
+    assert comparison["pair_cost_delta"]["prompt_3050"]["requested-label"] == {"prompt_bytes": 156}
+    assert comparison["pairs_exceeded"]["prompt_3050"] == {"requested-label": ["prompt_bytes"]}
+    summary = _output(capsys, *args, "--format", "text", code=3)
+    assert "requested-label  +156 bytes  Over limit  bytes" in summary
+
+
+def test_equal_total_tokens_can_hide_opposing_pair_changes(tmp_path, capsys, monkeypatch):
+    from anaconda_harness import experiment_tokens
+
+    def counter(text):
+        adjustment = 7 if "Basket summary " in text else -7 if "Green Hill " in text else 0
+        return len(text.split()) + adjustment
+
+    args = ["--suite", "labels", "--budget-bytes", "5400", "--strict"]
+    monkeypatch.setattr(experiment_tokens, "token_counter", lambda: (lambda text: len(text.split()), "test:words"))
+    reference = _run(capsys, *args, "--count-tokens", "--breakdown")
+    path = tmp_path / "base.json"
+    path.write_text(json.dumps(reference), encoding="utf-8")
+    monkeypatch.setattr(experiment_tokens, "token_counter", lambda: (counter, "test:words"))
+    options = [*args, "--baseline", str(path), "--max-token-growth", "0", "--max-pair-token-growth"]
+    limited = _run(capsys, *options, "6", code=3)
+    comparison = limited["comparison"]
+    assert comparison["cost_delta"]["prompt_5400"] == {"prompt_bytes": 0, "prompt_tokens": 0}
+    assert comparison["exceeded"] == {}
+    assert comparison["pairs_exceeded"] == {"prompt_5400": {"requested-label": ["prompt_tokens"]}}
+    assert comparison["pair_cost_delta"]["prompt_5400"]["returned-labels"]["prompt_tokens"] == -7
+    assert _run(capsys, *options, "7")["status"] == "passed"
+    assert _run(capsys, *args, "--baseline", str(path), "--max-token-growth", "0")["status"] == "passed"
+    monkeypatch.setattr(experiment_tokens, "token_counter", lambda: (len, "bytes/4"))
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        assert experiment.main(["purple-team", *args, "--baseline", str(path), "--max-pair-token-growth", "7"]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "--max-pair-byte-growth" in err
+
+
+def test_invalid_pair_costs_stop_before_creating_repositories(tmp_path, capsys):
+    from anaconda_harness.integrity import digest
+
+    original = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-498584c-pairs.json"
+    path = tmp_path / "base.json"
+    for change in ("omitted", "extra", "missing", "boolean", "negative", "wrong sum", "unknown metric"):
+        ref = json.loads(original.read_text(encoding="utf-8"))
+        pairs = ref["pair_costs"]["prompt_3050"]
+        if change == "omitted":
+            del ref["pair_costs"]
+        elif change == "extra":
+            pairs["unknown"] = {"prompt_bytes": 0}
+        elif change == "missing":
+            del pairs["mixed-labels"]
+        elif change == "unknown metric":
+            pairs["mixed-labels"]["prompt_tokens"] = 1
+        else:
+            pairs["mixed-labels"]["prompt_bytes"] = {"boolean": True, "negative": -1, "wrong sum": 18}[change]
+        ref.pop("report_sha256")
+        ref["report_sha256"] = digest(ref)
+        path.write_text(json.dumps(ref), encoding="utf-8")
+        with patch("subprocess.Popen", side_effect=AssertionError("process")):
+            assert experiment.main(["purple-team", "--suite", "labels", "--baseline", str(path), "--breakdown"]) == 1
+        out, err = capsys.readouterr()
+        assert not out and "--breakdown" in err
+
+
+def test_breakdown_replay_keeps_both_individual_preview_costs(capsys):
+    args = ["--scenario", "local-rebinding", "--budget-bytes", "1960", "--breakdown", "--count-tokens"]
+    report = _run(capsys, *args)
+    assert _run(capsys, *report["replay"]["local-rebinding"].split()[2:]) == report
+    previews = [c["previews"]["1960"] for c in report["evidence"]["controls"].values()]
+    assert report["pair_costs"]["prompt_1960"]["local-rebinding"] == {
+        k: sum(p[k] for p in previews) for k in ("prompt_bytes", "prompt_tokens")
+    }
