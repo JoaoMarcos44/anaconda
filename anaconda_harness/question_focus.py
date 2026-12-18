@@ -1204,7 +1204,7 @@ def _python_calls(source, caller, owner, leaf, target_path, targets):
             continue
         name, expected, same_module = resolution
         bare = allow_bare and isinstance(func, ast.Name) and name == leaf
-        origin = scope.origin(name)
+        origin = scope.origin(name, call)
         if not origin and not same_module and not bare:
             continue
         qualified = name

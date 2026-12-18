@@ -68,11 +68,69 @@ _PAIRS = {
 }
 
 
+# Keep the original evaluation stable. This set exercises other kinds of bindings.
+_BINDINGS = {
+    "global_read": (
+        _Case("from .calculo import total as price\ndef fechar_caixa():\n    global price\n    return price()"),
+        _Case("from .calculo import total as price\n"
+              "def fechar_caixa():\n    global price\n    price = other\n    return price()"),
+    ),
+    "attribute_hint": (
+        _Case("from . import calculo as billing\n"
+              "def fechar_caixa():\n    billing.total: object\n    return billing.total()"),
+        _Case("from . import calculo as billing\n"
+              "def fechar_caixa():\n    billing.total: object = other\n    return billing.total()"),
+    ),
+    "local_hint": (
+        _Case("from .calculo import total\ndef fechar_caixa():\n    charge: object\n    return total()"),
+        _Case("from .calculo import total\ndef fechar_caixa():\n    total: object\n    return total()"),
+    ),
+    "duplicate_import": (
+        _Case("from .calculo import total as price\nfrom .calculo import total as price\n"
+              "def fechar_caixa(): return price()"),
+        _Case("from .calculo import total as price\nfrom .outro import total as price\n"
+              "def fechar_caixa(): return price()"),
+    ),
+    "repeat_module": (
+        _Case("import loja.calculo as billing\nimport loja.calculo as billing\n"
+              "def fechar_caixa(): return billing.total()"),
+        _Case("import loja.calculo as billing\nimport loja.outro as billing\ndef fechar_caixa(): return billing.total()"),
+    ),
+    "async_unpack": (
+        _Case("from .calculo import total\nasync def fechar_caixa(rows): return [total() async for k, v in rows]"),
+        _Case("from .calculo import total\nasync def fechar_caixa(rows): return [total() async for total, v in rows]"),
+    ),
+    "pattern": (
+        _Case("from .calculo import total\n"
+              "def fechar_caixa(row):\n    match row:\n        case {'x': other}: return total()"),
+        _Case("from .calculo import total\n"
+              "def fechar_caixa(row):\n    match row:\n        case {'x': total}: return total()"),
+    ),
+    "deletion": (
+        _Case("from . import calculo as billing\ndef fechar_caixa():\n    del billing.other\n    return billing.total()"),
+        _Case("from . import calculo as billing\ndef fechar_caixa():\n    del billing.total\n    return billing.total()"),
+    ),
+    "package_sibling": (
+        _Case("import loja.calculo\nimport loja.outro\ndef fechar_caixa(): return loja.calculo.total()"),
+        _Case("import loja.calculo\nimport loja.outro\ndef fechar_caixa(): return loja.outro.total()"),
+    ),
+    "walrus": (
+        _Case("from .calculo import total\ndef fechar_caixa(f):\n    if (other := f): return total()"),
+        _Case("from .calculo import total\ndef fechar_caixa(f):\n    if (total := f): return total()"),
+    ),
+}
+
+_SUITES = {
+    "callers": (PROTOCOL, _PAIRS),
+    "bindings": ("anaconda-python-bindings-v1", _BINDINGS),
+}
+
+
 def _visible(selected, path, number):
     return path in selected and (selected[path] is None or number in selected[path])
 
 
-def _measure(folder, case, settings):
+def _measure(folder, case, settings, protocol, queries):
     files = {
         _TARGET: "def total():\n    return 17\n", "loja/outro.py": "def total():\n    return 99\n",
         _CALLER: case.source + "\n", **{name: "valor = 0\n" for name in case.extra},
@@ -80,40 +138,50 @@ def _measure(folder, case, settings):
     line, = (i for i, row in enumerate(case.source.splitlines(), 1) if "return " in row)
     folder.mkdir()
     repo = folder / "repo"
-    commit = fixture_repository(repo, files, PROTOCOL)
-    found = search_index(inventory(repo, "."), "fechar_caixa")
+    commit = fixture_repository(repo, files, protocol)
+    index = inventory(repo, ".")
     preview = Conversation().preview(_QUESTION, settings, GitScope(repo, ".", folder / "profile"))
     selected = dict(preview.lines_by_path)
-    coverage = found["coverage"]
-    if (preview.commit != commit or found["commit"] != commit or coverage["python_parsed"] != len(files)
-            or not coverage["examined_calls"] or coverage["omitted_relations"]
-            or not _visible(selected, _TARGET, 2)):
+    if preview.commit != commit or not _visible(selected, _TARGET, 2):
         raise ValueError("Medição de chamadores inconclusiva por falta de cobertura.")
     edge = {"kind": "calls", "source_path": _CALLER, "source_line": line, "target_path": _TARGET, "target_line": 1}
-    return {
+    trial = {
         "commit": commit, "prompt_bytes": preview.prompt_bytes, "source_bytes": preview.source_bytes,
         "prompt": _visible(selected, _CALLER, line),
-        "search": any(edge in result["relations"] for result in found["results"]),
     }
+    for group, query in queries.items():
+        found = search_index(index, query)
+        coverage = found["coverage"]
+        if (found["commit"] != commit or coverage["python_parsed"] != len(files)
+                or not coverage["examined_calls"] or coverage["omitted_relations"]):
+            raise ValueError("Medição de chamadores inconclusiva por falta de cobertura.")
+        trial[group] = any(edge in row["relations"] for row in found["results"])
+    return trial
 
 
-def check_callers(folder: Path, budget: int) -> dict:
-    """Measure the same call in both surfaces. Only the scorer sees the expected labels."""
+def check_callers(folder: Path, budget: int, *, suite: str = "callers") -> dict:
+    """Measure each surface independently. Only the scorer sees the expected labels."""
+    if suite not in _SUITES:
+        raise ValueError("Conjunto de controles de chamadas desconhecido.")
+    protocol, controls = _SUITES[suite]
+    queries = {"search": "fechar_caixa"}
+    if suite == "bindings":
+        queries.update(calls="calls:fechar_caixa", callers="callers:total")
     settings = ChatSettings(budget=budget)
     cases, pairs, trials = {}, {}, {}
-    groups = {"search": {}, "prompt": {}}
-    for name, pair in _PAIRS.items():
+    groups = {name: {} for name in (*queries, "prompt")}
+    for name, pair in controls.items():
         pairs[name] = {"finding": "caller"}
         for role, case in zip(("positive", "negative"), pair, strict=True):
             key = f"{name}_{role}"
             pairs[name][role] = key
             cases[key] = {"expected_findings": ["caller"] if role == "positive" else []}
-            trials[key] = _measure(folder / str(len(trials)), case, settings)
+            trials[key] = _measure(folder / str(len(trials)), case, settings, protocol, queries)
             for group, observations in groups.items():
                 observations[key] = ["caller"] if trials[key][group] else []
     report = score({"cases": cases, "groups": groups, "paired_controls": {"pairs": pairs}})
     return {
-        "protocol": PROTOCOL, "mode": "offline_context", "synthetic": True, "model_calls": 0,
+        "protocol": protocol, "mode": "offline_context", "synthetic": True, "model_calls": 0,
         "budget_bytes": budget, "prompt_bytes": sum(row["prompt_bytes"] for row in trials.values()),
         "groups": report["groups"], "cases": trials,
     }

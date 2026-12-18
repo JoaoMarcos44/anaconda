@@ -89,8 +89,13 @@ def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_co
         children = list(ast.iter_child_nodes(current))
         if isinstance(current, ast.comprehension) and (module_bindings or skip_comprehension_targets):
             children.remove(current.target)
-        elif module_bindings and isinstance(current, ast.AnnAssign) and current.value is None:
-            children.remove(current.target)
+        elif isinstance(current, ast.AnnAssign) and current.value is None:
+            # A bare local annotation binds its name. An attribute annotation evaluates
+            # the receiver without writing the attribute, even inside a function.
+            if isinstance(current.target, ast.Attribute):
+                children[0] = current.target.value
+            elif module_bindings and isinstance(current.target, ast.Name):
+                children.remove(current.target)
         pending.extend(reversed(children))
 
 
@@ -156,6 +161,7 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
         names.add(args.vararg.arg)
     if args.kwarg:
         names.add(args.kwarg.arg)
+    # A global declaration alone leaves the module binding visible. Assignments and deletions still count.
     # Direct imports can be tracked with their source positions. Conditional imports still shadow names.
     for item in _function_body_nodes(node, skip_comprehension_targets=True, skip_direct_imports=import_writes is not None):
         if binding := _named_binding(item):
@@ -169,7 +175,7 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
                 _first_write(import_writes, member, (item.lineno, item.col_offset))
         elif item is not node and isinstance(item, (*_FUNCTION, ast.ClassDef)):
             names.add(item.name)
-        elif isinstance(item, (ast.Global, ast.Nonlocal)):
+        elif isinstance(item, ast.Nonlocal):
             names.update(item.names)
         elif isinstance(item, ast.Import):
             names.update(alias.asname or alias.name.split(".")[0] for alias in item.names)
@@ -187,7 +193,12 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str
             continue
         if isinstance(current, ast.Call):
             yield current, shadowed
-        if isinstance(current, _COMPREHENSION):
+        if isinstance(current, ast.AnnAssign):
+            # Local annotation expressions never run. The target and initializer can both call functions.
+            children = [(current.target, shadowed)]
+            if current.value is not None:
+                children.append((current.value, shadowed))
+        elif isinstance(current, _COMPREHENSION):
             inner = shadowed | {item.id for generator in current.generators
                                 for item in ast.walk(generator.target)
                                 if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
@@ -209,7 +220,7 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str
 class _Bindings:
     names: dict[str, tuple[str, str, str]]
     writes: dict[str, tuple[int, int]]
-    imports: dict[str, _Import]
+    imports: dict[str, list[_Import]]
 
     @cached_property
     def changed(self):
@@ -218,14 +229,18 @@ class _Bindings:
 
 def _module_bindings(path, tree, definitions, targets):
     """Resolve simple, unique module bindings; invalid or competing bindings stay unknown."""
-    bindings = defaultdict(list)
+    bindings = {}
     packages = defaultdict(list)
     writes = {}
     module = _module(path)
     wildcard = False
 
     def add(name, value):
-        bindings[name].append(value)
+        # Repeated imports can name the same external object. Never coalesce
+        # definitions in this file, conflicting imports or unresolved bindings.
+        if name in bindings and (not value or value[1] == path or bindings[name] != value):
+            value = None
+        bindings[name] = value
 
     for statement in tree.body:
         if isinstance(statement, _FUNCTION):
@@ -286,8 +301,7 @@ def _module_bindings(path, tree, definitions, targets):
             dest = _imported_module(name, targets)
             if dest:
                 add(name, ("module", dest, ""))
-    unique = {name: values[0] for name, values in bindings.items()
-              if len(values) == 1 and values[0] is not None}
+    unique = {name: value for name, value in bindings.items() if value is not None}
     return _Bindings(unique, writes, _import_origins(tree, unique))
 
 
@@ -314,10 +328,10 @@ def _import_origins(block, names):
             continue
         for alias in node.names:
             name = alias.asname or alias.name
-            imports[name] = _Import(names.get(name), node, alias, local)
+            imports.setdefault(name, []).append(_Import(names.get(name), node, alias, local))
             # A dotted import also binds its root, never the bare name of its last component.
             if "." in name:
-                imports.setdefault(name.partition(".")[0], _Import(None, node, alias, local))
+                imports.setdefault(name.partition(".")[0], [_Import(None, node, alias, local)])
     return imports
 
 
@@ -351,14 +365,22 @@ class _CallScope:
         self.locals = _function_locals(function, import_writes=writes)
         self.changed = _written_members(writes, self._binding, self.locals)
 
-    def origin(self, name):
-        if name.partition(".")[0] in self.imports:
-            return self.imports.get(name)
-        return self.module.imports.get(name)
+    def origin(self, name, call=None):
+        local = name.partition(".")[0] in self.imports
+        origins = (self.imports if local else self.module.imports).get(name)
+        if not origins:
+            return None
+        if not local or call is None or len(origins) == 1:
+            return origins[-1]
+        # A second import captures the object again. Use the one in effect at
+        # the call, retaining a later first import to shadow any outer name.
+        end = bisect_right(origins, (call.lineno, call.col_offset),
+                           key=lambda o: (o.statement.end_lineno, o.statement.end_col_offset))
+        return origins[max(0, end - 1)]
 
     def _binding(self, name, call=None):
         if name.partition(".")[0] in self.imports:
-            origin = self.imports.get(name)
+            origin = self.origin(name, call)
             return origin.at(call) if origin else None
         return self.module.names.get(name)
 
@@ -366,7 +388,7 @@ class _CallScope:
         binding = self._binding(name, call)
         if not binding or binding[0] != "definition":
             return binding
-        origin = self.origin(name)
+        origin = self.origin(name, call)
         if origin is None:
             return binding
         # A direct import keeps the object bound at that statement. A subsequent
@@ -387,7 +409,7 @@ class _CallScope:
                 return True
             if name in self.module.writes:
                 # Importing the same dotted module again doesn't restore a replaced package member.
-                origin = self.imports.get(name)
+                origin = self.origin(name)
                 if not local_root or (origin and origin.binding and origin.binding == self.module.names.get(name)):
                     return True
             name = name.rpartition(".")[0]

@@ -86,6 +86,14 @@ As prévias somaram 39.455 bytes UTF-8 na referência e 39.057 na revisão. Com 
 
 Os casos foram usados no desenvolvimento da correção. A medição se restringe à seleção local nessas entradas e não estima a qualidade de respostas ou o custo cobrado por um provedor.
 
+### Controles independentes de vínculos Python
+
+Execute `anaconda-experiment context-check --suite bindings` para medir o protocolo `anaconda-python-bindings-v1`. Cada par muda apenas a forma como um nome aponta para a função. Os dez pares cobrem leitura global, anotação de atributo, anotação local, dois tipos de import repetido, compreensão assíncrona, captura em `match`, remoção de atributo, módulos irmãos e expressão de atribuição.
+
+Além da busca comum e da prévia, os grupos `calls` e `callers` conferem a origem e o destino exatos da relação nas duas direções. Uma chamada a outra função de mesmo nome conta como uma relação diferente. O experimento usa repositórios temporários e não executa os exemplos.
+
+Com o orçamento de 3.200 bytes, os quatro grupos passaram de 6 para 10 acertos positivos e de 4 para 0 omissões nos mesmos 20 commits sintéticos. Cada grupo manteve 10 negativos corretos e nenhum falso positivo. A soma das prévias passou de 38.209 para 39.117 bytes. Só mudaram as quatro prévias que recuperaram a chamada. Esses resultados descrevem este conjunto de controle.
+
 ## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)
