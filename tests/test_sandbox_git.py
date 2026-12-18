@@ -134,9 +134,7 @@ def _morre_ate(pid, prazo_s):
             kernel.CloseHandle(handle)
     limite = time.monotonic() + prazo_s
     while time.monotonic() < limite:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not sandbox_git._processo_vivo(pid):
             return True
         time.sleep(0.05)
     return False
@@ -312,6 +310,24 @@ def test_worktree_de_processo_vivo_nao_e_varrido(repositorio, tmp_path, monkeypa
     finally:
         subprocess.run([_git_executable(), "-C", str(repo), "worktree", "remove", "--force", str(vivo)],
                        env=_environment(), capture_output=True)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not Path("/proc/self/stat").is_file(),
+                    reason="O estado do processo depende de /proc no Linux.")
+def test_worktree_de_processo_zumbi_e_varrido(repositorio, tmp_path, monkeypatch):
+    repo, commit = repositorio
+    temporario = tmp_path / "tempdir"
+    temporario.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporario))
+    with subprocess.Popen([sys.executable, "-I", "-c", "pass"]) as processo:
+        os.waitid(os.P_PID, processo.pid, os.WEXITED | os.WNOWAIT)
+        orfao = temporario / f"anaconda-worktree-{processo.pid}-x" / "wt"
+        subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(orfao), commit],
+                       env=_environment(), check=True, capture_output=True)
+        with com_worktree(repo, commit):
+            pass
+        assert _worktrees(repo) == [repo.resolve()]
+        assert not orfao.parent.exists()
 
 
 def test_worktree_add_que_falha_traz_o_texto_do_git(repositorio):

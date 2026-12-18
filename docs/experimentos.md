@@ -67,6 +67,25 @@ A taxa de citações literais confere caminho, linha e texto integral visíveis 
 
 Tokens vêm dos contadores devolvidos pelo provedor. O Codex já inclui leituras de cache na entrada. No Claude Code, a entrada total soma entrada sem cache, leitura e criação de cache. O total de tokens acrescenta a saída à entrada total. Campos ausentes permanecem `null`. O diário conserva a soma observada e a quantidade de chamadas que informaram cada campo. Contadores extraídos apenas da mensagem do assistente entram na soma observada, e o total exige contadores completos em todas as chamadas planejadas. O custo estimado informado pelo provedor, em USD, tem seu próprio agregado. O plano selado identifica a versão dessas métricas para permitir a verificação de diários anteriores. Tempo de preparação e latência da resposta são medidos separadamente. As amostras locais incluem tempo, pico de alocações Python e pico residente cumulativo do processo do harness. A RAM do serviço remoto e do subprocesso Codex fica fora dessa medição.
 
+## Chamadores Python na busca e na prévia
+
+Use `anaconda-experiment context-check` para medir a seleção de chamadores Python sem consultar provedores. O comando cria 20 commits Git sintéticos temporários, sem importar ou executar as fontes. Cada um dos [dez pares](../anaconda_harness/experiment_calls.py) mantém a pergunta e o alvo. O que muda é o vínculo da chamada, por exemplo um parâmetro que passa a ocupar o lugar do nome importado.
+
+O grupo `search` verifica se a busca ligou a linha da chamada à definição correta. O grupo `prompt` verifica se a prévia incluiu a linha da chamada e o corpo do alvo. A falta do alvo ou uma captura incompleta interrompe a medição. Um orçamento menor pode excluir um chamador e contar como omissão. Para experimentar, use `anaconda-experiment context-check --budget-bytes 1960`. O limite padrão de 3.200 bytes cobre o prompt serializado inteiro, incluindo pergunta e instruções.
+
+Cada resultado traz o commit por caso e as [métricas pareadas](anaconda.md#controles-pareados). Na rodada local com o limite padrão, os mesmos 20 commits produziram os números abaixo. A referência usou a seleção de `bcc3133` com o mesmo medidor. A revisão passou a resolver imports diretos dentro de funções e conferir o pacote completo de cada import.
+
+| Grupo | Versão | Acertos positivos | Falsos positivos | Omissões | Precisão | Recall |
+|---|---|---:|---:|---:|---:|---:|
+| Busca | Referência | 6 | 2 | 4 | 75% | 60% |
+| Busca | Revisão | 10 | 0 | 0 | 100% | 100% |
+| Prévia | Referência | 10 | 2 | 0 | 83,3% | 100% |
+| Prévia | Revisão | 10 | 0 | 0 | 100% | 100% |
+
+As prévias somaram 39.455 bytes UTF-8 na referência e 39.057 na revisão. Com as instruções padrão dessa rodada, 2.075 bytes por pergunta preservaram os dez chamadores. Com 2.074 bytes, a prévia perdeu o chamador do par `order`. Para uma pergunta real, use `/orcamento prever TEXTO` para conferir o que cabe.
+
+Os casos foram usados no desenvolvimento da correção. A medição se restringe à seleção local nessas entradas e não estima a qualidade de respostas ou o custo cobrado por um provedor.
+
 ## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)

@@ -5,6 +5,7 @@ import ast
 from bisect import bisect_right
 from collections.abc import Callable
 from contextlib import nullcontext
+from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 import hashlib
@@ -174,6 +175,7 @@ class SourceContext:
     # Import lines left out because a sent dependency block defines all their names. A fallback link that drops
     # that block sends them again; the confirmation lists them, so the fallback stays within what was confirmed.
     restorable: tuple[tuple[str, tuple[int, ...]], ...] = ()
+    fit_factory: Callable[[int], SourceContext | None] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         # The envelope legend heads the text once, so size, budget and selection_id all count it.
@@ -188,7 +190,7 @@ class SourceContext:
 
     @property
     def may_reduce(self) -> bool:
-        return self.fallback_factory is not None or (
+        return self.fit_factory is not None or self.fallback_factory is not None or (
             self.base_context is not None and self.base_context.size_bytes < self.size_bytes
         )
 
@@ -232,8 +234,8 @@ _ADJACENT_BEFORE = re.compile(
 _ADJACENT_AFTER = re.compile(
     r"\s*\)?\s*(?:[,:—–-]\s*)?(?:(?:a|o|the)\s+)?(?:(?:fun[çc][ãa]o|function|m[ée]todo|method)\s+)?", re.IGNORECASE)
 _QUALIFIER_AFTER = re.compile(r"\s*(?:\.|::)\s*[^\W\d]")
-_LINE_SUFFIX = re.compile(r"(?::\d+){1,2}$")
-_LINE_AFTER = re.compile(r"(?::\d+){1,2}(?![\w/])(?!:(?!\s|$))")  # Rust ends a panic location with `:`
+_LINE_SUFFIX = re.compile(r":(\d+)(?::(\d+))?$")
+_LINE_AFTER = re.compile(r":(\d+)(?::\d+)?(?![\w/])(?!:(?!\s|$))")  # Rust ends a panic location with `:`
 _PYTHON_FRAME_LINE = re.compile(r"\s*,\s*line\s+(\d+)")  # Python traceback: File "/abs/x.py", line N
 _GO_QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
@@ -523,6 +525,34 @@ def _trace_line_number(raw):
         raise _InvalidTraceLine("Referência de linha inválida. Confira o número da linha.") from error
 
 
+def _path_reference(question, raw, quoted, end):
+    """Normalize a literal or a trace the same way for target selection and frame ordering."""
+    name = raw.rstrip(".")
+    windows = "\\" in name
+    label = None
+    if windows and not quoted:
+        label = re.match(r"^(?:arquivo|file|caminho|path):", name, re.I)
+        if label:
+            name = name[label.end():]
+        name = name.rstrip(".?:!,")
+    name = name.replace("\\", "/")
+    # POSIX tokenization stops before the colon. A quoted or Windows path includes it.
+    location = _LINE_SUFFIX.search(name) if quoted or windows else _LINE_AFTER.match(question, end)
+    python = False
+    if location:
+        if windows and location[2] is None:
+            # A single :N after a Windows path has always meant the entire file.
+            return name[:location.start()], label, None
+        path = name[:location.start()] if quoted or windows else name
+    elif quoted and (location := _PYTHON_FRAME_LINE.match(question, end)):
+        path, python = name, True
+    else:
+        return name, label, None
+    if PurePosixPath(path).suffix.casefold() not in _SOURCE_SUFFIXES:
+        return name, label, None
+    return _Frame(path), label, _TraceFrame(path, _trace_line_number(location[1]), python)
+
+
 def _question_frames(question):
     """Trace frames in question order: Java `at pkg.Tipo.m(Tipo.java:N)`, `path:line[:col]`, Python `File "p", line N`.
 
@@ -544,21 +574,17 @@ def _located_frames(question):
         package = qualified.split("$", 1)[0].rsplit(".", 1)[0] if "." in qualified else ""
         path = f"{package.replace('.', '/')}/{filename}" if package else filename
         frames.append((match.start(), _TraceFrame(path, _trace_line_number(line))))
+    # References and Java spans are both ordered. Skip a Java frame's filename
+    # without rescanning the stack for each word.
+    span = 0
     for raw, quoted, start, end in _reference_words(question):
-        name = raw.rstrip(".")
-        if "\\" in name or any(a <= start < b for a, b in java_spans):
+        while span < len(java_spans) and java_spans[span][1] <= start:
+            span += 1
+        if span < len(java_spans) and java_spans[span][0] <= start:
             continue
-        found = _LINE_SUFFIX.search(name) if quoted else _LINE_AFTER.match(question, end)
-        python = False
-        if found:
-            path = _LINE_SUFFIX.sub("", name)
-            line = _trace_line_number(re.match(r":(\d+)", found[0])[1])
-        elif quoted and (python := bool(_PYTHON_FRAME_LINE.match(question, end))):
-            path, line = name, _trace_line_number(_PYTHON_FRAME_LINE.match(question, end)[1])
-        else:
-            continue
-        if PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES and line > 0:
-            frames.append((start, None if _LIBRARY_PATH.search(path) else _TraceFrame(path, line, python)))
+        _, _, frame = _path_reference(question, raw, quoted, end)
+        if frame is not None and frame.line > 0:
+            frames.append((start, None if _LIBRARY_PATH.search(frame.path) else frame))
     return sorted(frames, key=lambda item: item[0])
 
 
@@ -595,12 +621,24 @@ def _frame_match(frame, available):
     if re.match(r"^[A-Za-z]:", frame) or frame.startswith("//") or ".." in parts:
         return None, 0
     parts = [part for part in parts if part not in ("", ".")]
-    for start in range(len(parts)):
-        tail = "/".join(parts[start:])
-        matches = {p for p in available if p == tail or p.endswith("/" + tail)}
-        if matches:
-            return (matches.pop(), len(parts) - start) if len(matches) == 1 else (None, 0)
-    return None, 0
+    if not parts:
+        return None, 0
+    # Compare component suffixes in one inventory pass, even for deep build paths.
+    best, depth = None, 0
+    suffix = "/" + parts[-1]
+    for path in available:
+        if path != parts[-1] and not path.endswith(suffix):
+            continue
+        matched = 0
+        for left, right in zip(reversed(parts), reversed(path.split("/"))):
+            if left != right:
+                break
+            matched += 1
+        if matched > depth:
+            best, depth = path, matched
+        elif matched == depth and path != best:
+            best = None
+    return (best, depth) if best is not None else (None, 0)
 
 
 def _frame_file(frame, available):
@@ -620,23 +658,8 @@ def _question_target(question, *, java_scope="", go_scope=""):
     for raw, quoted, start, end in _reference_words(question):
         if (start, end) in qualified:
             continue
-        name = raw.rstrip(".")
-        label = None
-        windows = "\\" in name
-        if windows:
-            if not quoted:
-                label = re.match(r"^(?:arquivo|file|caminho|path):", name, re.I)
-                if label:
-                    name = name[label.end():]
-                name = name.rstrip(".?:!,")
-            name = re.sub(r":\d+$", "", name)
-        name = name.replace("\\", "/")
-        if not windows and (_LINE_SUFFIX.search(name) if quoted else _LINE_AFTER.match(question, end)):
-            stripped = _LINE_SUFFIX.sub("", name)
-            if PurePosixPath(stripped).suffix.casefold() in _SOURCE_SUFFIXES:
-                name = _Frame(stripped)
-        elif not windows and quoted and _PYTHON_FRAME_LINE.match(question, end):
-            name = _Frame(name)
+        windows = "\\" in raw
+        name, label, _ = _path_reference(question, raw, quoted, end)
         suffix = PurePosixPath(name).suffix.casefold()
         named_file = start > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, start - 20):start], re.I)
         parts = re.split(r"[/?:*<>|,']", name) if windows else ()
@@ -1389,6 +1412,10 @@ def _is_data(path):
     return not isinstance(path, _Frame) and (pure.suffix.casefold() in CITED_DATA_EXTENSIONS or pure.name == "go.mod")
 
 
+def _capture_limit(limit):
+    return ValueError(f"Arquivo citado ausente da captura por exceder o limite de {limit // 1024} KiB por arquivo.")
+
+
 def _data_file(revision, candidates, *, cited):
     """(path, text) of the one candidate data file in the authorized scope, read through its own inventory.
 
@@ -1412,6 +1439,8 @@ def _data_file(revision, candidates, *, cited):
                           include_config=revision.include_config, cited_data=cited)
         if (index.repo, index.commit) != (revision.root, revision.commit):
             raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
+        if cited and path in index.size_limits:
+            raise _capture_limit(index.size_limits[path])
         if path in index.entries:
             text = read_inventory(index, [path]).files.get(path)
             if text is None:
@@ -1437,15 +1466,6 @@ def _cited_data_files(revision, names):
     return files, missing
 
 
-def _with_missing_note(context, missing):
-    """The context with one visible line per cited data file not found in the scope; nothing else changes."""
-    if not missing:
-        return context
-    note = "\n".join(f"arquivo citado não encontrado no escopo: {name}" for name in missing)
-    body = context.text.partition("\n")[2] if context.text.startswith(envelope.LEGEND_HEAD) else context.text
-    return replace(context, text=f"{note}\n{body}" if body else note)
-
-
 def _data_block(path, source):
     rows = [(number, text) for number, text in enumerate(physical_lines(source), 1) if text.strip()]
     block = _numbered_source("dados citados sem linhas vazias", {"path": path, "lines": rows})
@@ -1456,24 +1476,21 @@ def _data_blocks(files):
     return {path: _data_block(path, source) for path, source in files.items()}
 
 
-def _with_data(context, blocks, budget, *, required):
-    """Required blocks fit as a group. Optional references compete for remaining space in order."""
+def _with_optional_data(context, blocks, budget):
+    """Optional references compete for remaining space in order."""
     texts = [context.text] if context.text else []
     lines = list(context.lines_by_path)
     for path, (numbers, block) in blocks.items():
         if path in context.paths:
             continue  # Cited and also named by the code: one block.
-        if not required and _sized("\n".join([*texts, block])) > budget:
+        if _sized("\n".join([*texts, block])) > budget:
             continue
         texts.append(block)
         lines.append((path, numbers))
     if len(lines) == len(context.paths):
         return context
-    result = SourceContext(context.revision, tuple(path for path, _ in lines), "\n".join(texts), context.lines,
-                           context if context.text else None, lines_by_path=tuple(lines), restorable=context.restorable)
-    if required and result.size_bytes > budget:
-        raise ValueError("O arquivo de dados citado excede o orçamento. Ajuste /orcamento.")
-    return result
+    return SourceContext(context.revision, tuple(path for path, _ in lines), "\n".join(texts), context.lines,
+                         context, lines_by_path=tuple(lines), restorable=context.restorable)
 
 
 # Whole files travel as JSON (`\"`); numbered rows keep the source quote (`"`).
@@ -1481,7 +1498,7 @@ _DATA_LITERAL = re.compile(r"""(?:\\?"|'|`)((?:[\w-]+/)*[\w.-]+\.(?:json|ya?ml|t
 _MAX_REFERENCED_DATA = 3
 
 
-def _with_referenced_data(context, revision, budget):
+def _with_referenced_data(context, revision, budget, cited_paths=()):
     """Data files the sent code names by a literal path, unique in the authorized scope; only with /config on."""
     if not revision.include_config:
         return context
@@ -1502,11 +1519,11 @@ def _with_referenced_data(context, revision, budget):
         except (OSError, ValueError):
             # Referenced data is a bonus: the confirmed code context stands on its own.
             continue
-        if found and found[0] not in context.paths and not privacy_flags(dict([found])):
+        if found and found[0] not in context.paths and found[0] not in cited_paths and not privacy_flags(dict([found])):
             files[found[0]] = found[1]
-    context = _with_data(context, _data_blocks(files), budget, required=False) if files else context
+    context = _with_optional_data(context, _data_blocks(files), budget) if files else context
     try:
-        return _with_go_version(context, revision, budget)
+        return _with_go_version(context, revision, budget, cited_paths)
     except (OSError, ValueError):
         return context  # The version line is a bonus, like referenced data.
 
@@ -1515,12 +1532,14 @@ def _with_referenced_data(context, revision, budget):
 _GO_VERSION_LINE = re.compile(r"go \d+\.\d+(?:\.\d+)?\s*")
 
 
-def _with_go_version(context, revision, budget):
+def _with_go_version(context, revision, budget, cited_paths=()):
     target = context.paths[0] if context.paths else ""
     if not target.casefold().endswith(".go"):
         return context
     for directory in PurePosixPath(target).parents:
         name = "go.mod" if str(directory) == "." else f"{directory}/go.mod"
+        if name in cited_paths:
+            return context  # The operator explicitly requested the full data block.
         # Reuses the cited-data admission of go.mod for its strict `go X.Y` line only; no other line is sent.
         data = _data_file(revision, [name], cited=True)
         if data is None:
@@ -1581,29 +1600,38 @@ def _frame_target(index, question, deadline):
     Python prints the innermost frame last, other runtimes first. An absolute path matching only a bare file name
     is someone else's file, not this repository's.
     """
-    located, sources, definitions = [], {}, {}
+    frames = _question_frames(question)
+    ordered = [f for f in frames if not f.python] + [f for f in reversed(frames) if f.python]
+    located, sources, definitions = {}, {}, {}
     matches = {}
-    for frame in _question_frames(question):
+    available = index.resolution_paths
+    for frame in ordered:
         _check_deadline(deadline)
         if frame.path not in matches:
-            matches[frame.path] = _frame_match(frame.path, index.entries)
+            matches[frame.path] = _frame_match(frame.path, available)
         path, depth = matches[frame.path]
         if path is None or not path.casefold().endswith(_INFERENCE_SUFFIXES):
             continue
         if frame.path.startswith("/") and depth < 2:
+            continue
+        if path in index.size_limits:
+            if not located:
+                return None  # The explicit path route reports the size of the required target.
             continue
         if path not in sources:
             source = read_inventory(index, [path]).files.get(path)
             sources[path] = source
             definitions[path] = question_focus.definitions(path, source) if source is not None else ()
         definition = question_focus.enclosing(definitions[path], frame.line)
-        if definition is not None and definition not in (d for d, _, _ in located):
-            located.append((definition, frame.line, frame.python))
-    ordered = [item for item in located if not item[2]] + [item for item in located if item[2]][::-1]
-    if not ordered:
+        if definition is not None:
+            # Recursion can repeat a definition. Keep the line nearest the failure.
+            located.setdefault(definition, frame.line)
+            if len(located) == 3:
+                break  # One target and at most two callers.
+    if not located:
         return None
-    (target, _, _), *callers = ordered
-    return target, [(d, _frame_rows(sources[d.path], d, line), sources[d.path]) for d, line, _ in callers[:2]]
+    (target, _), *callers = located.items()
+    return target, [(d, _frame_rows(sources[d.path], d, line), sources[d.path]) for d, line in callers]
 
 
 def _named_in_scope(index, question, deadline, *, callee=None):
@@ -1665,7 +1693,7 @@ def _with_named_callers(index, question, target, context, budget, *, previous=No
     leaf = functions[0].replace("::", ".").rsplit(".", 1)[-1]
     try:
         # Python can check the caller's binding against the already selected file.
-        callee = leaf if context.paths[0].casefold().endswith(".py") else None
+        callee = functions[0] if context.paths[0].casefold().endswith(".py") else None
         located = _named_in_scope(index, question, time.monotonic() + _INFERENCE_SECONDS, callee=callee)
         if located is None:
             # An unresolved mention does not supersede an approved caller.
@@ -1675,7 +1703,9 @@ def _with_named_callers(index, question, target, context, budget, *, previous=No
                 return previous
             return context
         named, files, targets = located
-        callers = [(definition, rows, files[definition.path]) for definition in named if definition.leaf != leaf
+        callers = [(definition, rows, files[definition.path]) for definition in named
+                   if ((definition.path, definition.name) != (context.paths[0], callee) if callee
+                       else definition.leaf != leaf)
                    for rows in (question_focus.call_rows(files[definition.path], definition, functions[0],
                                                          target_path=context.paths[0], targets=targets),)
                    if rows]
@@ -1696,31 +1726,35 @@ def _merged_block(text, paths, path, rows):
 def _with_companions(context, companions, budget):
     """Call sites of a caller named in the question (or of an outer frame) join the context.
 
-    A caller in a file already sent joins that file's block; any other caller gets its own block.
+    Try each in mention order. A caller that does not fit must not crowd out a smaller one.
     """
-    merged = dict(context.lines_by_path)
-    text, changed = context.text, False
+    best = context
     for definition, rows, source in companions:
-        known = merged.get(definition.path, ())
-        if not rows or known is None or set(rows) <= set(known) or privacy_flags({definition.path: source}):
+        path = definition.path
+        merged = dict(best.lines_by_path)
+        known = merged.get(path, ())
+        if not rows or known is None or privacy_flags({path: source}):
             continue
-        joined = _merged_block(text, tuple(merged), definition.path, rows) if definition.path in merged else None
-        if joined is not None:
-            text, merged[definition.path] = joined
-        elif definition.path in merged:
-            continue  # The file is sent in a shape that cannot take more rows.
+        rows = cross_file.caller_rows(path, source, rows)
+        if set(rows) <= set(known):
+            continue
+        if path in merged:
+            joined = _merged_block(best.text, best.paths, path, rows)
+            if joined is None:
+                continue  # The file is sent in a shape that cannot take more rows.
+            text, merged[path] = joined
         else:
-            text += "\n" + _numbered_source(f"chamador ou símbolo citado: {definition.name}",
-                                            {"path": definition.path, "lines": list(rows.items())})
-            merged[definition.path] = tuple(sorted(rows))
-        changed = True
-    if not changed:
-        return context
-    paths = tuple(merged)
-    lines = merged[paths[0]] if paths[0] == context.paths[0] and context.lines else context.lines
-    candidate = SourceContext(context.revision, paths, text, lines, context, lines_by_path=tuple(merged.items()),
-                              restorable=context.restorable)
-    return candidate if candidate.size_bytes <= budget else context
+            text = best.text + "\n" + _numbered_source(f"chamador ou símbolo citado: {definition.name}",
+                                                       {"path": path, "lines": list(rows.items())})
+            merged[path] = tuple(sorted(rows))
+        lines = merged[context.paths[0]] if context.lines else context.lines
+        # Keep the unadorned target for comparing follow-ups, and drop callers one at a time if space runs out.
+        candidate = SourceContext(context.revision, tuple(merged), text, lines, context,
+                                  fallback_factory=lambda previous=best: previous,
+                                  lines_by_path=tuple(merged.items()), restorable=context.restorable)
+        if candidate.size_bytes <= budget:
+            best = candidate
+    return best
 
 
 def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False, question=""):
@@ -1731,18 +1765,22 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
                           and len(functions) == 1 and "." in functions[0])
     qualified, mixed = (False, False) if language_qualified else _qualified_java_target(filenames, functions)
     available = index.entries
+    names = index.resolution_paths
     if (not filenames and not qualified and len(functions) == 1 and index.scope in available
             and PurePosixPath(index.scope).suffix.casefold() in SOURCE_EXTENSIONS - {".py", ".java"}):
         filenames = (index.scope,)
     requested = set()
     for filename in filenames:
         literal = _scope(filename)
-        matches = {p for p in (literal, f"{index.scope}/{literal}") if p in available}
+        matches = {p for p in (literal, f"{index.scope}/{literal}") if p in names}
         if not matches and "/" not in filename:
-            matches = {p for p in available if PurePosixPath(p).name == literal}
+            matches = {p for p in names if PurePosixPath(p).name == literal}
         if len(matches) != 1:
             raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
-        requested.update(matches)
+        path, = matches
+        if path in index.size_limits:
+            raise _capture_limit(index.size_limits[path])
+        requested.add(path)
     extensions = (".java",) if qualified else (".py", ".java")
     paths = sorted(requested) if requested else [
         p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
@@ -1822,32 +1860,61 @@ def _slice_context(revision: Revision, budget: int) -> SourceContext:
     return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
 
 
+def _attach_citations(context, note, data_text, data_rows):
+    """Keep required blocks and absence notes on every smaller approved selection."""
+    if context is None:
+        return None
+    body = context.text.partition("\n")[2] if context.text.startswith(envelope.LEGEND_HEAD) else context.text
+    text = "\n".join(part for part in (note, body, data_text) if part)
+    rows = (*context.lines_by_path, *data_rows)
+
+    def fallback():
+        return _attach_citations(context.fallback_context, note, data_text, data_rows)
+
+    def fit(limit):
+        return _attach_citations(context.fit_factory(limit - overhead), note, data_text, data_rows)
+
+    result = replace(context, text=text, paths=tuple(path for path, _ in rows), lines_by_path=rows,
+                     base_context=None, fallback_factory=fallback if context.may_reduce else None,
+                     fit_factory=fit if context.fit_factory else None)
+    overhead = result.size_bytes - context.size_bytes
+    return result
+
+
 def _with_cited_data(revision, budget, target, data_names, **options):
     """Cited data files follow the context the rest of the question selects, numbered and within the budget."""
     filenames, functions = target
     data_files, missing = _cited_data_files(revision, data_names)
     code = tuple(name for name in filenames if not _is_data(name))
-    if not data_files:
-        # Preserve the route of a question without data when no cited file was found.
-        context = _build_context(revision, budget, (code, functions), **options)
-        return _with_missing_note(context, missing)
-    # The legend is reserved too: the code context may come back as whole-file JSON, without one.
     blocks = _data_blocks(data_files)
-    reserve = _sized("\n".join(block for _, block in blocks.values())) + 1
-    if reserve > budget:
-        raise ValueError("O arquivo de dados citado excede o orçamento. Ajuste /orcamento.")
-    if not code and isinstance(functions, _AdjacentNames):
+    note = "\n".join(f"arquivo citado não encontrado no escopo: {name}" for name in missing)
+    data_text = "\n".join(block for _, block in blocks.values())
+    data_rows = tuple((path, numbers) for path, (numbers, _) in blocks.items())
+    if data_files and not code and isinstance(functions, _AdjacentNames):
         functions = ()  # A name beside a data file is a key in it, not a function.
-    if not code and not functions:
-        context = SourceContext(revision, (), "")
+    if data_files and not code and not functions:
+        result = _attach_citations(SourceContext(revision, (), ""), note, data_text, data_rows)
+        if result.size_bytes <= budget:
+            return result
     else:
-        context = _build_context(revision, budget - reserve, (code, functions), **options)
-    return _with_missing_note(_with_data(context, blocks, budget, required=True), missing)
+        # Numbered code already pays for the legend. Reserve only the added lines first.
+        # A JSON context or an escape can add the full legend or just its escape sentence.
+        reserve = sum(1 + len(part.encode("utf-8")) for part in (note, data_text) if part)
+        while reserve < budget:
+            context = _build_context(revision, budget - reserve, (code, functions), cited_paths=blocks.keys(), **options)
+            result = _attach_citations(context, note, data_text, data_rows)
+            if result.size_bytes <= budget:
+                return result
+            actual = result.size_bytes - context.size_bytes
+            if actual <= reserve:
+                break
+            reserve = actual
+    raise ValueError("Os dados citados excedem o orçamento. Ajuste /orcamento.")
 
 
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
                    question: str = "", previous: SourceContext | None = None,
-                   plan_limit: int | None = None) -> SourceContext:
+                   plan_limit: int | None = None, cited_paths=()) -> SourceContext:
     if revision.line is not None:
         return _slice_context(revision, budget)
     filenames, functions = target
@@ -1862,6 +1929,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                       include_config=revision.include_config, exact_python=exact_python, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
+    if index.scope in index.size_limits and (not filenames or scoped_java):
+        raise _capture_limit(index.size_limits[index.scope])
     if scoped_java and index.scope not in index.entries:
         raise ValueError("O arquivo Java selecionado está ausente ou fora dos limites de captura.")
     started = time.monotonic()
@@ -1874,12 +1943,12 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         except Exception:  # noqa: BLE001 - an implied target never fails a question the previous route answers
             context = None
         if context is not None:
-            return _with_referenced_data(_with_companions(context, companions, budget), revision, budget)
+            return _with_referenced_data(_with_companions(context, companions, budget), revision, budget, cited_paths)
     if previous is not None and not any(target):
         # An unproven follow-up must not widen the selection to the entire scope.
         return previous
     cited = target
-    target = _without_frames(target, index.entries)
+    target = _without_frames(target, index.resolution_paths)
     if any(target):
         try:
             context = _targeted_context(index, revision, budget, target, exact_java=exact_java,
@@ -1891,13 +1960,16 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             if (scoped_java or not functions or len(frames) != len(cited[0]) or _NEW_JAVA_METHOD_PREFIX.search(question)
                     or any(path.casefold().endswith(".java") for path in index.entries)):
                 raise
-            return _unnamed_context(revision, budget, frames, question)
+            return _unnamed_context(revision, budget, frames, question, cited_paths)
         context = _with_named_callers(index, question, target, context, budget, previous=previous)
-        return _with_referenced_data(context, revision, budget)
+        return _with_referenced_data(context, revision, budget, cited_paths)
     # Only the whole-file plan may drop files to make room for a long question.
     if plan_limit is not None:
         budget = min(budget, plan_limit)
-    order = [p for p in inventory_order(index.entries, {}) if index.entries[p].size <= budget]
+    # An unresolved name may fall through to the whole-file plan. Explicit data already has a block.
+    if cited_paths and not index.entries.keys() - cited_paths:
+        return SourceContext(revision, (), "")
+    order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]
     snapshot = read_inventory(index, order)
 
     def render(files: dict[str, str]) -> str:
@@ -1909,18 +1981,28 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if not selected:
         raise ValueError("Nenhum arquivo elegível cabe no contexto. Ajuste /escopo ou /orcamento.")
     _refuse_secrets(selected)
-    return SourceContext(revision, tuple(selected), render(selected))
+
+    def fit_whole_files(limit):
+        chosen = {}
+        for path, source in selected.items():
+            candidate = {**chosen, path: source}
+            if len(render(candidate).encode("utf-8")) <= limit:
+                chosen = candidate
+        return SourceContext(revision, tuple(chosen), render(chosen)) if chosen else None
+
+    return SourceContext(revision, tuple(selected), render(selected),
+                         fit_factory=fit_whole_files if len(selected) > 1 else None)
 
 
-def _unnamed_context(revision, budget, frames, question):
+def _unnamed_context(revision, budget, frames, question, cited_paths=()):
     """An absent or ambiguous name is dropped: the frames alone answer first, then what a question naming nothing
     gets (inference, then the whole-scope plan). Both stay within the same authorized scope."""
     if frames:
         try:
-            return _build_context(revision, budget, (frames, ()), question=question)
+            return _build_context(revision, budget, (frames, ()), question=question, cited_paths=cited_paths)
         except ValueError:
             pass  # The frames alone do not fit or resolve: the question is answered as if it named nothing.
-    return _build_context(revision, budget, ((), ()), question=question)
+    return _build_context(revision, budget, ((), ()), question=question, cited_paths=cited_paths)
 
 
 def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
@@ -1955,6 +2037,7 @@ class Prompt:
     system: str
     sources: SourceContext | None
     messages: list[dict]
+    history_bytes: int = field(default=0, init=False)
 
     @cached_property
     def text(self) -> str:
@@ -1980,6 +2063,11 @@ class Prompt:
             size += 1 + len(line.encode("utf-8"))
         if self.sources:
             size += self.sources.size_bytes + 1
+            if size > budget and self.sources.fit_factory:
+                candidate = self.sources.fit_factory(budget - (size - self.sources.size_bytes))
+                if candidate and _within_confirmed(candidate, self.sources):
+                    size += candidate.size_bytes - self.sources.size_bytes
+                    self.sources = candidate
             while size > budget and (base := self.sources.fallback_context):
                 if not _within_confirmed(base, self.sources):
                     break
@@ -1987,12 +2075,14 @@ class Prompt:
                 self.sources = base
 
         # Each JSON message includes a leading newline in the final wire text.
+        required = size
         while start and size < budget:
             pair_size = len(lines[start - 2].encode("utf-8")) + len(lines[start - 1].encode("utf-8")) + 2
             if size + pair_size > budget:
                 break
             size += pair_size
             start -= 2
+        self.history_bytes = size - required
         if start:
             del history[:start // 2]
             self.messages = self.messages[start:]
@@ -2021,6 +2111,17 @@ class Prompt:
                 require_identity(settings.model, execution)
         return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
 
+
+
+@dataclass(frozen=True)
+class PromptPreview:
+    """Local wire sizes and selected locations, without any message or file contents."""
+    prompt_bytes: int
+    source_bytes: int
+    history_bytes: int
+    turns: int
+    commit: str | None
+    lines_by_path: tuple[tuple[str, tuple[int, ...] | None], ...]
 
 
 @dataclass
@@ -2132,9 +2233,8 @@ class Conversation:
         if revision.line is None:
             _guard_java_signature(question, self.target[0], self.context.paths)
 
-    def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
-            *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
-        """Send one operator question. Only completed turns enter the history."""
+    def _prepare(self, question: str, settings: ChatSettings, source: GitScope | None):
+        """Bind, fit and check the exact prompt before any confirmation or transport."""
         limit = min(settings.budget, MAX_QUESTION_BYTES)
         if len(question) > limit or len(question.encode("utf-8")) > limit:
             raise ValueError(f"A pergunta excede o orçamento de {limit} bytes UTF-8.")
@@ -2153,6 +2253,21 @@ class Conversation:
             raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
         if privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
             raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
+        return revision, history, prompt, size
+
+    def preview(self, question: str, settings: ChatSettings, source: GitScope | None = None) -> PromptPreview:
+        # Binding a different target clears history in place. Preserve the live turn, even on failure.
+        trial = copy(self)
+        trial.history = self.history.copy()
+        revision, history, prompt, size = trial._prepare(question, settings, source)
+        selected = prompt.sources
+        return PromptPreview(size, selected.size_bytes if selected else 0, prompt.history_bytes, len(history),
+                             revision.commit if revision else None, selected.lines_by_path if selected else ())
+
+    def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
+            *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
+        """Send one operator question. Only completed turns enter the history."""
+        revision, history, prompt, size = self._prepare(question, settings, source)
         authorized = self.approved
         if (self.context or settings.provider == "claude-code") and not authorized:
             if confirm is None or not confirm(self.context):

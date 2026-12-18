@@ -118,6 +118,16 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(completion_texts(completer, "AJ"), ["ajuda"])
         self.assertEqual(completion_texts(completer, "texto /aj"), [])
 
+    def test_local_conversation_options_complete(self):
+        from anaconda_harness.terminal import completion_commands
+
+        completer = console_ui._ConsoleCompleter(completion_commands())
+        self.assertEqual(completion_texts(completer, "/orcamento pre"), ["prever"])
+        self.assertEqual(completion_texts(completer, "limpar m"), ["manter"])
+        self.assertEqual(completion_texts(completer, "/checkpoint o"), ["objetivo"])
+        self.assertEqual(completion_texts(completer, "/checkpoint sem"), ["sem-objetivo"])
+        self.assertEqual(completion_texts(completer, "/orcamento prever x"), [])
+
     def test_only_inventoried_paths_are_suggested_and_quotes_work(self):
         completer = console_ui._ConsoleCompleter(COMMANDS)
         completer.paths = ("src/main.py", "src pasta/modulo.py", "docs/guia.md")

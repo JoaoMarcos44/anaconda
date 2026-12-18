@@ -574,7 +574,7 @@ def _normalized(source):
 
 def _python_layout(source):
     """Lines inside multi-line strings are protected; tokenizer and parser must both accept the file."""
-    text = _normalized(source)
+    text = _normalized(source).removeprefix("\ufeff")
     try:
         tree = ast.parse(text)
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
@@ -820,6 +820,15 @@ def _layout(suffix, source):
     if suffix == ".py":
         return _python_layout(source)
     return _c_like_layout(source, suffix) if suffix in _C_LIKE else None
+
+
+def caller_rows(path, source, rows):
+    """Omit standalone comments from call sites, keeping literal text, imports and closing delimiters."""
+    layout = _layout(PurePosixPath(path).suffix.casefold(), source)
+    if layout is None:
+        return rows
+    comments = layout.comments - layout.protected
+    return {n: text for n, text in rows.items() if n not in comments}
 
 
 def _kept_comments(rows, comments, code):

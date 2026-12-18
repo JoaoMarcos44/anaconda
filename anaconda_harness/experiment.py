@@ -434,6 +434,8 @@ def main(argv=None):
     sub.add_parser("api-catalog", help="aviso de migração do antigo inventário HTTP")
     p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
     p.add_argument("--source-bytes", type=int, default=320)
+    p = sub.add_parser("context-check", help="medir busca e prévia em controles pareados de chamadas Python")
+    p.add_argument("--budget-bytes", type=int, default=3200, help="orçamento por prompt UTF-8, incluindo a pergunta")
     p = sub.add_parser("audit-fixture", help="criar revisões sintéticas para a auditoria normal")
     p.add_argument("--output", type=Path, required=True, help="novo diretório do repositório Git")
     p = sub.add_parser("audit-evaluate", help="consolidar julgamentos vinculados a auditorias do perfil")
@@ -449,6 +451,11 @@ def main(argv=None):
             value = evaluate_audits(args.profile, args.input)
         elif args.operation == "api-catalog":
             value = api_inventory()
+        elif args.operation == "context-check":
+            from .experiment_calls import check_callers
+
+            with tempfile.TemporaryDirectory(prefix="anaconda-context-") as tmp:
+                value = check_callers(Path(tmp), args.budget_bytes)
         elif args.operation == "offline":
             if args.source_bytes < 0:
                 raise ValueError("O orçamento deve ser não negativo.")

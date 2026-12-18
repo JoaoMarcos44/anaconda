@@ -45,6 +45,12 @@ Use `anaconda buscar "calcular_total" --repo . --scope src` no shell ou `/buscar
 
 A busca combina palavras na linha e no caminho com definições chamadas por uma função Python encontrada. Ela segue chamadas diretas no mesmo módulo e imports locais com uma resolução única. O resultado informa os sinais usados na pontuação e as linhas das chamadas. A busca devolve até 20 resultados no lote de até 32 arquivos. `coverage` distingue arquivos elegíveis, lidos e pesquisados, além das omissões por privacidade e limites da captura.
 
+Com `import loja.preco`, a busca e a conversa reconhecem `loja.preco.total()`. O mesmo vale para `from loja.preco import total`. A seleção verifica o caminho completo do módulo, inclusive os pacotes intermediários. Um parâmetro que substitua `loja` ou uma atribuição a `loja.preco.total` impede que a chamada seja atribuída à definição original.
+
+Um import direto dentro da função também pode resolver a chamada. Ele precisa aparecer antes dela, mesmo quando as duas instruções ocupam a mesma linha. Um import condicional ou uma atribuição concorrente deixa a relação incerta. O [ensaio local de chamadores](experimentos.md#chamadores-python-na-busca-e-na-prévia) permite medir a seleção sem enviar código.
+
+Quando dois nomes importam o mesmo módulo, a busca e a prévia verificam alterações no atributo pelos dois nomes. Um import direto de uma função conserva o objeto que estava disponível no momento do import. A análise considera atribuições e remoções visíveis no módulo e na própria função. Não acompanha modificações dinâmicas nem deduz a ordem de execução de outras funções.
+
 ### Complexidade das funções
 
 `anaconda analisar src` mostra a função de maior complexidade no lote selecionado. O relatório JSON da auditoria e a exportação Markdown apresentam até 128 funções ordenadas por complexidade, com nomes, caminhos e linhas. A análise parte de 1 por função e acrescenta uma unidade por decisão, incluindo condições, laços, tratadores de exceções, expressões condicionais, `assert`, operadores `and` e `or`, geradores e filtros de compreensões. Em `match`, conta cada caso que pode falhar. Métodos, funções aninhadas e assíncronas têm contagem própria. A contagem usa o corpo da definição e a convenção registrada em `cyclomatic_complexity.convention`.

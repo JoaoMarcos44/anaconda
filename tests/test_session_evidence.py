@@ -39,6 +39,8 @@ def _session(tmp_path, monkeypatch, files):
 @pytest.mark.parametrize("first, second", [
     ("Erro em src/a.py:2", "Erro em src/a.py:5"),
     ('File "src/a.py", line 2', 'File "src/a.py", line 5'),
+    (r'File "src\a.py", line 2', r'File "src\a.py", line 5'),
+    (r"Erro em src\a.py:2:4", r"Erro em src\a.py:5:4"),
     ("Confira total_pedido agora", "Confira saldo_conta agora"),
     ("Confira total_pedido() em src/a.py", "Confira saldo_conta agora"),
 ])
@@ -90,7 +92,10 @@ def test_changed_line_with_same_evidence_keeps_history_and_consent(session, monk
     assert chat.last_history_window == (4, 4)
 
 
-@pytest.mark.parametrize("alias", ["Erro em a.py:2", 'File "/checkout/src/a.py", line 2'])
+@pytest.mark.parametrize("alias", [
+    "Erro em a.py:2", 'File "/checkout/src/a.py", line 2',
+    r'File ".\src\a.py", line 2', r'Erro em "src\a.py:2:4"',
+])
 def test_equivalent_trace_paths_preserve_history_and_consent(session, alias):
     chat, ask, confirm, sent = session
     ask("Erro em src/a.py:2")
@@ -108,7 +113,7 @@ def test_equivalent_trace_paths_preserve_history_and_consent(session, alias):
     assert len(sent) == 3 and not chat.approved and not chat.history
 
 
-@pytest.mark.parametrize("prefix", ["Erro em a.py:", "total() em a.py:"])
+@pytest.mark.parametrize("prefix", ["Erro em a.py:", "total() em a.py:", r'File "src\a.py", line '])
 def test_invalid_frame_cannot_keep_approval_for_the_previous_path(session, prefix):
     limit = sys.get_int_max_str_digits()
     if not limit or limit + 1 + len(prefix) > ChatSettings().budget:
@@ -161,6 +166,15 @@ def test_trace_after_literal_file_narrows_sources(session):
     ask("Erro em src/a.py:5")
     assert "return 23" in sent[-1] and "return 17" not in sent[-1]
     assert chat.builds == confirm.call_count == 2
+
+
+def test_windows_literal_with_line_number_still_means_the_whole_file(session):
+    _, ask, confirm, sent = session
+    ask(r'File "src\a.py", line 5')
+    assert "return 23" in sent[-1] and "return 17" not in sent[-1]
+    ask(r"Veja src\a.py:5")
+    assert "return 17" in sent[-1] and "return 23" in sent[-1]
+    assert confirm.call_count == 2
 
 
 @pytest.mark.parametrize("second", ["Erro em src/a.py:5", "Confira saldo_conta agora"])
@@ -265,6 +279,22 @@ def test_general_question_reserves_serialized_bytes_before_selecting_files(tmp_p
     assert chat.context.text == sources
 
 
+def test_long_follow_up_can_reuse_a_subset_of_approved_whole_files(tmp_path, monkeypatch):
+    files = {"src/a.py": "x = 1\n", "src/b.py": "# comentário\n" * 13}
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = 'E se a "ação" 🌱 se repetir?\n' * 20
+    sources = 'Fontes Git em JSON\n{"src/a.py":"x = 1\\n"}'
+    message = json.dumps({"role": "user", "content": question}, ensure_ascii=False, separators=(",", ":"))
+    expected = "\n".join([ChatSettings().instructions, sources, message])
+    budget = len(expected.encode("utf-8"))
+
+    assert ask("Explique o projeto", budget=budget)["selected"] == ["src/a.py", "src/b.py"]
+    assert ask(question, budget=budget)["selected"] == ["src/a.py"]
+    assert sent[-1] == expected and chat.last_history_window == (0, 1)
+    assert ask("E agora?", budget=budget)["selected"] == ["src/a.py", "src/b.py"]
+    assert confirm.call_count == chat.builds == 1 and chat.hits == 2
+
+
 @pytest.mark.parametrize("repeat_path", [True, False])
 def test_repeated_target_refreshes_named_callers(tmp_path, monkeypatch, repeat_path):
     files = {
@@ -352,6 +382,7 @@ def test_python_caller_requires_confirmation(tmp_path, monkeypatch, caller, line
      "        somar,\n    )\n    return somar()", (1, 2, 4, 5, 6, 7)),
     ("def emitir_nota(): return somar()\nfrom .a import total as somar", (1, 2)),
     ("def emitir_nota():\n    return somar()\n    from .a import total as somar", ()),
+    ("def emitir_nota(): somar(); from .a import total as somar", ()),
     ("from . import a as calc\ndef emitir_nota(): return calc.total()", (1, 2)),
     ("import src.a as calc\ndef emitir_nota(): return calc.total()", (1, 2)),
     ("from . import other as calc\ndef emitir_nota(): return calc.total()", ()),
@@ -560,6 +591,60 @@ def test_homonymous_targets_need_evidence_linking_the_caller(tmp_path, monkeypat
     assert confirm.call_count == 1 and len(chat.history) == 2
 
 
+def test_python_named_caller_accepts_utf8_bom(tmp_path, monkeypatch):
+    files = {
+        "src/a.py": "\ufeffdef total_pedido(): return 17\n",
+        "src/b.py": "\ufefffrom .a import total_pedido as somar\ndef emitir_nota(): return somar()\n",
+    }
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Confira total_pedido() em src/a.py para emitir_nota")["selected"] == ["src/a.py", "src/b.py"]
+    assert "return somar()" in sent[-1]
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2)
+
+
+@pytest.mark.parametrize("call, proven", [
+    ("total()", False), ("outra.total()", False), ("Caixa.total()", True), ("calc.Conta.total()", True),
+])
+def test_named_caller_of_class_method_requires_the_right_receiver(tmp_path, monkeypatch, call, proven):
+    files = {
+        "src/a.py": "class Conta:\n    @staticmethod\n    def total(): return 17\n",
+        "src/b.py": "from .a import Conta as Caixa\nfrom . import a as calc\ndef emitir_nota(outra): return " + call + "\n",
+    }
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    result = ask("Confira método `Conta.total` em src/a.py para emitir_nota")
+    assert result["selected"] == (["src/a.py", "src/b.py"] if proven else ["src/a.py"])
+    assert ("def emitir_nota" in sent[-1]) == proven
+
+
+@pytest.mark.parametrize("caller", [
+    "from .a import total_pedido as somar\ndef emitir_nota(): return somar()\n",
+    "from . import a as calc\ndef emitir_nota(): return calc.total_pedido()\n",
+])
+def test_python_named_caller_excludes_rebound_target(tmp_path, monkeypatch, caller):
+    files = {
+        "src/a.py": "def total_pedido(): return 17\n\ntotal_pedido = outra_funcao\n",
+        "src/b.py": caller,
+    }
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Confira total_pedido() em src/a.py para emitir_nota")["selected"] == ["src/a.py"]
+    assert "def emitir_nota" not in sent[-1]
+
+
+@pytest.mark.parametrize("repeat_path", [True, False])
+def test_python_caller_can_have_the_same_method_name_as_the_target(tmp_path, monkeypatch, repeat_path):
+    files = {
+        "src/a.py": "class Conta:\n    @staticmethod\n    def total(): return 17\n",
+        "src/b.py": "from .a import Conta as Origem\nclass Caixa:\n    def total(self): return Origem.total() + 2\n",
+    }
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Confira método `Conta.total` em src/a.py")["selected"] == ["src/a.py"]
+    reference = " em src/a.py" if repeat_path else ""
+    result = ask(f"Explique método `Conta.total`{reference} para Caixa.total")
+    assert result["selected"] == ["src/a.py", "src/b.py"]
+    assert "return Origem.total() + 2" in sent[-1]
+    assert confirm.call_count == 2
+
+
 @pytest.mark.parametrize("target, statement, start, end", [
     ("total()", "from .a import total", "total(", ")"),
     ("método `Conta.total`", "from .a import Conta as Caixa", "Caixa(", ").total()"),
@@ -648,3 +733,137 @@ def test_caller_import_keeps_only_the_used_alias_across_turns(tmp_path, monkeypa
         assert f"total as {alias}" in sent[-1] and f"return {alias}()" in sent[-1]
         assert "codigo_auxiliar" not in sent[-1] and len(chat.history) == 1
     assert confirm.call_count == 3
+
+
+@pytest.mark.parametrize("budget", [2400, 32000])
+@pytest.mark.parametrize("position", ["import", "signature", "after"])
+def test_caller_comments_do_not_displace_code(tmp_path, monkeypatch, position, budget):
+    comments = "    # anotação sobre outro cálculo\n" * 100
+    source = ("from .a import (\n" + (comments if position == "import" else "")
+              + "    total as somar,\n)\n\nasync def emitir_nota(\n    itens,\n):\n"
+              + (comments if position == "signature" else "") + "    valor = somar(itens)\n"
+              + ("    # " + "anotação " * 300 + "\n" if position == "after" else "") + "    return valor\n")
+    files = {"src/a.py": "def total(itens): return sum(itens)\n", "src/b.py": source}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    result = ask("Confira total() em src/a.py para emitir_nota", budget=budget)
+    assert result["selected"] == ["src/a.py", "src/b.py"]
+    rows = dict(confirm.call_args.args[0].lines_by_path)["src/b.py"]
+    assert rows == tuple(n for n, text in enumerate(source.splitlines(), 1) if text and "#" not in text)
+    assert "anotação" not in sent[-1]
+    assert "total as somar" in sent[-1] and "valor = somar(itens)" in sent[-1] and "return valor" in sent[-1]
+
+
+def test_python_caller_keeps_literal_hashes_and_inline_comments(tmp_path, monkeypatch):
+    source = ('\ufefffrom .a import total as calcular\r\n'
+              'def emitir_nota():\r\n    # fora\r\n    return calcular("""loja\r\n'
+              '# conteúdo do texto\r\nfim""")  # unidade\r\n')
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, {
+        "src/a.py": "def total(itens): return len(itens)\n", "src/b.py": source,
+    })
+    ask("Confira total() em src/a.py para emitir_nota")
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 4, 5, 6)
+    assert "# conteúdo do texto" in sent[-1] and "# unidade" in sent[-1] and "# fora" not in sent[-1]
+
+
+def test_trace_caller_comments_do_not_displace_frame(tmp_path, monkeypatch):
+    source = "def emitir_nota():\n" + "    # fora\n" * 180 + "    return total()\n"
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, {
+        "src/a.py": "def total():\n    return 17\n", "src/b.py": source,
+    })
+    ask('File "src/b.py", line 182, in emitir_nota\nFile "src/a.py", line 2, in total', budget=2400)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 182)
+    assert "182|    return total()" in sent[-1] and "# fora" not in sent[-1]
+
+
+@pytest.mark.parametrize("large_first", [True, False])
+def test_oversized_caller_does_not_displace_another_caller(tmp_path, monkeypatch, large_first):
+    files = {
+        "src/a.py": "def total(itens): return len(itens)\n",
+        "src/b.py": "from .a import total\ndef emitir_nota(): return total('" + "x" * 900 + "')\n",
+        "src/c.py": "from .a import total\ndef fechar_caixa(): return total('dia')\n",
+    }
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    names = "emitir_nota e fechar_caixa" if large_first else "fechar_caixa e emitir_nota"
+    result = ask(f"Confira total() em src/a.py para {names}", budget=2400)
+    assert result["selected"] == ["src/a.py", "src/c.py"]
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/c.py"] == (2,)
+    assert "total('dia')" in sent[-1] and "xxx" not in sent[-1]
+
+
+def test_growing_question_drops_only_the_last_caller(tmp_path, monkeypatch):
+    files = {
+        "src/a.py": "def total(): return 17\n",
+        "src/b.py": "from .a import total\ndef emitir_nota(): return total() + 2\n",
+        "src/c.py": "from .a import total\ndef fechar_caixa(): return total() + 9\n",
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    first = "Confira total() em src/a.py para emitir_nota e fechar_caixa"
+    full = ask(first, budget=2700)
+    assert full["selected"] == list(files)
+    approved = chat.context
+    # The full set is one byte too large. The first caller alone still fits.
+    padding = 2700 - full["prompt_bytes"] + len(first.encode()) + 1
+    result = ask("x" * padding, budget=2700)
+    assert result["selected"] == ["src/a.py", "src/b.py"]
+    assert "total() + 2" in sent[-1] and "total() + 9" not in sent[-1]
+    assert chat.context is approved and confirm.call_count == 1
+    assert ask("E agora?", budget=2700)["selected"] == list(files)
+
+
+@pytest.mark.parametrize("target, expression", [
+    ("total()", "loja.preco.total()"),
+    ("método `Conta.total`", "loja.preco.Conta.total()"),
+    ("método `Conta.total`", "loja.preco.Conta().total()"),
+])
+@pytest.mark.parametrize("local", [False, True])
+def test_dotted_import_keeps_the_right_origin_with_the_call(tmp_path, monkeypatch, target, expression, local):
+    imports = "import loja.preco\nimport loja.outro\n"
+    source = ("def emitir_nota():\n    " + imports.replace("\n", "\n    ") if local
+              else imports + "def emitir_nota():\n    ")
+    definitions = ("def total(): return 17\nclass Conta:\n    @staticmethod\n    def total(): return 23\n"
+                   + "# fora\n" * 60)
+    files = {
+        "src/loja/preco.py": definitions,
+        "src/loja/outro.py": definitions.replace("17", "98").replace("23", "99"),
+        "src/venda.py": source + f"return {expression}\n",
+    }
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    result = ask(f"Confira {target} em src/loja/preco.py para emitir_nota", budget=2400)
+    assert result["selected"] == ["src/loja/preco.py", "src/venda.py"]
+    assert "import loja.preco" in sent[-1] and "import loja.outro" not in sent[-1]
+    assert f"return {expression}" in sent[-1]
+    assert len(dict(confirm.call_args.args[0].lines_by_path)["src/venda.py"]) == 3
+
+
+@pytest.mark.parametrize("code", [
+    "def emitir_nota(loja): return loja.preco.total()\n",
+    "def emitir_nota(): return loja.total()\n",
+    "def emitir_nota(): return loja.outro.total()\n",
+    "def emitir_nota(): return [loja.preco.total() for loja in itens]\n",
+    "def emitir_nota():\n    import loja.outro\n    return loja.preco.total()\n",
+    "def emitir_nota():\n    return loja.preco.total()\n    import loja.preco\n",
+    "def emitir_nota():\n    loja.preco = outra\n    return loja.preco.total()\n",
+    "loja.preco = outra\ndef emitir_nota(): return loja.preco.total()\n",
+    "loja.preco.total = outra\ndef emitir_nota(): return loja.preco.total()\n",
+    "def emitir_nota():\n    loja.preco.total = outra\n    return loja.preco.total()\n",
+])
+def test_unproven_dotted_import_never_adds_a_caller(tmp_path, monkeypatch, code):
+    files = {
+        "src/loja/preco.py": "def total(): return 17\n",
+        "src/loja/outro.py": "def total(): return 99\n",
+        "src/venda.py": "import loja.preco\n" + code,
+    }
+    _, ask, _, _ = _session(tmp_path, monkeypatch, files)
+    result = ask("Confira total() em src/loja/preco.py para emitir_nota")
+    assert result["selected"] == ["src/loja/preco.py"]
+
+
+@pytest.mark.parametrize("statement", ["loja.preco.Conta.total = outra", "loja.preco.Conta = Outra"])
+def test_dotted_class_caller_rejects_replaced_members(tmp_path, monkeypatch, statement):
+    files = {
+        "src/loja/preco.py": "class Conta:\n    def total(self): return 17\n",
+        "src/venda.py": f"import loja.preco\n{statement}\ndef emitir_nota(): return loja.preco.Conta().total()\n",
+    }
+    _, ask, _, _ = _session(tmp_path, monkeypatch, files)
+    result = ask("Confira método `Conta.total` em src/loja/preco.py para emitir_nota")
+    assert result["selected"] == ["src/loja/preco.py"]

@@ -235,6 +235,38 @@ def test_python_caller_named_in_the_question_sends_its_call_site(tmp_path):
     assert {4, 11, 12, 13, 14} <= sent and not {5, 6, 7} & sent
 
 
+@pytest.mark.parametrize("body, is_call", [
+    ("\n    return totalPedido()\n", True),
+    (" return totalPedido() ", True),
+    ("\n    return 2 // totalPedido()\n", False),
+    (' return len("totalPedido()") ', False),
+    ("\n    /* totalPedido() */ return 2\n", False),
+])
+def test_go_named_caller_ignores_spelling_in_comments_and_strings(tmp_path, body, is_call):
+    pytest.importorskip("tree_sitter_go")
+    target = "envio/pedido.go"
+    caller = "envio/caixa.go"
+    revision = _revision(tmp_path, {
+        target: "package envio\nfunc totalPedido() int {\n    return 17\n}\n" + FILLER,
+        caller: f"package envio\nfunc fecharCaixa() int {{{body}}}\n",
+    })
+    context = _context(revision, f"Confira totalPedido() em {target} para fecharCaixa")
+    assert context.paths == ((target, caller) if is_call else (target,))
+
+
+def test_go_caller_keeps_raw_strings_but_not_standalone_comments(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    target, caller = "envio/pedido.go", "envio/caixa.go"
+    revision = _revision(tmp_path, {
+        target: "package envio\nfunc totalPedido(s string) int {\n    return len(s)\n}\n" + FILLER,
+        caller: ("package envio\nfunc fecharCaixa() int {\n    n := totalPedido(`itens\n// literal\n`)\n"
+                 "    // observação\n    return n // quantidade\n}\n"),
+    })
+    context = _context(revision, f"Confira totalPedido() em {target} para fecharCaixa")
+    assert dict(context.lines_by_path)[caller] == (2, 3, 4, 5, 7, 8)
+    assert "// literal" in context.text and "// quantidade" in context.text and "// observação" not in context.text
+
+
 # --- Classes 2 e 7: whole files are lean and bring their dependencies ---
 
 PY_RUN = "from a.conv import to_rows\n\n\ndef main(data):\n    return total(to_rows(data))\n\n\ndef total(rows):\n    return len(rows)\n"

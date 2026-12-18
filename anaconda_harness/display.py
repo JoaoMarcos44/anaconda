@@ -128,7 +128,7 @@ class ErrorContext:
     in_doctor: bool = False
     timeout_seconds: int | None = None
     timeout_stage: str | None = None
-    read_refusal: str | None = None  # reader: control, encoding or type
+    read_refusal: str | None = None  # reader: control, encoding, type or size
 
     @classmethod
     def of(cls, exc, **kwargs) -> "ErrorContext":
@@ -188,8 +188,12 @@ def human_error(text: str, *, console: bool, repo=None, conversation: bool = Fal
     """
     if context is None:
         context = ErrorContext(conversation=conversation, in_doctor=in_doctor)
-    if text == "Arquivo indisponível no escopo permitido." and context.read_refusal in _READ_REFUSALS:
-        return _READ_REFUSALS[context.read_refusal][console]
+    if text == "Arquivo indisponível no escopo permitido.":
+        if context.read_refusal == "size":
+            from .snapshot import MAX_FILE_BYTES
+            return f"O arquivo excede o limite de {MAX_FILE_BYTES // 1024} KiB da leitura local."
+        if context.read_refusal in _READ_REFUSALS:
+            return _READ_REFUSALS[context.read_refusal][console]
     if text in _CASE_ERRORS:
         return _CASE_ERRORS[text][console]
     if text == "Git command failed" and repo is not None and (hint := repository_hint(repo, console=console)):

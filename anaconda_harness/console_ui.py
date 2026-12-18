@@ -187,6 +187,7 @@ class _ConsoleCompleter(Completer):
             command, argument = "investigar CLASSE", argument.split(maxsplit=1)[1] if len(argument.split()) > 1 else ""
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
                    "contexto": ("on", "off"), "config": ("on", "off"), "lentes": ("auto", "off", "cobertura"),
+                   "orcamento": ("prever",), "limpar": ("manter",), "checkpoint": ("objetivo", "sem-objetivo"),
                    "fatiar": ("off",), "caso": ("off",), "investigar": ("off",),
                    "investigar CLASSE": ("criar", "detalhes")}
         if command in choices:
