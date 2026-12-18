@@ -1,4 +1,4 @@
-"""TUI/CLI simples e didática: textos para pessoas mudam; JSON, códigos de saída e exportação não."""
+"""Check instructional CLI output and preserve machine-readable contracts."""
 from __future__ import annotations
 
 import io
@@ -46,7 +46,7 @@ def _console(lines, data_dir, monkeypatch, capsys):
     return capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- itens 1, 2, 7, 9, 13: /analisar
+# ---------------------------------------------------------------- items 1, 2, 7, 9, 13: /analisar
 
 
 def test_analysis_explains_rules_names_the_secret_file_and_hides_jargon(project, monkeypatch, capsys):
@@ -139,7 +139,7 @@ def test_ast_counts_move_to_cache_view():
     assert "ASTs na última análise local: preparadas 2 · reutilizadas 0" in out.getvalue()
 
 
-# ---------------------------------------------------------------- item 5: escopo e erros em português
+# Item 5 covers localized scope and error messages.
 
 
 def test_missing_scope_is_refused_at_once(project, monkeypatch, capsys):
@@ -192,7 +192,7 @@ def test_git_errors_are_shown_in_portuguese_with_a_next_step(message, expected):
     assert plain.startswith("ANACONDA: " + expected) and "Git " + "command" not in plain and plain != "ANACONDA: " + expected
 
 
-# ---------------------------------------------------------------- itens 3 e 4: rótulos e relatório
+# Items 3 and 4 cover labels and reports.
 
 
 def test_saved_views_use_portuguese_labels_and_empty_state(project, monkeypatch, capsys):
@@ -214,7 +214,7 @@ def test_export_keeps_markdown_escapes(project, monkeypatch, capsys):
     assert terminal._screen_markdown("audit\\_1 C\\:\\\\U 2026\\-12 &lt;b&gt; &amp;lt;") == "audit_1 C:\\U 2026-12 <b> &lt;"
 
 
-# ---------------------------------------------------------------- itens 6, 13, 14: boas-vindas, histórico, nomes
+# Items 6, 13 and 14 cover welcome, history and names.
 
 
 def test_plain_welcome_uses_numbered_steps(monkeypatch, capsys, tmp_path):
@@ -281,12 +281,12 @@ def test_investigate_shows_a_human_summary_and_details_on_request(capsys):
     out = capsys.readouterr().out
     assert "CWE-89 · " in out and "Lente injecao:" in out and "Lente injecao ativada. Ativas agora: injecao." in out
     assert "- source:" not in out and "Bucket" not in out and "bucket" not in out
-    assert session.lentes == ("injecao",)
+    assert session.lenses == ("injecao",)
     session.execute("/investigar CWE-89 detalhes")
     assert "- source:" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- itens 10, 11, 12: CLI
+# ---------------------------------------------------------------- items 10, 11, 12: CLI
 
 
 def test_rules_are_text_on_a_tty_and_json_elsewhere(rich_tty, capsys, monkeypatch):
@@ -324,7 +324,7 @@ def test_unrelated_option_gets_no_suggestion():
     assert cli_help._suggestion("unrecognized arguments: --rep", options) == "--repo"
 
 
-# ---------------------------------------------------------------- E2E em console real (rodada 3)
+# Round 3 end-to-end console checks
 
 
 def _pipe_console(columns=80):
@@ -411,7 +411,7 @@ def test_session_activates_its_console_for_confirmations(monkeypatch, tmp_path):
 
 def test_lens_signal_counts_use_the_singular(rich_tty, capsys):
     from anaconda_harness import lens_ui
-    lens_ui._auto_rico({"lentes": [{"lente": "injecao", "sinais": ["a.py:1 (sink)"]}]})
+    lens_ui._rich_auto({"lentes": [{"lente": "injecao", "sinais": ["a.py:1 (sink)"]}]})
     out = capsys.readouterr().out
     assert "1 sinal" in out and "1 sinais" not in out
 

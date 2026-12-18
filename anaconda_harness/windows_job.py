@@ -86,7 +86,7 @@ def _checked(result, function, arguments):
 
 
 @contextmanager
-def _job_for(pid, limites=None):
+def _job_for(pid, resource_limits=None):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     handle, dword, boolean = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
     signatures = (
@@ -110,13 +110,13 @@ def _job_for(pid, limites=None):
     try:
         limits = _ExtendedLimits()
         limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if limites is not None:
+        if resource_limits is not None:
             # JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS; the launcher counts too.
             limits.BasicLimitInformation.LimitFlags |= 0x200 | 0x8
-            limits.JobMemoryLimit = limites.memoria_bytes
-            limits.BasicLimitInformation.ActiveProcessLimit = limites.max_processos
+            limits.JobMemoryLimit = resource_limits.memory_bytes
+            limits.BasicLimitInformation.ActiveProcessLimit = resource_limits.max_processes
         kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
-        if limites is not None:
+        if resource_limits is not None:
             # JobObjectBasicUIRestrictions: HANDLES | READCLIPBOARD | WRITECLIPBOARD | SYSTEMPARAMETERS
             # | DISPLAYSETTINGS | GLOBALATOMS | DESKTOP | EXITWINDOWS. The login path keeps its UI.
             restrictions = wintypes.DWORD(0xFF)
@@ -137,11 +137,11 @@ def _job_for(pid, limites=None):
 @contextmanager
 def job_process(argv, *, interactive=False, **options):
     # The trusted launcher waits on the pipe. No provider code can run before assignment.
-    limites = options.pop("limites", None)
+    resource_limits = options.pop("resource_limits", None)
 
     def job(pid):
         # Without limits, keep the one-argument call that callers and tests rely on.
-        return _job_for(pid) if limites is None else _job_for(pid, limites)
+        return _job_for(pid) if resource_limits is None else _job_for(pid, resource_limits)
 
     base = getattr(sys, "_base_executable", None)
     if not isinstance(base, str) or not Path(base).is_absolute():

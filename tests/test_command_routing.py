@@ -164,7 +164,7 @@ def test_console_recovers_from_unknown_command_without_provider(repo, tmp_path, 
     assert "saldo = 17" in captured.out
 
 
-def test_analisar_relative_path_enforces_selected_scope(repo, tmp_path, capsys):
+def test_analyze_relative_path_enforces_selected_scope(repo, tmp_path, capsys):
     opts = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "ledger")]
     assert cli.main(["analisar", "src/um arquivo.py", *opts]) == 0
     assert "audit_" in capsys.readouterr().out

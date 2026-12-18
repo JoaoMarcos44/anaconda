@@ -1,4 +1,4 @@
-"""Ciclo 8b: safe caminho idioms with vulnerable twins (python, typescript, java, go, rust).
+"""Cycle 8b: safe path idioms with vulnerable twins (python, typescript, java, go, rust).
 
 Each SAFE probe must not select caminho; each VULN twin must. Probes listed in ABERTOS are known open (safe forms
 still flagged, or a pre-existing hole that clears a twin) and are strict xfails.
@@ -14,37 +14,37 @@ def D(t):
     return textwrap.dedent(t).lstrip("\n")
 
 
-def PY(corpo, extra=""):
+def PY(body, extra=""):
     return {"app/files.py": "import os\nfrom pathlib import Path\n\nfrom flask import abort, request, send_file\n" + extra
             + "\nBASE = \"/srv/files\"\n\n\ndef download():\n    name = request.args[\"name\"]\n"
-            + textwrap.indent(D(corpo), "    ")}
+            + textwrap.indent(D(body), "    ")}
 
 
-def GO(corpo, imports='"net/http"\n\t"os"\n\t"path/filepath"'):
+def GO(body, imports='"net/http"\n\t"os"\n\t"path/filepath"'):
     return {"files/h.go": "package files\n\nimport (\n\t" + imports + "\n)\n\nconst root = \"/srv/files\"\n\n"
             "func Download(w http.ResponseWriter, r *http.Request) {\n\tname := r.URL.Query().Get(\"f\")\n"
-            + textwrap.indent(D(corpo), "\t") + "}\n"}
+            + textwrap.indent(D(body), "\t") + "}\n"}
 
 
-def TS(corpo, extra=""):
+def TS(body, extra=""):
     return {"src/files.ts": "import path from \"node:path\";\nimport fs from \"node:fs\";\nimport express from \"express\";\n"
             + extra + "\nconst ROOT = \"/srv/files\";\nexport const app = express();\n\n"
             "app.get(\"/f\", (req, res) => {\n  const name = String(req.query.name);\n"
-            + textwrap.indent(D(corpo), "  ") + "});\n"}
+            + textwrap.indent(D(body), "  ") + "});\n"}
 
 
-def JAVA(corpo, extra=""):
+def JAVA(body, extra=""):
     return {"src/main/java/com/app/Files.java": "package com.app;\n\nimport java.io.IOException;\nimport java.nio.file.*;\n"
             + extra + "import org.springframework.web.bind.annotation.*;\n\n@RestController\npublic class Files2 {\n"
             "    private static final Path BASE = Paths.get(\"/srv/files\").toAbsolutePath().normalize();\n\n"
             "    @GetMapping(\"/f\")\n    public byte[] get(@RequestParam String name) throws IOException {\n"
-            + textwrap.indent(D(corpo), "        ") + "    }\n}\n"}
+            + textwrap.indent(D(body), "        ") + "    }\n}\n"}
 
 
-def RS(corpo, extra=""):
+def RS(body, extra=""):
     return {"src/files.rs": "use axum::extract::Path;\nuse std::path::PathBuf;\n" + extra
             + "\nconst ROOT: &str = \"/srv/files\";\n\npub async fn get(Path(name): Path<String>) -> Option<Vec<u8>> {\n"
-            + textwrap.indent(D(corpo), "    ") + "}\n"}
+            + textwrap.indent(D(body), "    ") + "}\n"}
 
 
 S = {}
@@ -462,7 +462,7 @@ S["go-inline-helper"] = (True, {"files/h.go": D('''
 S["go-inline-helper-cru"] = (False, {"files/h.go": S["go-inline-helper"][1]["files/h.go"].replace(
     "return fallback", "return name")})
 
-# extra kept-probes for the ciclo 8b credits
+# extra kept-probes for the cycle 8b credits
 S["py-normpath-raiz-sem-lstrip"] = (False, PY('''
     rel = os.path.normpath("/" + name)
     return send_file(os.path.join(BASE, rel))
@@ -539,7 +539,7 @@ S["ts-arrow-curta-vulneravel"] = (False, TS('''
 '''))
 
 
-ABERTOS = {
+OPEN = {
     "go-validpath": "open: fs.ValidPath guard not credited (backslash is valid in a ValidPath on Windows)",
     "py-pathname-excl": "open: Path(x).name + '..' exclusion: the Path(...) call itself is a sink",
     "java-getfilename-excl": "open: Paths.get(x) inside the basename form is a sink of its own",
@@ -548,10 +548,10 @@ ABERTOS = {
 }
 
 
-@pytest.mark.parametrize("nome", [pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=ABERTOS[n]))
-                                  if n in ABERTOS else n for n in sorted(S)])
-def test_caminho2_sonda(nome):
-    seguro, arquivos = S[nome]
-    escolha = lenses.selecionar(arquivos)
-    assert not escolha.esgotado
-    assert ("caminho" in [l.id for l in escolha.lentes]) != seguro, nome
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=OPEN[n]))
+                                  if n in OPEN else n for n in sorted(S)])
+def test_path2_probe(name):
+    safe, files = S[name]
+    choice = lenses.select(files)
+    assert not choice.exhausted
+    assert ("caminho" in [l.id for l in choice.lenses]) != safe, name

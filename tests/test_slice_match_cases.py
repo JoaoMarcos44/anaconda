@@ -10,16 +10,16 @@ def _graph(source, line):
     return slice_text(source, line)["graph"]
 
 
-GUARDA = ("def f(cmd, limite):\n    valor = 0\n    match cmd:\n        case [valor] if valor > limite:\n"
+GUARD = ("def f(cmd, limite):\n    valor = 0\n    match cmd:\n        case [valor] if valor > limite:\n"
           "            return valor\n        case _:\n            return 0\n")
 
 
 def test_bare_capture_is_the_definition_used_by_the_case_body():
-    assert _slice(GUARDA, 5) == ([1, 3, 4, 5], [])
+    assert _slice(GUARD, 5) == ([1, 3, 4, 5], [])
 
 
 def test_last_case_is_controlled_by_earlier_case_and_its_guard_reads():
-    assert _slice(GUARDA, 7) == ([1, 3, 4, 6, 7], [])
+    assert _slice(GUARD, 7) == ([1, 3, 4, 6, 7], [])
 
 
 def test_star_and_as_captures_are_definitions():
@@ -80,16 +80,16 @@ def test_guard_read_of_own_capture_does_not_reach_earlier_definition():
     assert _slice(source, 5) == ([1, 3, 4, 5], [])
 
 
-MULTILINHA = ("def f(p, limite):\n    match p:\n        case [a,\n              b] if (a >\n"
+MULTILINE = ("def f(p, limite):\n    match p:\n        case [a,\n              b] if (a >\n"
               "                     limite):\n            return b\n")
 
 
 def test_multi_line_header_is_one_range():
-    assert _slice(MULTILINHA, 6) == ([1, 2, 3, 4, 5, 6], [])
+    assert _slice(MULTILINE, 6) == ([1, 2, 3, 4, 5, 6], [])
 
 
 def test_criterion_inside_multi_line_header_selects_case():
-    assert _slice(MULTILINHA, 4) == ([1, 2, 3, 4, 5], [])
+    assert _slice(MULTILINE, 4) == ([1, 2, 3, 4, 5], [])
 
 
 TRES = ("def f(cmd):\n    match cmd:\n        case 1:\n            r = 1\n        case 2:\n            r = 2\n"
@@ -139,7 +139,7 @@ def test_capture_from_failed_guard_reaches_later_case():
 
 
 def test_case_is_a_graph_node():
-    graph = _graph(MULTILINHA, 6)
+    graph = _graph(MULTILINE, 6)
     cases = [node for node in graph["nodes"] if node["type"] == "match_case"]
     assert [(node["line"], node["end_line"]) for node in cases] == [(3, 5)]
     assert "match_guards" in graph["approximations"]

@@ -125,3 +125,5 @@ A execução com modelos é explícita e registra cada tentativa em um diário l
 .\.venv\Scripts\python.exe -m pip install ".[test]"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
+
+Consulte as [mudanças de nomes na API Python](docs/python-names.md) para atualizar scripts que importam módulos internos.

@@ -9,34 +9,34 @@ import pytest
 
 from anaconda_harness import lenses
 
-LENTE = "ssrf_xxe_redirect"
-SUFIXOS = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
-CREDITADOS: list = []
-MANTIDOS: list = []
+LENS = "ssrf_xxe_redirect"
+SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
+CREDITED: list = []
+KEPT: list = []
 
 
-def _ids(linguagem: str, codigo: str, extra: dict[str, str] | None = None) -> list[str]:
-    textos = {f"src/caso.{SUFIXOS[linguagem]}": codigo, **(extra or {})}
-    return [l.id for l in lenses.selecionar(textos).lentes]
+def _ids(language: str, code: str, extra: dict[str, str] | None = None) -> list[str]:
+    texts = {f"src/caso.{SUFFIXES[language]}": code, **(extra or {})}
+    return [l.id for l in lenses.select(texts).lenses]
 
 
-def _add(tabela: list, classe: str, linguagem: str, *codigos, extra: dict[str, str] | None = None) -> None:
-    for codigo in codigos:
-        tabela.append(pytest.param(linguagem, codigo, extra, id=f"{classe}-{linguagem}-{len(tabela)}"))
+def _add(table: list, class_name: str, language: str, *codes, extra: dict[str, str] | None = None) -> None:
+    for code in codes:
+        table.append(pytest.param(language, code, extra, id=f"{class_name}-{language}-{len(table)}"))
 
 
 # ---------------------------------------------------------------- C1: exact-host allowlist on the parsed URL
 _C1_PY = ('import requests\nfrom urllib.parse import urlparse\n\n{const}\n\n\ndef fetch(request):\n'
           '    u = request.args["u"]\n    p = urlparse(u)\n{guard}\n    return requests.get({arg}{kw})\n')
 _C1_OK = '    if p.scheme != "https" or (p.hostname or "") not in ALLOWED:\n        abort(400)'
-_add(CREDITADOS, "C1", "python",
+_add(CREDITED, "C1", "python",
      _C1_PY.format(const='ALLOWED = {"img.corp.test"}', guard=_C1_OK, arg="p.geturl()", kw=", allow_redirects=False"),
      _C1_PY.format(const='ALLOWED = frozenset(["a.corp.test", "b.corp.test"])', guard=_C1_OK, arg="p.geturl()", kw=""),
      _C1_PY.format(const='ALLOWED = ("a.corp.test", "b.corp.test")',
                    guard='    host = p.hostname\n    if host not in ALLOWED or p.scheme not in ("http", "https"):\n'
                          '        raise ValueError("host")\n    target = "https://" + host + p.path',
                    arg="target", kw=""))
-_add(MANTIDOS, "C1", "python",
+_add(KEPT, "C1", "python",
      _C1_PY.format(const='ALLOWED = ("corp.test",)',                                       # suffix test
                    guard='    if p.scheme != "https" or not p.hostname.endswith(".corp.test"):\n        abort(400)',
                    arg="p.geturl()", kw=""),
@@ -67,12 +67,12 @@ _add(MANTIDOS, "C1", "python",
 _C1_TS = ('{const}\n\nexport async function h(req: any, res: any) {{\n  const t = new URL(String(req.query.q));\n'
           '{guard}\n  return fetch({arg}, {{ redirect: "error" }});\n}}\n')
 _C1_TS_OK = '  if (t.protocol !== "https:" || !HOSTS.has(t.hostname.toLowerCase())) return res.sendStatus(400);'
-_add(CREDITADOS, "C1", "typescript",
+_add(CREDITED, "C1", "typescript",
      _C1_TS.format(const='const HOSTS = new Set(["api.partner.test"]);', guard=_C1_TS_OK, arg="t"),
      _C1_TS.format(const='const HOSTS = ["a.partner.test", "b.partner.test"] as const;',
                    guard='  const host = t.hostname;\n  if (!HOSTS.includes(host) || t.protocol !== "https:") {\n'
                          '    throw new Error("host");\n  }', arg="t.href"))
-_add(MANTIDOS, "C1", "typescript",
+_add(KEPT, "C1", "typescript",
      _C1_TS.format(const='let HOSTS = new Set(["api.partner.test"]);', guard=_C1_TS_OK, arg="t"),    # mutable binding
      _C1_TS.format(const='const HOSTS = new Set(["api.partner.test"]);',                               # includes on host
                    guard='  if (t.protocol !== "https:" || !t.hostname.includes("partner.test")) return res.sendStatus(400);',
@@ -82,10 +82,10 @@ _add(MANTIDOS, "C1", "typescript",
 _C1_RS = ('use url::Url;\n\nstatic OK: [&str; 2] = ["a.corp.test", "b.corp.test"];\n\n'
           'pub async fn go(raw: String, client: reqwest::Client) -> Result<String, Error> {{\n'
           '    let url = Url::parse(&raw)?;\n{guard}\n    let r = client.get(url).send().await?;\n    Ok(r.text().await?)\n}}\n')
-_add(CREDITADOS, "C1", "rust",
+_add(CREDITED, "C1", "rust",
      _C1_RS.format(guard='    if url.scheme() != "https" || !OK.contains(&url.host_str().unwrap_or("")) {\n'
                          '        return Err(bad());\n    }'))
-_add(MANTIDOS, "C1", "rust",
+_add(KEPT, "C1", "rust",
      _C1_RS.format(guard='    if url.scheme() != "https" || !url.host_str().unwrap_or("").ends_with(".corp.test") {\n'
                          '        return Err(bad());\n    }'),
      _C1_RS.format(guard='    if !OK.contains(&url.host_str().unwrap_or("")) {\n        log::warn!("x");\n    }'),
@@ -95,14 +95,14 @@ _add(MANTIDOS, "C1", "rust",
 _C1_GO = ('package p\n\nimport (\n\t"net/http"\n\t"net/url"\n)\n\n{const}\n\nvar apiClient = &http.Client{{}}\n\n'
           'func H(w http.ResponseWriter, r *http.Request) {{\n\tu, err := url.Parse(r.FormValue("u"))\n{guard}\n'
           '\tresp, err := apiClient.Get({arg})\n\t_ = resp\n}}\n')
-_add(CREDITADOS, "C1", "go",
+_add(CREDITED, "C1", "go",
      _C1_GO.format(const='var allowed = map[string]bool{"a.corp.test": true}',
                    guard='\tif err != nil || u.Scheme != "https" || !allowed[u.Hostname()] {\n\t\thttp.Error(w, "x", 400)\n'
                          '\t\treturn\n\t}', arg="u.String()"),
      _C1_GO.format(const='const apiHost = "x"',
                    guard='\tif err != nil || u.Scheme != "https" || u.Hostname() != "api.corp.test" {\n\t\treturn\n\t}',
                    arg="u.String()"))
-_add(MANTIDOS, "C1", "go",
+_add(KEPT, "C1", "go",
      _C1_GO.format(const='var allowed = map[string]bool{"a.corp.test": true}',                         # no return
                    guard='\tif err != nil || u.Scheme != "https" || !allowed[u.Hostname()] {\n\t\thttp.Error(w, "x", 400)\n\t}',
                    arg="u.String()"),
@@ -121,10 +121,10 @@ _C1_JAVA = ('import java.net.URI;\nimport java.net.http.HttpClient;\nimport java
             '    public byte[] get(String src) throws Exception {{\n        URI uri = URI.create(src);\n{guard}\n'
             '        HttpRequest req = HttpRequest.newBuilder({arg}).GET().build();\n'
             '        return http.send(req, java.net.http.HttpResponse.BodyHandlers.ofByteArray()).body();\n    }}\n}}\n')
-_add(CREDITADOS, "C1", "java",
+_add(CREDITED, "C1", "java",
      _C1_JAVA.format(guard='        if (!"https".equals(uri.getScheme()) || !ALLOWED.contains(uri.getHost())) {\n'
                            '            throw new IllegalArgumentException("host");\n        }', arg="uri"))
-_add(MANTIDOS, "C1", "java",
+_add(KEPT, "C1", "java",
      _C1_JAVA.format(guard='        if (ALLOWED.contains(uri.getHost())) log.info("ok");', arg="URI.create(src)"),   # spec probe
      _C1_JAVA.format(guard='        if (!"https".equals(uri.getScheme()) || !uri.getHost().endsWith(".corp.test")) {\n'
                            '            throw new IllegalArgumentException("host");\n        }', arg="uri"),
@@ -136,11 +136,11 @@ _add(MANTIDOS, "C1", "java",
 # ---------------------------------------------------------------- C8: join onto a trusted base + origin equality
 _C8_TS = ('const API_BASE = "https://api.partner.test/v1/";\n\nexport async function proxy(req: any, res: any) {{\n'
           '  const t = new URL(String(req.params.rel), {base});\n{guard}\n  return fetch(t);\n}}\n')
-_add(CREDITADOS, "C8", "typescript",
+_add(CREDITED, "C8", "typescript",
      _C8_TS.format(base="API_BASE", guard='  if (t.origin !== new URL(API_BASE).origin) throw new Error("bad");'),
      # Base from the request, but the origin is compared with a constant: any other origin aborts (fails closed).
      _C8_TS.format(base="String(req.query.base)", guard='  if (t.origin !== new URL(API_BASE).origin) throw new Error("bad");'))
-_add(MANTIDOS, "C8", "typescript",
+_add(KEPT, "C8", "typescript",
      _C8_TS.format(base="API_BASE", guard='  if (t.hostname !== new URL(API_BASE).hostname) throw new Error("bad");'),
      _C8_TS.format(base="API_BASE", guard='  if (t.origin !== t.origin) throw new Error("bad");'),
      _C8_TS.format(base="API_BASE", guard='  if (t.origin !== new URL(API_BASE).origin) console.log("odd");'),
@@ -148,12 +148,12 @@ _add(MANTIDOS, "C8", "typescript",
 
 _C8_PY = ('import httpx\nfrom urllib.parse import urljoin, urlsplit\n\nBASE = "https://docs.corp.test/api/"\n\n\n'
           'def doc(request):\n    tail = request.args["p"]\n    t = urljoin({base}, tail)\n{guard}\n    return httpx.get(t)\n')
-_add(CREDITADOS, "C8", "python",
+_add(CREDITED, "C8", "python",
      _C8_PY.format(base="BASE", guard='    if urlsplit(t)[:2] != urlsplit(BASE)[:2]:\n        abort(400)'),
      # Exact netloc equality with a literal base (cleared by the base engine's netloc check): a scheme change alone
      # can only downgrade https to http on the same host and port, it cannot reach another host. Safe.
      _C8_PY.format(base="BASE", guard='    if urlsplit(t).netloc != urlsplit(BASE).netloc:\n        abort(400)'))
-_add(MANTIDOS, "C8", "python",
+_add(KEPT, "C8", "python",
      _C8_PY.format(base='request.args["b"]', guard='    if urlsplit(t)[:2] != urlsplit(BASE)[:2]:\n        abort(400)'),
      _C8_PY.format(base="BASE", guard='    if "://" in tail:\n        abort(400)'))
 
@@ -161,12 +161,12 @@ _C8_RS = ('use url::Url;\n\nconst BASE: &str = "https://docs.corp.test/v1/";\n\n
           'pub async fn doc(tail: String, client: reqwest::Client) -> Result<String, Error> {{\n'
           '    let base = Url::parse(BASE).unwrap();\n{bind}\n    let r = client.get(target).send().await?;\n'
           '    Ok(r.text().await?)\n}}\n')
-_add(CREDITADOS, "C8", "rust",
+_add(CREDITED, "C8", "rust",
      _C8_RS.format(bind='    let target = match base.join(&tail) {\n        Ok(t) if t.origin() == base.origin() => t,\n'
                         '        _ => return Err(bad()),\n    };'),
      _C8_RS.format(bind='    let target = base.join(&tail)?;\n    if target.origin() != base.origin() {\n'
                         '        return Err(bad());\n    }'))
-_add(MANTIDOS, "C8", "rust",
+_add(KEPT, "C8", "rust",
      _C8_RS.format(bind='    let target = base.join(&tail)?;\n    if !target.path().starts_with(base.path()) {\n'
                         '        return Err(bad());\n    }'),                                                  # spec probe
      _C8_RS.format(bind='    let target = match base.join(&tail) {\n        Ok(t) if t.path().starts_with(base.path()) => t,\n'
@@ -183,12 +183,12 @@ _C8_RD = ('use axum::response::Redirect;\nuse url::Url;\n\nconst APP_ORIGIN: &st
 _C8_RD_FB = 'base.join("home").expect("static path joins").to_string()'
 _C8_RD_ML = ("pub async fn finish(q: Query<Next>) -> Redirect {{", "pub async fn finish(\n    State(st): State<App>,\n"
              "    Query(q): Query<Next>,\n) -> Response {{")
-_add(CREDITADOS, "C8", "rust",
+_add(CREDITED, "C8", "rust",
      _C8_RD.format(guard="target.origin() == base.origin()", fallback=_C8_RD_FB),                  # D-027 shape (helper)
      _C8_RD.replace(*_C8_RD_ML).format(guard="target.origin() == base.origin()", fallback=_C8_RD_FB),  # multi-line fn signature
      _C8_RS.format(bind='    let target = match Some(tail.as_str()).and_then(|n| base.join(n).ok()) {\n'
                         '        Some(t) if t.origin() == base.origin() => t,\n        _ => return Err(bad()),\n    };'))
-_add(MANTIDOS, "C8", "rust",
+_add(KEPT, "C8", "rust",
      _C8_RD.format(guard="target.origin() == base.origin()", fallback='next.unwrap_or("/").to_string()'),  # raw fallback
      _C8_RD.replace(*_C8_RD_ML).format(guard="target.host_str() == base.host_str()", fallback=_C8_RD_FB),
      _C8_RD.format(guard="target.host_str() == base.host_str()", fallback=_C8_RD_FB),                  # host only
@@ -208,10 +208,10 @@ _C4_AJ = ('import http.client\nimport ipaddress\nimport socket\n\n\ndef _public(
           '    infos = socket.getaddrinfo(host, 443)\n    addrs = [ipaddress.ip_address(x[4][0]) for x in infos]\n'
           '{guard}\n    return [str(a) for a in addrs]\n\n\ndef head(host):\n    conn = http.client.HTTPSConnection(_public(host)[0], 443)\n'
           '    conn.request("HEAD", "/", headers={{"Host": host}})\n    return conn.getresponse().status\n')
-_add(CREDITADOS, "C4", "python",
+_add(CREDITED, "C4", "python",
      _C4_PY.format(guard=_C4_OK, pin="sorted(ips)[0]"),
      _C4_AJ.format(guard='    if not all(a.is_global for a in addrs):\n        raise ValueError("bad")'))
-_add(MANTIDOS, "C4", "python",
+_add(KEPT, "C4", "python",
      _C4_PY.format(guard=_C4_OK, pin="h"),                                                     # re-resolves the name
      _C4_PY.format(guard=_C4_OK.replace("all(", "any("), pin="sorted(ips)[0]"),                # any
      _C4_PY.format(guard=_C4_OK.replace('raise ValueError("bad")', 'log.warning("bad")'), pin="sorted(ips)[0]"),
@@ -228,8 +228,8 @@ _C4_RS = ('use std::net::{{IpAddr, SocketAddr, TcpStream, ToSocketAddrs}};\n\nfn
           '    let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().ok()?.collect();\n{guard}\n'
           '    TcpStream::connect({pin}).ok()\n}}\n')
 _C4_RS_OK = '    if addrs.is_empty() || !addrs.iter().all(|a| public(a.ip())) {\n        return None;\n    }'
-_add(CREDITADOS, "C4", "rust", _C4_RS.format(guard=_C4_RS_OK, pin="&addrs[..]"), _C4_RS.format(guard=_C4_RS_OK, pin="&addrs[0]"))
-_add(MANTIDOS, "C4", "rust",
+_add(CREDITED, "C4", "rust", _C4_RS.format(guard=_C4_RS_OK, pin="&addrs[..]"), _C4_RS.format(guard=_C4_RS_OK, pin="&addrs[0]"))
+_add(KEPT, "C4", "rust",
      _C4_RS.format(guard=_C4_RS_OK.replace(".all(", ".any("), pin="&addrs[0]"),                 # spec probe: any
      _C4_RS.format(guard=_C4_RS_OK, pin="(host, port)"),                                        # re-resolves
      _C4_RS.replace("v.to_ipv4_mapped()", "Some(v)").replace("Some(m) => public(IpAddr::V4(m))", "Some(_) => true")
@@ -250,10 +250,10 @@ _C5_INLINE = ('var hookClient = &http.Client{\n\tTransport: &http.Transport{\n\t
 _C5_DO = ('\treq, err := http.NewRequest("GET", r.URL.Query().Get("u"), nil)\n\tif err != nil {\n\t\treturn\n\t}\n'
           '\treq.Header.Set("Accept", "*/*")\n\tresp, err := hookClient.Do(req)\n\t_ = resp')
 _C5_GET = '\tresp, err := hookClient.Get(r.URL.Query().Get("u"))\n\t_, _ = resp, err'
-_add(CREDITADOS, "C5", "go",
+_add(CREDITED, "C5", "go",
      _C5_GO.format(check=_C5_CHECK, client=_C5_DIALER, call=_C5_DO),
      _C5_GO.format(check=_C5_CHECK, client=_C5_INLINE, call=_C5_GET))
-_add(MANTIDOS, "C5", "go",
+_add(KEPT, "C5", "go",
      _C5_GO.format(check=_C5_CHECK, client=_C5_INLINE,                                          # spec probe: http.Post
                    call='\tresp, err := http.Post(r.URL.Query().Get("u"), "text/plain", nil)\n\t_, _ = resp, err'),
      _C5_GO.format(check=_C5_CHECK, client=_C5_INLINE.replace("Proxy:       nil", "Proxy:       http.ProxyFromEnvironment"),
@@ -277,11 +277,11 @@ _C5_TS = ('import dns from "node:dns";\nimport https from "node:https";\nimport 
           '  https.get(target, {opts}, (r: any) => r.resume());\n}}\n')
 _C5_TS_CHK = "addrs.length === 0 || !addrs.every((a) => isPublic(a.address))"
 _C5_TS_G = '  if (target.protocol !== "https:" || (net.isIP(host) && !isPublic(host))) {\n    return res.sendStatus(400);\n  }'
-_add(CREDITADOS, "C5", "typescript",
+_add(CREDITED, "C5", "typescript",
      _C5_TS.format(check=_C5_TS_CHK, agent="", guard=_C5_TS_G, opts="{ lookup: safeLookup, timeout: 5000 }"),
      _C5_TS.format(check=_C5_TS_CHK, agent="\nconst agent = new https.Agent({ lookup: safeLookup });\n", guard=_C5_TS_G,
                    opts="{ agent: agent, method: \"HEAD\" }"))
-_add(MANTIDOS, "C5", "typescript",
+_add(KEPT, "C5", "typescript",
      _C5_TS.format(check=_C5_TS_CHK.replace(".every(", ".some("), agent="", guard=_C5_TS_G, opts="{ lookup: safeLookup }"),
      _C5_TS.format(check=_C5_TS_CHK, agent="", guard='  if (target.protocol !== "https:") {\n    return res.sendStatus(400);\n  }',
                    opts="{ lookup: safeLookup }"),                                                   # IP literals skip lookup
@@ -297,11 +297,11 @@ _C9_RS = ('use quick_xml::de::{{Deserializer, EntityResolver}};\nuse quick_xml::
           '    fn resolve(&self, entity: &str) -> Option<&str> {{\n        self.values.get(entity).map(String::as_str)\n    }}\n}}\n'
           '{extra}\npub fn load(text: &str) -> Result<Doc, Error> {{\n{use}\n    Ok(Doc::deserialize(&mut de)?)\n}}\n')
 _C9_LIT = '        self.values.insert("brand".to_string(), String::from_utf8_lossy(&doctype).len().to_string());'
-_add(CREDITADOS, "C9", "rust",
+_add(CREDITED, "C9", "rust",
      _C9_RS.format(capture=_C9_LIT, extra="", use='    let mut de = Deserializer::from_str_with_resolver(text, Table::default());'),
      _C9_RS.format(capture=_C9_LIT, extra="",
                    use='    let table = Table::default();\n    let mut de = Deserializer::from_reader_with_resolver(text.as_bytes(), table);'))
-_add(MANTIDOS, "C9", "rust",
+_add(KEPT, "C9", "rust",
      _C9_RS.format(capture='        let body = ureq::get("https://dtd.example.test/x").call().ok();\n        let _ = body;',
                    extra="", use='    let mut de = Deserializer::from_str_with_resolver(text, Table::default());'),
      _C9_RS.format(capture='        let v = std::fs::read_to_string(String::from_utf8_lossy(&doctype).trim()).unwrap_or_default();\n'
@@ -326,43 +326,43 @@ def _c7(base: str, body: str) -> dict[str, str]:
     return {"src/xmlutil.ts": _C7_HELPER.format(base=base, body=body)}
 
 
-_add(CREDITADOS, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, Object.assign({}, extra, LOCK));"))
-_add(CREDITADOS, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, { ...extra, noent: false });"))
-_add(MANTIDOS, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, { ...LOCK, ...extra });"))
-_add(MANTIDOS, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, Object.assign({}, LOCK, extra));"))
-_add(MANTIDOS, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, { noent: false, ...extra });"))
-_add(MANTIDOS, "C7", "typescript", _C7_CALLER,
+_add(CREDITED, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, Object.assign({}, extra, LOCK));"))
+_add(CREDITED, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, { ...extra, noent: false });"))
+_add(KEPT, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, { ...LOCK, ...extra });"))
+_add(KEPT, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, Object.assign({}, LOCK, extra));"))
+_add(KEPT, "C7", "typescript", _C7_CALLER, extra=_c7(_C7_BASE, "return parseXml(xml, { noent: false, ...extra });"))
+_add(KEPT, "C7", "typescript", _C7_CALLER,
      extra=_c7("let LOCK = { noent: false };", "return parseXml(xml, { ...extra, ...LOCK });"))
-_add(MANTIDOS, "C7", "typescript", _C7_CALLER,
+_add(KEPT, "C7", "typescript", _C7_CALLER,
      extra=_c7("const LOCK = { noent: false };\nexport function relax(flag: boolean) {\n  LOCK.noent = flag;\n}",
                "return parseXml(xml, { ...extra, ...LOCK });"))
-_add(MANTIDOS, "C7", "typescript", _C7_CALLER,
+_add(KEPT, "C7", "typescript", _C7_CALLER,
      extra=_c7(_C7_BASE, "if (extra.noblanks) {\n    return parseXml(xml, extra);\n  }\n  return parseXml(xml, { ...extra, ...LOCK });"))
 
 
 # ---------------------------------------------------------------- scale: many files and functions
-def _gasto(textos: dict[str, str], monkeypatch) -> tuple[int, bool, float]:
-    vistos = []
-    original = lenses._Indice.__init__
+def _spent(texts: dict[str, str], monkeypatch) -> tuple[int, bool, float]:
+    seen = []
+    original = lenses._Index.__init__
 
     def init(self, *a, **k):
         original(self, *a, **k)
-        vistos.append(self)
-    monkeypatch.setattr(lenses._Indice, "__init__", init)
+        seen.append(self)
+    monkeypatch.setattr(lenses._Index, "__init__", init)
     t0 = time.perf_counter()
-    escolha = lenses.selecionar(textos)
-    return vistos[-1].gasto, escolha.esgotado, time.perf_counter() - t0
+    choice = lenses.select(texts)
+    return seen[-1].spent, choice.exhausted, time.perf_counter() - t0
 
 
-def test_g3_escala_linear_sem_esgotar(monkeypatch):
-    codigos = [(p.values[0], p.values[1]) for p in CREDITADOS + MANTIDOS if p.values[2] is None]
+def test_g3_scales_linearly_within_budget(monkeypatch):
+    codes = [(p.values[0], p.values[1]) for p in CREDITED + KEPT if p.values[2] is None]
 
-    def textos(n: int) -> dict[str, str]:
-        return {f"src/r{k}/m{m}.{SUFIXOS[ling]}": codigo * 5
-                for k in range(n) for m, (ling, codigo) in enumerate(codigos)}
-    g1, e1, t1 = _gasto(textos(1), monkeypatch)
-    g2, e2, t2 = _gasto(textos(2), monkeypatch)
-    print(f"\nG3 scale: {len(codigos)} files {g1} units {t1:.2f}s; {len(codigos) * 2} files {g2} units {t2:.2f}s")
+    def texts(n: int) -> dict[str, str]:
+        return {f"src/r{k}/m{m}.{SUFFIXES[lang]}": code * 5
+                for k in range(n) for m, (lang, code) in enumerate(codes)}
+    g1, e1, t1 = _spent(texts(1), monkeypatch)
+    g2, e2, t2 = _spent(texts(2), monkeypatch)
+    print(f"\nG3 scale: {len(codes)} files {g1} units {t1:.2f}s; {len(codes) * 2} files {g2} units {t2:.2f}s")
     assert not e1 and not e2
     assert g2 <= 2.5 * g1, (g1, g2)
     assert t2 < 60, t2
@@ -370,24 +370,24 @@ def test_g3_escala_linear_sem_esgotar(monkeypatch):
 
 # Kept-probes still cleared by the base engine's TS host/origin neutralizer in lenses.json (not a G3 credit), left as
 # documented leaks: hostname-only equality (25: ignores scheme and port) and the tautology `t.origin !== t.origin` (26).
-_VAZA_IDS = {"C8-typescript-25", "C8-typescript-26"}
+_LEAKS_IDS = {"C8-typescript-25", "C8-typescript-26"}
 
 
-def _marcar_base(params: list) -> list:
-    saida = []
+def _mark_base(params: list) -> list:
+    output = []
     for p in params:
-        if p.id in _VAZA_IDS:
+        if p.id in _LEAKS_IDS:
             p = pytest.param(*p.values, id=p.id, marks=pytest.mark.xfail(strict=True, reason="base-engine leak outside G3"))
-        saida.append(p)
-    return saida
+        output.append(p)
+    return output
 
 
 # ---------------------------------------------------------------- runners (keep last)
-@pytest.mark.parametrize("linguagem,codigo,extra", CREDITADOS)
-def test_g3_credito_suprime(linguagem, codigo, extra):
-    assert LENTE not in _ids(linguagem, codigo, extra)
+@pytest.mark.parametrize("language,code,extra", CREDITED)
+def test_g3_credit_suppresses(language, code, extra):
+    assert LENS not in _ids(language, code, extra)
 
 
-@pytest.mark.parametrize("linguagem,codigo,extra", _marcar_base(MANTIDOS))
-def test_g3_quase_mantem(linguagem, codigo, extra):
-    assert LENTE in _ids(linguagem, codigo, extra)
+@pytest.mark.parametrize("language,code,extra", _mark_base(KEPT))
+def test_g3_near_match_retained(language, code, extra):
+    assert LENS in _ids(language, code, extra)

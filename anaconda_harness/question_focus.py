@@ -1,4 +1,4 @@
-"""Foco da pergunta: fatia lexical do corpo do alvo e poda dos membros que nenhuma linha mantida usa."""
+"""Slice the target body by question focus and prune members unused by retained lines."""
 from __future__ import annotations
 
 import ast

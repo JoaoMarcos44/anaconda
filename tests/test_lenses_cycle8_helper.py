@@ -1,10 +1,4 @@
-"""Ciclo 8 (G-A / G-C): retorno de ajudante validado e APIs de arquivo seguras por construção.
-
-G-A: o argumento do sink vem de um ajudante definido nos arquivos analisados cujo retorno, em todo caminho, é
-nulo (excluído no ponto de chamada) ou um valor que as guardas da própria lente creditam quando o retorno é
-julgado como sink sintético. G-C: send_from_directory / safe_join / os.OpenInRoot / http.Dir com diretório sem
-dado de requisição. Cada crédito tem sondas que mantêm a lente. Hosts usam example.test.
-"""
+"""Check helper return values and directory APIs with synthetic fixtures."""
 import textwrap
 
 import pytest
@@ -12,14 +6,14 @@ import pytest
 from anaconda_harness import lenses
 
 
-def D(texto: str) -> str:
-    return textwrap.dedent(texto).lstrip("\n")
+def D(text: str) -> str:
+    return textwrap.dedent(text).lstrip("\n")
 
 
-def _lentes(arquivos: dict[str, str]) -> list[str]:
-    escolha = lenses.selecionar({c: D(t) for c, t in arquivos.items()})
-    assert not escolha.esgotado
-    return [l.id for l in escolha.lentes]
+def _lenses(files: dict[str, str]) -> list[str]:
+    choice = lenses.select({c: D(t) for c, t in files.items()})
+    assert not choice.exhausted
+    return [l.id for l in choice.lenses]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -42,7 +36,7 @@ export function invoicePath(tenantId: string, fileName: string): string | null {
   return candidate;
 }
 '''
-TS_ROTA = '''
+TS_ROUTE = '''
 import { Router, Request, Response } from "express";
 import { promises as fs } from "node:fs";
 import { invoicePath } from "../storage/invoicePaths";
@@ -70,8 +64,8 @@ invoiceRouter.get("/invoices/:file", async (req: Request, res: Response) => {
 '''
 
 
-def _ts(helper=TS_HELPER, rota=TS_ROTA):
-    return {"src/storage/invoicePaths.ts": helper, "src/routes/invoices.ts": rota}
+def _ts(helper=TS_HELPER, route=TS_ROUTE):
+    return {"src/storage/invoicePaths.ts": helper, "src/routes/invoices.ts": route}
 
 
 PY_HELPER_NONE = '''
@@ -158,7 +152,7 @@ RUST_IF_LET = RUST_MATCH.replace('''        match self.locate(relative) {
         }
         Err(io::Error::new(io::ErrorKind::NotFound, "no such media file"))''')
 
-RUST_PROPAGA = RUST_MATCH.replace('''    pub fn read(&self, relative: &str) -> io::Result<Vec<u8>> {
+RUST_PROPAGATES = RUST_MATCH.replace('''    pub fn read(&self, relative: &str) -> io::Result<Vec<u8>> {
         match self.locate(relative) {
             Some(path) => std::fs::read(path),
             None => Err(io::Error::new(io::ErrorKind::NotFound, "no such media file")),
@@ -201,23 +195,23 @@ func Download(w http.ResponseWriter, r *http.Request) {
 }
 '''
 
-CREDITA_CAMINHO = {
+CREDITS_PATH = {
     "ts-cross-file-null": _ts(),
     "py-none-excluido": {"app/reports.py": PY_HELPER_NONE},
     "py-raise": {"app/reports.py": PY_HELPER_RAISE},
     "rust-match-some": {"src/storage.rs": RUST_MATCH},
     "rust-if-let": {"src/storage.rs": RUST_IF_LET},
-    "rust-interrogacao": {"src/storage.rs": RUST_PROPAGA},
+    "rust-interrogacao": {"src/storage.rs": RUST_PROPAGATES},
     "go-err-excluido": {"files/download.go": GO_HELPER},
 }
 
 
-@pytest.mark.parametrize("nome", sorted(CREDITA_CAMINHO))
-def test_ga_caminho_credita(nome):
-    assert "caminho" not in _lentes(CREDITA_CAMINHO[nome]), nome
+@pytest.mark.parametrize("name", sorted(CREDITS_PATH))
+def test_ga_path_credited(name):
+    assert "caminho" not in _lenses(CREDITS_PATH[name]), name
 
 
-MANTEM_CAMINHO = {
+MANTEM_PATH = {
     # the helper hands the raw input back on one path
     "ts-cru-num-caminho": _ts(TS_HELPER.replace('''  if (!tenantRoot.startsWith(INVOICE_ROOT + path.sep)) {
     return null;
@@ -237,7 +231,7 @@ MANTEM_CAMINHO = {
     console.warn("outside");
   }''')),
     # the null is never excluded at the call site
-    "ts-nulo-nao-excluido": _ts(rota=TS_ROTA.replace('''  if (!target) {
+    "ts-nulo-nao-excluido": _ts(route=TS_ROUTE.replace('''  if (!target) {
     return res.status(404).json({ error: "not found" });
   }
 ''', "")),
@@ -263,10 +257,10 @@ MANTEM_CAMINHO = {
 def download():''')},
     "py-sombreado-local-xfail": {"app/reports.py": PY_HELPER_NONE.replace('''    target = resolve_report(''', '''    resolve_report = getattr(request, "resolver")
     target = resolve_report(''')},
-    "ts-sombreado-parametro": _ts(rota=TS_ROTA.replace("async (req: Request, res: Response) =>",
+    "ts-sombreado-parametro": _ts(route=TS_ROUTE.replace("async (req: Request, res: Response) =>",
                                                         "async (req: Request, res: Response, invoicePath: any) =>")),
     # a helper outside the analysed files gives no credit
-    "ts-ajudante-fora": {"src/routes/invoices.ts": TS_ROTA},
+    "ts-ajudante-fora": {"src/routes/invoices.ts": TS_ROUTE},
     "py-ajudante-importado-fora": {"app/views.py": '''
         from flask import abort, request, send_file
         from app.paths import resolve_report
@@ -290,11 +284,11 @@ def download():''')},
 }
 
 
-@pytest.mark.parametrize("nome", [pytest.param(n, marks=pytest.mark.xfail(
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(
     strict=True, reason="pre-existing: _de_ajudante (not G-A) credits a helper shadowed by a local binding"))
-    if n.endswith("-xfail") else n for n in sorted(MANTEM_CAMINHO)])
-def test_ga_caminho_mantem(nome):
-    assert "caminho" in _lentes(MANTEM_CAMINHO[nome]), nome
+    if n.endswith("-xfail") else n for n in sorted(MANTEM_PATH)])
+def test_ga_path_retained(name):
+    assert "caminho" in _lenses(MANTEM_PATH[name]), name
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -342,22 +336,22 @@ export async function proxy(req: any) {
 '''
 
 
-def test_ga_ssrf_credita():
-    assert "ssrf_xxe_redirect" not in _lentes({"app/fetch.py": PY_SSRF})
-    assert "ssrf_xxe_redirect" not in _lentes({"src/proxy.ts": TS_SSRF})
+def test_ga_ssrf_credited():
+    assert "ssrf_xxe_redirect" not in _lenses({"app/fetch.py": PY_SSRF})
+    assert "ssrf_xxe_redirect" not in _lenses({"src/proxy.ts": TS_SSRF})
 
 
-def test_ga_ssrf_mantem():
+def test_ga_ssrf_retained():
     cru = PY_SSRF.replace('''        return None
     return raw''', '''        return raw
     return raw''')
-    assert "ssrf_xxe_redirect" in _lentes({"app/fetch.py": cru})
-    sem_exclusao = PY_SSRF.replace('''    if not url:
+    assert "ssrf_xxe_redirect" in _lenses({"app/fetch.py": cru})
+    without_exclusion = PY_SSRF.replace('''    if not url:
         abort(400)
 ''', "")
-    assert "ssrf_xxe_redirect" in _lentes({"app/fetch.py": sem_exclusao})
+    assert "ssrf_xxe_redirect" in _lenses({"app/fetch.py": without_exclusion})
     original = TS_SSRF.replace("return fetch(url);", "return fetch(req.query.url);")
-    assert "ssrf_xxe_redirect" in _lentes({"src/proxy.ts": original})
+    assert "ssrf_xxe_redirect" in _lenses({"src/proxy.ts": original})
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -380,31 +374,31 @@ def download_export(name: str):
 '''
 
 
-def test_gc_send_from_directory_credita():
-    assert "caminho" not in _lentes({"exports/routes.py": FLASK_SFD.replace("DIRECTORY", "EXPORT_ROOT")})
-    assert "caminho" not in _lentes({"exports/routes.py": FLASK_SFD.replace("DIRECTORY", '"/srv/exports"')})
+def test_gc_send_from_directory_credited():
+    assert "caminho" not in _lenses({"exports/routes.py": FLASK_SFD.replace("DIRECTORY", "EXPORT_ROOT")})
+    assert "caminho" not in _lenses({"exports/routes.py": FLASK_SFD.replace("DIRECTORY", '"/srv/exports"')})
     helper = FLASK_SFD.replace("DIRECTORY", "_export_dir()").replace('''@bp.get''', '''def _export_dir():
     return os.path.join(EXPORT_ROOT, "public")
 
 
 @bp.get''').replace("from flask", "import os\nfrom flask")
-    assert "caminho" not in _lentes({"exports/routes.py": helper})
+    assert "caminho" not in _lenses({"exports/routes.py": helper})
 
 
 @pytest.mark.xfail(strict=True, reason="pre-existing: lenses.json credits send_from_directory( at line scope "
                                        "without looking at the directory argument")
-def test_gc_send_from_directory_diretorio_do_pedido():
-    pedido = FLASK_SFD.replace("DIRECTORY", 'request.args["dir"]').replace("send_from_directory", "request, send_from_directory", 1)
-    assert "caminho" in _lentes({"exports/routes.py": pedido})
+def test_gc_send_from_directory_request_directory():
+    request = FLASK_SFD.replace("DIRECTORY", 'request.args["dir"]').replace("send_from_directory", "request, send_from_directory", 1)
+    assert "caminho" in _lenses({"exports/routes.py": request})
 
 
-def test_gc_send_from_directory_mantem():
+def test_gc_send_from_directory_retained():
     local = FLASK_SFD.replace("DIRECTORY", "EXPORT_ROOT").replace('''@bp.get''', '''def send_from_directory(d, n, **kw):
     return open(n).read()
 
 
 @bp.get''')
-    assert "caminho" in _lentes({"exports/routes.py": local})
+    assert "caminho" in _lenses({"exports/routes.py": local})
     send_file = '''
         import os
         from flask import send_file
@@ -415,7 +409,7 @@ def test_gc_send_from_directory_mantem():
         def download_export(name):
             return send_file(os.path.join(EXPORT_ROOT, name))
         '''
-    assert "caminho" in _lentes({"exports/routes.py": send_file})
+    assert "caminho" in _lenses({"exports/routes.py": send_file})
 
 
 SAFE_JOIN = '''
@@ -432,22 +426,22 @@ EXCLUDE    with open(target, "rb") as fh:
 '''
 
 
-def test_gc_safe_join_credita():
+def test_gc_safe_join_credited():
     werkzeug = SAFE_JOIN.replace("MODULE", "werkzeug.security").replace(
         "EXCLUDE", "    if target is None:\n        abort(404)\n")
-    assert "caminho" not in _lentes({"app/uploads.py": werkzeug})
+    assert "caminho" not in _lenses({"app/uploads.py": werkzeug})
     django = SAFE_JOIN.replace("MODULE", "django.utils._os").replace("EXCLUDE", "")
-    assert "caminho" not in _lentes({"app/uploads.py": django})
+    assert "caminho" not in _lenses({"app/uploads.py": django})
 
 
-def test_gc_safe_join_mantem():
-    sem_exclusao = SAFE_JOIN.replace("MODULE", "werkzeug.security").replace("EXCLUDE", "")
-    assert "caminho" in _lentes({"app/uploads.py": sem_exclusao})
-    base_do_pedido = SAFE_JOIN.replace("MODULE", "django.utils._os").replace("EXCLUDE", "").replace(
+def test_gc_safe_join_retained():
+    without_exclusion = SAFE_JOIN.replace("MODULE", "werkzeug.security").replace("EXCLUDE", "")
+    assert "caminho" in _lenses({"app/uploads.py": without_exclusion})
+    base_of_request = SAFE_JOIN.replace("MODULE", "django.utils._os").replace("EXCLUDE", "").replace(
         "safe_join(UPLOADS,", 'safe_join(request.args["root"],')
-    assert "caminho" in _lentes({"app/uploads.py": base_do_pedido})
-    desconhecido = SAFE_JOIN.replace("MODULE", "app.paths").replace("EXCLUDE", "")
-    assert "caminho" in _lentes({"app/uploads.py": desconhecido})
+    assert "caminho" in _lenses({"app/uploads.py": base_of_request})
+    unknown = SAFE_JOIN.replace("MODULE", "app.paths").replace("EXCLUDE", "")
+    assert "caminho" in _lenses({"app/uploads.py": unknown})
 
 
 GO_DIR = '''
@@ -464,50 +458,50 @@ func Handler() http.Handler {
 
 
 def test_gc_http_dir():
-    assert "caminho" not in _lentes({"static/h.go": GO_DIR.replace("ROOT", "publicRoot")})
-    pedido = GO_DIR.replace("func Handler() http.Handler {", "func Handler(r *http.Request) http.Handler {").replace(
+    assert "caminho" not in _lenses({"static/h.go": GO_DIR.replace("ROOT", "publicRoot")})
+    request = GO_DIR.replace("func Handler() http.Handler {", "func Handler(r *http.Request) http.Handler {").replace(
         "ROOT", 'r.URL.Query().Get("root")')
-    assert "caminho" in _lentes({"static/h.go": pedido})
+    assert "caminho" in _lenses({"static/h.go": request})
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # Cost: many files, many helper calls
 
 
-def _medido(arquivos, monkeypatch):
+def _measured(files, monkeypatch):
     indices = []
-    original = lenses._Indice.__init__
+    original = lenses._Index.__init__
 
-    def guardar(self, *args, **kwargs):
+    def store(self, *args, **kwargs):
         original(self, *args, **kwargs)
         indices.append(self)
 
-    monkeypatch.setattr(lenses._Indice, "__init__", guardar)
-    escolha = lenses.selecionar(arquivos)
-    return escolha, indices[-1].gasto
+    monkeypatch.setattr(lenses._Index, "__init__", store)
+    choice = lenses.select(files)
+    return choice, indices[-1].spent
 
 
-def _projeto(n: int) -> dict[str, str]:
-    arquivos = {}
+def _project(n: int) -> dict[str, str]:
+    files = {}
     for k in range(n):
-        chamadas = "\n".join(f'''
+        calls = "\n".join(f'''
 def download_{k}_{c}():
     target = resolve_report_{k}(request.args["name{c}"])
     if target is None:
         abort(404)
     return send_file(target)
 ''' for c in range(10))
-        arquivos[f"app/m{k}.py"] = D(PY_HELPER_NONE).replace("resolve_report", f"resolve_report_{k}").replace(
-            "def download():", "def download_main():") + chamadas
-    return arquivos
+        files[f"app/m{k}.py"] = D(PY_HELPER_NONE).replace("resolve_report", f"resolve_report_{k}").replace(
+            "def download():", "def download_main():") + calls
+    return files
 
 
-def test_ga_custo_cresce_linear(monkeypatch):
-    pequeno, gasto_pequeno = _medido(_projeto(10), monkeypatch)
-    grande, gasto_grande = _medido(_projeto(40), monkeypatch)
-    assert not pequeno.esgotado and not grande.esgotado
-    assert "caminho" not in [l.id for l in grande.lentes]
-    assert gasto_grande <= 4 * gasto_pequeno * 1.5, (gasto_pequeno, gasto_grande)
+def test_ga_cost_grows_linearly(monkeypatch):
+    small, spent_small = _measured(_project(10), monkeypatch)
+    large, spent_large = _measured(_project(40), monkeypatch)
+    assert not small.exhausted and not large.exhausted
+    assert "caminho" not in [l.id for l in large.lenses]
+    assert spent_large <= 4 * spent_small * 1.5, (spent_small, spent_large)
 
 
 JAVA_HELPER = '''
@@ -542,25 +536,25 @@ public final class DocStore {
 
 
 def test_ga_java():
-    assert "caminho" not in _lentes({"src/main/java/com/app/docs/DocStore.java": JAVA_HELPER})
-    sem_exclusao = JAVA_HELPER.replace('''        if (target == null) {
+    assert "caminho" not in _lenses({"src/main/java/com/app/docs/DocStore.java": JAVA_HELPER})
+    without_exclusion = JAVA_HELPER.replace('''        if (target == null) {
             throw new NoSuchFileException(name);
         }
 ''', "")
-    assert "caminho" in _lentes({"src/main/java/com/app/docs/DocStore.java": sem_exclusao})
+    assert "caminho" in _lenses({"src/main/java/com/app/docs/DocStore.java": without_exclusion})
     cru = JAVA_HELPER.replace('''            return null;
         }
         return candidate;''', '''            return Paths.get(name);
         }
         return candidate;''')
-    assert "caminho" in _lentes({"src/main/java/com/app/docs/DocStore.java": cru})
+    assert "caminho" in _lenses({"src/main/java/com/app/docs/DocStore.java": cru})
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # G-A base trust: the containment base must be a literal/constant/config or a configuration-time field; a per-call
 # parameter never is (no closed-world caller reasoning)
 
-PY_BASE_PARAMETRO = '''
+PY_BASE_PARAMETER = '''
 import os
 
 from flask import abort, request, send_file
@@ -614,35 +608,35 @@ ORIGIN
 
 @pytest.mark.xfail(strict=True, reason="pre-existing: _de_ajudante (Python helper summary, not G-A) does not check "
                                        "the containment base")
-def test_ga_base_parametro_python():
-    assert "caminho" in _lentes({"app/files.py": PY_BASE_PARAMETRO})
+def test_ga_python_base_parameter():
+    assert "caminho" in _lenses({"app/files.py": PY_BASE_PARAMETER})
 
 
-def test_ga_base_parametro_ts():
-    parametro = TS_HELPER.replace("export function invoicePath(tenantId: string, fileName: string)",
+def test_ga_ts_base_parameter():
+    parameter = TS_HELPER.replace("export function invoicePath(tenantId: string, fileName: string)",
                                   "export function invoicePath(root: string, fileName: string)").replace(
         "const tenantRoot = path.resolve(INVOICE_ROOT, tenantId);\n  if (!tenantRoot.startsWith(INVOICE_ROOT + path.sep)) {\n    return null;\n  }\n",
         "const tenantRoot = root;\n")
-    assert "const tenantRoot = root;" in parametro
-    assert "caminho" in _lentes(_ts(parametro, TS_ROTA.replace("req.user!.tenantId", "req.query.root")))
+    assert "const tenantRoot = root;" in parameter
+    assert "caminho" in _lenses(_ts(parameter, TS_ROUTE.replace("req.user!.tenantId", "req.query.root")))
 
 
-def test_ga_base_confiavel():
-    pedido = TS_STORE.replace("ORIGIN", "export function make(req: any) {\n  return new Store(req.query.dir);\n}")
-    assert "caminho" in _lentes({"src/store.ts": pedido})
-    escrita_fora = TS_STORE.replace("ORIGIN", "export function retarget(s: any, d: string) {\n  s.root = d;\n}")
-    assert "caminho" in _lentes({"src/store.ts": escrita_fora})
+def test_ga_trusted_base():
+    request = TS_STORE.replace("ORIGIN", "export function make(req: any) {\n  return new Store(req.query.dir);\n}")
+    assert "caminho" in _lenses({"src/store.ts": request})
+    write_outside = TS_STORE.replace("ORIGIN", "export function retarget(s: any, d: string) {\n  s.root = d;\n}")
+    assert "caminho" in _lenses({"src/store.ts": write_outside})
     # Rust (D-053 shape): the root is canonicalized in the constructor only -> credited; a later write -> kept
-    assert "caminho" not in _lentes({"src/storage.rs": RUST_MATCH})
-    religado = RUST_MATCH.replace("    pub fn locate(", """    pub fn retarget(&mut self, root: PathBuf) {
+    assert "caminho" not in _lenses({"src/storage.rs": RUST_MATCH})
+    rebound = RUST_MATCH.replace("    pub fn locate(", """    pub fn retarget(&mut self, root: PathBuf) {
         self.root = root;
     }
 
     pub fn locate(""")
-    assert "caminho" in _lentes({"src/storage.rs": religado})
-    sem_construtor = RUST_MATCH.replace("""    pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
+    assert "caminho" in _lenses({"src/storage.rs": rebound})
+    without_constructor = RUST_MATCH.replace("""    pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = std::fs::canonicalize(root)?;
         Ok(Self { root })
     }
 """, "")
-    assert "caminho" in _lentes({"src/storage.rs": sem_construtor})
+    assert "caminho" in _lenses({"src/storage.rs": without_constructor})

@@ -54,7 +54,7 @@ def test_go_question_accepts_explicit_unexported_type_label():
 
 
 @pytest.mark.parametrize("receiver,expected", [
-    ("Reader.Read", (2, 3, 4, 7, 8, 9)),  # C4: as `}` sozinhas não vão
+    ("Reader.Read", (2, 3, 4, 7, 8, 9)),  # C4 omits standalone closing braces.
     ("Other.Read", (6, 11, 12)),
 ])
 def test_go_context_selects_complete_type_and_its_own_method(tmp_path, receiver, expected):
@@ -106,7 +106,7 @@ def test_go_large_budget_confirms_and_sends_only_the_proven_method(tmp_path, mon
     context, = preview
     prompt, = sent
     assert result["commit"] == commit and result["selected"] == [PATH]
-    assert context.lines == (2, 3, 4, 7, 8, 9)  # C4: as `}` sozinhas não vão
+    assert context.lines == (2, 3, 4, 7, 8, 9)  # C4 omits standalone closing braces.
     assert context.text in prompt and "// omitted" not in prompt and "func (r Other)" not in prompt
     assert result["prompt_bytes"] == len(prompt.encode("utf-8")) <= 16_000
     receipt, = recent_attempts(profile, result["attempt_id"])
@@ -205,7 +205,7 @@ def test_go_existing_method_without_isolated_closure_falls_back_to_the_whole_fil
     revision = conversation.Revision(repo, repo, commit, PATH, tmp_path / "profile", ScopePolicy())
     context = conversation._build_context(revision, 16_000, conversation._question_target(
         f"Explique Reader.Read() em `{PATH}`."))
-    # C4: recuo integral mantém comentários; sem linha a remover, vai o JSON integral.
+    # Full-file fallback retains comments when no lines can be removed.
     assert context.lines == () and json.loads(context.text.splitlines()[-1]) == {PATH: source}
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 300, conversation._question_target(f"Explique Reader.Read() em `{PATH}`."))

@@ -1,4 +1,4 @@
-"""Fechamento Python enxuto: escritores de atributo e membros de classe recortados por statement."""
+"""Keep attribute writers and relevant class members in Python context."""
 
 from anaconda_harness.slicing import _target_closure, dependency_rows
 
@@ -18,7 +18,7 @@ def _text(rows):
     return "\n".join(rows.values())
 
 
-CONSTRUTOR = ("ESCALA = 10\n"
+CONSTRUCTOR = ("ESCALA = 10\n"
               "OUTRO = 'FORA_MODULO'\n"
               "class Conta:\n"
               "    '''Conta simples.'''\n"
@@ -33,15 +33,15 @@ CONSTRUTOR = ("ESCALA = 10\n"
 
 
 def test_constructor_keeps_only_signature_and_statements_writing_the_read_attribute():
-    rows = _rows(CONSTRUTOR, "Conta.ver")
-    expected = _lines(CONSTRUTOR, "ESCALA = 10", "class Conta:", "    def __init__(self, saldo,",
+    rows = _rows(CONSTRUCTOR, "Conta.ver")
+    expected = _lines(CONSTRUCTOR, "ESCALA = 10", "class Conta:", "    def __init__(self, saldo,",
                       "                 dono):", "        self.saldo = (saldo", "                      * ESCALA)",
                       "    def ver(self):", "        return self.saldo")
     assert set(rows) == expected
     assert "FORA" not in _text(rows) and "Conta simples" not in _text(rows)
 
 
-BLOCOS = ("import contextlib\n"
+BLOCKS = ("import contextlib\n"
           "class Motor:\n"
           "    def __init__(self):\n"
           "        self.modo = None\n"
@@ -68,8 +68,8 @@ BLOCOS = ("import contextlib\n"
 
 
 def test_writer_inside_blocks_keeps_only_enclosing_headers_and_the_writes():
-    rows = _rows(BLOCOS, "Motor.ler")
-    expected = _lines(BLOCOS, "import contextlib", "class Motor:", "    def __init__(self):",
+    rows = _rows(BLOCKS, "Motor.ler")
+    expected = _lines(BLOCKS, "import contextlib", "class Motor:", "    def __init__(self):",
                       "        self.modo = None", "    @contextlib.contextmanager",
                       "    def ajustar(self, flag, itens):", "        if flag:", "            self.modo = 'A'",
                       "        else:", "            self.modo = 'B'", "        for item in itens:",
@@ -133,7 +133,7 @@ def test_constructor_without_writes_of_the_read_attribute_stays_whole():
     assert "        self.__dict__.update(campos)" in rows.values()
 
 
-CLASSE = ("import math\n"
+CLASS = ("import math\n"
           "BASE = 4\n"
           "class Pai:\n    pass\n"
           "class Medidor(Pai):\n"
@@ -149,8 +149,8 @@ CLASSE = ("import math\n"
 
 
 def test_dependency_class_with_members_brings_header_and_only_those_members():
-    rows = dependency_rows(CLASSE, "Medidor", membros=frozenset({"medir", "UNIDADE"}))
-    expected = _lines(CLASSE, "import math", "BASE = 4", "class Pai:", "class Medidor(Pai):", "    UNIDADE = 'cm'",
+    rows = dependency_rows(CLASS, "Medidor", members=frozenset({"medir", "UNIDADE"}))
+    expected = _lines(CLASS, "import math", "BASE = 4", "class Pai:", "class Medidor(Pai):", "    UNIDADE = 'cm'",
                       "    def __init__(self, valor):", "        self.valor = valor * BASE", "    def medir(self):",
                       "        return math.ceil(self.valor)")
     assert expected <= rows.keys()
@@ -158,15 +158,15 @@ def test_dependency_class_with_members_brings_header_and_only_those_members():
 
 
 def test_dependency_class_member_attribute_brings_only_its_writers():
-    rows = dependency_rows(CLASSE, "Medidor", membros=frozenset({"valor"}))
-    assert set(rows) == _lines(CLASSE, "BASE = 4", "class Pai:", "    pass", "class Medidor(Pai):", "    def __init__(self, valor):",
+    rows = dependency_rows(CLASS, "Medidor", members=frozenset({"valor"}))
+    assert set(rows) == _lines(CLASS, "BASE = 4", "class Pai:", "    pass", "class Medidor(Pai):", "    def __init__(self, valor):",
                                "        self.valor = valor * BASE")
-    assert dependency_rows(CLASSE, "Medidor.valor") == rows
+    assert dependency_rows(CLASS, "Medidor.valor") == rows
 
 
 def test_dependency_class_without_members_or_with_unknown_member_keeps_the_whole_class():
-    whole = dependency_rows(CLASSE, "Medidor")
+    whole = dependency_rows(CLASS, "Medidor")
     assert "        return 'FORA_METODO'" in whole.values()
-    assert dependency_rows(CLASSE, "Medidor", membros=frozenset({"inexistente"})) == whole
-    assert dependency_rows(CLASSE, "Medidor", membros=None) == whole
-    assert dependency_rows(CLASSE, "Medidor.inexistente") == {}
+    assert dependency_rows(CLASS, "Medidor", members=frozenset({"inexistente"})) == whole
+    assert dependency_rows(CLASS, "Medidor", members=None) == whole
+    assert dependency_rows(CLASS, "Medidor.inexistente") == {}

@@ -1,8 +1,4 @@
-"""Ciclo 7b, sinks de recall R1-R8 (sintéticos escritos à mão).
-
-Cada sink tem sondas + (a lente deve ser selecionada) e sondas - (idiomas benignos ou controles aceitos: a lente
-não pode ser selecionada). Segredos são sentinelas falsas; hosts usam example.test.
-"""
+"""Exercise cycle 7b recall cases R1 through R8 with synthetic inputs."""
 import time
 
 import pytest
@@ -10,24 +6,24 @@ import pytest
 from anaconda_harness import lenses
 
 
-SUFIXOS = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
+SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
 
 
-def _casos(lista):
-    return [pytest.param(l, c, id=f"{n}-{l}") for n, (l, c) in enumerate(lista)]
+def _cases(sequence):
+    return [pytest.param(l, c, id=f"{n}-{l}") for n, (l, c) in enumerate(sequence)]
 
 
-def _ids(linguagem: str, codigo: str, caminho: str = "src/caso") -> list[str]:
-    return [l.id for l in lenses.selecionar({f"{caminho}.{SUFIXOS[linguagem]}": codigo}).lentes]
+def _ids(language: str, code: str, path: str = "src/caso") -> list[str]:
+    return [l.id for l in lenses.select({f"{path}.{SUFFIXES[language]}": code}).lenses]
 
 
-def _ids_varios(arquivos: dict[str, str]) -> list[str]:
-    return [l.id for l in lenses.selecionar(arquivos).lentes]
+def _ids_multiple(files: dict[str, str]) -> list[str]:
+    return [l.id for l in lenses.select(files).lenses]
 
 
-# --- R1: template compilado a partir de texto (injecao) ---
+# R1. Templates compiled from text.
 
-R1_POSITIVOS = [
+R1_POSITIVES = [
     ("typescript", 'import nunjucks from "nunjucks";\n\nexport function previa(req, res) {\n'
                    '  const userTpl = req.body.template;\n  res.send(nunjucks.renderString(userTpl, { nome: "x" }));\n}\n'),
     ("typescript", 'import ejs from "ejs";\n\nexport function previa(req, res) {\n'
@@ -56,7 +52,7 @@ R1_POSITIVOS = [
            '\tt.Execute(w, nil)\n}\n'),
 ]
 
-R1_NEGATIVOS = [
+R1_NEGATIVES = [
     ("typescript", 'import ejs from "ejs";\n\nexport function pagina(dados: object) {\n'
                    '  return ejs.renderFile("views/pagina.ejs", dados);\n}\n'),
     ("typescript", 'import Handlebars from "handlebars";\n\nconst modelo = Handlebars.compile("<p>{{nome}}</p>");\n\n'
@@ -70,19 +66,19 @@ R1_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R1_POSITIVOS))
-def test_r1_template_de_texto_seleciona_injecao(linguagem, codigo):
-    assert "injecao" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R1_POSITIVES))
+def test_r1_text_template_selects_injection(language, code):
+    assert "injecao" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R1_NEGATIVOS))
-def test_r1_template_de_arquivo_ou_literal_nao_seleciona(linguagem, codigo):
-    assert "injecao" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R1_NEGATIVES))
+def test_r1_file_or_literal_template_excluded(language, code):
+    assert "injecao" not in _ids(language, code)
 
 
-# --- R3: cabeçalhos, corpo ou cookies inteiros no log (segredos) ---
+# R3. Logging complete headers, bodies or cookies.
 
-R3_POSITIVOS = [
+R3_POSITIVES = [
     ("typescript", 'export function entrada(req, res, next) {\n  logger.info({ body: req.body }, "entrada");\n  next();\n}\n'),
     ("typescript", 'export function entrada(req, res, next) {\n  logger.debug({ headers: req.headers, url: req.url });\n'
                    '  next();\n}\n'),
@@ -101,7 +97,7 @@ R3_POSITIVOS = [
              '    }\n}\n'),
 ]
 
-R3_NEGATIVOS = [
+R3_NEGATIVES = [
     ("go", 'func entrada(w http.ResponseWriter, r *http.Request) {\n\tlog.Printf("%v", r.Header.Get("User-Agent"))\n}\n'),
     ("typescript", 'export function entrada(req, res, next) {\n'
                    '  logger.info({ agente: req.headers["user-agent"], rota: req.path });\n  next();\n}\n'),
@@ -114,19 +110,19 @@ R3_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R3_POSITIVOS))
-def test_r3_requisicao_inteira_no_log_seleciona_segredos(linguagem, codigo):
-    assert "segredos" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R3_POSITIVES))
+def test_r3_logged_full_request_selects_secrets(language, code):
+    assert "segredos" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R3_NEGATIVOS))
-def test_r3_cabecalho_nomeado_ou_mascarado_nao_seleciona(linguagem, codigo):
-    assert "segredos" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R3_NEGATIVES))
+def test_r3_named_or_masked_header_excluded(language, code):
+    assert "segredos" not in _ids(language, code)
 
 
-# --- R6: APIs de redirect de framework (ssrf_xxe_redirect) ---
+# R6. Framework redirect APIs.
 
-R6_POSITIVOS = [
+R6_POSITIVES = [
     ("go", 'func voltar(c *gin.Context) {\n\tdestino := c.Query("next")\n\tc.Redirect(http.StatusFound, destino)\n}\n'),
     ("go", 'func voltar(c echo.Context) error {\n\treturn c.Redirect(302, c.QueryParam("next"))\n}\n'),
     ("go", 'func voltar(c *fiber.Ctx) error {\n\treturn c.Redirect(c.Query("next"))\n}\n'),
@@ -135,7 +131,7 @@ R6_POSITIVOS = [
     ("java", 'public String voltar(@RequestParam String next) {\n    return "redirect:" + next;\n}\n'),
 ]
 
-R6_NEGATIVOS = [
+R6_NEGATIVES = [
     ("go", 'func sair(c *gin.Context) {\n\tc.Redirect(302, "/home")\n}\n'),
     ("go", 'func sair(c *gin.Context) {\n\tc.Redirect(http.StatusSeeOther, "/login")\n}\n'),
     ("go", 'func sair(c *fiber.Ctx) error {\n\treturn c.Redirect("/home")\n}\n'),
@@ -144,19 +140,19 @@ R6_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R6_POSITIVOS))
-def test_r6_redirect_de_framework_com_destino_dinamico_seleciona(linguagem, codigo):
-    assert "ssrf_xxe_redirect" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R6_POSITIVES))
+def test_r6_dynamic_framework_redirect_selected(language, code):
+    assert "ssrf_xxe_redirect" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R6_NEGATIVOS))
-def test_r6_redirect_literal_nao_seleciona(linguagem, codigo):
-    assert "ssrf_xxe_redirect" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R6_NEGATIVES))
+def test_r6_literal_redirect_excluded(language, code):
+    assert "ssrf_xxe_redirect" not in _ids(language, code)
 
 
 # --- R7: fragmentos SQL formatados num construtor (injecao) ---
 
-R7_POSITIVOS = [
+R7_POSITIVES = [
     ("rust", 'async fn listar(pool: &PgPool, c: String) -> Result<Vec<Item>> {\n'
              '    let mut sql = String::from("SELECT id FROM itens WHERE ativo = true");\n'
              '    sql.push_str(&format!(" AND c = \'{}\'", c));\n'
@@ -174,7 +170,7 @@ R7_POSITIVOS = [
                    '  sql += ` AND c = \'${c}\'`;\n  return db.query(sql);\n}\n'),
 ]
 
-R7_NEGATIVOS = [
+R7_NEGATIVES = [
     ("rust", 'async fn listar(pool: &PgPool, c: String) -> Result<Vec<Item>> {\n'
              '    let mut q = String::from("SELECT id FROM itens WHERE ativo = true");\n'
              '    q.push_str(" AND category = $2");\n'
@@ -184,19 +180,19 @@ R7_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R7_POSITIVOS))
-def test_r7_fragmento_sql_formatado_seleciona_injecao(linguagem, codigo):
-    assert "injecao" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R7_POSITIVES))
+def test_r7_formatted_sql_fragment_selects_injection(language, code):
+    assert "injecao" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R7_NEGATIVOS))
-def test_r7_fragmento_literal_com_placeholder_nao_seleciona(linguagem, codigo):
-    assert "injecao" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R7_NEGATIVES))
+def test_r7_literal_fragment_with_placeholder_excluded(language, code):
+    assert "injecao" not in _ids(language, code)
 
 
-# --- R2: injeção de operador NoSQL (injecao) ---
+# R2. NoSQL operators.
 
-R2_POSITIVOS = [
+R2_POSITIVES = [
     # statements inside a route callback (the call spans the whole handler)
     ("typescript", 'router.post("/login", async (req, res) => {\n  const { email, password } = req.body;\n'
                    '  const u = await User.findOne({ email, password });\n  res.json({ ok: !!u });\n});\n'),
@@ -229,7 +225,7 @@ R2_POSITIVOS = [
                    '  res.json({ ok: !!u });\n}\n'),
 ]
 
-R2_NEGATIVOS = [
+R2_NEGATIVES = [
     ("typescript", 'export async function lista(req, res) {\n  const { page } = req.query;\n'
                    '  const docs = await Item.find({ ativo: true }).skip(Number(page) * 10);\n  res.json(docs);\n}\n'),
     ("go", 'func buscar(c *gin.Context) {\n\tfilter := bson.M{}\n\tfilter["status"] = c.Query("s")\n'
@@ -256,107 +252,107 @@ R2_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R2_POSITIVOS))
-def test_r2_operador_nosql_vindo_da_requisicao_seleciona_injecao(linguagem, codigo):
-    assert "injecao" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R2_POSITIVES))
+def test_r2_request_nosql_operator_selects_injection(language, code):
+    assert "injecao" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R2_NEGATIVOS))
-def test_r2_valor_coagido_ou_guardado_nao_seleciona(linguagem, codigo):
-    assert "injecao" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R2_NEGATIVES))
+def test_r2_coerced_or_guarded_value_excluded(language, code):
+    assert "injecao" not in _ids(language, code)
 
 
-def test_r2_repositorio_sem_chamador_com_dado_da_requisicao_nao_seleciona():
+def test_r2_repository_without_request_data_caller_excluded():
     repo = 'export async function porToken(email: string, token: string) {\n  return User.findOne({ email, token });\n}\n'
     handler = ('import { porToken } from "./repo";\n\nexport async function entrar(req, res) {\n'
                '  const u = await porToken(String(req.body.email), String(req.body.token));\n  res.json({ ok: !!u });\n}\n')
-    assert "injecao" not in _ids_varios({"src/repo.ts": repo, "src/handler.ts": handler})
+    assert "injecao" not in _ids_multiple({"src/repo.ts": repo, "src/handler.ts": handler})
 
 
-def test_r2_repositorio_em_outro_arquivo_com_dado_da_requisicao_seleciona():
+def test_r2_cross_file_repository_with_request_data_selected():
     repo = 'export async function porToken(email: string, token: string) {\n  return User.findOne({ email, token });\n}\n'
     handler = ('import { porToken } from "./repo";\n\nexport async function entrar(req, res) {\n'
                '  const { email, token } = req.body;\n  const u = await porToken(email, token);\n'
                '  res.json({ ok: !!u });\n}\n')
-    assert "injecao" in _ids_varios({"src/repo.ts": repo, "src/handler.ts": handler})
+    assert "injecao" in _ids_multiple({"src/repo.ts": repo, "src/handler.ts": handler})
 
 
-# --- R4: structs com campo secreto serializadas na resposta (segredos) ---
+# R4. Struct fields serialized in a response.
 
 R4_RUST_CONFIG = ('use serde::Serialize;\n\n#[derive(Serialize, Clone)]\npub struct Smtp {\n    pub host: String,\n'
                   '    pub smtp_password: String,\n}\n\n#[derive(Serialize)]\npub struct Status {\n'
                   '    pub versao: String,\n    pub smtp: Smtp,\n}\n')
 
 
-def test_r4_tipo_aninhado_com_segredo_em_outro_arquivo_seleciona():
+def test_r4_nested_type_with_cross_file_secret_selected():
     handler = ('use axum::Json;\nuse crate::config::Status;\n\npub async fn status(st: State<App>) -> Json<Status> {\n'
                '    let s: Status = st.status.clone();\n    Json(s)\n}\n')
-    assert "segredos" in _ids_varios({"src/config.rs": R4_RUST_CONFIG, "src/handlers.rs": handler})
+    assert "segredos" in _ids_multiple({"src/config.rs": R4_RUST_CONFIG, "src/handlers.rs": handler})
 
 
-def test_r4_tipo_com_skip_no_campo_secreto_nao_seleciona():
+def test_r4_type_with_skipped_secret_field_excluded():
     config = R4_RUST_CONFIG.replace("    pub smtp_password", "    #[serde(skip_serializing)]\n    pub smtp_password")
     handler = ('use axum::Json;\nuse crate::config::Status;\n\npub async fn status(st: State<App>) -> Json<Status> {\n'
                '    let s: Status = st.status.clone();\n    Json(s)\n}\n')
-    assert "segredos" not in _ids_varios({"src/config.rs": config, "src/handlers.rs": handler})
+    assert "segredos" not in _ids_multiple({"src/config.rs": config, "src/handlers.rs": handler})
 
 
-def test_r4_campo_token_type_nao_e_segredo():
-    codigo = ('use serde::Serialize;\n\n#[derive(Serialize)]\npub struct Tok {\n    pub token_type: String,\n'
+def test_r4_token_type_field_is_not_secret():
+    code = ('use serde::Serialize;\n\n#[derive(Serialize)]\npub struct Tok {\n    pub token_type: String,\n'
               '    pub nome: String,\n}\n\npub async fn h() -> Json<Tok> {\n'
               '    let t = Tok { token_type: "x".into(), nome: "y".into() };\n    Json(t)\n}\n')
-    assert "segredos" not in _ids("rust", codigo)
+    assert "segredos" not in _ids("rust", code)
 
 
-def test_r4_projecao_sem_campo_secreto_nao_seleciona():
-    modelos = ('use serde::Serialize;\n\n#[derive(Serialize)]\npub struct User {\n    pub nome: String,\n'
+def test_r4_projection_without_secret_field_excluded():
+    models = ('use serde::Serialize;\n\n#[derive(Serialize)]\npub struct User {\n    pub nome: String,\n'
                '    pub password_hash: String,\n}\n\n#[derive(Serialize)]\npub struct UserView {\n    pub nome: String,\n}\n')
     handler = ('use axum::Json;\nuse crate::modelos::UserView;\n\npub async fn eu(u: User) -> Json<UserView> {\n'
                '    Json(UserView { nome: u.nome })\n}\n')
-    assert "segredos" not in _ids_varios({"src/modelos.rs": modelos, "src/handlers.rs": handler})
+    assert "segredos" not in _ids_multiple({"src/modelos.rs": models, "src/handlers.rs": handler})
 
 
-def test_r4_go_struct_com_segredo_serializada_em_outro_arquivo_seleciona():
-    modelos = ('package app\n\ntype Conta struct {\n\tNome  string `json:"nome"`\n\tSenhaHash string `json:"senha_hash"`\n'
+def test_r4_go_struct_with_secret_serialized_in_another_file_selected():
+    models = ('package app\n\ntype Conta struct {\n\tNome  string `json:"nome"`\n\tSenhaHash string `json:"senha_hash"`\n'
                '\tAPIKey string\n}\n')
     handler = ('package app\n\nfunc conta(c *gin.Context) {\n\tvar conta Conta\n\tcarregar(&conta)\n'
                '\tc.JSON(http.StatusOK, conta)\n}\n')
-    assert "segredos" in _ids_varios({"src/modelos.go": modelos, "src/handler.go": handler})
+    assert "segredos" in _ids_multiple({"src/modelos.go": models, "src/handler.go": handler})
 
 
-def test_r4_go_campo_secreto_com_json_menos_nao_seleciona():
-    modelos = 'package app\n\ntype Conta struct {\n\tNome  string `json:"nome"`\n\tAPIKey string `json:"-"`\n}\n'
+def test_r4_go_secret_field_with_json_dash_excluded():
+    models = 'package app\n\ntype Conta struct {\n\tNome  string `json:"nome"`\n\tAPIKey string `json:"-"`\n}\n'
     handler = ('package app\n\nfunc conta(c *gin.Context) {\n\tvar conta Conta\n\tcarregar(&conta)\n'
                '\tc.JSON(http.StatusOK, conta)\n}\n')
-    assert "segredos" not in _ids_varios({"src/modelos.go": modelos, "src/handler.go": handler})
+    assert "segredos" not in _ids_multiple({"src/modelos.go": models, "src/handler.go": handler})
 
 
-def test_r4_java_jsonignore_e_python_exclude():
-    java_modelo = ('public class Conta {\n    private String nome;\n    @JsonIgnore\n    private String apiKey;\n'
+def test_r4_java_jsonignore_and_python_exclude():
+    java_model = ('public class Conta {\n    private String nome;\n    @JsonIgnore\n    private String apiKey;\n'
                    '    public String getNome() { return nome; }\n    @JsonIgnore\n    public String getApiKey() { return apiKey; }\n}\n')
     java_handler = ('public class ContaController {\n    public ResponseEntity<Conta> conta() {\n'
                     '        Conta conta = servico.atual();\n        return ResponseEntity.ok(conta);\n    }\n}\n')
-    assert "segredos" not in _ids_varios({"src/Conta.java": java_modelo, "src/ContaController.java": java_handler})
-    py_modelo = ('from pydantic import BaseModel, Field\n\n\nclass Conta(BaseModel):\n    nome: str\n'
+    assert "segredos" not in _ids_multiple({"src/Conta.java": java_model, "src/ContaController.java": java_handler})
+    py_model = ('from pydantic import BaseModel, Field\n\n\nclass Conta(BaseModel):\n    nome: str\n'
                  '    api_key: str = Field(exclude=True)\n')
     py_handler = 'from modelos import Conta\n\n\ndef conta():\n    c = Conta(nome="x", api_key=carregar())\n    return jsonify(c)\n'
-    assert "segredos" not in _ids_varios({"src/modelos.py": py_modelo, "src/handler.py": py_handler})
+    assert "segredos" not in _ids_multiple({"src/modelos.py": py_model, "src/handler.py": py_handler})
 
 
-def test_r4_java_e_python_com_segredo_selecionam():
-    java_modelo = ('public class Conta {\n    private String nome;\n    private String apiKey;\n'
+def test_r4_java_and_python_with_secret_selected():
+    java_model = ('public class Conta {\n    private String nome;\n    private String apiKey;\n'
                    '    public String getNome() { return nome; }\n    public String getApiKey() { return apiKey; }\n}\n')
     java_handler = ('public class ContaController {\n    public ResponseEntity<Conta> conta() {\n'
                     '        Conta conta = servico.atual();\n        return ResponseEntity.ok(conta);\n    }\n}\n')
-    assert "segredos" in _ids_varios({"src/Conta.java": java_modelo, "src/ContaController.java": java_handler})
-    py_modelo = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Conta:\n    nome: str\n    api_key: str\n'
+    assert "segredos" in _ids_multiple({"src/Conta.java": java_model, "src/ContaController.java": java_handler})
+    py_model = 'from dataclasses import dataclass\n\n\n@dataclass\nclass Conta:\n    nome: str\n    api_key: str\n'
     py_handler = 'from modelos import Conta\n\n\ndef conta():\n    c = Conta(nome="x", api_key=carregar())\n    return jsonify(c)\n'
-    assert "segredos" in _ids_varios({"src/modelos.py": py_modelo, "src/handler.py": py_handler})
+    assert "segredos" in _ids_multiple({"src/modelos.py": py_model, "src/handler.py": py_handler})
 
 
-# --- R5: segredo na query da URL (segredos, CWE-598) ---
+# R5. Sensitive URL query values.
 
-R5_POSITIVOS = [
+R5_POSITIVES = [
     ("rust", 'async fn cotar(c: &Client, k: &str) -> Result<String> {\n'
              '    Ok(c.get("https://api.example.test/v1").query(&[("api_key", k)]).send().await?.text().await?)\n}\n'),
     ("python", 'import os\n\nK = os.environ["COTACAO_KEY"]\n\n\ndef cotar():\n'
@@ -370,7 +366,7 @@ R5_POSITIVOS = [
              '    return c.get().uri("/x?token=" + apiKey).retrieve().body(String.class);\n}\n'),
 ]
 
-R5_NEGATIVOS = [
+R5_NEGATIVES = [
     ("python", 'def pagina(t):\n    return requests.get(URL, params={"page_token": t}, timeout=5).json()\n'),
     ("python", 'import os\n\nK = os.environ["COTACAO_KEY"]\n\n\ndef cotar():\n'
                '    return requests.get("https://api.example.test/v1", headers={"X-Api-Key": K}, timeout=5).json()\n'),
@@ -381,19 +377,19 @@ R5_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R5_POSITIVOS))
-def test_r5_segredo_na_query_seleciona_segredos(linguagem, codigo):
-    assert "segredos" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R5_POSITIVES))
+def test_r5_query_secret_selects_secrets(language, code):
+    assert "segredos" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R5_NEGATIVOS))
-def test_r5_segredo_em_cabecalho_ou_parametro_comum_nao_seleciona(linguagem, codigo):
-    assert "segredos" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R5_NEGATIVES))
+def test_r5_header_secret_or_common_parameter_excluded(language, code):
+    assert "segredos" not in _ids(language, code)
 
 
-# --- R8: cookie de estado sem assinatura decodificado em struct (desserializacao, CWE-565) ---
+# R8. Decoded unsigned state cookies.
 
-R8_POSITIVOS = [
+R8_POSITIVES = [
     ("typescript", 'export function eu(req, res) {\n  const raw = req.cookies["session"];\n'
                    '  const s = JSON.parse(Buffer.from(raw, "base64").toString());\n  res.json(s);\n}\n'),
     ("python", 'import base64\nimport json\n\n\ndef eu():\n    raw = request.cookies.get("session")\n'
@@ -429,7 +425,7 @@ R8_POSITIVOS = [
                '    return pickle.loads(base64.b64decode(request.cookies.get("prefs")))\n'),
 ]
 
-R8_NEGATIVOS = [
+R8_NEGATIVES = [
     # not a cookie
     ("typescript", 'export function estado(req, res) {\n  const s = JSON.parse(req.body.session);\n  res.json(s);\n}\n'),
     # preferences-only JSON cookies: data, not client-held state that grants anything
@@ -461,29 +457,29 @@ R8_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R8_POSITIVOS))
-def test_r8_cookie_sem_assinatura_decodificado_seleciona_desserializacao(linguagem, codigo):
-    assert "desserializacao" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R8_POSITIVES))
+def test_r8_decoded_unsigned_cookie_selects_deserialization(language, code):
+    assert "desserializacao" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R8_NEGATIVOS))
-def test_r8_cookie_assinado_ou_verificado_nao_seleciona(linguagem, codigo):
-    assert "desserializacao" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R8_NEGATIVES))
+def test_r8_signed_or_verified_cookie_excluded(language, code):
+    assert "desserializacao" not in _ids(language, code)
 
 
-def test_r8_varredura_cobra_orcamento():
-    codigo = 'def estado():\n    raw = request.cookies.get("session")\n    return json.loads(raw)\n'
-    indice = lenses._Indice({"src/caso.py": ("python", codigo.splitlines())})
-    antes = indice.gasto
-    lenses._recall_7b_sinks(lenses.lente("desserializacao"), "python", "src/caso.py", codigo.splitlines(), indice)
-    meio = indice.gasto
-    lenses._recall_7b_sinks(lenses.lente("desserializacao"), "python", "src/caso.py", codigo.splitlines(), indice)
-    assert meio > antes and indice.gasto == meio  # charged once, then cached per file
+def test_r8_scan_charges_budget():
+    code = 'def estado():\n    raw = request.cookies.get("session")\n    return json.loads(raw)\n'
+    index = lenses._Index({"src/caso.py": ("python", code.splitlines())})
+    before = index.spent
+    lenses._recall_7b_sinks(lenses.lens("desserializacao"), "python", "src/caso.py", code.splitlines(), index)
+    middle = index.spent
+    lenses._recall_7b_sinks(lenses.lens("desserializacao"), "python", "src/caso.py", code.splitlines(), index)
+    assert middle > before and index.spent == middle  # charged once, then cached per file
 
 
-# --- v2 (revisões L1/L2): fontes literais de template, alvos de config, coerção estrita, mesclas, pacotes ---
+# Version 2 covers the L1 and L2 review cases.
 
-V2_POSITIVOS = [
+V2_POSITIVES = [
     # R1 Python: a request-chosen path is not a literal source
     ("injecao", "python", 'import jinja2\n\n\ndef previa():\n'
                           '    return jinja2.Template(open(request.args["t"]).read()).render()\n'),
@@ -533,7 +529,7 @@ V2_POSITIVOS = [
                          'pub async fn h(s: Status) -> Json<Status> {\n    Json(s)\n}\n'),
 ]
 
-V2_NEGATIVOS = [
+V2_NEGATIVES = [
     # R1 Go: template text shipped with the binary (`//go:embed`, const)
     ("injecao", "go", 'import _ "embed"\n\n//go:embed tpl/p.html\nvar paginaTpl string\n\n'
                       'func mostrar(w http.ResponseWriter) {\n\tt, _ := template.New("p").Parse(paginaTpl)\n'
@@ -584,114 +580,114 @@ V2_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("lente,linguagem,codigo",
-                         [pytest.param(a, l, c, id=f"{n}-{a}-{l}") for n, (a, l, c) in enumerate(V2_POSITIVOS)])
-def test_v2_positivos_selecionam(lente, linguagem, codigo):
-    assert lente in _ids(linguagem, codigo)
+@pytest.mark.parametrize("lens,language,code",
+                         [pytest.param(a, l, c, id=f"{n}-{a}-{l}") for n, (a, l, c) in enumerate(V2_POSITIVES)])
+def test_v2_positives_selected(lens, language, code):
+    assert lens in _ids(language, code)
 
 
-@pytest.mark.parametrize("lente,linguagem,codigo",
-                         [pytest.param(a, l, c, id=f"{n}-{a}-{l}") for n, (a, l, c) in enumerate(V2_NEGATIVOS)])
-def test_v2_negativos_nao_selecionam(lente, linguagem, codigo):
-    assert lente not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("lens,language,code",
+                         [pytest.param(a, l, c, id=f"{n}-{a}-{l}") for n, (a, l, c) in enumerate(V2_NEGATIVES)])
+def test_v2_negatives_excluded(lens, language, code):
+    assert lens not in _ids(language, code)
 
 
 JAVA_CONTROLLER = ('public class ContaController {\n    public ResponseEntity<Conta> conta() {\n'
                    '        Conta conta = servico.atual();\n        return ResponseEntity.ok(conta);\n    }\n}\n')
 
 
-def test_r4_java_jsonignoreproperties_de_classe_nao_credita_campo():
-    modelo = ('@Data\n@JsonIgnoreProperties(ignoreUnknown = true)\npublic class Conta {\n'
+def test_r4_java_class_jsonignoreproperties_does_not_credit_field():
+    model = ('@Data\n@JsonIgnoreProperties(ignoreUnknown = true)\npublic class Conta {\n'
               '    private String nome;\n    private String apiKey;\n}\n')
-    assert "segredos" in _ids_varios({"src/Conta.java": modelo, "src/ContaController.java": JAVA_CONTROLLER})
+    assert "segredos" in _ids_multiple({"src/Conta.java": model, "src/ContaController.java": JAVA_CONTROLLER})
 
 
-def test_r4_java_jsonignore_do_campo_anterior_nao_credita():
-    modelo = '@Data\npublic class Conta {\n    @JsonIgnore\n    private String interno;\n    private String apiKey;\n}\n'
-    assert "segredos" in _ids_varios({"src/Conta.java": modelo, "src/ContaController.java": JAVA_CONTROLLER})
+def test_r4_java_previous_field_jsonignore_not_credited():
+    model = '@Data\npublic class Conta {\n    @JsonIgnore\n    private String interno;\n    private String apiKey;\n}\n'
+    assert "segredos" in _ids_multiple({"src/Conta.java": model, "src/ContaController.java": JAVA_CONTROLLER})
 
 
-def test_r4_java_jsonignoreproperties_nomeando_o_campo_credita():
-    modelo = '@Data\n@JsonIgnoreProperties({"apiKey"})\npublic class Conta {\n    private String nome;\n    private String apiKey;\n}\n'
-    assert "segredos" not in _ids_varios({"src/Conta.java": modelo, "src/ContaController.java": JAVA_CONTROLLER})
+def test_r4_java_jsonignoreproperties_naming_field_credited():
+    model = '@Data\n@JsonIgnoreProperties({"apiKey"})\npublic class Conta {\n    private String nome;\n    private String apiKey;\n}\n'
+    assert "segredos" not in _ids_multiple({"src/Conta.java": model, "src/ContaController.java": JAVA_CONTROLLER})
 
 
-def test_r4_java_char_array_e_instant():
+def test_r4_java_char_array_and_instant():
     com = '@Data\npublic class Conta {\n    private String nome;\n    private char[] password;\n}\n'
     sem = '@Data\npublic class Conta {\n    private String nome;\n    private Instant passwordChangedAt;\n    private boolean passwordExpired;\n}\n'
-    assert "segredos" in _ids_varios({"src/Conta.java": com, "src/ContaController.java": JAVA_CONTROLLER})
-    assert "segredos" not in _ids_varios({"src/Conta.java": sem, "src/ContaController.java": JAVA_CONTROLLER})
+    assert "segredos" in _ids_multiple({"src/Conta.java": com, "src/ContaController.java": JAVA_CONTROLLER})
+    assert "segredos" not in _ids_multiple({"src/Conta.java": sem, "src/ContaController.java": JAVA_CONTROLLER})
 
 
 GO_MODELS = 'package models\n\ntype User struct {\n\tNome string\n\tPassword string\n}\n'
 GO_API = 'package api\n\ntype User struct {\n\tNome string\n}\n'
 
 
-def test_r4_go_tipo_do_mesmo_pacote_nao_herda_segredo_de_outro():
+def test_r4_go_type_does_not_inherit_secret_from_other_package():
     handler = 'package api\n\nfunc eu(c *gin.Context) {\n\tvar u User\n\tc.JSON(http.StatusOK, u)\n}\n'
-    arquivos = {"src/models/user.go": GO_MODELS, "src/api/user.go": GO_API, "src/api/handler.go": handler}
-    assert "segredos" not in _ids_varios(arquivos)
+    files = {"src/models/user.go": GO_MODELS, "src/api/user.go": GO_API, "src/api/handler.go": handler}
+    assert "segredos" not in _ids_multiple(files)
 
 
-def test_r4_go_qualificador_explicito_resolve_o_pacote():
+def test_r4_go_explicit_qualifier_resolves_package():
     handler = 'package api\n\nfunc eu(c *gin.Context) {\n\tvar u models.User\n\tc.JSON(http.StatusOK, u)\n}\n'
-    arquivos = {"src/models/user.go": GO_MODELS, "src/api/user.go": GO_API, "src/api/handler.go": handler}
-    assert "segredos" in _ids_varios(arquivos)
+    files = {"src/models/user.go": GO_MODELS, "src/api/user.go": GO_API, "src/api/handler.go": handler}
+    assert "segredos" in _ids_multiple(files)
 
 
 JAVA_DOMINIO = 'package app.domain;\n\n@Data\npublic class User {\n    private String nome;\n    private String password;\n}\n'
 JAVA_API = 'package app.api;\n\n@Data\npublic class User {\n    private String nome;\n}\n'
 
 
-def _java_handler(importe: str) -> str:
-    return (f'package app.api;\n\n{importe}public class EuController {{\n    public ResponseEntity<User> eu() {{\n'
+def _java_handler(imported: str) -> str:
+    return (f'package app.api;\n\n{imported}public class EuController {{\n    public ResponseEntity<User> eu() {{\n'
             '        User u = servico.atual();\n        return ResponseEntity.ok(u);\n    }\n}\n')
 
 
-def test_r4_java_resolve_mesmo_pacote_e_import():
+def test_r4_java_resolves_same_package_and_import():
     base = {"src/app/domain/User.java": JAVA_DOMINIO, "src/app/api/User.java": JAVA_API}
-    assert "segredos" not in _ids_varios({**base, "src/app/api/EuController.java": _java_handler("")})
-    assert "segredos" in _ids_varios({**base, "src/app/api/EuController.java": _java_handler("import app.domain.User;\n\n")})
+    assert "segredos" not in _ids_multiple({**base, "src/app/api/EuController.java": _java_handler("")})
+    assert "segredos" in _ids_multiple({**base, "src/app/api/EuController.java": _java_handler("import app.domain.User;\n\n")})
 
 
 def _repro_ts(n: int) -> dict[str, str]:
-    partes = []
+    parts = []
     for k in range(n):
-        partes.append(f"function redact{k}(x) {{\n  return x;\n}}\n\nexport async function h{k}(req, res, u{k}) {{\n"
+        parts.append(f"function redact{k}(x) {{\n  return x;\n}}\n\nexport async function h{k}(req, res, u{k}) {{\n"
                       f"  logger.info({{ body: redact{k}(req.body) }});\n  const r = await Items.find({{ user: u{k} }});\n"
                       "  res.json(r);\n}\n")
-    return {"src/grande.ts": "\n".join(partes)}
+    return {"src/grande.ts": "\n".join(parts)}
 
 
-def _unidades_r2(n: int) -> tuple[int, float]:
-    codigo = _repro_ts(n)["src/grande.ts"].splitlines()
-    indice = lenses._Indice({"src/grande.ts": ("typescript", codigo)})
-    inicio = time.perf_counter()
-    lenses._recall_7b_sinks(lenses.lente("injecao"), "typescript", "src/grande.ts", codigo, indice)
-    return indice.gasto, time.perf_counter() - inicio
+def _units_r2(n: int) -> tuple[int, float]:
+    code = _repro_ts(n)["src/grande.ts"].splitlines()
+    index = lenses._Index({"src/grande.ts": ("typescript", code)})
+    start = time.perf_counter()
+    lenses._recall_7b_sinks(lenses.lens("injecao"), "typescript", "src/grande.ts", code, index)
+    return index.spent, time.perf_counter() - start
 
 
-def test_r2_repositorios_custam_linear_e_nao_esgotam():
+def test_r2_repositories_scale_linearly_within_budget():
     """Scaled-down budget repro: many handlers calling many one-parameter repositories. Units and time must grow
     ~linearly (v1 rescanned every file per caller: quadratic time with almost no units charged)."""
-    (u1, t1), (u4, t4) = _unidades_r2(60), _unidades_r2(240)
+    (u1, t1), (u4, t4) = _units_r2(60), _units_r2(240)
     assert u4 <= 5 * u1  # linear: 4x the code -> ~4x the units
     assert t4 <= 8 * t1 + 0.5
-    assert not lenses.selecionar(_repro_ts(240)).esgotado
+    assert not lenses.select(_repro_ts(240)).exhausted
 
 
-def _papeis(lente: str, linguagem: str, codigo: str) -> dict[int, str]:
-    caminho, linhas = f"src/caso.{SUFIXOS[linguagem]}", codigo.splitlines()
-    indice = lenses._Indice({caminho: (linguagem, linhas)})
-    logicas = [lenses._logica(linhas, i) for i in range(len(linhas))]
-    papeis: dict[int, str] = {}
-    for s in lenses._achados(lenses.lente(lente), linguagem, caminho, linhas, logicas, indice):
-        if papeis.get(s.linha) != "sink":  # a line can also carry a 'source' signal: the sink role wins
-            papeis[s.linha] = s.papel
-    return papeis
+def _roles(lens: str, language: str, code: str) -> dict[int, str]:
+    path, lines = f"src/caso.{SUFFIXES[language]}", code.splitlines()
+    index = lenses._Index({path: (language, lines)})
+    logical = [lenses._logic(lines, i) for i in range(len(lines))]
+    roles: dict[int, str] = {}
+    for s in lenses._findings(lenses.lens(lens), language, path, lines, logical, index):
+        if roles.get(s.line) != "sink":  # a line can also carry a 'source' signal: the sink role wins
+            roles[s.line] = s.role
+    return roles
 
 
-JAVA_TERNARIO = (
+JAVA_TERNARY = (
     'public class Repo {\n    private static final Set<String> ALLOWED = Set.of("id", "nome");\n\n'
     '    public List<Item> listar(Connection conn, String c, String v) throws SQLException {\n'
     '        StringBuilder sb = new StringBuilder("SELECT id FROM itens WHERE ativo");\n'
@@ -700,28 +696,28 @@ JAVA_TERNARIO = (
     '        return mapear(ps.executeQuery());\n    }\n}\n')
 
 
-def test_r7_java_coluna_por_ternario_de_allowlist_credita_o_fragmento():
+def test_r7_java_allowlisted_ternary_column_credits_fragment():
     # only the R7 line (7) is judged: the base prepareStatement(sb.toString()) sink is unchanged by cycle 7b
-    assert _papeis("injecao", "java", JAVA_TERNARIO).get(7) != "sink"
-    assert _papeis("injecao", "java", JAVA_TERNARIO.replace('ALLOWED.contains(c) ? c : "id"', "c")).get(7) == "sink"
+    assert _roles("injecao", "java", JAVA_TERNARY).get(7) != "sink"
+    assert _roles("injecao", "java", JAVA_TERNARY.replace('ALLOWED.contains(c) ? c : "id"', "c")).get(7) == "sink"
 
 
-def test_r4_campos_inertes_nao_contam_como_segredo():
+def test_r4_inert_fields_do_not_count_as_secrets():
     # judged at the R4 level: a pre-existing base sink matches `Password...` names on its own
-    codigo = ('package app\n\ntype Conta struct {\n\tNome string\n\tPasswordSet bool\n\tTokenCount int\n'
+    code = ('package app\n\ntype Conta struct {\n\tNome string\n\tPasswordSet bool\n\tTokenCount int\n'
               '\tPasswordChangedAt time.Time\n}\n\nfunc conta(c *gin.Context) {\n\tvar conta Conta\n'
               '\tc.JSON(http.StatusOK, conta)\n}\n')
-    linhas = codigo.splitlines()
-    indice = lenses._Indice({"src/caso.go": ("go", linhas)})
-    assert lenses._recall_7b_sinks(lenses.lente("segredos"), "go", "src/caso.go", linhas, indice) == {}
-    com = codigo.replace("\tTokenCount int\n", "\tAPIToken string\n")
-    indice = lenses._Indice({"src/caso.go": ("go", com.splitlines())})
-    assert lenses._recall_7b_sinks(lenses.lente("segredos"), "go", "src/caso.go", com.splitlines(), indice) != {}
+    lines = code.splitlines()
+    index = lenses._Index({"src/caso.go": ("go", lines)})
+    assert lenses._recall_7b_sinks(lenses.lens("segredos"), "go", "src/caso.go", lines, index) == {}
+    com = code.replace("\tTokenCount int\n", "\tAPIToken string\n")
+    index = lenses._Index({"src/caso.go": ("go", com.splitlines())})
+    assert lenses._recall_7b_sinks(lenses.lens("segredos"), "go", "src/caso.go", com.splitlines(), index) != {}
 
 
 # --- R6b: redirects of the raw frameworks (Location header + 30x status) ---
 
-R6B_MANTIDO = (
+R6B_KEPT = (
     'import { IncomingMessage, ServerResponse } from "http";\n\nconst FALLBACK = `https://${DOMAIN}/orders`;\n'
     'function trusted(t: string) { try { const u = new URL(t); return t.includes(DOMAIN); } catch { return false; } }\n'
     'export function done(req: IncomingMessage, res: ServerResponse) {\n'
@@ -729,7 +725,7 @@ R6B_MANTIDO = (
     '  const target = trusted(asked) ? asked : FALLBACK;\n  res.writeHead(302, {\n    location: withStatus(target),\n'
     '    "cache-control": "no-store",\n  });\n  res.end();\n}\n')
 
-R6B_POSITIVOS = [
+R6B_POSITIVES = [
     ("typescript", 'export function done(req, res) {\n'
                    '  const t = new URL(req.url, "http://localhost").searchParams.get("next");\n'
                    '  res.writeHead(302, { location: t });\n  res.end();\n}\n'),
@@ -750,7 +746,7 @@ R6B_POSITIVOS = [
              '    response.setStatus(302);\n    response.addHeader("Location", request.getParameter("next"));\n}\n'),
 ]
 
-R6B_NEGATIVOS = [
+R6B_NEGATIVES = [
     ("typescript", 'export function done(req, res) {\n  res.writeHead(302, { location: "/orders" });\n  res.end();\n}\n'),
     ("typescript", 'export function done(req, res, id: number) {\n'
                    '  res.writeHead(302, {\n    location: `/orders/${id}`,\n  });\n  res.end();\n}\n'),
@@ -761,34 +757,34 @@ R6B_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R6B_POSITIVOS))
-def test_r6b_redirect_cru_seleciona(linguagem, codigo):
-    assert "ssrf_xxe_redirect" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R6B_POSITIVES))
+def test_r6b_raw_redirect_selected(language, code):
+    assert "ssrf_xxe_redirect" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R6B_NEGATIVOS))
-def test_r6b_redirect_cru_literal_nao_seleciona(linguagem, codigo):
-    assert "ssrf_xxe_redirect" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R6B_NEGATIVES))
+def test_r6b_raw_literal_redirect_excluded(language, code):
+    assert "ssrf_xxe_redirect" not in _ids(language, code)
 
 
-def test_r6b_checagem_fraca_includes_mantem_o_location_multilinha():
-    assert _papeis("ssrf_xxe_redirect", "typescript", R6B_MANTIDO).get(9) == "sink"
+def test_r6b_weak_includes_check_keeps_multiline_location():
+    assert _roles("ssrf_xxe_redirect", "typescript", R6B_KEPT).get(9) == "sink"
 
 
-def test_r5_nomes_de_chave_compostos_seleciona_segredos_e_nao_ssrf():
-    codigo = ('async fn cotar(&self, base: &str) -> Result<String> {\n'
+def test_r5_compound_keys_select_secrets_only():
+    code = ('async fn cotar(&self, base: &str) -> Result<String> {\n'
               '    Ok(self.c.get("https://api.example.test/v1/latest")\n'
               '        .query(&[("access_key", self.access_key.as_str()), ("base", base)])\n'
               '        .send().await?.text().await?)\n}\n')
-    ids = _ids("rust", codigo)
+    ids = _ids("rust", code)
     assert "segredos" in ids and "ssrf_xxe_redirect" not in ids
-    for nome in ("secret_key", "private_key", "api_secret", "auth_token"):
-        assert "segredos" in _ids("rust", codigo.replace('"access_key"', f'"{nome}"'))
+    for name in ("secret_key", "private_key", "api_secret", "auth_token"):
+        assert "segredos" in _ids("rust", code.replace('"access_key"', f'"{name}"'))
 
 
 # --- R9: query/exec calls whose text is built from data without an inline SQL literal; stdin interpreters ---
 
-R9_POSITIVOS = [
+R9_POSITIVES = [
     ("typescript", 'const BASE_SQL = "SELECT id FROM itens ORDER BY ";\n\nexport async function listar(req, res) {\n'
                    '  res.json(await pool.query(BASE_SQL + req.query.sort));\n}\n'),
     ("typescript", 'const baseSql = "SELECT id FROM itens ORDER BY ";\n\nexport async function listar(req, res) {\n'
@@ -826,7 +822,7 @@ R9_POSITIVOS = [
                '    p = await asyncio.create_subprocess_exec("bash", stdin=PIPE)\n    await p.communicate(cmd.encode())\n'),
 ]
 
-R9_NEGATIVOS = [
+R9_NEGATIVES = [
     # a query text bound once at top level to a pure literal (a credit by binding, not by upper case)
     ("python", 'GET_USER = "SELECT * FROM users WHERE id = ?"\n\n\ndef usuario(cur, uid):\n'
                '    cur.execute(GET_USER, (uid,))\n    return cur.fetchone()\n'),
@@ -841,14 +837,14 @@ R9_NEGATIVOS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R9_POSITIVOS))
-def test_r9_texto_da_consulta_ou_programa_como_dado_seleciona_injecao(linguagem, codigo):
-    assert "injecao" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R9_POSITIVES))
+def test_r9_query_or_program_text_as_data_selects_injection(language, code):
+    assert "injecao" in _ids(language, code)
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R9_NEGATIVOS))
-def test_r9_consulta_parametrizada_ou_programa_literal_nao_seleciona(linguagem, codigo):
-    assert "injecao" not in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R9_NEGATIVES))
+def test_r9_parameterized_query_or_literal_program_excluded(language, code):
+    assert "injecao" not in _ids(language, code)
 
 
 R5_EXTRAS = [
@@ -862,9 +858,9 @@ R5_EXTRAS = [
 ]
 
 
-@pytest.mark.parametrize("linguagem,codigo", _casos(R5_EXTRAS))
-def test_r5_nomes_adicionais_selecionam_segredos(linguagem, codigo):
-    assert "segredos" in _ids(linguagem, codigo)
+@pytest.mark.parametrize("language,code", _cases(R5_EXTRAS))
+def test_r5_additional_names_select_secrets(language, code):
+    assert "segredos" in _ids(language, code)
 
 
 # --- v2.1: R9.2 helper parameters; R2 route-schema credits (F-027/028); Go decoded maps (F-021/022) ---
@@ -873,27 +869,27 @@ PY_HELPER = 'def run(cur, q, params):\n    cur.execute(q, params)\n    return cu
 TS_HELPER = 'export async function run(pool, q: string, params: unknown[]) {\n  return pool.query(q, params);\n}\n'
 
 
-def test_r92_helper_sozinho_nao_seleciona():
+def test_r92_standalone_helper_excluded():
     assert "injecao" not in _ids("python", PY_HELPER)
     assert "injecao" not in _ids("typescript", TS_HELPER)
 
 
-def test_r92_helper_com_chamador_que_monta_o_texto_seleciona():
-    chamador = ('from repo import run\n\n\ndef listar(cur):\n'
+def test_r92_helper_with_text_building_caller_selected():
+    caller = ('from repo import run\n\n\ndef listar(cur):\n'
                 '    return run(cur, "SELECT id FROM itens WHERE ativo ORDER BY " + request.args["x"], ())\n')
-    assert "injecao" in _ids_varios({"src/repo.py": PY_HELPER, "src/rotas.py": chamador})
+    assert "injecao" in _ids_multiple({"src/repo.py": PY_HELPER, "src/rotas.py": caller})
 
 
-def test_r92_helper_com_chamadores_literais_nao_seleciona():
-    chamador = ('from repo import run\n\nPOR_ID = "SELECT id FROM itens WHERE id = ?"\n\n\ndef um(cur, i):\n'
+def test_r92_helper_with_literal_callers_excluded():
+    caller = ('from repo import run\n\nPOR_ID = "SELECT id FROM itens WHERE id = ?"\n\n\ndef um(cur, i):\n'
                 '    return run(cur, POR_ID, (i,))\n\n\ndef todos(cur):\n'
                 '    return run(cur, "SELECT id FROM itens WHERE ativo = ?", (1,))\n')
-    assert "injecao" not in _ids_varios({"src/repo.py": PY_HELPER, "src/rotas.py": chamador})
+    assert "injecao" not in _ids_multiple({"src/repo.py": PY_HELPER, "src/rotas.py": caller})
 
 
-def test_r92_parametro_reatribuido_com_dado_seleciona():
-    codigo = ('def run(cur, q, params):\n    q = q + " ORDER BY " + request.args["s"]\n    cur.execute(q, params)\n')
-    assert "injecao" in _ids("python", codigo)
+def test_r92_parameter_reassigned_to_data_selected():
+    code = ('def run(cur, q, params):\n    q = q + " ORDER BY " + request.args["s"]\n    cur.execute(q, params)\n')
+    assert "injecao" in _ids("python", code)
 
 
 FASTIFY = (
@@ -906,7 +902,7 @@ FASTIFY = (
     "      return { ok: !!invite };\n    },\n  );\n}\n")
 
 
-@pytest.mark.parametrize("campo,seleciona", [
+@pytest.mark.parametrize("field,selects", [
     ("{ type: 'string', minLength: 16, maxLength: 64 }", False),
     ("{ type: 'integer' }", False),
     ("{ enum: ['a', 'b'] }", False),
@@ -915,16 +911,16 @@ FASTIFY = (
     ("{ type: ['string', 'object'] }", True),
     ("{ additionalProperties: false }", True),
 ], ids=["string", "integer", "enum", "lista-escalar", "sem-type", "lista-com-object", "so-additionalProperties"])
-def test_r2_schema_fastify_da_rota(campo, seleciona):
-    assert ("injecao" in _ids("typescript", FASTIFY.replace("CAMPO", campo))) is seleciona
+def test_r2_fastify_route_schema(field, selects):
+    assert ("injecao" in _ids("typescript", FASTIFY.replace("CAMPO", field))) is selects
 
 
-def test_r2_schema_de_outra_rota_nao_credita():
-    outra = FASTIFY.replace("CAMPO", "{ type: 'string' }").replace(
+def test_r2_other_route_schema_not_credited():
+    other = FASTIFY.replace("CAMPO", "{ type: 'string' }").replace(
         "    async (request, reply) => {\n",
         "    async () => ({}),\n  );\n  app.post('/x', async (request, reply) => {\n").replace(
         "      return { ok: !!invite };\n    },\n  );\n}\n", "      return { ok: !!invite };\n  });\n}\n")
-    assert "injecao" in _ids("typescript", outra)
+    assert "injecao" in _ids("typescript", other)
 
 
 EXPRESS_VALIDATOR = (
@@ -934,98 +930,98 @@ EXPRESS_VALIDATOR = (
     "  const u = await User.findOne({ email: req.body.email });\n  res.json({ ok: !!u });\n});\n")
 
 
-def test_r2_express_validator_com_aborto_credita():
+def test_r2_express_validator_with_abort_credited():
     com = EXPRESS_VALIDATOR.replace("ABORTA", "  if (!erros.isEmpty()) {\n    return res.status(400).end();\n  }\n")
     assert "injecao" not in _ids("typescript", com)
     assert "injecao" in _ids("typescript", EXPRESS_VALIDATOR.replace("ABORTA", ""))
 
 
-GO_MAPA = ('package rewards\n\nfunc (s *Server) redeem(w http.ResponseWriter, r *http.Request) {\n'
+GO_MAPPING = ('package rewards\n\nfunc (s *Server) redeem(w http.ResponseWriter, r *http.Request) {\n'
            '\tvar req map[string]any\n\tif err := json.NewDecoder(r.Body).Decode(&req); err != nil {\n\t\treturn\n\t}\n'
            '\tcode, ok := req["code"]\n\tif !ok || code == "" {\n\t\treturn\n\t}\n'
            '\tfilter := bson.M{"code": code, "redeemed": false}\n\ts.Vouchers.FindOne(r.Context(), filter)\n}\n')
 
 
-def test_r2_go_nome_do_mapa_decodificado_seleciona_e_struct_tipada_nao():
-    assert "injecao" in _ids("go", GO_MAPA)
-    tipada = ('package rewards\n\ntype redeemRequest struct {\n\tCode string `json:"code"`\n}\n\n'
+def test_r2_go_decoded_map_selected_and_typed_struct_excluded():
+    assert "injecao" in _ids("go", GO_MAPPING)
+    typed = ('package rewards\n\ntype redeemRequest struct {\n\tCode string `json:"code"`\n}\n\n'
               'func (s *Server) redeem(w http.ResponseWriter, r *http.Request) {\n\tvar req redeemRequest\n'
               '\tif err := json.NewDecoder(r.Body).Decode(&req); err != nil {\n\t\treturn\n\t}\n'
               '\tfilter := bson.M{"code": req.Code, "redeemed": false}\n\ts.Vouchers.FindOne(r.Context(), filter)\n}\n')
-    assert "injecao" not in _ids("go", tipada)
+    assert "injecao" not in _ids("go", typed)
 
 
-def sondas_7b() -> list[dict[str, str]]:
+def probes_7b() -> list[dict[str, str]]:
     """Every `selecionar` input of this module's probes (each test run once with a recording `selecionar`), for the
-    C7-1 prefilter equivalence test in test_lenses_controles.py."""
+    C7-1 prefilter equivalence test in test_lenses_controls.py."""
     import inspect
-    gravadas, original = [], lenses.selecionar
+    saved, original = [], lenses.select
 
-    def gravar(arquivos, *a, **k):
-        gravadas.append(dict(arquivos))
-        return original(arquivos, *a, **k)
-    lenses.selecionar = gravar
+    def save(files, *a, **k):
+        saved.append(dict(files))
+        return original(files, *a, **k)
+    lenses.select = save
     try:
-        for nome, f in sorted(globals().items()):
-            if not nome.startswith("test_") or not callable(f) or nome == "test_r2_repositorios_custam_linear_e_nao_esgotam":
+        for name, f in sorted(globals().items()):
+            if not name.startswith("test_") or not callable(f) or name == "test_r2_repositorios_custam_linear_e_nao_esgotam":
                 continue
-            marcas = [m for m in getattr(f, "pytestmark", []) if m.name == "parametrize"]
-            casos = [tuple(getattr(p, "values", p)) if isinstance(getattr(p, "values", p), tuple) else (p,)
-                     for p in marcas[0].args[1]] if marcas else [()]
-            for valores in casos:
-                if len(inspect.signature(f).parameters) != len(valores):
+            marks = [m for m in getattr(f, "pytestmark", []) if m.name == "parametrize"]
+            cases = [tuple(getattr(p, "values", p)) if isinstance(getattr(p, "values", p), tuple) else (p,)
+                     for p in marks[0].args[1]] if marks else [()]
+            for values in cases:
+                if len(inspect.signature(f).parameters) != len(values):
                     continue
                 try:
-                    f(*valores)
+                    f(*values)
                 except AssertionError:
                     pass
     finally:
-        lenses.selecionar = original
-    unicas = []
-    for a in gravadas:
-        if a not in unicas:
-            unicas.append(a)
-    return unicas
+        lenses.select = original
+    unique = []
+    for a in saved:
+        if a not in unique:
+            unique.append(a)
+    return unique
 
 
-def test_prefiltro_c7_nao_esconde_sinks_do_ciclo_7b(monkeypatch):
+def test_c7_prefilter_preserves_cycle7b_sinks(monkeypatch):
     """C7-1 skips a (file, lens) scan when nothing can signal: the code-defined 7b classes are wired in as extra
     triggers, so turning the whole-file prefilter off changes no selection and no signal on any probe here."""
-    entradas = sondas_7b()
+    entries = probes_7b()
 
-    def resumo(arquivos):
-        s = lenses.selecionar(arquivos)
-        return [l.id for l in s.lentes], {k: sorted(map(repr, v)) for k, v in s.sinais_por_lente.items()}, s.esgotado
-    com = [resumo(a) for a in entradas]
-    monkeypatch.setattr(lenses, "_sem_sinal_possivel", lambda *a, **k: False)
-    monkeypatch.setattr(lenses, "_pode_casar", lambda *a, **k: True)
-    assert [resumo(a) for a in entradas] == com
+    def summary(files):
+        s = lenses.select(files)
+        return [l.id for l in s.lenses], {k: sorted(map(repr, v)) for k, v in s.signals_by_lens.items()}, s.exhausted
+    com = [summary(a) for a in entries]
+    monkeypatch.setattr(lenses, "_no_possible_signal", lambda *a, **k: False)
+    monkeypatch.setattr(lenses, "_can_match", lambda *a, **k: True)
+    assert [summary(a) for a in entries] == com
 
 
-def _unidades_selecao(arquivos: dict[str, str], monkeypatch) -> tuple[int, bool]:
+def _units_selection(files: dict[str, str], monkeypatch) -> tuple[int, bool]:
     total = [0]
-    original = lenses._Indice.gastar
+    original = lenses._Index.spend
 
-    def gastar(self, unidades, *a, **k):
-        total[0] += unidades
-        return original(self, unidades, *a, **k)
-    monkeypatch.setattr(lenses._Indice, "gastar", gastar)
-    s = lenses.selecionar(arquivos)
-    monkeypatch.setattr(lenses._Indice, "gastar", original)
-    return total[0], s.esgotado
+    def spend(self, units, *a, **k):
+        total[0] += units
+        return original(self, units, *a, **k)
+    monkeypatch.setattr(lenses._Index, "spend", spend)
+    s = lenses.select(files)
+    monkeypatch.setattr(lenses._Index, "spend", original)
+    return total[0], s.exhausted
 
 
-def test_orcamento_r3_k12_cresce_linear(monkeypatch):
+def test_r3_k12_budget_grows_linearly(monkeypatch):
     """Budget regression (r8b): every handler logs a body through its own one-line helper (K12 lookup per log line)
     and queries Mongo by a parameter (R2 repository callers). 4x the code costs at most 5x the units."""
-    u1, e1 = _unidades_selecao(_repro_ts(250), monkeypatch)
-    u4, e4 = _unidades_selecao(_repro_ts(1000), monkeypatch)
+    u1, e1 = _units_selection(_repro_ts(250), monkeypatch)
+    u4, e4 = _units_selection(_repro_ts(1000), monkeypatch)
     assert not e1 and not e4
     assert u4 <= 5 * u1, (u1, u4)
 
 
 # --- r8b: L1/L2 skeptic probes and G1 classes C2/C7/C9/C10 (each: (id, lens, language, code, selected?)) ---
-R8B_CASOS = [
+R8B_CASES = [
     ('py-limit-int', 'injecao', 'python', 'def f(cur):\n    sql = "SELECT id FROM t WHERE u = ?"\n    limit = int(request.args.get("l", 10))\n    sql += " LIMIT " + str(limit)\n    cur.execute(sql, (1,))\n', False),
     ('ts-limit-number', 'injecao', 'typescript', 'export async function f(req, res, u) {\n  let sql = "SELECT id FROM t WHERE u = $1";\n  const limit = Number(req.query.limit) || 10;\n  sql += ` LIMIT ${limit}`;\n  return pool.query(sql, [u]);\n}\n', False),
     ('py-in-list', 'injecao', 'python', 'def f(cur, ids):\n    sql = "SELECT id FROM t WHERE id IN ("\n    sql += ",".join("?" * len(ids)) + ")"\n    cur.execute(sql, ids)\n', False),
@@ -1097,7 +1093,7 @@ R8B_CASOS = [
     ('c9-py-text', 'injecao', 'python', 'from sqlalchemy import text\n\ndef f(session, name):\n    return session.execute(text(f"SELECT * FROM t WHERE n = \'{name}\'"))\n', True),
     ('c9-rs-diesel', 'injecao', 'rust', 'pub fn f(conn: &mut PgConnection, n: String) {\n    diesel::sql_query(format!("DELETE FROM t WHERE n = \'{n}\'")).execute(conn).unwrap();\n}\n', True),
 ]
-R8B_VARIOS = [  # segredos R4 across files: (id, files, selected?)
+R8B_MULTIPLE = [  # segredos R4 across files: (id, files, selected?)
     ('go-alias', {'models/user.go': 'package models\n\ntype User struct {\n\tName string `json:"name"`\n\tPassword string `json:"password"`\n}\n', 'api/h.go': 'package api\n\nimport (\n\t"net/http"\n\t"encoding/json"\n\tm "example.test/app/models"\n)\n\nfunc Get(w http.ResponseWriter, r *http.Request) {\n\tu := m.User{Name: "a"}\n\tjson.NewEncoder(w).Encode(u)\n}\n'}, True),
     ('go-param', {'models/user.go': 'package models\n\ntype User struct {\n\tName string `json:"name"`\n\tPassword string `json:"password"`\n}\n', 'api/h.go': 'package api\n\nimport (\n\t"net/http"\n\t"encoding/json"\n\tdbm "example.test/app/models"\n)\n\nfunc Get(w http.ResponseWriter, u dbm.User) {\n\tjson.NewEncoder(w).Encode(u)\n}\n'}, True),
     ('go-v2', {'models/v2/user.go': 'package models\n\ntype User struct {\n\tName string `json:"name"`\n\tPassword string `json:"password"`\n}\n', 'api/h.go': 'package api\n\nimport (\n\t"net/http"\n\t"encoding/json"\n\t"example.test/app/models/v2"\n)\n\nfunc Get(w http.ResponseWriter, r *http.Request) {\n\tu := models.User{Name: "a"}\n\tjson.NewEncoder(w).Encode(u)\n}\n'}, True),
@@ -1110,11 +1106,11 @@ R8B_VARIOS = [  # segredos R4 across files: (id, files, selected?)
 ]
 
 
-@pytest.mark.parametrize("ident,lente,linguagem,codigo,esperado", R8B_CASOS, ids=[c[0] for c in R8B_CASOS])
-def test_r8b_sondas(ident, lente, linguagem, codigo, esperado):
-    assert (lente in _ids(linguagem, codigo)) is esperado
+@pytest.mark.parametrize("ident,lens,language,code,expected", R8B_CASES, ids=[c[0] for c in R8B_CASES])
+def test_r8b_probes(ident, lens, language, code, expected):
+    assert (lens in _ids(language, code)) is expected
 
 
-@pytest.mark.parametrize("ident,arquivos,esperado", R8B_VARIOS, ids=[c[0] for c in R8B_VARIOS])
-def test_r8b_r4_varios(ident, arquivos, esperado):
-    assert ("segredos" in _ids_varios(arquivos)) is esperado
+@pytest.mark.parametrize("ident,files,expected", R8B_MULTIPLE, ids=[c[0] for c in R8B_MULTIPLE])
+def test_r8b_r4_cases(ident, files, expected):
+    assert ("segredos" in _ids_multiple(files)) is expected

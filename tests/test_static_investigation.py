@@ -165,7 +165,7 @@ def test_console_accounts_for_local_cache_separately_from_provider_tokens(projec
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src\n/analisar\n/cache\n/analisar\n/cache\n/limpar\n/cache\n/sair\n"))
     assert terminal.session(data_dir=profile) == 0
     output = capsys.readouterr().out
-    # The AST counts left the /analisar screen (simples e didático) and live in /cache.
+    # The AST counts left the /analisar screen (simplified layout) and live in /cache.
     assert "ASTs na última análise local: preparadas 2 · reutilizadas 0" in output
     assert "ASTs na última análise local: preparadas 0 · reutilizadas 2" in output
     assert "cache de AST da sessão: 2/32" in output and "cache de AST da sessão: 0/32" in output

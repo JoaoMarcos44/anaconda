@@ -226,7 +226,7 @@ def test_java_full_file_fallback_scope(tmp_path, monkeypatch, question, has_jdk,
         # unpadded file goes whole (lean, numbered) below.
         assert context.lines == (2,)
     elif context.lines:
-        # C4: recuo integral mantém comentários; só a `}` sozinha não vai.
+        # Full-file fallback retains comments and skips the standalone closing brace.
         assert context.lines == (1, 2, *range(4, 4 + padding)) and " (arquivo)\n" in context.text
     else:
         assert json.loads(context.text.splitlines()[-1])[path] == source
@@ -600,7 +600,7 @@ class Total {
 
     chat.ask(question, settings, scope, confirm=confirm)
     expanded, = previews
-    assert expanded.lines == (1, 2, 3, 4, 5)  # C4: a `}` sozinha não vai
+    assert expanded.lines == (1, 2, 3, 4, 5)  # C4 omits standalone closing braces.
     assert expanded.text in sent[0]
     data = envelope.blocks(expanded.text, expanded.paths)[expanded.paths[0]]
     assert data.meta == (envelope.FIELDS + "3-3",)
@@ -634,7 +634,7 @@ class Alvo {
     scope = conversation.GitScope(repo, "src", profile)
     first = "Confira calcular() em Alvo.java."
     follow = "Na mesma análise, explique o valor retornado quando a operação termina normalmente."
-    settings = conversation.ChatSettings(budget=2171)  # C4: sem as `}` sozinhas o primeiro envio encolhe; +87 do guia de classes de falha, +66 do guia de patches; envelope compacto
+    settings = conversation.ChatSettings(budget=2171)  # Removing standalone braces reduces the first prompt. The lens guide adds 87 bytes.
     chat = conversation.Conversation()
     confirms = []
     session = terminal.Session(data_dir=profile)

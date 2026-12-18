@@ -1,4 +1,4 @@
-"""Recorte Python da conversa: alvo (função ou Classe.metodo) com o fechamento de dependências do arquivo."""
+"""Collect a Python function or method and its same-file dependencies."""
 
 import pytest
 
@@ -96,7 +96,7 @@ def test_shadowed_names_are_not_dependencies():
     assert "FORA" not in _text(rows)
 
 
-METODO = ("import math\n"
+METHOD = ("import math\n"
           "ESCALA = 10\n"
           "TAXA = 2\n"
           "def arredondar(v):\n    return math.ceil(v)\n"
@@ -122,8 +122,8 @@ METODO = ("import math\n"
 
 
 def test_method_target_brings_class_header_attributes_init_siblings_and_module_dependencies():
-    rows, external = _closure(METODO, "Conta.sacar")
-    expected = _lines(METODO, "import math", "ESCALA = 10", "TAXA = 2", "def arredondar(v):", "class Base:",
+    rows, external = _closure(METHOD, "Conta.sacar")
+    expected = _lines(METHOD, "import math", "ESCALA = 10", "TAXA = 2", "def arredondar(v):", "class Base:",
                       "class Conta(Base):", "    LIMITE = TAXA * 3", "    def __init__(self, saldo):",
                       "        self.saldo = saldo * ESCALA", "    def _registrar(self, valor):",
                       "        self.historico.append(valor)", "    def sacar(self, valor):",

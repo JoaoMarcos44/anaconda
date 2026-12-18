@@ -35,17 +35,17 @@ def temporary_workdir(*, prefix):
 
 
 @dataclass(frozen=True)
-class LimitesProcesso:
-    memoria_bytes: int
-    max_processos: int
+class ProcessLimits:
+    memory_bytes: int
+    max_processes: int
 
 
 @contextmanager
-def owned_process(argv, *, limites=None, **options):
+def owned_process(argv, *, resource_limits=None, **options):
     if os.name == "nt":
         from .windows_job import job_process
-        if limites is not None:
-            options["limites"] = limites
+        if resource_limits is not None:
+            options["resource_limits"] = resource_limits
         with job_process(argv, **options) as process:
             yield process
         return

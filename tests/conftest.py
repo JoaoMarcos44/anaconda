@@ -47,7 +47,7 @@ def isolate_terminal_color_overrides(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def assume_provider_client_installed(monkeypatch):
-    # The console says "Codex CLI não está instalado" before a confirmation; CI machines have no Codex.
+    # Simulate an installed client to reach the confirmation step without depending on a local installation.
     monkeypatch.setattr("anaconda_harness.terminal.client_present", lambda provider: True)
 
 

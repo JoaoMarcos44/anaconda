@@ -190,13 +190,13 @@ def test_guide_preserves_header_and_complete_command_rows_in_order():
     expected = [f"{name} {arguments}".rstrip() for name, (arguments, _) in COMMANDS.items() if not opaque.search(arguments)]
     expected.append("Com ID ou JSON local: " + " ".join(name for name, (arguments, _) in COMMANDS.items()
                                                        if opaque.search(arguments)))
-    # 63 comandos: 38 com sintaxe completa e 25 só pelo nome (argumentos com ID ou JSON local).
+    # The guide shows 38 full command signatures and 25 names without arguments.
     assert len(rows) == len(expected) == 39
     assert rows == expected
 
 
-# +87 bytes: linhas de /lentes, /investigar e /classificar no guia de comandos.
-# +66 bytes: linhas de /implementar, /aplicar, /descartar e /patches (modo patch, F2).
+# The three lens commands add 87 bytes to the guide.
+# The four patch commands add 66 bytes to the guide.
 @pytest.mark.parametrize("budget, history", [
     (2000, []),
     (2200, [("Ol\u00e1, mundo \U0001f331.", "A\u00e7\u00e3o com taxa \u03bb."),

@@ -551,7 +551,7 @@ def _unresolved_names(path, source, name, root):
 _LANGUAGES = {".py": "python", ".ts": "script", ".tsx": "script", ".rs": "script", ".go": "script", ".java": "java"}
 
 
-# Contexto mínimo suficiente: the line numbers show the gaps, so structure-only lines are not sent.
+# Line numbers show the gaps, so omit lines that carry only structure.
 _STRUCTURE = re.compile(r"^[\s{}()\[\];,]*$")
 _JAVA_IMPORT = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;\s*$")
 _GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
@@ -923,7 +923,7 @@ def dependency_rows(path, source, rows, requested):
 _GO_RENAMED = re.compile(r'^\s*(?:import\s+)?(?!import\b)[\w.]+\s+"')
 
 
-# Classe 4: constants the cited file imports, even when the target itself does not use them.
+# Class 4: constants the cited file imports, even when the target itself does not use them.
 
 IMPORTED_CONSTANT = "constante importada sem uso no alvo"
 MAX_IMPORTED = 5
@@ -1008,7 +1008,7 @@ def _defines_constant(suffix, symbol, rows):
     return any(definition.search(text) for text in rows.values())
 
 
-# Classe 6: who builds the values the target receives (parameter and receiver types).
+# Class 6: who builds the values the target receives (parameter and receiver types).
 
 PRODUCER = "produtor do valor"
 MANY_PRODUCERS = "mais de 2 produtores"

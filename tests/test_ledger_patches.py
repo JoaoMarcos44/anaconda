@@ -1,4 +1,4 @@
-"""Trilha de patches propostos pelo modo implementação: estados, intenção prévia e selo."""
+"""Verify proposed patch history, transitions and record seals."""
 import hashlib
 import json
 
@@ -6,142 +6,142 @@ import pytest
 from review_ledger.models import LedgerError
 
 from anaconda_harness.ledger import (
-    _store, load, patch_attempt, patch_record, patches, registrar_patch, save, transicionar_patch,
-    verificar_patch,
+    _store, load, patch_attempt, patch_record, patches, record_patch, save, transition_patch,
+    verify_patch,
 )
 
 COMMIT = "c" * 40
-PEDIDO = hashlib.sha256(b"pedido sintetico").hexdigest()
+REQUEST = hashlib.sha256(b"pedido sintetico").hexdigest()
 DIFF = hashlib.sha256(b"diff sintetico").hexdigest()
 
 
-def novo(profile, **extra):
-    dados = {"commit_base": COMMIT, "pedido_sha256": PEDIDO, "diff_sha256": DIFF, "arquivos": ["pkg/mod.py"]}
-    return registrar_patch(profile, **{**dados, **extra})
+def new(profile, **extra):
+    data = {"commit_base": COMMIT, "request_sha256": REQUEST, "diff_sha256": DIFF, "files": ["pkg/mod.py"]}
+    return record_patch(profile, **{**data, **extra})
 
 
-def test_registro_inicial_fica_proposto_e_selado(tmp_path):
-    patch_id = novo(tmp_path)
+def test_initial_record_proposed_and_sealed(tmp_path):
+    patch_id = new(tmp_path)
 
-    registro = patch_record(tmp_path, patch_id)
+    record = patch_record(tmp_path, patch_id)
 
-    assert registro["id"] == patch_id
-    assert registro["estado"] == "PROPOSTO"
-    assert registro["commit_base"] == COMMIT
-    assert registro["arquivos"] == ["pkg/mod.py"]
-    assert registro["recibo_provedor"] is None and registro["desfechos"] is None and registro["motivo"] is None
-    assert registro["criado_em"] and registro["transicoes"] == [{"estado": "PROPOSTO", "em": registro["criado_em"]}]
-    assert verificar_patch(registro)["status"] == "verified"
+    assert record["id"] == patch_id
+    assert record["estado"] == "PROPOSTO"
+    assert record["commit_base"] == COMMIT
+    assert record["arquivos"] == ["pkg/mod.py"]
+    assert record["recibo_provedor"] is None and record["desfechos"] is None and record["motivo"] is None
+    assert record["criado_em"] and record["transicoes"] == [{"estado": "PROPOSTO", "em": record["criado_em"]}]
+    assert verify_patch(record)["status"] == "verified"
 
 
-@pytest.mark.parametrize("caminho", [["PROPOSTO", "VALIDADO", "APLICADO"], ["PROPOSTO", "VALIDADO", "DESCARTADO"],
+@pytest.mark.parametrize("path", [["PROPOSTO", "VALIDADO", "APLICADO"], ["PROPOSTO", "VALIDADO", "DESCARTADO"],
                                      ["PROPOSTO", "VALIDADO", "REJEITADO"], ["PROPOSTO", "REJEITADO"]])
-def test_transicoes_validas_gravam_data_e_recalculam_selo(tmp_path, caminho):
-    patch_id = novo(tmp_path)
-    selos = [patch_record(tmp_path, patch_id)["selo"]["root"]]
+def test_valid_transitions_timestamp_and_reseal(tmp_path, path):
+    patch_id = new(tmp_path)
+    seals = [patch_record(tmp_path, patch_id)["selo"]["root"]]
 
-    for estado in caminho[1:]:
-        registro = transicionar_patch(tmp_path, patch_id, estado, desfechos={"exit": 0}, motivo=f"para {estado}")
-        selos.append(registro["selo"]["root"])
+    for state in path[1:]:
+        record = transition_patch(tmp_path, patch_id, state, outcomes={"exit": 0}, reason=f"para {state}")
+        seals.append(record["selo"]["root"])
 
     final = patch_record(tmp_path, patch_id)
-    assert final["estado"] == caminho[-1]
-    assert [item["estado"] for item in final["transicoes"]] == caminho
+    assert final["estado"] == path[-1]
+    assert [item["estado"] for item in final["transicoes"]] == path
     assert all(item["em"] for item in final["transicoes"])
-    assert len(set(selos)) == len(selos)
-    assert verificar_patch(final)["status"] == "verified"
+    assert len(set(seals)) == len(seals)
+    assert verify_patch(final)["status"] == "verified"
 
 
-@pytest.mark.parametrize("caminho", [["APLICADO"], ["DESCARTADO"], ["REJEITADO", "VALIDADO"],
+@pytest.mark.parametrize("path", [["APLICADO"], ["DESCARTADO"], ["REJEITADO", "VALIDADO"],
                                      ["VALIDADO", "REJEITADO", "APLICADO"], ["VALIDADO", "APLICADO", "DESCARTADO"],
                                      ["PROPOSTO"], ["INEXISTENTE"]])
-def test_transicao_invalida_e_recusada_sem_alterar_registro(tmp_path, caminho):
-    patch_id = novo(tmp_path)
-    for estado in caminho[:-1]:
-        transicionar_patch(tmp_path, patch_id, estado)
-    antes = patch_record(tmp_path, patch_id)
+def test_invalid_transition_preserves_record(tmp_path, path):
+    patch_id = new(tmp_path)
+    for state in path[:-1]:
+        transition_patch(tmp_path, patch_id, state)
+    before = patch_record(tmp_path, patch_id)
 
     with pytest.raises(ValueError, match="Transição"):
-        transicionar_patch(tmp_path, patch_id, caminho[-1])
+        transition_patch(tmp_path, patch_id, path[-1])
 
-    assert patch_record(tmp_path, patch_id) == antes
-
-
-def test_recibo_e_desfechos_sao_gravados_em_json(tmp_path):
-    patch_id = novo(tmp_path)
-    recibo = {"provider": "sintetico", "usage": {"input_tokens": 10, "output_tokens": 3}}
-
-    transicionar_patch(tmp_path, patch_id, "VALIDADO", recibo_provedor=recibo,
-                       desfechos={"exit": 0, "pytest": {"passed": 4}})
-
-    registro = patch_record(tmp_path, patch_id)
-    assert registro["recibo_provedor"] == recibo
-    assert registro["desfechos"] == {"exit": 0, "pytest": {"passed": 4}}
+    assert patch_record(tmp_path, patch_id) == before
 
 
-def test_patch_attempt_grava_intencao_antes_do_corpo(tmp_path):
-    with patch_attempt(tmp_path, commit_base=COMMIT, pedido_sha256=PEDIDO) as patch_id:
-        durante = patch_record(tmp_path, patch_id)
-        transicionar_patch(tmp_path, patch_id, "VALIDADO", diff_sha256=DIFF, arquivos=["a.py"])
+def test_receipt_and_outcomes_stored_as_json(tmp_path):
+    patch_id = new(tmp_path)
+    receipt = {"provider": "sintetico", "usage": {"input_tokens": 10, "output_tokens": 3}}
 
-    assert durante["estado"] == "PROPOSTO" and durante["diff_sha256"] is None
+    transition_patch(tmp_path, patch_id, "VALIDADO", provider_receipt=receipt,
+                       outcomes={"exit": 0, "pytest": {"passed": 4}})
+
+    record = patch_record(tmp_path, patch_id)
+    assert record["recibo_provedor"] == receipt
+    assert record["desfechos"] == {"exit": 0, "pytest": {"passed": 4}}
+
+
+def test_patch_attempt_records_intent_before_body(tmp_path):
+    with patch_attempt(tmp_path, commit_base=COMMIT, request_sha256=REQUEST) as patch_id:
+        during = patch_record(tmp_path, patch_id)
+        transition_patch(tmp_path, patch_id, "VALIDADO", diff_sha256=DIFF, files=["a.py"])
+
+    assert during["estado"] == "PROPOSTO" and during["diff_sha256"] is None
     final = patch_record(tmp_path, patch_id)
     assert final["estado"] == "VALIDADO" and final["diff_sha256"] == DIFF and final["arquivos"] == ["a.py"]
 
 
-def test_patch_attempt_com_erro_rejeita_e_propaga(tmp_path):
+def test_patch_attempt_rejects_and_propagates_error(tmp_path):
     with pytest.raises(RuntimeError, match="falha sintética"):
-        with patch_attempt(tmp_path, commit_base=COMMIT, pedido_sha256=PEDIDO) as patch_id:
+        with patch_attempt(tmp_path, commit_base=COMMIT, request_sha256=REQUEST) as patch_id:
             raise RuntimeError("falha sintética")
 
-    registro = patch_record(tmp_path, patch_id)
-    assert registro["estado"] == "REJEITADO"
-    assert registro["motivo"] == "erro: RuntimeError"
-    assert "falha sintética" not in json.dumps(registro, ensure_ascii=False)
+    record = patch_record(tmp_path, patch_id)
+    assert record["estado"] == "REJEITADO"
+    assert record["motivo"] == "erro: RuntimeError"
+    assert "falha sintética" not in json.dumps(record, ensure_ascii=False)
 
 
-def test_patch_attempt_sem_desfecho_rejeita_e_avisa(tmp_path):
+def test_patch_attempt_without_outcome_rejects_and_warns(tmp_path):
     with pytest.raises(RuntimeError, match="sem desfecho"):
-        with patch_attempt(tmp_path, commit_base=COMMIT, pedido_sha256=PEDIDO) as patch_id:
+        with patch_attempt(tmp_path, commit_base=COMMIT, request_sha256=REQUEST) as patch_id:
             pass
 
     assert patch_record(tmp_path, patch_id)["estado"] == "REJEITADO"
 
 
-def test_queda_abrupta_deixa_registro_proposto(tmp_path):
-    contexto = patch_attempt(tmp_path, commit_base=COMMIT, pedido_sha256=PEDIDO)
-    patch_id = contexto.__enter__()  # processo "cai" sem __exit__
+def test_abrupt_exit_leaves_proposed_record(tmp_path):
+    context = patch_attempt(tmp_path, commit_base=COMMIT, request_sha256=REQUEST)
+    patch_id = context.__enter__()  # Simulate a crash without calling __exit__.
 
     assert patch_record(tmp_path, patch_id)["estado"] == "PROPOSTO"
     assert [item["id"] for item in patches(tmp_path)] == [patch_id]
 
 
-def test_diff_ja_registrado_nao_pode_ser_trocado(tmp_path):
-    patch_id = novo(tmp_path)
+def test_recorded_diff_cannot_be_replaced(tmp_path):
+    patch_id = new(tmp_path)
 
     with pytest.raises(ValueError, match="diff"):
-        transicionar_patch(tmp_path, patch_id, "VALIDADO", diff_sha256="d" * 64)
+        transition_patch(tmp_path, patch_id, "VALIDADO", diff_sha256="d" * 64)
 
 
-def test_listagem_mais_recente_primeiro_e_consulta_desconhecida(tmp_path):
+def test_newest_first_and_unknown_lookup(tmp_path):
     assert patches(tmp_path / "vazio") == []
-    primeiro, segundo = novo(tmp_path), novo(tmp_path)
+    first, segundo = new(tmp_path), new(tmp_path)
 
-    assert [item["id"] for item in patches(tmp_path)] == [segundo, primeiro]
-    assert [item["id"] for item in patches(tmp_path, limite=1)] == [segundo]
+    assert [item["id"] for item in patches(tmp_path)] == [segundo, first]
+    assert [item["id"] for item in patches(tmp_path, limit=1)] == [segundo]
     with pytest.raises(ValueError, match="desconhecido"):
         patch_record(tmp_path, "patch_" + "0" * 32)
 
 
-@pytest.mark.parametrize("coluna,valor", [("estado", "APLICADO"), ("diff_sha256", "e" * 64),
+@pytest.mark.parametrize("column,value", [("estado", "APLICADO"), ("diff_sha256", "e" * 64),
                                           ("motivo", "adulterado"), ("arquivos", '["outro.py"]'),
                                           ("desfechos", '{"exit":0}')])
-def test_adulteracao_direta_no_banco_e_detectada(tmp_path, coluna, valor):
-    patch_id = novo(tmp_path)
-    transicionar_patch(tmp_path, patch_id, "VALIDADO")
+def test_direct_database_change_detected(tmp_path, column, value):
+    patch_id = new(tmp_path)
+    transition_patch(tmp_path, patch_id, "VALIDADO")
     store = _store(tmp_path)
     with store.connect() as conn, store.transaction(conn):
-        conn.execute(f"UPDATE anaconda_patches SET {coluna}=? WHERE id=?", (valor, patch_id))
+        conn.execute(f"UPDATE anaconda_patches SET {column}=? WHERE id=?", (value, patch_id))
 
     with pytest.raises(ValueError, match="integridade"):
         patch_record(tmp_path, patch_id)
@@ -149,22 +149,22 @@ def test_adulteracao_direta_no_banco_e_detectada(tmp_path, coluna, valor):
         patches(tmp_path)
 
 
-def test_verificar_patch_detecta_registro_alterado_em_memoria(tmp_path):
-    registro = patch_record(tmp_path, novo(tmp_path))
+def test_verify_patch_detects_in_memory_changes(tmp_path):
+    record = patch_record(tmp_path, new(tmp_path))
 
     with pytest.raises(ValueError, match="integridade"):
-        verificar_patch({**registro, "pedido_sha256": "f" * 64})
+        verify_patch({**record, "pedido_sha256": "f" * 64})
 
 
-@pytest.mark.parametrize("campo,valor", [("commit_base", "xyz"), ("pedido_sha256", "A" * 64),
-                                         ("diff_sha256", "1234"), ("arquivos", ["../fora.py"]),
-                                         ("arquivos", ["/abs.py"]), ("arquivos", ["C:/x.py"]), ("arquivos", "a.py")])
-def test_entradas_invalidas_sao_recusadas(tmp_path, campo, valor):
+@pytest.mark.parametrize("field,value", [("commit_base", "xyz"), ("request_sha256", "A" * 64),
+                                         ("diff_sha256", "1234"), ("files", ["../fora.py"]),
+                                         ("files", ["/abs.py"]), ("files", ["C:/x.py"]), ("files", "a.py")])
+def test_invalid_input_rejected(tmp_path, field, value):
     with pytest.raises(ValueError):
-        novo(tmp_path, **{campo: valor})
+        new(tmp_path, **{field: value})
 
 
-def test_migracao_aditiva_em_banco_com_auditoria_existente(tmp_path):
+def test_additive_migration_with_existing_audit(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     salvo = save(tmp_path / "perfil", {"repository": str(repo), "commit": "a" * 40, "scope": "repository",
@@ -173,14 +173,14 @@ def test_migracao_aditiva_em_banco_com_auditoria_existente(tmp_path):
     with store.connect() as conn, store.transaction(conn):
         conn.execute("DROP TABLE anaconda_patches")
 
-    patch_id = novo(tmp_path / "perfil")
+    patch_id = new(tmp_path / "perfil")
 
     assert patch_record(tmp_path / "perfil", patch_id)["estado"] == "PROPOSTO"
     assert load(tmp_path / "perfil", salvo["audit_id"]) == salvo
 
 
-def test_estado_invalido_barrado_pelo_banco(tmp_path):
-    patch_id = novo(tmp_path)
+def test_database_rejects_invalid_state(tmp_path):
+    patch_id = new(tmp_path)
     store = _store(tmp_path)
     with pytest.raises(LedgerError, match="invariant"):
         with store.connect() as conn, store.transaction(conn):

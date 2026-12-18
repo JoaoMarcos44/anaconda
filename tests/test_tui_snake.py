@@ -1,4 +1,4 @@
-"""TUI/CLI da cobra: cancelamento com Ctrl+C, espera animada, erros e textos didáticos."""
+"""Test terminal cancellation, waiting indicators, error handling and text rendering."""
 from __future__ import annotations
 
 import io
@@ -32,7 +32,7 @@ def test_ctrl_c_with_text_clears_the_buffer_and_keeps_the_prompt():
         assert console.read("repo", ".", "modelo") == "/sair"
 
 
-def test_ctrl_c_on_empty_prompt_still_interrupts():  # ciclo 5: dois toques em até 2 s
+def test_ctrl_c_on_empty_prompt_still_interrupts():  # Round 5 uses two keypresses within two seconds.
     with create_pipe_input() as pipe:
         console = _console(pipe)
         pipe.send_text("\x03\x03")
@@ -74,7 +74,7 @@ def test_session_loop_continues_after_a_cancelled_question(monkeypatch, capsys):
     assert "Pergunta cancelada." in out and "Até logo." in out
 
 
-# ---------------------------------------------------------------- P0-2 / P1-1 cobra e paleta
+# ---------------------------------------------------------------- P0-2 / P1-1 snake and palette
 
 from prompt_toolkit.data_structures import Size  # noqa: E402
 from prompt_toolkit.output.vt100 import Vt100_Output  # noqa: E402
@@ -246,7 +246,7 @@ def test_errors_in_plain_are_unchanged():
     assert terminal._error_blocks(ValueError("x. Use /y.")) == [terminal.Note("ANACONDA: x. Use /y.", "error")]
 
 
-# ---------------------------------------------------------------- simples e didático
+# Instructional output
 
 from anaconda_harness.commands import COMMAND_GROUPS, first_steps  # noqa: E402
 
@@ -283,7 +283,7 @@ def test_next_step_hint_only_in_rich(rich_tty, monkeypatch, capsys, tmp_path):
     assert "Próximo:" not in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- lista do auditor (itens 2-4)
+# Reviewer checklist, items 2 through 4
 
 
 def test_no_color_toolbar_keeps_reverse_video(monkeypatch):
@@ -323,7 +323,7 @@ def test_intro_frames_end_on_the_static_rule(width):
     m = theme.Mode(rich=True, color=True)
     frames = [_text(frame) for frame in motion.intro_frames(width, m)]
     rule = "─" * min(width, 64)
-    assert len(frames) == 7 and frames[-1] == rule  # ciclo 6: seis quadros e a régua
+    assert len(frames) == 7 and frames[-1] == rule  # Round 6 uses six frames and a progress indicator.
     assert all(get_cwidth(frame) <= len(rule) for frame in frames)
     assert any("◆" in frame for frame in frames[:-1])
 
@@ -354,7 +354,7 @@ def test_prompt_arrow_warns_after_a_failure_and_recovers():
     with create_pipe_input() as pipe:
         console = _console(pipe)
         console.mark_error()
-        assert console._message()[-1] == ("class:warn", "! › ")  # ciclo 5: glifo além da cor
+        assert console._message()[-1] == ("class:warn", "! › ")  # Round 5 adds a glyph alongside color.
         console.mark_error(False)
         assert console._message()[-1] == ("class:prompt", "› ")
 
@@ -378,7 +378,7 @@ def test_toolbar_puts_the_destination_first():
     assert status.startswith("codex · fontes Git desativadas") and status.endswith("Tab completar · /ajuda")
 
 
-# ---------------------------------------------------------------- revisão cética (M1-M3, B1-B3, E2E-1)
+# Review cases M1 to M3, B1 to B3 and E2E-1
 
 
 def test_activity_during_the_snake_becomes_its_label_and_never_hits_stderr(monkeypatch):
@@ -402,7 +402,7 @@ def test_activity_during_the_snake_becomes_its_label_and_never_hits_stderr(monke
         waiting.tick()
     assert log == []
     assert "Consultando Codex · gpt" in buffer.getvalue() and "para cancelar" not in buffer.getvalue()
-    display.activity("Consultando Codex · gpt · Ctrl+C cancela")  # sem cobra: como antes
+    display.activity("Consultando Codex · gpt · Ctrl+C cancela")  # Preserve the previous behavior without the snake.
     assert "".join(text for _, text in log) == "Consultando Codex · gpt · Ctrl+C cancela\n"
 
 
@@ -443,11 +443,11 @@ def test_ctrl_c_in_apply_warns_about_a_partial_patch(monkeypatch, capsys):
 
 
 def test_hidden_break_refusal_names_the_character_and_line():
-    from anaconda_harness.patching import validar_patch
+    from anaconda_harness.patching import validate_patch
     from anaconda_harness.policy import ScopePolicy
     diff = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\x0cy = 3\n")
-    motivo = " ".join(validar_patch(diff, {"a.py"}, ScopePolicy()).motivos)
-    assert "quebra de linha" in motivo and "\\x0c" in motivo and "linha 6" in motivo
+    reason = " ".join(validate_patch(diff, {"a.py"}, ScopePolicy()).reasons)
+    assert "quebra de linha" in reason and "\\x0c" in reason and "linha 6" in reason
 
 
 def test_short_placeholder_on_narrow_terminals():

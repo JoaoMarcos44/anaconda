@@ -1,4 +1,4 @@
-"""Ciclo 7 de UX da TUI/CLI: só a exibição muda; exceções, JSON, códigos de saída e o que vai ao modelo não."""
+"""Check display changes while preserving exception contracts, JSON and exit codes."""
 from __future__ import annotations
 
 import hashlib
@@ -51,23 +51,23 @@ def snake(monkeypatch):
 
 
 @pytest.fixture
-def ambiente(tmp_path):
+def environment(tmp_path):
     repo = tmp_path / "repo"
     fixture_repository(repo, {"calc.py": "def soma(a, b):\n    return a - b\n"}, "base")
-    perfil = tmp_path / "perfil"
+    profile = tmp_path / "perfil"
     commit = git(repo, "rev-parse", "HEAD").strip()
-    with ledger.patch_attempt(perfil, commit_base=commit,
-                              pedido_sha256=hashlib.sha256(b"pedido").hexdigest()) as patch_id:
-        ledger.transicionar_patch(perfil, patch_id, "VALIDADO", diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest(),
-                                  arquivos=["calc.py"], desfechos={"diff": DIFF})
-    session = SimpleNamespace(data_dir=perfil, repo=repo, revisado=None)
+    with ledger.patch_attempt(profile, commit_base=commit,
+                              request_sha256=hashlib.sha256(b"pedido").hexdigest()) as patch_id:
+        ledger.transition_patch(profile, patch_id, "VALIDADO", diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest(),
+                                  files=["calc.py"], outcomes={"diff": DIFF})
+    session = SimpleNamespace(data_dir=profile, repo=repo, reviewed=None)
     return session, patch_id
 
 
-def respostas(monkeypatch, valores):
-    fila = iter(valores)
+def responses(monkeypatch, values):
+    fila = iter(values)
     monkeypatch.setattr("builtins.input", lambda prompt: next(fila))
-    monkeypatch.setattr(patch_ui, "_interativo", lambda: True)
+    monkeypatch.setattr(patch_ui, "_interactive", lambda: True)
 
 
 @pytest.fixture
@@ -80,7 +80,7 @@ def case_repo(tmp_path):
     return repo, profile, case["id"]
 
 
-# ---------------------------------------------------------------- item 1: \t e \r\n legíveis, controles escapados
+# Item 1 keeps tabs and CRLF readable and escapes control characters.
 
 
 def test_answer_expands_tabs_and_crlf_but_escapes_loose_cr_and_esc(capsys):
@@ -89,7 +89,7 @@ def test_answer_expands_tabs_and_crlf_but_escapes_loose_cr_and_esc(capsys):
 
 
 def test_diff_expands_tabs(capsys):
-    patch_ui._mostrar_diff("+\tx = 1\n-\x1b[2J\n")
+    patch_ui._show_diff("+\tx = 1\n-\x1b[2J\n")
     out = capsys.readouterr().out
     assert "+   x = 1" in out and "\\u0009" not in out and "\\u001b[2J" in out
 
@@ -102,19 +102,19 @@ def test_read_page_expands_tabs(tmp_path, capsys):
     assert "│     x = 1" in out and "│     y = 2" in out and "\\u0009" not in out
 
 
-# ---------------------------------------------------------------- itens 2, 3 e 4: /aplicar
+# ---------------------------------------------------------------- items 2, 3 and 4: /aplicar
 
 
-def _reprovado(*_args):
-    saida = "x" * 2000 + "FIM\x1b[2J"
+def _failed(*_args):
+    output = "x" * 2000 + "FIM\x1b[2J"
     return (["testes reprovados (código 1)"],
-            {"testes": {"codigo": 1, "saida": saida, "tempo": 1.5, "estourou_prazo": False}})
+            {"testes": {"codigo": 1, "saida": output, "tempo": 1.5, "estourou_prazo": False}})
 
 
-def test_rejected_apply_shows_situation_output_and_next_step(ambiente, monkeypatch, capsys, snake):
-    session, patch_id = ambiente
-    respostas(monkeypatch, ["sim", implementation.id_curto(patch_id)])
-    monkeypatch.setattr(implementation, "verificar_apos_revisao", _reprovado)
+def test_rejected_apply_shows_situation_output_and_next_step(environment, monkeypatch, capsys, snake):
+    session, patch_id = environment
+    responses(monkeypatch, ["sim", implementation.short_id(patch_id)])
+    monkeypatch.setattr(implementation, "verify_after_review", _failed)
     with pytest.raises(ValueError) as caught:
         patch_ui.handle_patch(session, "/aplicar", patch_id)
     message = str(caught.value)
@@ -125,15 +125,15 @@ def test_rejected_apply_shows_situation_output_and_next_step(ambiente, monkeypat
     assert "FIM\\u001b[2J" in out and "\x1b" not in out
 
 
-def test_apply_runs_the_reviewed_tests_under_the_snake_after_confirming(ambiente, monkeypatch, snake):
-    session, patch_id = ambiente
+def test_apply_runs_the_reviewed_tests_under_the_snake_after_confirming(environment, monkeypatch, snake):
+    session, patch_id = environment
     order = []
-    fila = iter(["sim", implementation.id_curto(patch_id)])
+    fila = iter(["sim", implementation.short_id(patch_id)])
     monkeypatch.setattr("builtins.input", lambda prompt: order.append("input") or next(fila))
-    monkeypatch.setattr(patch_ui, "_interativo", lambda: True)
-    monkeypatch.setattr(implementation, "verificar_apos_revisao",
+    monkeypatch.setattr(patch_ui, "_interactive", lambda: True)
+    monkeypatch.setattr(implementation, "verify_after_review",
                         lambda *a: (order.append(("testes", list(snake))), ([], {}))[1])
-    monkeypatch.setattr(implementation, "aplicar", lambda *a, **k: order.append("aplicar"))
+    monkeypatch.setattr(implementation, "apply", lambda *a, **k: order.append("aplicar"))
     patch_ui.handle_patch(session, "/aplicar", patch_id)
     assert order[:2] == ["input", "input"]
     assert order[2][0] == "testes" and order[2][1][-1][1].startswith("Rodando os testes revisados")
@@ -141,43 +141,43 @@ def test_apply_runs_the_reviewed_tests_under_the_snake_after_confirming(ambiente
 
 
 def test_implement_asks_the_provider_under_the_snake(monkeypatch, snake, capsys):
-    preparo = SimpleNamespace(raiz="repo", commit="c" * 40, bytes=10, tokens_estimados=3, testes=(), alvos=("calc.py",))
-    monkeypatch.setattr(implementation, "preparar", lambda *a, **k: preparo)
+    preparation = SimpleNamespace(root="repo", commit="c" * 40, bytes=10, estimated_tokens=3, tests=(), targets=("calc.py",))
+    monkeypatch.setattr(implementation, "prepare", lambda *a, **k: preparation)
     calls = []
 
-    def implementar(*a, **k):
+    def implement(*a, **k):
         calls.append(list(snake))
-        return SimpleNamespace(patch_id="patch_" + "a" * 32, estado="VALIDADO", resposta=None, motivos=(), diff=DIFF,
-                               testes=None)
-    monkeypatch.setattr(implementation, "implementar", implementar)
+        return SimpleNamespace(patch_id="patch_" + "a" * 32, state="VALIDADO", response=None, reasons=(), diff=DIFF,
+                               tests=None)
+    monkeypatch.setattr(implementation, "implement", implement)
     session = SimpleNamespace(repo="repo", scope=".", data_dir="d", include_config=False, provider="codex",
                               model="gpt-x", blue=False)
     patch_ui.handle_patch(session, "/implementar", "corrigir", authorized=True)
     assert calls[0][-1][0] == "start" and calls[0][-1][1].startswith("Pedindo o patch ao Codex CLI")
-    curto = implementation.id_curto("patch_" + "a" * 32)
-    assert f"Próximo: /aplicar {curto} ou /descartar {curto}" in capsys.readouterr().out  # item 16
+    short = implementation.short_id("patch_" + "a" * 32)
+    assert f"Próximo: /aplicar {short} ou /descartar {short}" in capsys.readouterr().out  # item 16
 
 
-def test_applied_patch_lists_files_and_how_to_review_or_undo(ambiente, monkeypatch, capsys):
-    session, patch_id = ambiente
-    respostas(monkeypatch, ["sim", implementation.id_curto(patch_id)])
-    monkeypatch.setattr(implementation, "verificar_apos_revisao", lambda *a: ([], {}))
+def test_applied_patch_lists_files_and_how_to_review_or_undo(environment, monkeypatch, capsys):
+    session, patch_id = environment
+    responses(monkeypatch, ["sim", implementation.short_id(patch_id)])
+    monkeypatch.setattr(implementation, "verify_after_review", lambda *a: ([], {}))
     patch_ui.handle_patch(session, "/aplicar", patch_id)
     out = capsys.readouterr().out
     assert "Alterados: calc.py" in out and "Revisar: git diff" in out and "Desfazer: git restore calc.py" in out
     assert "a + b" in (session.repo / "calc.py").read_text(encoding="utf-8")
 
 
-def test_applied_files_come_from_the_record_and_are_quoted(ambiente):
-    session, _ = ambiente
-    alterados, novos = patch_ui._arquivos_aplicados(session.repo, {"arquivos": ["calc.py", "dir com espaço/novo.py"]})
-    assert (alterados, novos) == (["calc.py"], ["dir com espaço/novo.py"])
-    blocks = patch_ui._desfazer_blocos(["calc.py", "a b.py"], ["dir com espaço/novo.py"])
+def test_applied_files_come_from_the_record_and_are_quoted(environment):
+    session, _ = environment
+    changed, new = patch_ui._applied_files(session.repo, {"arquivos": ["calc.py", "dir com espaço/novo.py"]})
+    assert (changed, new) == (["calc.py"], ["dir com espaço/novo.py"])
+    blocks = patch_ui._undo_blocks(["calc.py", "a b.py"], ["dir com espaço/novo.py"])
     text = "\n".join(str(getattr(b, "text", "")) + str(getattr(b, "value", "")) for b in blocks)
     assert 'git restore calc.py "a b.py" ; apague "dir com espaço/novo.py"' in text
 
 
-# ---------------------------------------------------------------- item 5: erros de caso/checkpoint
+# Item 5 covers case and checkpoint errors.
 
 
 @pytest.mark.parametrize("raw, shown", [
@@ -201,7 +201,7 @@ def test_case_error_keeps_the_exception_text(case_repo):
         session.execute("/caso investigation_missing")
 
 
-# ---------------------------------------------------------------- itens 6, 7 e 8: casos
+# ---------------------------------------------------------------- items 6, 7 and 8: cases
 
 
 def test_case_rich_is_a_summary(case_repo, capsys, rich_tty):
@@ -265,7 +265,7 @@ def test_case_scope_mismatch_from_the_shell_names_the_cli_form(case_repo, capsys
     assert f"Use anaconda caso {case_id} --repo CAMINHO --scope src." in err and "/escopo" not in err
 
 
-# ---------------------------------------------------------------- itens 9 e 10: provedor e CLI
+# ---------------------------------------------------------------- items 9 and 10: provider and CLI
 
 
 def _timeout(seconds, data):
@@ -295,7 +295,7 @@ def test_timeout_during_conversation(monkeypatch):
     monkeypatch.setattr(session.chat, "ask", ask)
     with pytest.raises(ProviderError) as caught:
         session.ask("pergunta")
-    assert str(caught.value) == "Codex excedeu o limite de execução."  # a exceção não muda
+    assert str(caught.value) == "Codex excedeu o limite de execução."  # Preserve the original exception.
     text = terminal._error_blocks(caught.value)[0].text
     assert text == (f"ANACONDA: O Codex não respondeu em {TIMEOUT_SECONDS} s. Nada entrou na conversa. "
                     "↑ recupera a pergunta; para enviar menos, use /escopo ou /orcamento.")
@@ -340,7 +340,7 @@ def test_cli_login_and_checksum_messages():
         raw + " Comum após atualizar o Codex. Nada foi enviado. Veja anaconda diagnostico.")
 
 
-# ---------------------------------------------------------------- itens 11, 12 e 13: conversa
+# ---------------------------------------------------------------- items 11, 12 and 13: conversation
 
 
 def _answer(text="Veja src/a.py:12.\n```\ncodigo()\n```", **extra):
@@ -507,7 +507,7 @@ def test_plain_privacy_without_signals_says_none(capsys):
     assert "Sinais encontrados:\n  nenhum\n" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- E2E do ciclo 7
+# Round 7 end-to-end checks
 
 
 def test_plain_read_uses_an_ascii_bar_without_unicode(tmp_path, monkeypatch, capsys):
@@ -572,7 +572,7 @@ def test_read_refusals_are_told_apart(tmp_path, files, path, expected):
     fixture_repository(repo, files, "ler")
     with pytest.raises(ValueError) as caught:
         terminal.Session(repo=repo, data_dir=tmp_path / "p").execute(f"/ler {path}")
-    assert str(caught.value) == "Arquivo indisponível no escopo permitido."  # a exceção não muda
+    assert str(caught.value) == "Arquivo indisponível no escopo permitido."  # Preserve the original exception.
     assert expected in terminal._error_blocks(caught.value)[0].text
 
 

@@ -1208,15 +1208,15 @@ def target_closure_dependencies(source, name):
         return None
 
 
-def dependency_rows(source, name, membros: frozenset[str] | None = None):
+def dependency_rows(source, name, members: frozenset[str] | None = None):
     """A function, Classe.membro, class (only `membros` when given and proven) or module constant with its
     same-file closure; {} when unproven."""
     if "." in name:
         rows = (_target_closure(source, name) or ({},))[0]
         owner, _, member = name.rpartition(".")
         return rows or _proven_members(source, owner, frozenset({member})) or {}
-    if membros:
-        rows = _proven_members(source, name, frozenset(membros))
+    if members:
+        rows = _proven_members(source, name, frozenset(members))
         if rows:
             return rows
     try:

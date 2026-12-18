@@ -191,7 +191,7 @@ def test_generic_fields_plain_translates_known_keys_and_keeps_the_rest(capsys):
 @pytest.mark.parametrize("width", [100, 50])
 def test_lens_list_highlights_ids_and_wraps(rich, width):
     out = rich(width)
-    lens_ui._listar(SimpleNamespace(lentes=()))
+    lens_ui._list(SimpleNamespace(lenses=()))
     text = _text(out)
     _assert_fits(text, width)
     assert "injecao" in _styled(out, "accent")
@@ -200,7 +200,7 @@ def test_lens_list_highlights_ids_and_wraps(rich, width):
 
 
 def test_lens_list_plain_is_the_legacy_text(capsys):
-    lens_ui._listar(SimpleNamespace(lentes=("injecao",)))
+    lens_ui._list(SimpleNamespace(lenses=("injecao",)))
     out = capsys.readouterr().out
     assert out.startswith("  injecao · Injeção em comandos, consultas e expressões · CWE-77, CWE-78")
     assert "\n      dado externo compondo SQL" in out
@@ -213,7 +213,7 @@ DIFF = "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n contexto\ud800\n-velho\u20
 @pytest.mark.parametrize("width", [100, 50])
 def test_patch_diff_is_coloured_by_line_kind(rich, width):
     out = rich(width)
-    patch_ui._mostrar_diff(DIFF)
+    patch_ui._show_diff(DIFF)
     _assert_safe(out)
     _assert_fits(_text(out), width)
     assert "+novo\\u001b[2J" in _styled(out, "diff.add")
@@ -224,16 +224,16 @@ def test_patch_diff_is_coloured_by_line_kind(rich, width):
 
 
 def test_patch_diff_plain_is_the_legacy_text(capsys):
-    patch_ui._mostrar_diff(DIFF)
+    patch_ui._show_diff(DIFF)
     assert capsys.readouterr().out == (
         "  --- a/app.py\n  +++ b/app.py\n  @@ -1,2 +1,2 @@\n   contexto\\ud800\n  -velho\\u202e\n  +novo\\u001b[2J\n")
 
 
 def test_patch_test_result_is_a_state_note(rich):
     out = rich(100)
-    resultado = SimpleNamespace(patch_id="patch_" + "c" * 32, estado="VALIDADO", resposta=None, motivos=[],
-                                diff="", testes={"estourou_prazo": False, "codigo": 1, "tempo": 1.25, "saida": "F"})
-    patch_ui._mostrar_resultado(resultado)
+    result = SimpleNamespace(patch_id="patch_" + "c" * 32, state="VALIDADO", response=None, reasons=[],
+                                diff="", tests={"estourou_prazo": False, "codigo": 1, "tempo": 1.25, "saida": "F"})
+    patch_ui._show_result(result)
     text = _text(out)
     assert "✗ Testes: código 1 em 1.2 s" in text or "✗ Testes: código 1 em 1.3 s" in text
     assert "✗ " in _styled(out, "error")
@@ -259,7 +259,7 @@ def test_session_errors_and_exit_in_rich(rich, monkeypatch, tmp_path):
     assert terminal.session(data_dir=tmp_path / "dados") == 0
     _assert_safe(out)
     assert "✗ " in _styled(out, "error")
-    assert "/escopo ../\\u001b[2J" in _text(out) and "ANACONDA:" not in _text(out)  # P0-3: rich sem prefixo
+    assert "/escopo ../\\u001b[2J" in _text(out) and "ANACONDA:" not in _text(out)  # Rich output without a prefix.
     assert "Sessão encerrada." in _styled(out, "muted")
 
 
@@ -324,7 +324,7 @@ LONG_DIFF = "@@ -1 +1 @@\n+" + "x = 1  # " + "comentário longo " * 6 + "\n-y\n"
 @pytest.mark.parametrize("unicode,marker", [(True, "┆"), (False, ":")])
 def test_patch_diff_breaks_long_lines_keeping_style_and_marking_continuations(rich, unicode, marker):
     out = rich(50, unicode=unicode)
-    patch_ui._mostrar_diff(LONG_DIFF)
+    patch_ui._show_diff(LONG_DIFF)
     text = _text(out)
     _assert_fits(text, 50)
     lines = _lines(text)
@@ -337,24 +337,24 @@ def test_patch_diff_breaks_long_lines_keeping_style_and_marking_continuations(ri
 
 
 def test_patch_test_output_keeps_line_breaks_in_plain(capsys):
-    resultado = SimpleNamespace(patch_id="patch_" + "c" * 32, estado="REJEITADO", resposta=None, motivos=[],
-                                diff="", testes={"estourou_prazo": False, "codigo": 1, "tempo": 1.0,
+    result = SimpleNamespace(patch_id="patch_" + "c" * 32, state="REJEITADO", response=None, reasons=[],
+                                diff="", tests={"estourou_prazo": False, "codigo": 1, "tempo": 1.0,
                                                  "saida": "F.\n1 failed\x1b[2J"})
-    patch_ui._mostrar_resultado(resultado)
+    patch_ui._show_result(result)
     out = capsys.readouterr().out
     assert "F.\n1 failed\\u001b[2J\n" in out and "\\u000a" not in out
 
 
 def test_patch_result_title_has_short_id_state_tone_and_full_id(rich):
     out = rich(100)
-    resultado = SimpleNamespace(patch_id="patch_" + "c" * 32, estado="VALIDADO", resposta=None, motivos=[],
-                                diff="+a\n", testes=None)
-    patch_ui._mostrar_resultado(resultado)
+    result = SimpleNamespace(patch_id="patch_" + "c" * 32, state="VALIDADO", response=None, reasons=[],
+                                diff="+a\n", tests=None)
+    patch_ui._show_result(result)
     lines = _lines(_text(out))
     assert "▸ Patch cccccccc  VALIDADO" in lines
     assert "VALIDADO" in _styled(out, "info")
     assert re.search(r"^ID +patch_c{32}$", _text(out), re.M)
-    assert "Diff proposto  0 arquivos · +1 −0" in lines and "Diff proposto:" not in lines  # ciclo 6: resumo no título
+    assert "Diff proposto  0 arquivos · +1 −0" in lines and "Diff proposto:" not in lines  # Round 6 puts the summary in the title.
 
 
 def test_patch_list_is_a_two_line_card(rich, monkeypatch):
@@ -362,7 +362,7 @@ def test_patch_list_is_a_two_line_card(rich, monkeypatch):
     monkeypatch.setattr(patch_ui, "patches", lambda data_dir: [
         {"id": "patch_" + "a" * 32, "estado": "APLICADO", "criado_em": "2026-12-11T10:22:33.1", "arquivos": ["x.py"],
          "motivo": ""}])
-    patch_ui._listar(SimpleNamespace(data_dir="x"))
+    patch_ui._list(SimpleNamespace(data_dir="x"))
     lines = _lines(_text(out))
     assert lines[1] == "aaaaaaaa  APLICADO    2026-12-11 10:22  x.py"
     assert lines[2] == "  patch_" + "a" * 32 and ("  patch_" + "a" * 32) in _styled(out, "muted")
@@ -370,7 +370,7 @@ def test_patch_list_is_a_two_line_card(rich, monkeypatch):
 
 def test_lens_list_cards_align_ids_and_separate_items(rich):
     out = rich(100)
-    lens_ui._listar(SimpleNamespace(lentes=()))
+    lens_ui._list(SimpleNamespace(lenses=()))
     lines = _lines(_text(out))
     assert lines[1].startswith("▸ Lentes")
     first = lines.index(next(line for line in lines if line.startswith("  injecao ")))
@@ -382,7 +382,7 @@ def test_lens_list_cards_align_ids_and_separate_items(rich):
 
 def test_lens_coverage_aligns_counts_and_marks_families_with_lens(rich):
     out = rich(100)
-    lens_ui._cobertura()
+    lens_ui._coverage()
     lines = _lines(_text(out))
     counts = {re.search(r"\d+/\d+", line).end() for line in lines[1:]}  # right-aligned counts
     assert len(counts) == 1

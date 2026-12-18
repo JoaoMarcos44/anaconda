@@ -1,6 +1,6 @@
-"""Ciclo 9: realistic false negatives found by the skeptics in the newest precision credits.
+"""Cycle 9: realistic false negatives found by the skeptics in the newest precision credits.
 
-Each VULN probe (seguro=False) must select its lens; each SAFE twin (seguro=True) must not.
+Each VULN probe (safe=False) must select its lens; each SAFE twin (safe=True) must not.
 """
 import textwrap
 
@@ -13,9 +13,9 @@ def D(t):
     return textwrap.dedent(t).lstrip("\n")
 
 
-S = {}  # nome -> (lente, seguro, arquivos)
+S = {}  # name -> (lens, safe, files)
 
-# 1. G-E `_sem_config`: a config/env key the analysed code writes from the request is not operator data
+# 1. G-E `_without_config`: a config/env key the analysed code writes from the request is not operator data
 S["cfg-ssrf-escrita"] = ("ssrf_xxe_redirect", False, {"app/hooks.py": D('''
     import os, requests
     from flask import Flask, request
@@ -92,7 +92,7 @@ S["env-ts-leitura"] = ("ssrf_xxe_redirect", True, {"src/proxy.ts": D('''
     });
 ''')})
 
-# 2. G-D `_principal_confiavel`: a principal rebound from request data through an intermediate variable
+# 2. G-D `_trusted_principal`: a principal rebound from request data through an intermediate variable
 S["principal-ts-jwt-decode"] = ("caminho", False, {"src/avatar.ts": D('''
     import fs from "node:fs"; import path from "node:path"; import express from "express"; import jwt from "jsonwebtoken";
     const ROOT = "/srv/avatars"; export const app = express();
@@ -144,7 +144,7 @@ S["principal-django-sessao"] = ("caminho", True, {
                 return HttpResponse(f.read())
     ''')})
 
-# 3. `_sem_id_de_entidade`: an entity uuid is often client-supplied
+# 3. `_without_entity_id`: an entity uuid is often client-supplied
 S["entidade-uuid"] = ("caminho", False, {"app/firmware.py": D('''
     import os
     from flask import request, send_file
@@ -171,11 +171,11 @@ S["entidade-id"] = ("caminho", True, {"app/firmware.py": D('''
 
 
 # 4. x2: an unchecked basename is no confinement ("..": the parent directory)
-def TS(corpo):
+def TS(body):
     return {"src/files.ts": "import path from \"node:path\";\nimport fs from \"node:fs\";\nimport express from \"express\";\n"
             "\nconst ROOT = \"/srv/files\";\nexport const app = express();\n\n"
             "app.get(\"/f\", (req, res) => {\n  const name = String(req.query.name);\n  const fn = path.basename(name);\n"
-            + textwrap.indent(D(corpo), "  ") + "  res.send(\"ok\");\n});\n"}
+            + textwrap.indent(D(body), "  ") + "  res.send(\"ok\");\n});\n"}
 
 
 _EXCL_TS = 'if (fn === ".." || fn === ".") return res.status(400).end();\n'
@@ -194,9 +194,9 @@ S["basename-ts-uma-linha"] = ("caminho", False, {"src/files.ts": D('''
 ''')})
 
 
-def PY(corpo):
+def PY(body):
     return {"app/files.py": "import os\nimport shutil\n\nfrom flask import abort, request\n\nBASE = \"/srv/files\"\n\n\n"
-            "def remove():\n    name = request.args[\"name\"]\n" + textwrap.indent(D(corpo), "    ") + "    return \"ok\"\n"}
+            "def remove():\n    name = request.args[\"name\"]\n" + textwrap.indent(D(body), "    ") + "    return \"ok\"\n"}
 
 
 S["basename-py-rmtree"] = ("caminho", False, PY('''
@@ -210,13 +210,13 @@ S["basename-py-rmtree-excl"] = ("caminho", True, PY('''
 '''))
 
 
-def JAVA(corpo):
+def JAVA(body):
     return {"src/main/java/com/app/Files.java": "package com.app;\n\nimport java.io.IOException;\nimport java.nio.file.*;\n"
             "import org.apache.commons.io.FilenameUtils;\nimport org.springframework.util.FileSystemUtils;\n"
             "import org.springframework.web.bind.annotation.*;\n\n@RestController\npublic class Files2 {\n"
             "    private static final Path BASE = Paths.get(\"/srv/files\");\n\n"
             "    @DeleteMapping(\"/f\")\n    public void del(@RequestParam String name) throws IOException {\n"
-            + textwrap.indent(D(corpo), "        ") + "    }\n}\n"}
+            + textwrap.indent(D(body), "        ") + "    }\n}\n"}
 
 
 S["basename-java-delete"] = ("caminho", False, JAVA('''
@@ -257,7 +257,7 @@ S["basename-java-delete-excl"] = ("caminho", True, JAVA('''
     FileSystemUtils.deleteRecursively(BASE.resolve(fn));
 '''))
 
-# 5. `_inteiro_tipado`: a Java `var` declaration is not an integer type
+# 5. `_typed_integer`: a Java `var` declaration is not an integer type
 S["java-var-sombra"] = ("caminho", False, {"src/main/java/com/app/Files.java": D('''
     package com.app;
     import java.io.IOException;
@@ -274,7 +274,7 @@ S["java-var-sombra"] = ("caminho", False, {"src/main/java/com/app/Files.java": D
 ''')})
 # (no safe twin: a typed-int Java path is not credited on this route even before cycle 9)
 
-# 6. `_sem_config`: `settings` bound from the request (a parameter / local) is no operator config
+# 6. `_without_config`: `settings` bound from the request (a parameter / local) is no operator config
 S["settings-parametro"] = ("ssrf_xxe_redirect", False, {"app/hooks.py": D('''
     import httpx
     from fastapi import FastAPI
@@ -301,14 +301,14 @@ _FN = ("open: the sink line is credited by FA1 `_alvo_de_localizacao`: `fn` is i
        "`_identificadores` drops the data name and only the constant base is left. Making a bare `fn` a data name "
        "flips kept probes caminho2 go-base-cru / ts-basename-cru (their flag relies on the json vincular path also "
        "dropping `fn`); fix together with the FA1 owner")
-ABERTOS = {"basename-go-removeall": _FN, "basename-py-rmtree-var": _FN, "basename-ts-rmSync": _FN,
+OPEN = {"basename-go-removeall": _FN, "basename-py-rmtree-var": _FN, "basename-ts-rmSync": _FN,
            "basename-ts-unlinkSync": _FN}  # name -> reason (strict xfail) for known open probes
 
 
-@pytest.mark.parametrize("nome", [pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=ABERTOS[n]))
-                                  if n in ABERTOS else n for n in sorted(S)])
-def test_ciclo9_cetico(nome):
-    lente, seguro, arquivos = S[nome]
-    escolha = lenses.selecionar(arquivos)
-    assert not escolha.esgotado
-    assert (lente in [l.id for l in escolha.lentes]) != seguro, nome
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=OPEN[n]))
+                                  if n in OPEN else n for n in sorted(S)])
+def test_cycle9_skeptic(name):
+    lens, safe, files = S[name]
+    choice = lenses.select(files)
+    assert not choice.exhausted
+    assert (lens in [l.id for l in choice.lenses]) != safe, name

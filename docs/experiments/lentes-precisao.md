@@ -1,10 +1,10 @@
 # Precisão das lentes: ciclos RSI 6 a 8 da branch `rsi/claude`
 
-Registro dos ciclos de melhoria da seleção automática de lentes (`lenses.selecionar` em `anaconda_harness/lenses.py`, usada por `--lentes-auto`) feitos entre 2026-12-10 e 2026-12-11. A linha de base é `b9fa7ef` (ciclo 6). O primeiro checkpoint do ciclo 8 é `b9de97b` (integração int4a), e a revisão final, medida no conjunto selado, é `5a3d64b`. Nada aqui foi integrado à `main`.
+Registro dos ciclos de melhoria da seleção automática de lentes (`lenses.select` em `anaconda_harness/lenses.py`, usada por `--lentes-auto`) feitos entre 2026-12-10 e 2026-12-11. A linha de base é `b9fa7ef` (ciclo 6). O primeiro checkpoint do ciclo 8 é `b9de97b` (integração int4a), e a revisão final, medida no conjunto selado, é `5a3d64b`. Nada aqui foi integrado à `main`.
 
 ## Objetivo e meta
 
-As lentes são cinco famílias de falha: `injecao`, `caminho`, `desserializacao`, `ssrf_xxe_redirect` e `segredos`. Para cada repositório, a seleção escolhe quais lentes entram no prompt da investigação (`cli.py:145-158`). `_lens_selection` roda `lenses.selecionar` sobre o inventário já autorizado e lido do HEAD, e `_prompt_focus` monta o foco com `lenses.foco`. Sem nenhuma lente e com ao menos um arquivo de linguagem suportada, vai no prompt o índice compacto com todas as lentes. Cada lente a mais custa bytes de prompt e desvia a investigação; cada lente que falta deixa uma família sem checklist.
+As lentes são cinco famílias de falha: `injecao`, `caminho`, `desserializacao`, `ssrf_xxe_redirect` e `segredos`. Para cada repositório, a seleção escolhe quais lentes entram no prompt da investigação (`cli.py:145-158`). `_lens_selection` roda `lenses.select` sobre o inventário já autorizado e lido do HEAD, e `_prompt_focus` monta o foco com `lenses.focus`. Sem nenhuma lente e com ao menos um arquivo de linguagem suportada, vai no prompt o índice compacto com todas as lentes. Cada lente a mais custa bytes de prompt e desvia a investigação; cada lente que falta deixa uma família sem checklist.
 
 Meta fixada com o usuário: precisão de lentes ≥ 0,9 (no mínimo ≥ 0,8) sem perder recall, medida em conjunto que os implementadores não viram. Desde 2026-12-11 10:30 a meta vale para a saída da etapa 2, não para a seleção estática (ver Desenho em duas etapas).
 
@@ -122,8 +122,8 @@ Consequência: com a seleção estática, mais créditos de idioma compram preci
 
 ## Desenho em duas etapas
 
-1. **Etapa 1, estática** (`lenses.selecionar`, sem mudança de contrato). Fica orientada a recall: um sink plausível seleciona a lente. Créditos de idioma seguro só entram quando são sólidos, porque um crédito indevido derruba recall que a etapa 2 não consegue recuperar.
-2. **Etapa 2, verificador barato por lente** (`anaconda_harness/verificador_lentes.py`). Para cada lente selecionada, envia a um modelo barato um trecho pequeno do código e pede um veredito. A lente só é descartada com um veredito "seguro" validado. Em qualquer outra situação ela fica (falha aberta).
+1. **Etapa 1, estática** (`lenses.select`, sem mudança de contrato). Fica orientada a recall: um sink plausível seleciona a lente. Créditos de idioma seguro só entram quando são sólidos, porque um crédito indevido derruba recall que a etapa 2 não consegue recuperar.
+2. **Etapa 2, verificador barato por lente** (`anaconda_harness/lens_verifier.py`). Para cada lente selecionada, envia a um modelo barato um trecho pequeno do código e pede um veredito. A lente só é descartada com um veredito "seguro" validado. Em qualquer outra situação ela fica (falha aberta).
 
 A meta de precisão (≥ 0,9, ou no mínimo ≥ 0,8) é medida depois da etapa 2. O recall da etapa 2 nunca supera o da etapa 1, então a etapa 1 continua sendo medida e protegida por recall.
 
@@ -131,7 +131,7 @@ A meta de precisão (≥ 0,9, ou no mínimo ≥ 0,8) é medida depois da etapa 2
 
 Commit `63df513`: `anaconda_harness/verificador_lentes.py`, `anaconda_harness/verificador_guardas.py`, o medidor `benchmarks/ab_verificador.py` e `tests/test_verificador_lentes.py`. Ainda não há medição com modelo real; todos os números abaixo vêm de provedores offline.
 
-**Trecho por lente** (`montar_trecho`, até 7.000 bytes), em ordem de prioridade:
+**Trecho por lente** (`build_snippet`, até 7.000 bytes), em ordem de prioridade:
 1. cada linha de sink ou wrapper sinalizada pela etapa 1, com 2 linhas de vizinhança;
 2. a função que envolve o sink, pelo índice de funções do próprio motor. Sem função, entra uma janela de ±8 linhas; uma função longa demais vira janela de ±12 e depois de ±5 linhas;
 3. os imports do arquivo;
@@ -257,7 +257,7 @@ python -B benchmarks/ab_verificador.py <raiz> <saida.json> --provedor oraculo
 python -B benchmarks/ab_verificador.py <raiz> <saida.json> --provedor oraculo --exigir-guarda
 python -B benchmarks/ab_verificador.py <raiz> <saida.json> --provedor oraculo-ruidoso --taxa-erro 0.2 --semente 0
 python -B benchmarks/ab_verificador.py <raiz> <saida.json> --provedor claude-code --simular
-python -m pytest -q tests/test_verificador_lentes.py
+python -m pytest -q tests/test_lens_verifier.py
 ```
 
 Em conjunto cego, acrescente `--permitir-cego`, que não aceita `--cache` e grava só agregados. Uma chamada real exige `ANACONDA_VERIFICADOR_REAL=1`, `--max-chamadas N` e aprovação explícita do usuário.

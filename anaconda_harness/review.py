@@ -128,11 +128,11 @@ def render_prompt(files: dict[str, str], *, skill: str | None = None, case_focus
     if skill is not None:
         sections.append(f"Foco escolhido pelo operador: {SKILLS[skill]}")
     if case_focus is not None:
-        operador = {k: v for k, v in case_focus.items() if k != "lentes"}
+        operator = {k: v for k, v in case_focus.items() if k != "lentes"}
         if case_focus.get("lentes"):
             sections.append("Orientação de lentes do harness (não é hipótese do operador):\n" + case_focus["lentes"])
-        if operador:
-            focus = json.dumps(operador, ensure_ascii=False, separators=(",", ":"))
+        if operator:
+            focus = json.dumps(operator, ensure_ascii=False, separators=(",", ":"))
             sections.append("Hipótese e contrato declarados pelo operador (a verificar): " + focus)
     return "\n".join(sections)
 

@@ -10,7 +10,7 @@ def _slice(source, line):
     return [row["line"] for row in part["lines"]], part["graph"]["unresolved_names"]
 
 
-# --- Alvo de for/async for: definição certa no corpo, ausente na saída do laço ---------------------
+# Loop targets are defined inside the body but may be absent after the loop.
 
 
 def test_for_target_in_body_kills_earlier_dead_definition():
@@ -80,7 +80,7 @@ def test_for_iterable_walrus_is_certain_after_loop():
     assert _slice(source, 5) == ([1, 3, 5], [])
 
 
-# --- Controles: laços e leituras que não dependem do alvo ---------------------------------------------
+# Controls for loops and reads independent of the target.
 
 
 def test_for_whose_target_is_not_read_keeps_earlier_definition():
@@ -98,7 +98,7 @@ def test_straight_line_code_without_for_or_walrus_is_unchanged():
     assert _slice(source, 4) == ([1, 2, 3, 4], [])
 
 
-# --- Walrus condicional: só talvez-define o nome ---------------------------------------------------
+# Conditional assignment expressions may leave the name undefined.
 
 
 def test_walrus_in_conditional_expression_body_keeps_earlier_definition():
@@ -161,7 +161,7 @@ def test_conditional_walrus_over_parameter_reaches_the_parameter():
     assert _slice(source, 3) == ([1, 2, 3], [])
 
 
-# --- Controles: walrus que executa sempre ------------------------------------------------------------
+# Control assignments that always execute.
 
 
 def test_walrus_in_if_condition_is_certain():

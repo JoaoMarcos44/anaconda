@@ -364,7 +364,7 @@ def test_json_fragments_keep_text_and_style_tokens():
 
 @pytest.mark.parametrize("rich_tty", [{"width": 100}, {"width": 100, "color": True}], indirect=True)
 def test_tty_json_is_valid_readable_and_safe(rich_tty, monkeypatch, capsys):
-    # --rules became a text list on a TTY (simples e didático); --benchmark-cases still shows readable JSON.
+    # On a TTY, --rules uses a text list.
     monkeypatch.setattr(cli, "benchmark_cases", lambda: {"rules": ATTACK})
     assert cli.main(["--benchmark-cases"]) == 0
     out = capsys.readouterr().out

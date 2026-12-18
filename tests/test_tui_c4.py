@@ -1,4 +1,4 @@
-"""Ciclo 4 de UX da TUI/CLI: textos para pessoas mudam; JSON, códigos de saída e prompts ao modelo não."""
+"""Check round four of CLI presentation changes while preserving JSON and exit codes."""
 from __future__ import annotations
 
 import io
@@ -98,11 +98,11 @@ def test_cli_words_that_do_not_look_like_a_command_keep_the_question_flow(argv, 
     assert asked == [" ".join(argv)]
 
 
-# ---------------------------------------------------------------- itens 1, 2: /investigar
+# ---------------------------------------------------------------- items 1, 2: /investigar
 
 
 def test_investigate_summary_lists_the_active_lenses(capsys):
-    session = terminal.Session(lentes=("desserializacao",))
+    session = terminal.Session(lenses=("desserializacao",))
     session.execute("/investigar CWE-89")
     out = capsys.readouterr().out
     assert ("Lente injecao ativada. Ativas agora: desserializacao, injecao. /plano e /auditar vão usá-las."
@@ -114,12 +114,12 @@ def test_investigate_details_does_not_activate_and_says_how(capsys):
     session.execute("/investigar CWE-89 detalhes")
     out = capsys.readouterr().out
     assert "- source:" in out
-    assert session.lentes == ()
+    assert session.lenses == ()
     assert "Lente injecao não foi ativada. Para ativá-la: /investigar CWE-89." in out
     session.execute("/investigar CWE-89")
     session.execute("/investigar CWE-89 detalhes")
     assert "Lente injecao já está ativa." in capsys.readouterr().out
-    assert session.lentes == ("injecao",)
+    assert session.lenses == ("injecao",)
 
 
 def test_help_shows_details_for_investigate_but_the_model_prompt_keeps_its_syntax(capsys):
@@ -160,7 +160,7 @@ def test_every_privacy_rule_has_a_portuguese_reason(rule):
     assert rule not in terminal._privacy_reason(rule) and terminal._privacy_reason(rule)
 
 
-# ---------------------------------------------------------------- itens 8, 9: confirmations
+# ---------------------------------------------------------------- items 8, 9: confirmations
 
 
 def test_declined_audit_is_an_info_note_and_the_prompt_is_standard(project, monkeypatch, capsys):
@@ -189,7 +189,7 @@ def test_declined_case_creation_is_cancelled_without_error(monkeypatch, capsys, 
         lens_ui.handle_investigate(session, "CWE-208 criar")
 
 
-# ---------------------------------------------------------------- itens 5, 6: errors
+# ---------------------------------------------------------------- items 5, 6: errors
 
 
 def test_unknown_finding_id_is_portuguese_with_a_hint_where_it_was_typed():
@@ -214,7 +214,7 @@ def test_scope_errors_are_shown_in_portuguese(scope):
         "Use um caminho dentro do repositório (ex.: src). Para outro repositório: /repo CAMINHO.")
 
 
-# ---------------------------------------------------------------- itens 7, 12, 13, 17: console messages
+# ---------------------------------------------------------------- items 7, 12, 13, 17: console messages
 
 
 def test_state_without_argument_and_its_help(capsys):
@@ -274,7 +274,7 @@ def test_command_help_flag_equals_help_command_with_an_example(name, capsys):
     assert "Ações no repositório" not in flag
 
 
-# ---------------------------------------------------------------- itens 10, 16: labels and terms
+# ---------------------------------------------------------------- items 10, 16: labels and terms
 
 
 def test_architecture_labels_are_portuguese(project, monkeypatch, capsys):
@@ -322,7 +322,7 @@ def test_plan_names_the_model_service(project, monkeypatch, capsys):
     assert "Serviço do modelo: Codex CLI" in out and "codex-exec" not in out
 
 
-# ---------------------------------------------------------------- itens 14, 15: plain layout
+# ---------------------------------------------------------------- items 14, 15: plain layout
 
 
 def test_plain_title_separates_its_note():
@@ -348,7 +348,7 @@ def test_farewell_tints_the_counts_with_the_scale():
 
 
 def test_active_lenses_get_a_diamond_in_rich_mode_only(capsys, rich_tty):
-    lens_ui.handle_lenses(terminal.Session(lentes=("injecao",)), "")
+    lens_ui.handle_lenses(terminal.Session(lenses=("injecao",)), "")
     out = capsys.readouterr().out
     assert "◆ injecao" in out and "◆ caminho" not in out
 

@@ -13,13 +13,13 @@ Este guia descreve o comportamento da CLI. Os detalhes internos, como a guarda, 
 
 ### Selar o conjunto
 
-Ainda não existe subcomando para selar o conjunto. Use a função `selar_conjunto` pelo Python do ambiente virtual, sempre pelo caminho absoluto do executável:
+Ainda não existe subcomando para selar o conjunto. Use a função `seal_dataset` pelo Python do ambiente virtual, sempre pelo caminho absoluto do executável:
 
 ```powershell
-C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from anaconda_harness.rsi import selar_conjunto; print(selar_conjunto(Path(r'PASTA')))"
+C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from anaconda_harness.rsi import seal_dataset; print(seal_dataset(Path(r'PASTA')))"
 ```
 
-O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. Selar de novo reescreve o manifesto e muda o `manifesto_sha256` que o diário registra na entrada `base` de cada execução. Se a pasta for selada de novo durante uma execução, a conferência seguinte do manifesto levanta `IntegridadeViolada`, o ciclo é interrompido e o diário grava uma entrada `abortado`. Execuções feitas antes e depois de uma nova selagem não são comparáveis. Sele uma vez e não altere a pasta depois disso.
+O nome anterior `selar_conjunto` continua disponível. O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. Selar de novo reescreve o manifesto e muda o `manifesto_sha256` que o diário registra na entrada `base` de cada execução. Se a pasta for selada de novo durante uma execução, a conferência seguinte do manifesto levanta `IntegrityViolation` (alias `IntegridadeViolada`), o ciclo é interrompido e o diário grava uma entrada `abortado`. Execuções feitas antes e depois de uma nova selagem não são comparáveis. Sele uma vez e não altere a pasta depois disso.
 
 ## Rodar o ciclo
 
@@ -31,12 +31,12 @@ anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness 
 
 | Opção | Padrão | Efeito |
 | --- | --- | --- |
-| `--max-ciclos N` | `3` | Número máximo de ciclos. |
+| `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
-| `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
-| `--prazo S` | `7200` | Prazo total em segundos. |
-| `--usd-por-mtok USD` | estimativa conservadora de `rsi.py` | Preço por milhão de tokens usado na estimativa de custo. |
-| `--max-saida N` | `32000` (`MAX_SAIDA_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
+| `--max-cost USD` ou `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
+| `--deadline S` ou `--prazo S` | `7200` | Prazo total em segundos. |
+| `--usd-per-mtok USD` ou `--usd-por-mtok USD` | estimativa conservadora de `rsi.py` | Preço por milhão de tokens usado na estimativa de custo. |
+| `--max-output N` ou `--max-saida N` | `32000` (`MAX_OUTPUT_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
 | `--provider` | `claude-code` | Provedor do patch: `claude-code` ou `codex`. |
 | `--model ID` | modelo padrão do provedor | Modelo solicitado. |
 | `--blue` | desligado | Solicitar o programa Daybreak Blue. |
@@ -117,7 +117,7 @@ A revisão humana é obrigatória. A guarda aceita um candidato com base nas mé
 
 ## Módulos congelados na prática
 
-O avaliador mede, além do braço `anaconda`, três braços de referência: `arquivo_alvo`, `todos_arquivos` e `grep_janela`. Depois de medir um candidato, o ciclo compara os agregados desses braços com os da base por igualdade exata. Qualquer diferença rejeita o candidato com `REGUA_ALTERADA`. Os três braços contam e recortam linhas com `slicing.physical_lines`, então um patch que mude essa função muda a régua e é rejeitado. Na prática, ela está congelada, mesmo fora da lista de protegidos. O avaliador também importa `experiment_data.fixture_repository` para montar o repositório do braço `anaconda`. Ela não entra nos braços de referência. Se um patch a quebrar, o braço `anaconda` falha ou o avaliador nem carrega, e o candidato não supera a base.
+O avaliador mede, além do braço `anaconda`, três braços de referência: `arquivo_alvo`, `todos_arquivos` e `grep_janela`. Depois de medir um candidato, o ciclo compara os agregados desses braços com os da base por igualdade exata. Qualquer diferença rejeita o candidato com `SCALE_CHANGED` (alias `REGUA_ALTERADA`). Os três braços contam e recortam linhas com `slicing.physical_lines`, então um patch que mude essa função muda a régua e é rejeitado. Na prática, ela está congelada, mesmo fora da lista de protegidos. O avaliador também importa `experiment_data.fixture_repository` para montar o repositório do braço `anaconda`. Ela não entra nos braços de referência. Se um patch a quebrar, o braço `anaconda` falha ou o avaliador nem carrega, e o candidato não supera a base.
 
 ## Arquivos protegidos
 

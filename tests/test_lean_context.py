@@ -1,4 +1,4 @@
-"""Contexto mínimo suficiente: blocos sem estrutura vazia, imports sem uso e comentários soltos."""
+"""Keep useful context and imports while omitting empty structural lines."""
 
 import pytest
 
@@ -154,8 +154,8 @@ def test_unproven_target_falls_back_to_whole_lean_file(tmp_path):
 
 def test_dependency_block_is_lean(tmp_path, monkeypatch):
     cited = "from .modelo import Pedido\n" + ("# " + "x" * 60 + "\n") * 30 +"def total(p: Pedido):\n    return p.valor\n"
-    modelo = "import os\n\nclass Pedido:\n\n    valor = 0\n"
-    revision = _scope(tmp_path, {"loja/servico.py": cited, "loja/modelo.py": modelo}, ".")
+    model = "import os\n\nclass Pedido:\n\n    valor = 0\n"
+    revision = _scope(tmp_path, {"loja/servico.py": cited, "loja/modelo.py": model}, ".")
     monkeypatch.setattr(cross_file, "unresolved_names",
                         lambda path, source, name, root: (Unresolved("Pedido", "tipo", ".modelo"),))
     monkeypatch.setattr(cross_file, "dependency_batch",
@@ -207,7 +207,7 @@ def test_members_of_one_python_class_share_one_reduced_call(monkeypatch):
     from anaconda_harness import slicing
     calls = []
     monkeypatch.setattr(slicing, "dependency_rows",
-                        lambda source, name, membros=None: calls.append((name, membros)) or {1: name})
+                        lambda source, name, members=None: calls.append((name, members)) or {1: name})
     rows = cross_file.dependency_batch([("m.py", "s", "A.f"), ("m.py", "s", "A.g"), ("m.py", "s", "B")], ".")
     assert set(calls) == {("A", frozenset({"f", "g"})), ("B", None)}
     assert rows == [{1: "A"}, {1: "A"}, {1: "B"}]

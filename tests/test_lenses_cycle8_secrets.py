@@ -8,32 +8,32 @@ import pytest
 
 from anaconda_harness import lenses
 
-SUFIXOS = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
+SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
 
 
-def _segredos(arquivos) -> bool:
-    if isinstance(arquivos, tuple):
-        linguagem, codigo = arquivos
-        arquivos = {f"src/caso.{SUFIXOS[linguagem]}": codigo}
-    return "segredos" in [l.id for l in lenses.selecionar(arquivos).lentes]
+def _secrets(files) -> bool:
+    if isinstance(files, tuple):
+        language, code = files
+        files = {f"src/caso.{SUFFIXES[language]}": code}
+    return "segredos" in [l.id for l in lenses.select(files).lenses]
 
 
 # --- L1: secret-name lexicon --------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("nome", [
+@pytest.mark.parametrize("name", [
     "webhookSecret", "hmac_key", "pgpKey", "chavePgp", "jwtSigningKey", "SIGNING_KEY", "chave_webhook",
     "WEBHOOK_HMAC_CHAVE", "CHAVE_ASSINATURA_JWT", "senhaSmtp", "senha_atual", "API_TOKEN", "TokenWebhook",
     "SEGREDO_SESSAO", "client_secret", "apiKey", "APIKey", "db_password", "refreshToken"])
-def test_lexico_reconhece_nomes_compostos(nome):
-    assert lenses._seg_secreto(nome)
+def test_lexicon_recognizes_compound_names(name):
+    assert lenses._seg_secret(name)
 
 
-@pytest.mark.parametrize("nome", [
+@pytest.mark.parametrize("name", [
     "keyboard", "monkey", "tokenizer", "secretary", "keyPath", "primaryKey", "key", "chave", "chave_primaria",
     "token_count", "max_tokens", "secret_name", "AWS_ACCESS_KEY_ID", "page_token", "password_hash", "public_key",
     "cache_key", "JWT_KEY_PATH", "TOKEN_TTL", "sort_key", "isTokenValid", "secretaria"])
-def test_lexico_rejeita_quase_iguais(nome):
-    assert not lenses._seg_secreto(nome)
+def test_lexicon_rejects_near_matches(name):
+    assert not lenses._seg_secret(name)
 
 
 # --- S1: literal fallback for a secret-named env/config read ------------------------------------------------------
@@ -53,7 +53,7 @@ S1_MANTEM = [
     ("rust", 'fn k() -> String {\n    let chave_jwt = env::var("CHAVE_JWT")\n        .unwrap_or_else(|_| "x1".to_string());\n'
              '    chave_jwt\n}\n'),
 ]
-S1_SILENCIA = [
+S1_SILENCE = [
     ("python", 'import os\nPORT = os.environ.get("PORT", "8080")\napp.config["K"] = os.environ["CHAVE_JWT"]\n'),
     ("python", 'import os\nSENHA = os.environ.get("SENHA_BANCO", "")\n'),
     ("go", 'package main\nimport "os"\nfunc main() {\n\taddr := os.Getenv("ADDR")\n\tif addr == "" {\n'
@@ -66,24 +66,24 @@ S1_SILENCIA = [
 ]
 
 
-@pytest.mark.parametrize("caso", S1_MANTEM)
-def test_s1_fallback_literal_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", S1_MANTEM)
+def test_s1_literal_fallback_retained(case):
+    assert _secrets(case)
 
 
-@pytest.mark.parametrize("caso", S1_SILENCIA)
-def test_s1_sem_fallback_ou_nome_comum_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", S1_SILENCE)
+def test_s1_missing_fallback_or_common_name_excluded(case):
+    assert not _secrets(case)
 
 
 # --- S2 / S2c: secret-bearing types rendered with default formatting ----------------------------------------------
 
-GO_SEGREDO = ('package config\ntype Segredo string\nfunc (Segredo) String() string { return "[oculto]" }\n'
+GO_SECRET = ('package config\ntype Segredo string\nfunc (Segredo) String() string { return "[oculto]" }\n'
               'func (Segredo) GoString() string { return "[oculto]" }\n')
 S2_MANTEM = [
     ("go", 'package main\nimport "log"\ntype DB struct {\n\tUser, Password string\n}\nfunc main() {\n'
            '\tdb := DB{User: "u", Password: load()}\n\tlog.Printf("%+v", db)\n}\n'),
-    {"config/config.go": GO_SEGREDO + 'type Config struct {\n\tHost string\n\tapiKey Segredo\n}\n'
+    {"config/config.go": GO_SECRET + 'type Config struct {\n\tHost string\n\tapiKey Segredo\n}\n'
                                       'func Carregar() Config { return Config{} }\n',
      "main.go": 'package main\nimport ("log"; "loja/config")\nfunc main() {\n\tcfg := config.Carregar()\n'
                 '\tlog.Printf("cfg: %+v", cfg)\n}\n'},
@@ -106,7 +106,7 @@ S2_MANTEM = [
      "rotas.rs": 'async fn entrar(req: Json<Login>) -> StatusCode {\n    tracing::info!(?req, "login");\n'
                  '    StatusCode::OK\n}\n'},
 ]
-S2_SILENCIA = [
+S2_SILENCE = [
     {"Db.java": '@ToString\npublic class Db {\n  private String url;\n  @ToString.Exclude\n  private String password;\n}\n',
      "Svc.java": 'class Svc {\n  private final Db db;\n  void run() {\n    log.info("db {}", db);\n  }\n}\n'},
     {"modelo.rs": 'use secrecy::SecretString;\n#[derive(Debug)]\npub struct Creds {\n    pub user: String,\n'
@@ -119,7 +119,7 @@ S2_SILENCIA = [
                   '    host: str = "h"\n    api_key: SecretStr\n',
      "main.py": 'import logging\nfrom .config import S\nlogger = logging.getLogger(__name__)\ns = S()\n'
                 'logger.debug("cfg %s", s.model_dump())\n'},
-    {"config/config.go": GO_SEGREDO + 'type Config struct {\n\tHost string\n\tAPIKey Segredo\n}\n'
+    {"config/config.go": GO_SECRET + 'type Config struct {\n\tHost string\n\tAPIKey Segredo\n}\n'
                                       'func Carregar() Config { return Config{} }\n',
      "main.go": 'package main\nimport ("log"; "loja/config")\nfunc main() {\n\tcfg := config.Carregar()\n'
                 '\tlog.Printf("cfg: %+v", cfg)\n}\n'},
@@ -137,23 +137,23 @@ S2C_MANTEM = {"Tipos.java": 'final class Tipos {\n  public record Conn(String ho
                             '      return "Job[nome=" + nome + ", credencial=" + credencial + "]";\n    }\n  }\n}\n'}
 
 
-@pytest.mark.parametrize("caso", S2_MANTEM)
-def test_s2_tipo_com_segredo_plano_logado_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", S2_MANTEM)
+def test_s2_logged_plain_secret_type_retained(case):
+    assert _secrets(case)
 
 
-@pytest.mark.parametrize("caso", S2_SILENCIA)
-def test_s2_redacao_exclusao_ou_sobrescrita_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", S2_SILENCE)
+def test_s2_redacted_deleted_or_overwritten_excluded(case):
+    assert not _secrets(case)
 
 
-def test_s2c_campo_de_tipo_que_nao_redige_mantem():
-    assert _segredos(S2C_MANTEM)
+def test_s2c_nonredacting_field_retained():
+    assert _secrets(S2C_MANTEM)
 
 
 # --- S3: auth-header credit (python dicts, Go/Rust builders) ------------------------------------------------------
 
-S3_SILENCIA = [
+S3_SILENCE = [
     ("python", 'import httpx\ndef f(u, cfg):\n    return httpx.get(u, headers={"Authorization": "Bearer " + cfg.api_token})\n'),
     ("python", 'def f(s, settings):\n    s.headers.update({"Authorization": f"Bearer {settings.API_TOKEN}"})\n'),
     ("python", 'import requests\ndef f(u, settings):\n    return requests.get(\n        u,\n'
@@ -170,14 +170,14 @@ S3_MANTEM = [
 ]
 
 
-@pytest.mark.parametrize("caso", S3_SILENCIA)
-def test_s3_cabecalho_de_autorizacao_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", S3_SILENCE)
+def test_s3_authorization_header_excluded(case):
+    assert not _secrets(case)
 
 
-@pytest.mark.parametrize("caso", S3_MANTEM)
-def test_s3_segredo_fora_do_cabecalho_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", S3_MANTEM)
+def test_s3_secret_outside_header_retained(case):
+    assert _secrets(case)
 
 
 # --- S4 (inbound): credential read from the URL query --------------------------------------------------------------
@@ -193,7 +193,7 @@ S4_MANTEM = [
     ("rust", '#[derive(Deserialize)]\nstruct Params {\n    access_token: String,\n}\n'
              'async fn h(q: web::Query<Params>) -> HttpResponse {\n    HttpResponse::Ok().finish()\n}\n'),
 ]
-S4_SILENCIA = [
+S4_SILENCE = [
     ("typescript", 'app.get("/l", (req, res) => {\n  const p = req.query.page_token;\n  const l = req.query.lang;\n'
                    '  res.json(listar(p, l));\n});\n'),
     ("python", 'from flask import request\n@app.get("/cb")\ndef cb():\n    return trocar(request.args.get("code"))\n'),
@@ -202,14 +202,14 @@ S4_SILENCIA = [
 ]
 
 
-@pytest.mark.parametrize("caso", S4_MANTEM)
-def test_s4_credencial_na_query_de_entrada_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", S4_MANTEM)
+def test_s4_incoming_query_credential_retained(case):
+    assert _secrets(case)
 
 
-@pytest.mark.parametrize("caso", S4_SILENCIA)
-def test_s4_parametro_comum_ou_post_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", S4_SILENCE)
+def test_s4_common_parameter_or_post_excluded(case):
+    assert not _secrets(case)
 
 
 # --- S5: exception/error text sent to the client ------------------------------------------------------------------
@@ -231,7 +231,7 @@ S5_MANTEM = [
     ("rust", 'async fn h() -> Result<Json<V>, (StatusCode, String)> {\n    let v = g().await\n'
              '        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;\n    Ok(Json(v))\n}\n'),
 ]
-S5_SILENCIA = [
+S5_SILENCE = [
     ("go", 'package h\nfunc H(w http.ResponseWriter, r *http.Request) {\n\tif err := g(); err != nil {\n'
            '\t\tlog.Printf("db: %v", err)\n\t\thttp.Error(w, http.StatusText(500), 500)\n\t\treturn\n\t}\n}\n'),
     ("java", 'class H {\n  @ExceptionHandler(Exception.class)\n  public ResponseEntity<Object> f(Exception ex) {\n'
@@ -245,19 +245,19 @@ S5_SILENCIA = [
 ]
 
 
-@pytest.mark.parametrize("caso", S5_MANTEM)
-def test_s5_texto_de_erro_na_resposta_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", S5_MANTEM)
+def test_s5_response_error_text_retained(case):
+    assert _secrets(case)
 
 
-@pytest.mark.parametrize("caso", S5_SILENCIA)
-def test_s5_mensagem_fixa_ou_log_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", S5_SILENCE)
+def test_s5_fixed_message_or_log_excluded(case):
+    assert not _secrets(case)
 
 
 # --- S7: Go "request logged" needs a top-level *http.Request argument ----------------------------------------------
 
-S7_SILENCIA = [
+S7_SILENCE = [
     ("go", 'package main\nfunc main() {\n\tr := chi.NewRouter()\n\tlog.Fatal(http.ListenAndServe(addr, r))\n}\n'),
     ("go", 'package main\nfunc main() {\n\treq := buildReq()\n\tlog.Println(client.Do(req))\n}\n'),
 ]
@@ -267,19 +267,19 @@ S7_MANTEM = [
 ]
 
 
-@pytest.mark.parametrize("caso", S7_SILENCIA)
-def test_s7_roteador_ou_requisicao_aninhada_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", S7_SILENCE)
+def test_s7_router_or_nested_request_excluded(case):
+    assert not _secrets(case)
 
 
-@pytest.mark.parametrize("caso", S7_MANTEM)
-def test_s7_requisicao_http_logada_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", S7_MANTEM)
+def test_s7_logged_http_request_retained(case):
+    assert _secrets(case)
 
 
 # --- S8: secret passed to a consuming API --------------------------------------------------------------------------
 
-S8_SILENCIA = [
+S8_SILENCE = [
     ("typescript", 'app.use(cookieSession({ name: "s", secret: cfg.cookieSecret }));\n'),
     ("typescript", 'const pool = new Pool({ user: env.dbUser, password: env.dbPassword });\n'),
     ("typescript", 'app.use(\n  session({\n    name: "sid",\n    secret: config.segredoSessao,\n    resave: false,\n'
@@ -293,19 +293,19 @@ S8_MANTEM = [
 ]
 
 
-@pytest.mark.parametrize("caso", S8_SILENCIA)
-def test_s8_segredo_consumido_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", S8_SILENCE)
+def test_s8_consumed_secret_excluded(case):
+    assert not _secrets(case)
 
 
-@pytest.mark.parametrize("caso", S8_MANTEM)
-def test_s8_segredo_exposto_ou_com_fallback_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", S8_MANTEM)
+def test_s8_exposed_or_fallback_secret_retained(case):
+    assert _secrets(case)
 
 
 # --- X2: credential verification and in-literal password ----------------------------------------------------------
 
-X2_SILENCIA = [
+X2_SILENCE = [
     ("python", 'from django.contrib.auth import authenticate\n\ndef entrar(request):\n    user = authenticate(\n'
                '        request,\n        username=request.POST.get("username", ""),\n'
                '        password=request.POST.get("password", ""),\n    )\n    return user\n'),
@@ -318,60 +318,60 @@ X2_MANTEM = [
 ]
 
 
-@pytest.mark.parametrize("caso", X2_SILENCIA)
-def test_x2_verificacao_de_credencial_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", X2_SILENCE)
+def test_x2_credential_check_excluded(case):
+    assert not _secrets(case)
 
 
-@pytest.mark.parametrize("caso", X2_MANTEM)
-def test_x2_armazenamento_ou_literal_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", X2_MANTEM)
+def test_x2_storage_or_literal_retained(case):
+    assert _secrets(case)
 
 
 # --- Cost: the type index is built once per selection; time grows linearly -----------------------------------------
 
-def _projeto(n_arquivos: int, linhas: int) -> dict[str, str]:
-    arquivos = {}
-    for k in range(n_arquivos):
-        corpo = [f"package p{k}", 'import "log"', f"type Cfg{k} struct {{", "\tHost string", "\tSenha Segredo", "}"]
-        corpo += [f"func f{k}_{j}(c Cfg{k}) {{ log.Printf(\"%+v %d\", c, {j}) }}" for j in range(linhas)]
-        arquivos[f"p{k}/a.go"] = "\n".join(corpo) + "\n"
-        corpo = [f"class C{k}:", "    def f(self, logger, cfg):"]
-        corpo += [f"        logger.info('x %s', cfg.model_dump())  # {j}" for j in range(linhas)]
-        arquivos[f"p{k}/a.py"] = "\n".join(corpo) + "\n"
-    arquivos["seg.go"] = "package p\ntype Segredo string\nfunc (Segredo) String() string { return \"x\" }\n"
-    return arquivos
+def _project(n_files: int, lines: int) -> dict[str, str]:
+    files = {}
+    for k in range(n_files):
+        body = [f"package p{k}", 'import "log"', f"type Cfg{k} struct {{", "\tHost string", "\tSenha Segredo", "}"]
+        body += [f"func f{k}_{j}(c Cfg{k}) {{ log.Printf(\"%+v %d\", c, {j}) }}" for j in range(lines)]
+        files[f"p{k}/a.go"] = "\n".join(body) + "\n"
+        body = [f"class C{k}:", "    def f(self, logger, cfg):"]
+        body += [f"        logger.info('x %s', cfg.model_dump())  # {j}" for j in range(lines)]
+        files[f"p{k}/a.py"] = "\n".join(body) + "\n"
+    files["seg.go"] = "package p\ntype Segredo string\nfunc (Segredo) String() string { return \"x\" }\n"
+    return files
 
 
-def test_escala_indice_de_tipos_unico_e_custo_linear(monkeypatch):
-    chamadas, unidades = [], []
-    original, gastar = lenses._seg_tipos_go, lenses._Indice.gastar
-    monkeypatch.setattr(lenses, "_seg_tipos_go", lambda *a: chamadas.append(a[0]) or original(*a))
-    monkeypatch.setattr(lenses._Indice, "gastar", lambda self, u: unidades.append(u) or gastar(self, u))
-    pequeno, grande = _projeto(10, 300), _projeto(20, 600)
+def test_single_type_index_and_linear_cost(monkeypatch):
+    calls, units = [], []
+    original, spend = lenses._seg_types_go, lenses._Index.spend
+    monkeypatch.setattr(lenses, "_seg_types_go", lambda *a: calls.append(a[0]) or original(*a))
+    monkeypatch.setattr(lenses._Index, "spend", lambda self, u: units.append(u) or spend(self, u))
+    small, large = _project(10, 300), _project(20, 600)
     t0 = time.perf_counter()
-    s1 = lenses.selecionar(pequeno)
-    u1, n1 = sum(unidades), len(chamadas)
-    s2 = lenses.selecionar(grande)
-    u2 = sum(unidades) - u1
-    assert not s1.esgotado and not s2.esgotado
-    assert n1 == 10 + 1 and len(chamadas) - n1 == 20 + 1  # one parse per Go file per selection (cached index)
-    assert len(set(chamadas[:n1])) == n1 and len(set(chamadas[n1:])) == len(chamadas) - n1
-    assert "segredos" not in [l.id for l in s2.lentes]  # Senha is a redacting exported field
+    s1 = lenses.select(small)
+    u1, n1 = sum(units), len(calls)
+    s2 = lenses.select(large)
+    u2 = sum(units) - u1
+    assert not s1.exhausted and not s2.exhausted
+    assert n1 == 10 + 1 and len(calls) - n1 == 20 + 1  # one parse per Go file per selection (cached index)
+    assert len(set(calls[:n1])) == n1 and len(set(calls[n1:])) == len(calls) - n1
+    assert "segredos" not in [l.id for l in s2.lenses]  # Senha is a redacting exported field
     assert u2 < 5 * u1  # 4x the lines: the charged work grows linearly, never quadratically
     assert time.perf_counter() - t0 < 120.0
 
 
 # --- S2 credit on the field-declaration composites (same-file `%+v` / `{:?}`) --------------------------------------
 
-CAMPO_SILENCIA = [
+FIELD_SILENCE = [
     ("go", 'package main\nimport "log"\ntype Segredo string\nfunc (Segredo) String() string { return "***" }\n'
            'type Cfg struct {\n\tHost string\n\tTokenWebhook Segredo\n}\nfunc main() {\n\tcfg := Cfg{}\n'
            '\tlog.Printf("%+v", cfg)\n}\n'),
     ("rust", 'use secrecy::SecretString;\n#[derive(Debug)]\nstruct Creds {\n    user: String,\n    token: SecretString,\n}\n'
              'fn f(c: Creds) {\n    println!("{:?}", c);\n}\n'),
 ]
-CAMPO_MANTEM = [
+FIELD_MANTEM = [
     ("go", 'package main\nimport ("encoding/json"; "log")\ntype Segredo string\n'
            'func (Segredo) String() string { return "***" }\ntype Cfg struct {\n\tHost string\n\tTokenWebhook Segredo\n}\n'
            'func main() {\n\tcfg := Cfg{}\n\tb, _ := json.Marshal(cfg)\n\tlog.Printf("%+v %s", cfg, b)\n}\n'),
@@ -383,19 +383,19 @@ CAMPO_MANTEM = [
 ]
 
 
-@pytest.mark.parametrize("caso", CAMPO_SILENCIA)
-def test_s2_campo_de_tipo_que_redige_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", FIELD_SILENCE)
+def test_s2_redacting_field_excluded(case):
+    assert not _secrets(case)
 
 
-@pytest.mark.parametrize("caso", CAMPO_MANTEM)
-def test_s2_campo_serializado_nao_exportado_ou_plano_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", FIELD_MANTEM)
+def test_s2_unexported_or_plain_serialized_field_retained(case):
+    assert _secrets(case)
 
 
 # --- Review round (cycle 8b): R1-R3 false negatives, F1-F4 false alarms ------------------------------------------
 
-REVISAO_MANTEM = [
+REVIEW_MANTEM = [
     # R1: a literal password in a login/verification call is a hardcoded credential
     ("python", 'def f(client):\n    client.login(username="svc-bot", password="Pr0d-S3cret!")\n'),
     ("python", 'from django.contrib.auth import authenticate\nu = authenticate(username="admin", password="admin12345")\n'),
@@ -420,7 +420,7 @@ REVISAO_MANTEM = [
     ("python", 'import os\nJWT_SECRET = os.getenv("JWT_SECRET", "dev")\n'),
     ("go", 'package main\nimport ("cmp"; "os")\nvar k = cmp.Or(os.Getenv("WEBHOOK_SECRET"), "local-dev")\n'),
 ]
-REVISAO_SILENCIA = [
+REVIEW_SILENCE = [
     # R2 variant: credential options of the consumer stay credited
     ("typescript", 'const t = jwt.sign({ sub: user.id }, cfg.jwtSecret, { algorithm: "HS256", secret: cfg.jwtSecret });\n'),
     # F1: lookup keys and one-time tokens in the query
@@ -455,14 +455,14 @@ REVISAO_SILENCIA = [
 ]
 
 
-@pytest.mark.parametrize("caso", REVISAO_MANTEM)
-def test_revisao_exposicao_real_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", REVIEW_MANTEM)
+def test_review_actual_exposure_retained(case):
+    assert _secrets(case)
 
 
-@pytest.mark.parametrize("caso", REVISAO_SILENCIA)
-def test_revisao_falso_alarme_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", REVIEW_SILENCE)
+def test_review_false_alarm_excluded(case):
+    assert not _secrets(case)
 
 
 # g8c part 1: Go plain error text in a response is a sink only in a 5xx response
@@ -476,7 +476,7 @@ GO5XX_MANTEM = [
     ("go", GO_5XX % 'c.JSON(http.StatusBadRequest, gin.H{"erro": fmt.Sprintf("%+v", err)})'),
     ("go", GO_5XX % 'c.String(400, string(debug.Stack()))'),
 ]
-GO5XX_SILENCIA = [
+GO5XX_SILENCE = [
     ("go", GO_5XX % 'c.JSON(http.StatusBadRequest, gin.H{"erro": err.Error()})'),
     ("go", GO_5XX % 'http.Error(w, err.Error(), 400)'),
     ("go", GO_5XX % 'return ctx.Status(400).SendString(err.Error())'),
@@ -486,11 +486,11 @@ GO5XX_SILENCIA = [
 ]
 
 
-@pytest.mark.parametrize("caso", GO5XX_MANTEM)
-def test_go_texto_de_erro_em_5xx_ou_pilha_mantem(caso):
-    assert _segredos(caso)
+@pytest.mark.parametrize("case", GO5XX_MANTEM)
+def test_go_5xx_error_text_or_stack_retained(case):
+    assert _secrets(case)
 
 
-@pytest.mark.parametrize("caso", GO5XX_SILENCIA)
-def test_go_texto_de_erro_em_4xx_ou_fixo_nao_seleciona(caso):
-    assert not _segredos(caso)
+@pytest.mark.parametrize("case", GO5XX_SILENCE)
+def test_go_4xx_or_fixed_error_text_excluded(case):
+    assert not _secrets(case)

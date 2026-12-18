@@ -81,14 +81,14 @@ def _data_lines(value, indent="", *, labels=None):
 def classes_section(report: dict, classes: dict[str, list[dict]]) -> list[str]:
     """Markdown lines with the CWE/CAPEC/VRT labels of each finding in report order."""
     findings = report.get("findings") if isinstance(report, dict) else None
-    rotulados = [f["finding_id"] for f in (findings if isinstance(findings, list) else [])
+    labeled = [f["finding_id"] for f in (findings if isinstance(findings, list) else [])
                  if isinstance(f, dict) and classes.get(f.get("finding_id"))]
-    if not rotulados:
+    if not labeled:
         return []
     lines = ["", "## Classes de falha"]
-    for finding_id in rotulados:
-        rotulos = ", ".join(f"{_literal(c['class_id'])} ({_literal(c['origin'])})" for c in classes[finding_id])
-        lines.append(f"- {_literal(finding_id)}: {rotulos}")
+    for finding_id in labeled:
+        labels = ", ".join(f"{_literal(c['class_id'])} ({_literal(c['origin'])})" for c in classes[finding_id])
+        lines.append(f"- {_literal(finding_id)}: {labels}")
     return lines
 
 
