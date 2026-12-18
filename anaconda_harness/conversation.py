@@ -1750,27 +1750,30 @@ def _with_companions(context, companions, budget):
     """
     best = context
     for definition, rows, source in companions:
-        merged = dict(best.lines_by_path)
-        text = best.text
-        if isinstance(rows, question_focus.PackageCall):
+        shared = dict(best.lines_by_path)
+        prefix = best.text
+        choices = (rows,)
+        if isinstance(rows, question_focus.CallSite):
             for path, (proof, package) in rows.exports.items():
-                text = _join_companion(text, merged, path, proof, package, "reexportação")
-                if text is None:
+                prefix = _join_companion(prefix, shared, path, proof, package, "reexportação")
+                if prefix is None:
                     break
-            if text is None:
+            if prefix is None:
                 continue
-            rows = rows.rows
-        text = _join_companion(text, merged, definition.path, rows, source,
-                               f"chamador ou símbolo citado: {definition.name}")
-        if text is None or text == best.text:
-            continue
-        lines = merged[context.paths[0]] if context.lines else context.lines
-        # Keep the unadorned target for comparing follow-ups, and drop callers one at a time if space runs out.
-        candidate = SourceContext(context.revision, tuple(merged), text, lines, context,
-                                  fallback_factory=lambda previous=best: previous,
-                                  lines_by_path=tuple(merged.items()), restorable=context.restorable)
-        if candidate.size_bytes <= budget:
-            best = candidate
+            choices = rows.choices()
+        for option in choices:
+            merged = shared.copy()
+            text = _join_companion(prefix, merged, definition.path, option, source,
+                                   f"chamador ou símbolo citado: {definition.name}")
+            if text is None or text == best.text:
+                continue
+            lines = merged[context.paths[0]] if context.lines else context.lines
+            # A longer follow-up can drop optional lines before losing the caller.
+            candidate = SourceContext(context.revision, tuple(merged), text, lines, context,
+                                      fallback_factory=lambda previous=best: previous,
+                                      lines_by_path=tuple(merged.items()), restorable=context.restorable)
+            if candidate.size_bytes <= budget:
+                best = candidate
     return best
 
 

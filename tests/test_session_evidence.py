@@ -867,3 +867,81 @@ def test_dotted_class_caller_rejects_replaced_members(tmp_path, monkeypatch, sta
     _, ask, _, _ = _session(tmp_path, monkeypatch, files)
     result = ask("Confira método `Conta.total` em src/loja/preco.py para emitir_nota")
     assert result["selected"] == ["src/loja/preco.py"]
+
+
+@pytest.mark.parametrize("literal", ["x" * 2300, "字" * 900, "🍏" * 650], ids=["ascii", "cjk", "emoji"])
+@pytest.mark.parametrize("used", [False, True], ids=["unrelated", "referenced"])
+def test_oversized_neighbor_cannot_displace_the_call_or_its_result(tmp_path, monkeypatch, literal, used):
+    suffix = " + len(message)" if used else ""
+    caller = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n"
+              f"    message = '{literal}'\n    return amount{suffix}\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    assert ask(question, budget=2400)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, 5)
+    assert "amount = fee()" in sent[-1] and "…\n5|    return amount" in sent[-1]
+    assert literal not in sent[-1]
+    assert ask(question, budget=16000)["selected"] == list(files)
+    assert (literal in sent[-1]) is used
+
+
+def test_caller_literal_reduction_preserves_the_call_and_other_statements_on_the_line(tmp_path, monkeypatch):
+    literal = "字" * 900
+    caller = ("from .a import total\ndef checkout():\n"
+              f"    message = '{literal}'; amount = total()\n    return amount\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    assert ask(question, budget=2400)["selected"] == ["src/a.py"]
+    assert "def checkout" not in sent[-1]
+    assert ask(question, budget=16000)["selected"] == list(files)
+    assert literal in sent[-1] and "amount = total()" in sent[-1]
+
+
+def test_compact_caller_is_used_before_dropping_the_approved_import_or_call(tmp_path, monkeypatch):
+    literal = "🍏" * 650
+    caller = ("from src import price\ndef checkout():\n    amount = price()\n"
+              f"    unit = '{literal}'\n    return amount, unit\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller,
+             "src/__init__.py": "from .a import total as price\n"}
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    first = ask(question, budget=6000)
+    assert set(first["selected"]) == set(files) and literal in sent[-1]
+    approved = chat.context
+    padding = 6000 - first["prompt_bytes"] + len(question.encode()) + 1
+    assert set(ask("x" * padding, budget=6000)["selected"]) == set(files)
+    assert "amount = price()" in sent[-1] and "import total as price" in sent[-1]
+    assert literal not in sent[-1] and "return amount, unit" in sent[-1]
+    assert set(ask("Why?", budget=6000)["selected"]) == set(files)
+    assert literal in sent[-1] and chat.context is approved and confirm.call_count == 1
+
+
+def test_compact_caller_respects_the_actual_size_of_the_surrounding_code(tmp_path, monkeypatch):
+    literal = "Δ" * 320
+    caller = ("from .a import total\ndef checkout():\n    amount = total()\n"
+              f"    label = '{literal}'\n    return amount, label\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Explain total() in src/a.py for `checkout`", budget=2300)["selected"] == list(files)
+    assert "amount = total()" in sent[-1] and "return amount, label" in sent[-1]
+    assert literal not in sent[-1]
+
+
+@pytest.mark.parametrize("header, assignment, result", [
+    ("global label", "label = '{value}'", "return amount"),
+    ("", "label = '{value}'", "return amount, locals()"),
+    ("", "label = '''{value}\nsecond line'''", "return amount"),
+    ("", "label = '{value}'  # price units", "return amount"),
+    ("", "label = '{value}'; report(amount)", "return amount"),
+])
+def test_compact_caller_does_not_hide_shared_state_or_partial_statements(tmp_path, monkeypatch,
+                                                                         header, assignment, result):
+    value = "🍏" * 220
+    caller = ("from .a import total\ndef checkout():\n    " + header + "\n    amount = total()\n    "
+              + assignment.format(value=value) + "\n    " + result + "\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Explain total() in src/a.py for `checkout`", budget=4500)["selected"] == list(files)
+    assert value in sent[-1]

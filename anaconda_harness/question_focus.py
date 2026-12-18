@@ -1164,16 +1164,18 @@ def _import_lines(origin):
     return numbers
 
 
-def _python_calls(source, lines, caller, owner, leaf, target_path, targets):
-    """Inspect only the named function's own calls, using the same shadowing rules as search."""
+def _python_caller(source, caller):
     try:
         tree = parse_source(source)
     except _PARSE_ERRORS:
-        return [], set(), {}
+        return None, None
     function = next((node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                      and node.name == caller.leaf and node.end_lineno == caller.last), None)
-    if function is None:
-        return [], set(), {}
+    return tree, function
+
+
+def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targets):
+    """Inspect only the named function's own calls, using the same shadowing rules as search."""
     python_target = targets and target_path and target_path.casefold().endswith(".py")
     candidates = targets.owners.get(leaf, ()) if python_target else ()
     if python_target and not owner and (target_path, "") not in candidates:
@@ -1275,11 +1277,50 @@ def _python_call_window(call, lines, last, after):
     return rows
 
 
+def _caller_literals(function, rows):
+    """Prioritize the call over a neighboring string that outweighs the rest of the caller's code."""
+    candidates = {}
+    for node in function.body:
+        if (not isinstance(node, ast.Assign) or node.lineno not in rows or node.end_lineno != node.lineno
+                or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name)
+                or not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, (str, bytes))):
+            continue
+        # AST columns are byte offsets. Never trim part of a line or a multi-line literal.
+        raw = rows[node.lineno].encode("utf-8")
+        if not raw[:node.col_offset].strip() and not raw[node.end_col_offset:].strip():
+            candidates[node.lineno] = node.targets[0].id, node.value.end_col_offset - node.value.col_offset
+    if not candidates:
+        return rows, frozenset()
+    code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in candidates)
+    large = {n: name for n, (name, size) in candidates.items() if size > code_bytes}
+    if not large:
+        return rows, frozenset()
+
+    # Preserve visible state changes and code that can inspect its own locals.
+    references, external = set(), set()
+    for item in ast.walk(function):
+        if isinstance(item, ast.Name) and item.lineno not in large:
+            references.add(item.id)
+        elif isinstance(item, (ast.Global, ast.Nonlocal)):
+            external.update(item.names)
+    if references & {"locals", "vars", "eval", "exec", "dir"}:
+        return rows, frozenset()
+    unused = {n for n, name in large.items() if name not in references and name not in external}
+    optional = frozenset(n for n, name in large.items() if name in references and name not in external)
+    return {n: text for n, text in rows.items() if n not in unused}, optional
+
+
 @dataclass(frozen=True)
-class PackageCall:
-    """The caller and the package lines that establish the imported name must travel together."""
+class CallSite:
+    """The caller and its evidence, with smaller choices tried first as fallback selections."""
     rows: dict[int, str]
     exports: dict[str, tuple[dict[int, str], str]]
+    optional: frozenset[int]
+
+    def choices(self):
+        if self.optional:
+            yield {n: text for n, text in self.rows.items() if n not in self.optional}
+        yield self.rows
 
 
 def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None):
@@ -1289,8 +1330,12 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     lines = source.split("\n")
     wanted = set(range(caller.first, caller.signature_end + 1))
     exports = {}
+    function = None
     if caller.path.casefold().endswith(".py"):
-        calls, imports, exports = _python_calls(source, lines, caller, owner, callee_leaf, target_path, targets)
+        tree, function = _python_caller(source, caller)
+        if function is None:
+            return {}
+        calls, imports, exports = _python_calls(tree, function, lines, caller, owner, callee_leaf, target_path, targets)
         wanted.update(imports)
         for call in calls:
             wanted.update(_python_call_window(call, lines, caller.last, after))
@@ -1309,11 +1354,14 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     if not calls:
         return {}
     rows = {n: lines[n - 1] for n in sorted(wanted) if lines[n - 1].strip()}
-    if not exports:
+    optional = frozenset()
+    if function is not None:
+        rows, optional = _caller_literals(function, rows)
+    if not exports and not optional:
         return rows
     links = {}
     for path, numbers in exports.items():
         text = targets.files[path]
         original = _normalized(text).split("\n")
         links[path] = ({n: original[n - 1] for n in sorted(numbers) if original[n - 1].strip()}, text)
-    return PackageCall(rows, links)
+    return CallSite(rows, links, optional)

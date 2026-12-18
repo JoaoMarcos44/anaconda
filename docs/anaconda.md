@@ -130,6 +130,13 @@ reexportação acompanha a chamada. Se as duas não couberem juntas no orçament
 a seleção preserva o alvo principal. Cadeias de reexportações, nomes ambíguos
 e importações dinâmicas podem ficar sem resolução.
 
+Ao mostrar o chamador Python, o ANACONDA prioriza a linha da chamada e as
+linhas que usam o resultado. Se uma atribuição local de texto ou bytes em uma
+linha vizinha custar mais que o restante do código do chamador, um valor sem
+referências fica fora do recorte. Um valor referenciado pode sair quando faltar
+espaço e voltar na próxima pergunta. A prévia mostra as linhas selecionadas.
+No prompt, `…` marca a lacuna entre elas.
+
 Em linhas longas, o trecho de até 240 caracteres se desloca para mostrar
 a ocorrência. A coluna informada em `snippet_start_column` começa em 1 e
 conta caracteres da linha original antes de escapar os controles.
