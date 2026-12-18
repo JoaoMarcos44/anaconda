@@ -31,6 +31,7 @@ _PART_BOUNDARY = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])")
 _IDENTIFIER = re.compile(r"\w+")
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda)
+_CALL_LEAVES = (*_SCOPE, ast.Name, ast.Constant)
 _COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
@@ -78,24 +79,34 @@ def _safe_path(path: str) -> bool:
     )
 
 
-def _iteration_names(node):
-    """Collect unpacked names without entering an attribute receiver or a subscript expression."""
-    names = set()
-    pending = [generator.target for generator in node.generators]
+def _unpacked_targets(targets):
+    """Unpack assignments without entering an attribute receiver or a subscript expression."""
+    pending = list(targets)
     while pending:
         target = pending.pop()
-        if isinstance(target, ast.Name):
-            names.add(target.id)
-        elif isinstance(target, (ast.List, ast.Tuple)):
+        if isinstance(target, (ast.List, ast.Tuple)):
             pending.extend(target.elts)
         elif isinstance(target, ast.Starred):
             pending.append(target.value)
-    return names
+        else:
+            yield target
+
+
+def _ordered_members(function):
+    """Only direct statements have a known order. Keep writes in nested control flow conservative."""
+    targets = []
+    for statement in function.body:
+        if isinstance(statement, (ast.Assign, ast.Delete)):
+            targets.extend(statement.targets)
+        elif isinstance(statement, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
+            targets.append(statement.target)
+    return {target for target in _unpacked_targets(targets) if isinstance(target, ast.Attribute)}
 
 
 def _comprehension_steps(node, outer):
     """The first iterable runs outside the loop scope. Each target is assigned before filters and the body."""
-    inner = outer | _iteration_names(node)
+    targets = _unpacked_targets(g.target for g in node.generators)
+    inner = outer | {target.id for target in targets if isinstance(target, ast.Name)}
     for i, generator in enumerate(node.generators):
         yield generator.iter, inner if i else outer
         yield generator.target, inner
@@ -117,7 +128,7 @@ def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_co
             if _dotted_name(current).partition(".")[0] in iteration:
                 continue
         yield current
-        if current is not node and isinstance(current, _SCOPE):
+        if not current._fields or (current is not node and isinstance(current, _CALL_LEAVES)):
             continue
         if module_bindings and isinstance(current, _COMPREHENSION):
             pending.extend(reversed(list(_comprehension_steps(current, iteration))))
@@ -197,6 +208,7 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
         names.add(args.vararg.arg)
     if args.kwarg:
         names.add(args.kwarg.arg)
+    ordered = None
     # A global declaration alone leaves the module binding visible. Assignments and deletions still count.
     # Direct imports can be tracked with their source positions. Conditional imports still shadow names.
     for item in _function_body_nodes(node, skip_comprehension_targets=True, skip_direct_imports=import_writes is not None):
@@ -205,6 +217,11 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
         elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
             names.add(item.id)
         elif isinstance(item, ast.Attribute) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            if import_writes is not None:
+                if ordered is None:
+                    ordered = _ordered_members(node)
+                if item in ordered:
+                    continue
             member = _dotted_name(item)
             names.add(member)
             if import_writes is not None:
@@ -228,20 +245,30 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
     pending = [(statement, local) for statement in reversed(node.body)]
     while pending:
         current, shadowed = pending.pop()
-        if isinstance(current, _SCOPE):
+        # Names, constants and operators cannot contain a call or a member write.
+        if not current._fields or isinstance(current, _CALL_LEAVES):
             continue
         if isinstance(current, ast.Call):
             yield current, shadowed
-        elif scope and isinstance(current, ast.Attribute) and isinstance(current.ctx, ast.Store):
+        elif scope and isinstance(current, ast.Attribute) and isinstance(current.ctx, (ast.Store, ast.Del)):
             scope.record_member(current, shadowed)
-        if isinstance(current, ast.AnnAssign):
+        # Python evaluates the input before binding a target. Use that order for writes
+        # through imported aliases, including tuple unpacking and loop targets.
+        if isinstance(current, ast.Assign):
+            children = [(child, shadowed) for child in (current.value, *current.targets)]
+        elif isinstance(current, ast.AnnAssign):
             # Local annotation expressions never run. A bare attribute only evaluates its receiver.
             target = current.target
-            if current.value is None and isinstance(target, ast.Attribute):
-                target = target.value
-            children = [(target, shadowed)]
-            if current.value is not None:
-                children.append((current.value, shadowed))
+            if current.value is None:
+                children = [(target.value if isinstance(target, ast.Attribute) else target, shadowed)]
+            else:
+                children = [(current.value, shadowed), (target, shadowed)]
+        elif isinstance(current, ast.AugAssign) and _dotted_name(current.target):
+            # Delay only a simple member write. A complex receiver or index can itself
+            # call a function before the right-hand side runs, as in items[f()] += g().
+            children = [(current.value, shadowed), (current.target, shadowed)]
+        elif isinstance(current, (ast.For, ast.AsyncFor)):
+            children = [(child, shadowed) for child in (current.iter, current.target, *current.body, *current.orelse)]
         elif isinstance(current, _COMPREHENSION):
             children = list(_comprehension_steps(current, shadowed))
         else:
@@ -399,8 +426,7 @@ class _CallScope:
         self.changed = _written_members(writes, self._binding, self.locals)
 
     def record_member(self, target, shadowed):
-        # Ordinary assignments are already known. Comprehension members take effect
-        # only after their iterable has been evaluated, including through an alias.
+        # Record ordered writes once, both by spelling and by the imported object's identity.
         member = _dotted_name(target)
         if not member or member in self.locals or member.partition(".")[0] in shadowed:
             return
