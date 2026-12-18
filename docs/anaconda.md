@@ -146,6 +146,10 @@ das instruções e pode deixar uma ligação sem resposta em desvios ou laços.
 
 Se o import está dentro da função, a busca acompanha o nome até uma nova
 atribuição ou remoção. Um novo import da mesma origem volta a vinculá-lo.
+Se um parâmetro tem o mesmo nome, ele representa o argumento até a linha
+do import. Em `def checkout(fee)`, a chamada `fee()` só passa a apontar
+para `total` depois de `from .calc import total as fee`. Um import dentro
+de um `if` pode deixar o destino incerto.
 Uma anotação local sem valor preserva um import local existente. A mesma
 ordem vale para um nome de módulo declarado com `global`. Uma variável
 local comum pode ocultar um nome externo antes mesmo de receber um valor.

@@ -206,11 +206,14 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
     """With import tracking, collect attribute writes separately and leave direct imports to the resolver."""
     args = node.args
     names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-    names.update(param.name for param in getattr(node, "type_params", ()))
     if args.vararg:
         names.add(args.vararg.arg)
     if args.kwarg:
         names.add(args.kwarg.arg)
+    # A direct import can replace a parameter. Keep that name in the ordered walk
+    # unless an additional binding below makes its value uncertain.
+    names.difference_update(tracked)
+    names.update(param.name for param in getattr(node, "type_params", ()))
     ordered = None
     # Ordinary local names shadow the module throughout a function, including before assignment.
     # Direct imports and explicit globals have an independent binding that we can follow in order.
@@ -451,6 +454,9 @@ class _CallScope:
         self.locals = _function_locals(function, import_writes=writes, tracked=self.rebindings)
         self.rebindings.difference_update(self.locals)
         self.changed = _written_members(writes, self._binding, self.locals)
+        # Until the first import, even an attribute write on a parameter belongs
+        # to the argument. The import statement releases its root in _function_calls.
+        self.locals.update(name for name in self.imports if "." not in name)
 
     def record_member(self, target, shadowed):
         # Record ordered writes once, both by spelling and by the imported object's identity.

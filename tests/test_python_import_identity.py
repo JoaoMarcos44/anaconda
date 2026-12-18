@@ -268,6 +268,36 @@ def test_global_refers_to_the_root_bound_by_a_dotted_import(tmp_path):
     assert _observe(tmp_path, source)
 
 
+@pytest.mark.parametrize("args, body, expected", [
+    ("*, f", "from .calculo import total as f\nreturn f()", True),
+    ("f, /", "first = f()\nfrom .calculo import total as f\nreturn first", False),
+    ("f, other", "from .calculo import total as f\nf = other\nreturn f()", False),
+    ("f, flag", "if flag:\n    from .calculo import total as f\nreturn f()", False),
+    ("c, other", "c.total = other\nfrom . import calculo as c\nreturn c.total()", True),
+    ("loja", "import loja.calculo\nreturn loja.calculo.total()", True),
+])
+def test_parameter_yields_to_a_direct_import_only_after_it_runs(tmp_path, args, body, expected):
+    source = f"def fechar_caixa({args}):\n    " + body.replace("\n", "\n    ") + "\n"
+    assert _observe(tmp_path, source) is expected
+
+
+def test_only_the_call_between_import_and_reassignment_uses_the_module(tmp_path):
+    repo = tmp_path / "repo"
+    source = ("def checkout(fee, other):\n    first = fee()\n    from .calc import total as fee\n"
+              "    second = fee()\n    fee = other\n    return first, second, fee()\n")
+    fixture_repository(repo, {"shop/calc.py": "def total(): return 17\n", "shop/cart.py": source},
+                       "Parameter and local import [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        result = search_index(index, query)
+        sites = [(e["source_line"], e["target_path"]) for row in result["results"] for e in row["relations"]]
+        assert sites == [(4, "shop/calc.py")]
+        assert result["coverage"]["unresolved_calls"] == 2
+    view = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                  GitScope(repo, ".", tmp_path / "profile"))
+    assert {3, 4} <= set(dict(view.lines_by_path)["shop/cart.py"])
+
+
 @pytest.mark.parametrize("statement, expected", [
     ("with manager(fee()) as fee: pass", True),
     ("with manager() as fee: return fee()", False),
