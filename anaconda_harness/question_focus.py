@@ -1277,11 +1277,11 @@ def _python_call_window(call, lines, last, after):
     return rows
 
 
-def _has_python_comment(rows, numbers):
+def _has_python_comment(lines):
     """A Markdown heading or URL fragment inside a string is part of the literal."""
-    if not any("#" in rows[n] for n in numbers):
+    if not any("#" in line for line in lines):
         return False
-    text = "\n".join(rows[n] for n in numbers)
+    text = "\n".join(lines)
     try:
         tokens = tokenize.generate_tokens(io.StringIO(text).readline)
         return any(token.type == tokenize.COMMENT for token in tokens)
@@ -1289,40 +1289,66 @@ def _has_python_comment(rows, numbers):
         return True
 
 
-def _literal_assignments(function, rows):
-    """Find complete, standalone assignments of literal text to a local name."""
-    for node in function.body:
-        if node.lineno not in rows or node.end_lineno not in rows:
+def _assigned_name(node):
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+    elif isinstance(node, ast.AnnAssign) and isinstance(node.annotation, ast.Name):
+        target = node.target
+    else:
+        return None
+    return target if isinstance(target, ast.Name) else None
+
+
+def _literal_assignments(function, rows, lines):
+    """Inspect the entire statement even when the caller window ends inside it."""
+    for position, node in enumerate(function.body):
+        if node.lineno not in rows:
             continue
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.annotation, ast.Name):
-            target = node.target
-        else:
+        target = _assigned_name(node)
+        if target is None:
             continue
         value = node.value
-        if (not isinstance(target, ast.Name) or not isinstance(value, ast.Constant)
-                or not isinstance(value.value, (str, bytes))):
+        if not isinstance(value, ast.Constant) or not isinstance(value.value, (str, bytes)):
             continue
         # AST columns count UTF-8 bytes. Leave shared lines and possible inline notes intact.
         numbers = range(node.lineno, node.end_lineno + 1)
         if (rows[node.lineno].encode("utf-8")[:node.col_offset].strip()
-                or rows[node.end_lineno].encode("utf-8")[node.end_col_offset:].strip()
-                or len(numbers) > 1 and (any(n not in rows for n in numbers) or _has_python_comment(rows, numbers))):
+                or lines[node.end_lineno - 1].encode("utf-8")[node.end_col_offset:].strip()
+                or len(numbers) > 1 and _has_python_comment(lines[node.lineno - 1:node.end_lineno])):
             continue
         size = value.end_col_offset - value.col_offset
-        size += sum(len(rows[n].encode("utf-8")) + 1 for n in range(value.lineno, value.end_lineno))
-        yield target, numbers, size
+        size += sum(len(lines[n - 1].encode("utf-8")) + 1 for n in range(value.lineno, value.end_lineno))
+        yield target, numbers, size, position
 
 
-def _caller_literals(function, rows):
+def _result_after_literal(body, position, calls, lines):
+    """Recognize a direct call assignment, a literal, then a one-line return using the call result."""
+    if position == 0 or position + 1 >= len(body):
+        return None
+    before, literal, after = body[position - 1:position + 2]
+    assigned, replaced = _assigned_name(before), _assigned_name(literal)
+    if (assigned is None or replaced is None or assigned.id == replaced.id or before.value not in calls
+            or not isinstance(after, ast.Return) or after.lineno != after.end_lineno
+            or after.lineno != literal.end_lineno + 1):
+        return None
+    line = lines[after.lineno - 1].encode("utf-8")
+    if line[:after.col_offset].strip() or line[after.end_col_offset:].strip():
+        return None
+    # Only a directly returned name counts. A local inside a comprehension can have the same spelling.
+    values = after.value.elts if isinstance(after.value, ast.Tuple) else (after.value,)
+    if any(isinstance(n, ast.Name) and n.id == assigned.id for n in values):
+        return after.lineno
+    return None
+
+
+def _caller_literals(function, rows, lines, calls):
     """Prioritize a call over a neighboring string that outweighs the rest of the caller's code."""
-    candidates = list(_literal_assignments(function, rows))
+    candidates = list(_literal_assignments(function, rows, lines))
     if not candidates:
         return rows, frozenset()
-    covered = {n for _, numbers, _ in candidates for n in numbers}
+    covered = {n for _, numbers, _, _ in candidates for n in numbers}
     code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered and text.strip())
-    large = {target: numbers for target, numbers, size in candidates if size > code_bytes}
+    large = {target: (numbers, position) for target, numbers, size, position in candidates if size > code_bytes}
     if not large:
         return rows, frozenset()
 
@@ -1336,15 +1362,32 @@ def _caller_literals(function, rows):
     if references & {"locals", "vars", "eval", "exec", "dir"}:
         return rows, frozenset()
     unused, optional = set(), set()
-    for target, numbers in large.items():
+    call_sites = set(calls)
+    for target, (numbers, position) in large.items():
         if target.id in external:
             continue
+        if len(numbers) > 1:
+            visible = [n for n in numbers if n in rows]
+            result = _result_after_literal(function.body, position, call_sites, lines)
+            if result and result not in rows:
+                text = lines[result - 1]
+                replaced = sum(len(rows[n].encode("utf-8")) for n in visible)
+                if len(text.encode("utf-8")) <= min(code_bytes, replaced, _MAX_LINE):
+                    # The replacement must never displace a call when the prompt barely fits.
+                    rows[result] = text
+                    optional.add(result)
+                    unused.update(visible)
+                    continue
+            if len(visible) < len(numbers):
+                # A partial literal cannot be restored without exceeding the line window.
+                unused.update(visible)
+                continue
         # Multi-line text stays visible whenever it fits. Drop its entire span as one fallback.
         if len(numbers) > 1 or target.id in references:
             optional.update(numbers)
         else:
             unused.update(numbers)
-    return {n: text for n, text in rows.items() if n not in unused}, frozenset(optional)
+    return {n: rows[n] for n in sorted(rows) if n not in unused}, frozenset(optional)
 
 
 @dataclass(frozen=True)
@@ -1393,7 +1436,7 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     rows = {n: lines[n - 1] for n in sorted(wanted)}
     optional = frozenset()
     if function is not None:
-        rows, optional = _caller_literals(function, rows)
+        rows, optional = _caller_literals(function, rows, lines, calls)
     # Blank lines participate in a complete literal span. Keep them when restoring it.
     rows = {n: text for n, text in rows.items() if text.strip() or n in optional}
     if not exports and not optional:
