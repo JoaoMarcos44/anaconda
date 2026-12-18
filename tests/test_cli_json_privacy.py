@@ -1,6 +1,5 @@
 """Keep sensitive path markers out of public index and plan JSON."""
 import json
-import os
 import subprocess
 
 import pytest
@@ -9,13 +8,7 @@ from anaconda_harness import cli
 
 
 @pytest.fixture
-def repository(tmp_path, monkeypatch):
-    for name in tuple(os.environ):
-        if name.upper().startswith("GIT_"):
-            monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repository(tmp_path):
 
     marker = "gh" + "p_" + "SYNTHETIC0123456789abcdefghij"
     repo = tmp_path / ("repo-" + marker)

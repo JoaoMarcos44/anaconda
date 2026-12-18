@@ -223,6 +223,8 @@ class UpdaterIntegrationTests(unittest.TestCase):
         self.first = self.git(self.work, "rev-parse", "HEAD").stdout.strip()
         self.remote = self.root / "official.git"
         self.git(self.root, "clone", "-q", "--bare", str(self.work), str(self.remote))
+        # The receiving side of a local push runs maintenance independently of the client.
+        self.git(self.remote, "config", "receive.autogc", "false")
         self.env["FIXTURE_REMOTE"] = self.remote.as_uri()
         self.audited = self.root / "audited-repo"
         self.audited.mkdir()
