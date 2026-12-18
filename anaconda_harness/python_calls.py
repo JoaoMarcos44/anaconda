@@ -9,7 +9,7 @@ from itertools import chain
 
 from .architecture import _lookup_module, _module, _relative_base
 from .python_aliases import (
-    _MAX_ALIAS_LINES, _Bindings, _Copy, _Import, _ModuleStep, _assignments, _copy_name, _copy_value,
+    _MAX_ALIAS_LINES, _Bindings, _Copy, _Import, _ModuleStep, _assignments, _copy_names, _copy_value,
     _dotted_name, _first_write, _written_members,
 )
 
@@ -286,12 +286,12 @@ def _module_bindings(path, tree, definitions, targets):
                 add(bound, options[0] if len(options) == 1 else None, alias)
         else:
             for item in _nodes_without_nested_scope(statement, module_bindings=True):
-                if tracked and isinstance(item, (ast.Assign, ast.AnnAssign)) and (target := _copy_name(item)):
+                if tracked and isinstance(item, (ast.Assign, ast.AnnAssign)) and (names := _copy_names(item)):
                     source = _dotted_name(item.value)
                     if source.partition(".")[0] in tracked:
-                        tracked.add(target)
+                        tracked.update(names)
                         if item is not statement:
-                            steps[statement].branches.append((target, source))
+                            steps[statement].branches.extend((name, source) for name in names)
                 if binding := _named_binding(item):
                     shadow(binding)
                 elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
@@ -367,6 +367,7 @@ class _CallScope:
         self.imports = index.bindings(path, function).imports if has_import else {}
         self.assignments = (_assignments(function, assignments, module.names, module.copies, self.imports)
                             if assignments else {})
+        self._last_assignment = self._last_value = None
         self.rebindings.update(self.imports)
         writes = {}
         self.locals = _function_locals(function, import_writes=writes, tracked=self.rebindings)
@@ -404,7 +405,12 @@ class _CallScope:
             return None
 
         name = target.id
-        value = _copy_value(statement, lookup) if statement else None
+        # Simple name stores of one statement are consecutive. Evaluate once before
+        # the first store, even when that store replaces a name used on the right.
+        if statement is not self._last_assignment:
+            self._last_value = _copy_value(statement, lookup) if statement else None
+            self._last_assignment = statement
+        value = self._last_value
         if not value or (value.member_at is statement and self.overwritten(*value.binding[1:])):
             self.copies.pop(name, None)
             self.locals.add(name)

@@ -462,3 +462,37 @@ def test_local_copy_resolves_at_each_use_not_at_the_end_of_the_function(tmp_path
     assert (client in selected) is bool(expected)
     if expected:
         assert {1, *expected} <= set(selected[client])
+
+
+@pytest.mark.parametrize("steps, resolved", [(16, True), (17, False)])
+def test_chained_assignment_counts_lines_once_across_every_name(tmp_path, steps, resolved):
+    repo = tmp_path / "repo"
+    steps_text = "".join(f"    hold{i} = fee{i + 1} = fee{i}\n" for i in range(steps))
+    client = "shop/cart.py"
+    source = f"from .calc import total as fee0\ndef checkout():\n{steps_text}    return fee{steps}()\n"
+    fixture_repository(repo, {"shop/calc.py": "def total(): return 1\n", client: source},
+                       "Chained proof [skip ci]")
+    result = search_index(inventory(repo, "."), "callers:total")
+    assert bool(result["results"]) is resolved
+    preview = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                     GitScope(repo, ".", tmp_path / "profile"))
+    selected = dict(preview.lines_by_path)
+    if resolved:
+        assert selected[client] == tuple(range(1, steps + 4))
+    else:
+        assert client not in selected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("first = second = calc\n    first = None\n    return second.total()", True),
+    ("first = second = calc\n    if replace: first.total = replace\n    return second.total()", False),
+    ("first = second = calc\n    second.total = replace\n    return calc.total()", False),
+    ("current = calc\n    current = saved = current.total\n    return saved()", True),
+    ("old = saved = calc.total\n    saved = replace\n    return old()", True),
+    ("first = saved = calc.total\n    if replace: saved = replace\n    return saved()", False),
+    ("first = saved = calc.total\n    first = saved = replace\n    return saved()", False),
+    ("first = saved = (calc.total, replace)\n    return saved()", False),
+])
+def test_chained_assignment_tracks_each_binding_and_shared_member_writes(tmp_path, body, expected):
+    source = "from . import calculo as calc\ndef fechar_caixa(replace):\n    " + body + "\n"
+    assert _observe(tmp_path, source) is expected

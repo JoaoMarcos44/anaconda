@@ -135,6 +135,7 @@ anaconda-experiment purple-team --baseline benchmarks/purple-team-5de9aa7.json -
 anaconda-experiment purple-team --scenario two-callers --count-tokens --format text
 anaconda-experiment purple-team --suite regressions --baseline benchmarks/purple-team-04f459c.json --strict
 anaconda-experiment purple-team --suite aliases --baseline benchmarks/purple-team-1c4574c.json --strict
+anaconda-experiment purple-team --suite chains --baseline benchmarks/purple-team-7d1de9a.json --breakdown --strict
 anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict
 anaconda-experiment purple-team --suite exports --baseline benchmarks/purple-team-84dbee7.json --strict
 anaconda-experiment purple-team --suite lifetime --baseline benchmarks/purple-team-2e0db54.json --breakdown --strict
