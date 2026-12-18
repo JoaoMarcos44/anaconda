@@ -126,6 +126,18 @@ anaconda-experiment purple-team --count-tokens --baseline reference.json > candi
 
 A referência usa o código de busca e prévia de `5de9aa71d9b926f274f3dd3690c4e588495a4909` com o mesmo medidor `anaconda-python-purple-v1`. A medição atual usa a revisão `d06ee14a02a53f2876652069e78f576d0ca9fb1e` desses componentes. Na rodada local com 3.050 bytes, a prévia passou de 3 para 8 acertos positivos, de 5 para 0 omissões e de 1 para 0 falsos positivos. Na rodada com `--count-tokens`, os 16 prompts somaram 10.581 e 10.568 tokens de `cl100k_base`. Os resultados medem a seleção local nesses exemplos sintéticos. A qualidade das respostas e o valor cobrado por um provedor dependem de uma avaliação separada.
 
+### Conferir uma referência conhecida
+
+Se você registrou o campo `report_sha256` em um local de confiança, use `--baseline-sha256` para exigir exatamente essa referência. O comando a seguir confere os seis pares da suíte `locals` na raiz do checkout.
+
+```sh
+anaconda-experiment purple-team --suite locals --baseline benchmarks/purple-team-6cd5721.json --baseline-sha256 2a387c12ff327619818e9bb4148da17529682902b44443d57cb455f7e2017a18 --breakdown --strict --format text
+```
+
+Esse valor identifica o conteúdo do relatório sem o próprio campo de hash, com chaves ordenadas e codificação UTF-8. A indentação do arquivo não afeta o cálculo. Ler o valor do mesmo arquivo durante a comparação não confirma a procedência.
+
+Antes de executar o Git, a comparação verifica o hash, os IDs e os totais dos controles, as taxas de precisão e recall, a coerência dos custos e as mudanças entre orçamentos. Um par cuja chamada faltou não pode, ao mesmo tempo, ser contado como uma chamada com linhas de apoio ausentes. Uma referência inconsistente encerra a medição com código 1, sem pontuação. A confirmação final de `inputs_sha256` usa os commits sintéticos da nova medição.
+
 ## Cópias de funções e módulos
 
 Use `--suite aliases` para comparar oito pares com os mesmos nomes de chamada. O lado vermelho varia a origem da referência, a ordem de uma escrita, um parâmetro ou uma variável de iteração. O lado azul verifica o destino nas três buscas e a presença das linhas que explicam o vínculo na prévia, inclusive as atribuições intermediárias.

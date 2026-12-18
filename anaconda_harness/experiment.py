@@ -454,6 +454,8 @@ def main(argv=None):
     p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
     p.add_argument("--count-tokens", action="store_true", help="contar tokens localmente ou estimar por bytes")
     p.add_argument("--baseline", type=Path, help="comparar com um relatório anterior dos mesmos controles")
+    p.add_argument("--baseline-sha256", metavar="SHA256",
+                   help="conferir o report_sha256 da referência com um valor externo")
     p.add_argument("--breakdown", action="store_true", help="detalhar custos por par e orçamento")
     p.add_argument("--max-pair-byte-growth", type=int, metavar="N",
                    help="limitar o aumento em bytes de cada par frente a uma referência com --breakdown")
@@ -483,6 +485,8 @@ def main(argv=None):
             from . import experiment_purple
 
             if args.list:
+                if args.baseline_sha256 is not None:
+                    raise ValueError("--list não aceita --baseline-sha256.")
                 if args.breakdown or any(n is not None for n in (
                     args.max_byte_growth, args.max_token_growth, args.max_pair_byte_growth, args.max_pair_token_growth,
                 )):
@@ -491,6 +495,7 @@ def main(argv=None):
             else:
                 value = experiment_purple.run(
                     args.scenario, args.budget_bytes, args.count_tokens, args.baseline, suite=args.suite,
+                    baseline_sha256=args.baseline_sha256,
                     max_byte_growth=args.max_byte_growth, max_token_growth=args.max_token_growth,
                     breakdown=args.breakdown, max_pair_byte_growth=args.max_pair_byte_growth,
                     max_pair_token_growth=args.max_pair_token_growth,
