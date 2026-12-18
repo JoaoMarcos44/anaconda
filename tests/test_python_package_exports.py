@@ -193,3 +193,38 @@ def test_assignment_limit_covers_both_package_and_caller(tmp_path, copies, expec
     selection = check(project(tmp_path, package, caller), expected)
     if expected:
         assert selection[PACKAGE] == tuple(range(1, copies + 2))
+
+
+@pytest.mark.parametrize("initializer, proof", [
+    ("from .calc import total as temp\nprice = temp\ndel temp\n", (1, 2)),
+    ("from . import calc as temp\nns = temp\ntemp = None\nprice = ns.total\n", (1, 2, 4)),
+    ("from .calc import total as f\ntemp = f\nprice = temp\ntemp = None\n", (1, 2, 3)),
+    ("from .calc import total as temp\ntemp = None\nprice = temp\n", ()),
+    ("from . import calc as temp\nprice = temp.total\ntemp.total = None\ndel temp\n", (1, 2)),
+    ("from . import calc as temp\ntemp.total = None\nprice = temp.total\ndel temp\n", ()),
+    ("from . import calc\nfrom . import calc as temp\ntemp.total = None\ndel temp\nprice = calc.total\n", ()),
+    ("from . import calc\ntemp = calc\ntemp.total = None\ntemp = None\nprice = calc.total\n", ()),
+    ("from . import calc\ntemp = calc\nif enabled: temp.total = None\ndel temp\nprice = calc.total\n", ()),
+    ("from . import calc, other\ntemp = calc\ntemp = other\ntemp.total = None\nprice = calc.total\n", (1, 5)),
+    ("from . import calc, other\ntemp = other\ntemp = calc\ntemp.total = None\nprice = calc.total\n", ()),
+    ("from .calc import total as temp\nif enabled: temp = None\nprice = temp\n", ()),
+    ("from .calc import total as temp\nprice = temp\ndel price\n", ()),
+    ("from .other import total\nfrom . import calc as shop\nimport shop.other\nprice = shop.total\n", ()),
+    ("from . import calc as shop\nimport shop.other as info\nprice = shop.total\n", (1, 3)),
+    ("from . import other as temp\ntemp.total = None\nfrom . import calc as temp\nprice = temp.total\n", (3, 4)),
+    ("from . import calc, other\ntemp = calc\nif flag: temp = other\ntemp.total = None\nprice = calc.total\n", ()),
+    ("from . import calc, other\ntemp = other\nif flag: temp = calc\ntemp.total = None\nprice = calc.total\n", ()),
+    ("from . import calc, other\ntemp = calc\nif flag: temp = other\ntemp.unit = 1\nprice = calc.total\n", (1, 5)),
+    ("from . import calc, other\ntemp = calc\nif flag: temp = other\n"
+     "temp = other\ntemp.total = None\nprice = calc.total\n", (1, 6)),
+    ("from . import calc, other\ntemp = calc\nif flag: temp = other\n"
+     "saved = temp\nsaved.total = None\nprice = calc.total\n", ()),
+    ("import shop.calc\nprice = shop.calc.total\ndel shop\n", (1, 2)),
+    ("import shop.calc\nshop = None\nprice = shop.calc.total\n", ()),
+    ("import shop.calc\nimport shop.other\nprice = shop.calc.total\n", (1, 3)),
+])
+def test_initializer_capture_uses_the_binding_live_at_that_statement(tmp_path, initializer, proof):
+    caller = "from shop import price\ndef checkout(): return price()\n"
+    selected = check(project(tmp_path, initializer, caller), bool(proof))
+    if proof:
+        assert selected[PACKAGE] == proof

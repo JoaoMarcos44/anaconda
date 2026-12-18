@@ -373,3 +373,31 @@ def test_alias_proof_is_complete_or_unresolved(tmp_path, steps, resolved):
         assert set(selected["shop/cart.py"]) == set(range(1, steps + 4))
     else:
         assert "shop/cart.py" not in selected
+
+
+@pytest.mark.parametrize("prefix, proof", [
+    ("from .calc import total as temp\nfee = temp\ndel temp\n", (1, 2)),
+    ("from . import calc as temp\nfee = temp.total\ntemp = None\n", (1, 2)),
+    ("from .calc import total as temp\nfee = temp\nfrom .other import total as temp\n", (1, 2)),
+    ("from .other import total as temp\nfee = temp\nfrom .calc import total as temp\n", ()),
+    ("from .calc import total as temp\ndel temp\nfee = temp\n", ()),
+    ("from . import calc as a, calc as b\nb.total = None\ndel b\nfee = a.total\n", ()),
+    ("from . import calc as a, calc as b\nfee = a.total\nb.total = None\ndel b\n", (1, 2)),
+])
+def test_module_capture_survives_only_a_later_change_to_its_source(tmp_path, prefix, proof):
+    repo = tmp_path / "repo"
+    target, client = "shop/calc.py", "shop/cart.py"
+    source = prefix + "def checkout(): return fee()\n"
+    fixture_repository(repo, {
+        target: "def total(): return 17\n", "shop/other.py": "def total(): return 98\n", client: source,
+    }, "Capture lifetime [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        sites = {edge["target_path"] for row in search_index(index, query)["results"] for edge in row["relations"]}
+        assert (target in sites) is bool(proof)
+    preview = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                     GitScope(repo, ".", tmp_path / "profile"))
+    selected = dict(preview.lines_by_path)
+    assert (client in selected) is bool(proof)
+    if proof:
+        assert set(proof) <= set(selected[client])

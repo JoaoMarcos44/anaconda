@@ -324,7 +324,7 @@ def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
 def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
-                  for name in ("core", "regressions", "aliases", "labels", "exports")]
+                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -500,3 +500,20 @@ def test_breakdown_replay_keeps_both_individual_preview_costs(capsys):
     assert report["pair_costs"]["prompt_1960"]["local-rebinding"] == {
         k: sum(p[k] for p in previews) for k in ("prompt_bytes", "prompt_tokens")
     }
+
+
+def test_lifetime_suite_keeps_earlier_captures_and_writes_after_rebinding(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-2e0db54.json"
+    args = ["--suite", "lifetime", "--strict", "--breakdown"]
+    report = _run(capsys, *args, "--baseline", str(reference))
+    for key, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 6
+        assert report["comparison"]["changes"][key] == {"recoveries": {
+            "missed": ["capture-before-release", "later-client-import", "retired-import", "retired-namespace"],
+            "false_positives": ["retired-write", "reused-module-name"],
+        }}
+    for pairs in report["comparison"]["pair_cost_delta"].values():
+        assert pairs["retired-write"]["prompt_bytes"] < 0 < pairs["retired-import"]["prompt_bytes"]
+    replay = _run(capsys, *args, "--scenario", "later-client-import")
+    for preview in replay["evidence"]["controls"]["positive"]["previews"].values():
+        assert preview["selected_lines"]["shop/app.py"] == [1, 2, 4]

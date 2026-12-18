@@ -274,8 +274,58 @@ _EXPORTS = {
 }
 
 
+_TEMP = "from . import calc as temp\n"
+_RETIRED = "temp = None\n"
+_SAVED = "saved = temp\n" + _RETIRED + "price = saved.total\n"
+_LASTING = "from . import calc as book\n"
+_CAPTURE = "fee = temp\n"
+_ALTERNATE = "from .other import total as temp\n"
+_REAL = "from .calc import total as temp\n"
+_FEE_CALL = "def checkout(): return fee()\n"
+_LIFETIME = {
+    "retired-import": _assigned_export(
+        "Delete a private name after publishing the function it held.",
+        "Keep the import and the capture even though the original spelling disappeared.",
+        _REAL + "price = temp\ndel temp\n",
+        _ALTERNATE + "price = temp\ndel temp\n", (1, 2),
+    ),
+    "retired-namespace": _assigned_export(
+        "Replace the temporary module name before reading a member through a second name.",
+        "Resolve the member on the saved module and show both steps of the copy.",
+        _TEMP + _SAVED, "from . import other as temp\n" + _SAVED, (1, 2, 4),
+    ),
+    "capture-before-release": _assigned_export(
+        "Replace a member before or after the capture and then discard the module name.",
+        "Restore the captured function only when the member was intact at that point.",
+        _TEMP + "price = temp.total\ntemp.total = None\n" + _RETIRED,
+        _TEMP + "temp.total = None\nprice = temp.total\n" + _RETIRED, (1, 2),
+    ),
+    "retired-write": _assigned_export(
+        "Delete a second import after using it to modify the shared module.",
+        "Remember a change to the requested member through the discarded name.",
+        _LASTING + _TEMP + "temp.unit = None\ndel temp\nprice = book.total\n",
+        _LASTING + _TEMP + "temp.total = None\ndel temp\nprice = book.total\n", (1, 5),
+    ),
+    "reused-module-name": _assigned_export(
+        "Write to a member through a temporary copy of one of two modules and reuse its name.",
+        "Only the module held by the temporary name at the write changes.",
+        _LASTING + "from . import other\ntemp = other\ntemp.total = None\ntemp = book\nprice = book.total\n",
+        _LASTING + "from . import other\ntemp = book\ntemp.total = None\ntemp = other\nprice = book.total\n",
+        (1, 6),
+    ),
+    "later-client-import": Scenario(
+        "Import a different function into the same name after the caller module copied it.",
+        "Use the first import as evidence for the copy and exclude the unrelated replacement.",
+        _REAL + _CAPTURE + _ALTERNATE + _FEE_CALL,
+        _ALTERNATE + _CAPTURE + _REAL + _FEE_CALL,
+        proof=((CALLER, 2),), excluded=((CALLER, 3),),
+    ),
+}
+
+
 _SUITES = {
-    "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES, "labels": _LABELS, "exports": _EXPORTS,
+    "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
+    "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME,
 }
 SUITE_NAMES = (*_SUITES, "all")
 

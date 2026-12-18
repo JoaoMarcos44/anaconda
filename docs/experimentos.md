@@ -131,6 +131,7 @@ O [guia do Purple Team local](purple-team.md) reúne os exemplos sintéticos, os
 - <a name="nomes-publicados-pelo-pacote"></a>[Nomes publicados pelo pacote](purple-team.md#nomes-publicados-pelo-pacote)
 - <a name="linhas-necessárias-e-dispensáveis"></a>[Linhas necessárias e dispensáveis](purple-team.md#linhas-necessárias-e-dispensáveis)
 - <a name="limites-de-custo-por-orçamento"></a>[Limites de custo por orçamento](purple-team.md#limites-de-custo-por-orçamento)
+- [Nomes temporários](purple-team.md#nomes-temporários)
 - [Custo de cada par](purple-team.md#custo-de-cada-par)
 
 ## Resultados históricos do desenho anterior
