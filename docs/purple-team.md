@@ -11,7 +11,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`exports`](#nomes-publicados-pelo-pacote) | 4 | Atribuições no inicializador do pacote |
 | [`lifetime`](#nomes-temporários) | 6 | Cópias e escritas antes da troca de um nome |
 | [`locals`](#nomes-locais-que-mudam-de-valor) | 6 | Reutilização de nomes dentro de uma função |
-| `all` | 41 | União dos conjuntos anteriores |
+| [`spacing`](#comentários-e-linhas-em-branco) | 5 | Retornos separados da chamada e peso de comentários |
+| `all` | 46 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -255,6 +256,20 @@ anaconda-experiment purple-team --suite labels --scenario mixed-labels --budget-
 `extra_evidence` lista os cenários que trouxeram alguma linha marcada como dispensável. A coluna `Extra` conta cenários. Ela aparece só nos conjuntos que declaram essas linhas. Ao repetir um cenário, consulte `evidence.excluded_lines` e `extra_lines` na prévia para ver os números exatos. A seleção pode acertar todas as chamadas e mesmo assim falhar em `--strict` por evidência incompleta ou texto dispensável. Quando a chamada está ausente, o relatório registra a omissão sem pontuar suas linhas de apoio.
 
 Na [referência de 498584c](../benchmarks/purple-team-498584c.json), faltaram três chamadas a 2.400 bytes e o título pedido em todos os orçamentos. A 3.050 e 5.400 bytes, dois cenários traziam linhas dispensáveis. A revisão `1ab08fb` corrigiu os três sinais. Em medições locais com `cl100k_base` nos dez prompts, o total passou de 6.165 para 6.451 tokens a 2.400 bytes e de 6.817 para 6.588 em cada um dos dois orçamentos maiores.
+
+## Comentários e linhas em branco
+
+Na [referência de cec3587](../benchmarks/purple-team-cec3587.json), as cinco chamadas corretas foram selecionadas e as cinco incorretas ficaram de fora. Mesmo assim, faltou o retorno em três casos e dois incluíram rótulos dispensáveis. O caso `spaced-label` apresentou os dois problemas.
+
+```sh
+anaconda-experiment purple-team --suite spacing --baseline benchmarks/purple-team-cec3587.json --breakdown --strict --format text
+anaconda-experiment purple-team --suite spacing --scenario comment-gap --format text
+anaconda-experiment purple-team --suite spacing --scenario inline-label --format text
+```
+
+Em `comment-gap`, a chamada está na linha 3 e o retorno na 12. A prévia pode aproveitar uma linha livre da janela para incluir o retorno. Se o orçamento só comportar a chamada e os imports que a justificam, o retorno fica de fora. O relatório indica a linha ausente. Em `inline-label`, o comentário na mesma linha da atribuição fica junto do texto.
+
+Após a correção, os dez prompts passaram de 19.941 para 19.692 bytes e de 6.525 para 6.404 tokens com `cl100k_base`, em cada um dos três orçamentos padrão. As três linhas de retorno voltaram e os dois rótulos dispensáveis saíram. Para reproduzir a comparação de bytes em um checkout de `cec3587`, use o arquivo `anaconda_harness/purple_scenarios.py` que introduziu `spacing` e execute o primeiro comando sem `--baseline`, sem o caminho da referência e sem `--strict`.
 
 ## Limites de custo por orçamento
 

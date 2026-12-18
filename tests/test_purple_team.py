@@ -324,7 +324,7 @@ def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
 def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
-                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime", "locals")]
+                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime", "locals", "spacing")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -591,3 +591,18 @@ def test_locals_suite_resolves_the_value_before_and_after_each_rebinding(capsys)
     example = _run(capsys, *options, "--scenario", "last-local")
     for view in example["evidence"]["controls"]["positive"]["previews"].values():
         assert view["selected_lines"]["shop/app.py"] == [1, 2, 4, 5]
+
+
+def test_spacing_suite_detects_missing_results_and_surplus_despite_perfect_call_counts(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-cec3587.json"
+    report = _run(capsys, "--suite", "spacing", "--breakdown", "--strict", "--baseline", str(reference))
+    for name, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 5
+        if name.startswith("prompt_"):
+            assert report["comparison"]["changes"][name] == {"recoveries": {
+                "incomplete_evidence": ["blank-gap", "comment-gap", "spaced-label"],
+                "extra_evidence": ["comment-weight", "spaced-label"],
+            }}
+            assert report["comparison"]["cost_delta"][name]["prompt_bytes"] < 0
+        else:
+            assert name not in report["comparison"]["changes"]

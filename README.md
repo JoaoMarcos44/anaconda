@@ -127,7 +127,7 @@ O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A ins
 
 Para medir falsos positivos e omissões usando casos positivos e controles negativos, execute `anaconda --benchmark benchmarks/controles-pareados.json` na raiz do checkout. A comparação é offline e usa dados sintéticos. O foco opcional `/skill paired-evidence` ajuda a conferir as evidências na conversa. [Como definir e comparar os pares](docs/anaconda.md#controles-pareados)
 
-Para investigar regressões de contexto, execute o [Purple Team local](docs/purple-team.md). O conjunto padrão tem oito pares. Use `--suite all` para incluir regressões históricas, cópias de funções e módulos, textos próximos à chamada, nomes publicados pelo pacote e alterações feitas por nomes temporários. Com [`--breakdown`](docs/purple-team.md#custo-de-cada-par), confira o custo dos dois controles de cada par. Use [`--format html`](docs/purple-team.md#ler-o-relatório-sem-rede) para consultar a medição e as linhas selecionadas em uma página local. Com [`--from-report`](docs/purple-team.md#reabrir-uma-medição-salva), compare dois arquivos JSON sem medir outra vez. Os exemplos são sintéticos e a execução dispensa provedores.
+Para investigar regressões de contexto, execute o [Purple Team local](docs/purple-team.md). O conjunto padrão tem oito pares. Use `--suite all` para incluir regressões históricas, cópias de funções e módulos, textos próximos à chamada, nomes publicados pelo pacote, alterações feitas por nomes temporários e retornos separados da chamada por comentários. Com [`--breakdown`](docs/purple-team.md#custo-de-cada-par), confira o custo dos dois controles de cada par. Use [`--format html`](docs/purple-team.md#ler-o-relatório-sem-rede) para consultar a medição e as linhas selecionadas em uma página local. Com [`--from-report`](docs/purple-team.md#reabrir-uma-medição-salva), compare dois arquivos JSON sem medir outra vez. Os exemplos são sintéticos e a execução dispensa provedores.
 
 ```sh
 anaconda-experiment purple-team --list --format text
@@ -139,6 +139,7 @@ anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team
 anaconda-experiment purple-team --suite exports --baseline benchmarks/purple-team-84dbee7.json --strict
 anaconda-experiment purple-team --suite lifetime --baseline benchmarks/purple-team-2e0db54.json --breakdown --strict
 anaconda-experiment purple-team --suite locals --baseline benchmarks/purple-team-6cd5721.json --breakdown --strict
+anaconda-experiment purple-team --suite spacing --baseline benchmarks/purple-team-cec3587.json --breakdown --strict
 anaconda-experiment purple-team --suite all --strict --count-tokens --format text
 ```
 

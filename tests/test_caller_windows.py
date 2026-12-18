@@ -481,3 +481,35 @@ def test_named_local_literal_can_be_inspected_when_it_fits(tmp_path, monkeypatch
     assert set(ask(question + " and its `receipt_title`", budget=4800)["selected"]) == set(files)
     assert value in sent[-1] and "return amount" in sent[-1]
     assert confirm.call_count == 2
+
+
+@pytest.mark.parametrize("gap", ["\n" * 10, "    # currency conversion\n" * 8], ids=["blank", "comment"])
+def test_spacing_keeps_the_call_when_its_direct_result_no_longer_fits(tmp_path, monkeypatch, gap):
+    source = ("from .a import total as fee\ndef checkout(day):\n    amount: int = fee()\n"
+              + gap + "    return day, amount\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": source}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    reply = ask(question, budget=2400)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, len(source.splitlines()))
+    assert "return day, amount" in sent[-1] and "currency conversion" not in sent[-1]
+    assert ask(question, budget=reply["prompt_bytes"] - 1)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3)
+
+
+@pytest.mark.parametrize("tail", [
+    "amount = 0\n    return amount",
+    "send(amount)\n    return amount",
+    "amount = 'new'\n    return amount",
+    "return other",
+    "return amount; send()",
+    "return amount, '" + "語" * 500 + "'",
+], ids=["reassign", "invoke", "literal-reassign", "other", "shared", "oversized"])
+def test_spacing_does_not_expand_unrelated_statements_or_unbounded_returns(tmp_path, monkeypatch, tail):
+    source = ("from .a import total as fee\ndef checkout(other):\n    amount = fee()\n"
+              + "    # discount\n" * 9 + f"    {tail}\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": source}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Explain total() in src/a.py for `checkout`", budget=5400)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3)
+    assert "amount = fee()" in sent[-1] and tail not in sent[-1]
