@@ -82,6 +82,10 @@ def test_preview_counts_serialized_utf8_and_only_the_pairs_that_fit(monkeypatch,
     session.chat = Conversation(history=history.copy(), binding=(session.chat_settings(), None))
 
     preview = session.chat.preview(question, session.chat_settings())
+    counter = Mock(return_value=37)
+    counted = session.chat.preview(question, session.chat_settings(), count_tokens=counter)
+    counter.assert_called_once_with(expected.text)
+    assert counted.prompt_tokens == 37 and preview.prompt_tokens is None
     required = Prompt(settings.instructions, None, conversation._messages([], question)).size()
     assert preview.prompt_bytes == session.budget and preview.source_bytes == 0
     assert preview.history_bytes == session.budget - required and preview.turns == 1
@@ -154,3 +158,22 @@ def test_incomplete_budget_commands_do_not_change_state(command):
     with pytest.raises(ValueError):
         session.execute(command)
     assert session.chat.history == [("questão", "resposta")] and session.budget == 32000
+
+
+def test_token_counter_receives_the_exact_serialized_prompt_after_fitting(project):
+    question = "Confira total() em src/loja.py com maçã 🍏"
+    captured = []
+
+    def count(text):
+        captured.append(text)
+        return len(text.split())
+
+    chat = Conversation()
+    settings = ChatSettings()
+    preview = chat.preview(question, settings, project, count_tokens=count)
+    wire, = captured
+    assert preview.prompt_tokens == len(wire.split())
+    assert len(wire.encode("utf-8")) == preview.prompt_bytes
+    assert settings.instructions in wire and "src/loja.py" in wire and question in wire
+    assert chat.preview(question, settings, project).prompt_tokens is None
+    assert not chat.history and chat.context is None and not project.profile.exists()

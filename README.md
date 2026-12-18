@@ -132,7 +132,7 @@ anaconda-experiment plan --split evaluation --repetitions 3
 anaconda-experiment plan --split controls --claude-model ID_EXATO --model ID_EXATO --repetitions 1
 anaconda-experiment offline
 anaconda-experiment context-check
-anaconda-experiment context-check --suite bindings
+anaconda-experiment context-check --suite bindings --count-tokens
 ```
 
 A execução com modelos é explícita e registra cada tentativa em um diário local. A primeira chamada real ao Sol recebeu uma recusa de autenticação. A comparação de qualidade entre modelos continua sem resultados. [Protocolo e resultados da versão 1.3](docs/experimentos.md)

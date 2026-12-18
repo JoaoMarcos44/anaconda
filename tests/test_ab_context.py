@@ -112,6 +112,22 @@ def test_missing_tokenizer_cache_never_downloads(monkeypatch, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_incomplete_tokenizer_cache_is_left_intact(monkeypatch, tmp_path):
+    pytest.importorskip("tiktoken")
+    from tiktoken import load, registry
+
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    monkeypatch.delitem(registry.ENCODINGS, "cl100k_base", raising=False)
+    monkeypatch.setattr(load, "read_file", lambda url: pytest.fail("unexpected tokenizer download"))
+    vocab = tmp_path / "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"  # tiktoken cache key for cl100k_base
+    vocab.write_bytes(b"incomplete test vocabulary")
+
+    count, method = ab.token_counter()
+
+    assert (method, count("ação")) == ("bytes/4", 2)
+    assert vocab.read_bytes() == b"incomplete test vocabulary"
+
+
 def test_baseline_arms_select_target_all_files_and_grep_window():
     text = "".join(f"linha {n}\n" for n in range(1, 41)).replace("linha 20", "alvo()")
     case = case_in_memory(files={"a.py": text, "b.py": "alvo()\nsegunda\n"}, target_symbol="alvo()",

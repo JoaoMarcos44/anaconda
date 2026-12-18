@@ -15,6 +15,7 @@
     "anaconda_harness/privacy.py",
     "anaconda_harness/snapshot.py",
     "anaconda_harness/integrity.py",
+    "anaconda_harness/experiment_tokens.py",
     "anaconda_harness/ledger.py",
     "anaconda_harness/windows_job.py",
     "anaconda_harness/executables.py",

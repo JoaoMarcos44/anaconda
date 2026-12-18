@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.experiment_tokens import token_counter
 from anaconda_harness.slicing import physical_lines
 
 
@@ -170,23 +171,6 @@ def select_anaconda(case, budget, folder):
     extras = {"caminhos": list(context.paths), "recorte": bool(context.lines),
               "bytes_prompt": captures[-1].size()}
     return Selection(frozenset(lines), context.text, _lines_text(lines, case.files), extras)
-
-
-def token_counter():
-    """Use a cached cl100k_base vocabulary or estimate one token per four UTF-8 bytes."""
-    if importlib.util.find_spec("tiktoken") is not None:
-        try:
-            import tiktoken
-            from tiktoken import load
-
-            # The tokenizer downloads its vocabulary on a cache miss, even for a local benchmark.
-            with patch.object(load, "read_file", side_effect=FileNotFoundError):
-                encoding = tiktoken.get_encoding("cl100k_base")
-        except (ImportError, OSError, ValueError, AttributeError):
-            pass
-        else:
-            return (lambda text: len(encoding.encode(text, disallowed_special=()))), "tiktoken:cl100k_base"
-    return (lambda text: -(-len(text.encode("utf-8")) // 4)), "bytes/4"
 
 
 def _ratio(part, total):
