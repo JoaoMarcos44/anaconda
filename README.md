@@ -127,7 +127,7 @@ O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A ins
 
 Para medir falsos positivos e omissões usando casos positivos e controles negativos, execute `anaconda --benchmark benchmarks/controles-pareados.json` na raiz do checkout. A comparação é offline e usa dados sintéticos. O foco opcional `/skill paired-evidence` ajuda a conferir as evidências na conversa. [Como definir e comparar os pares](docs/anaconda.md#controles-pareados)
 
-Para investigar regressões de contexto, execute o [Purple Team local](docs/experimentos.md#purple-team-para-investigar-a-seleção-de-contexto). São oito desafios padrão e quatro regressões históricas, com controles positivos e negativos, comparação de orçamentos e repetição por ID. Os exemplos são sintéticos e a execução dispensa provedores.
+Para investigar regressões de contexto, execute o [Purple Team local](docs/purple-team.md). O conjunto padrão tem oito pares. Use `--suite all` para incluir regressões históricas, cópias de funções e módulos, textos próximos à chamada e nomes publicados pelo pacote. Com [`--breakdown`](docs/purple-team.md#custo-de-cada-par), confira o custo dos dois controles de cada par. Os exemplos são sintéticos e a execução dispensa provedores.
 
 ```sh
 anaconda-experiment purple-team --list --format text
@@ -136,6 +136,7 @@ anaconda-experiment purple-team --scenario two-callers --count-tokens --format t
 anaconda-experiment purple-team --suite regressions --baseline benchmarks/purple-team-04f459c.json --strict
 anaconda-experiment purple-team --suite aliases --baseline benchmarks/purple-team-1c4574c.json --strict
 anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict
+anaconda-experiment purple-team --suite exports --baseline benchmarks/purple-team-84dbee7.json --strict
 anaconda-experiment purple-team --suite all --strict --count-tokens --format text
 ```
 

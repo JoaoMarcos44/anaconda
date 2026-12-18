@@ -452,6 +452,11 @@ def main(argv=None):
     p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
     p.add_argument("--count-tokens", action="store_true", help="contar tokens localmente ou estimar por bytes")
     p.add_argument("--baseline", type=Path, help="comparar com um relatório anterior dos mesmos controles")
+    p.add_argument("--breakdown", action="store_true", help="detalhar custos por par e orçamento")
+    p.add_argument("--max-pair-byte-growth", type=int, metavar="N",
+                   help="limitar o aumento em bytes de cada par frente a uma referência com --breakdown")
+    p.add_argument("--max-pair-token-growth", type=int, metavar="N",
+                   help="limitar o aumento em tokens medidos de cada par frente a uma referência com --breakdown")
     p.add_argument("--max-byte-growth", type=int, metavar="N",
                    help="limitar o aumento total em bytes por orçamento frente a --baseline")
     p.add_argument("--max-token-growth", type=int, metavar="N",
@@ -476,13 +481,17 @@ def main(argv=None):
             from . import experiment_purple
 
             if args.list:
-                if args.max_byte_growth is not None or args.max_token_growth is not None:
-                    raise ValueError("--list não aceita --max-byte-growth ou --max-token-growth.")
+                if args.breakdown or any(n is not None for n in (
+                    args.max_byte_growth, args.max_token_growth, args.max_pair_byte_growth, args.max_pair_token_growth,
+                )):
+                    raise ValueError("--list não aceita --breakdown ou limites de custo (--max-...-growth).")
                 value = experiment_purple.catalog(args.suite)
             else:
                 value = experiment_purple.run(
                     args.scenario, args.budget_bytes, args.count_tokens, args.baseline, suite=args.suite,
                     max_byte_growth=args.max_byte_growth, max_token_growth=args.max_token_growth,
+                    breakdown=args.breakdown, max_pair_byte_growth=args.max_pair_byte_growth,
+                    max_pair_token_growth=args.max_pair_token_growth,
                 )
         elif args.operation == "context-check":
             from .experiment_calls import check_callers, list_pairs

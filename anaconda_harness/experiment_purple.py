@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import purple_costs
 from .conversation import ChatSettings, Conversation, GitScope
 from .experiment_calls import call_destinations, line_selected
 from .experiment_data import fixture_repository
@@ -92,14 +93,17 @@ def format_text(report: dict) -> str:
     comparison = report.get("comparison", {})
     if comparison:
         lines.append("Baseline  " + comparison["baseline_sha256"][:12])
-        if limits := comparison.get("limits"):
-            lines.append("Allowed growth per budget  " + "  ".join(
-                f"{n} {k.removeprefix('prompt_')}" for k, n in limits.items()))
+        for key, label in (("limits", "per budget"), ("pair_limits", "per pair and budget")):
+            if limits := comparison.get(key):
+                lines.append(f"Allowed growth {label}  " + "  ".join(
+                    f"{n} {k.removeprefix('prompt_')}" for k, n in limits.items()))
     extra = "  Extra" if any("extra_evidence" in group for group in report["groups"].values()) else ""
     tokens = "  Tokens" if "token_method" in report else ""
     lines.append(f"Check          TP  FP  FN  TN  Incomplete{extra}   Bytes{tokens}")
     for name, group in report["groups"].items():
         lines.extend(_text_group(name, group, comparison))
+        if "pair_costs" in report:
+            lines.extend(purple_costs.text_rows(report, name))
     if report["replay"]:
         lines.extend(["Replay with full evidence", *report["replay"].values()])
     return "\n".join(lines)
@@ -163,17 +167,12 @@ def _measure(folder, scenarios, budgets, counter):
     return measured, digest({"queries": _QUERIES, "scenarios": manifest, "target": [_TARGET, 1]})
 
 
-def _score(measured, budgets, count_tokens):
+def _score(measured, costs):
     expected, pairs = {}, {}
     groups = {name: {} for name in _QUERIES}
-    costs, incomplete, extra = {}, {}, {}
-    for budget in budgets:
-        name = f"prompt_{budget}"
-        groups[name] = {}
-        incomplete[name] = set()
-        costs[name] = {"prompt_bytes": 0}
-        if count_tokens:
-            costs[name]["prompt_tokens"] = 0
+    groups.update({name: {} for name in costs})
+    incomplete = {name: set() for name in costs}
+    extra = {}
     for name, controls in measured.items():
         pairs[name] = {"finding": "caller"}
         for role, observed in controls.items():
@@ -192,21 +191,20 @@ def _score(measured, budgets, count_tokens):
                         flagged = extra.setdefault(group, [])
                         if preview["extra_lines"]:
                             flagged.append(name)
-                for metric in costs[group]:
-                    costs[group][metric] += preview[metric]
     scored = score_controls({"pairs": pairs}, expected, groups)
     metrics = ("tp", "tn", "fp", "fn", "precision", "recall", "missed", "false_positives")
     results = {name: {k: row[k] for k in metrics} for name, row in scored.items()}
-    for name, totals in costs.items():
-        results[name].update(totals, incomplete_evidence=sorted(incomplete[name]))
+    for name, rows in costs.items():
+        results[name].update(purple_costs.totals(rows), incomplete_evidence=sorted(incomplete[name]))
         if name in extra:
             results[name]["extra_evidence"] = sorted(extra[name])
     return results
 
 
-def _evaluate(folder, suite, scenarios, budgets, counter, method):
+def _evaluate(folder, suite, scenarios, budgets, counter, method, breakdown):
     measured, fingerprint = _measure(folder, scenarios, budgets, counter)
-    results = _score(measured, budgets, counter is not None)
+    costs = purple_costs.by_pair(measured, budgets, counter is not None)
+    results = _score(measured, costs)
     changes = []
     for a, b in zip(budgets, budgets[1:]):
         diff = _changes(results[f"prompt_{a}"], results[f"prompt_{b}"])
@@ -215,6 +213,8 @@ def _evaluate(folder, suite, scenarios, budgets, counter, method):
     failing = {k for group in results.values() for field in _SIGNALS for k in group.get(field, ())}
     command = "anaconda-experiment purple-team" + (f" --suite {suite}" if suite != "core" else "")
     options = "".join(f" --budget-bytes {n}" for n in budgets) + (" --count-tokens" if counter else "")
+    if breakdown:
+        options += " --breakdown"
     report = {
         "protocol": PROTOCOL, "mode": "offline_context", "synthetic": True, "model_calls": 0,
         "inputs_sha256": fingerprint,
@@ -226,6 +226,8 @@ def _evaluate(folder, suite, scenarios, budgets, counter, method):
         report["suite"] = suite
     if counter:
         report.update(token_method=method, tokens_estimated=method == "bytes/4")
+    if breakdown:
+        report["pair_costs"] = costs
     if len(scenarios) == 1:
         (name, scenario), = scenarios.items()
         report["evidence"] = {
@@ -287,28 +289,18 @@ def _compare(saved, report):
                 if type(prior[metric]) is not int or prior[metric] < 0:
                     raise ValueError("Custo de referência inválido.")
                 delta.setdefault(name, {})[metric] = current[metric] - prior[metric]
-    return {"baseline_sha256": saved["report_sha256"], "changes": changes, "cost_delta": delta}
-
-
-def _check_growth(report, limits):
-    """Savings at one budget must not hide excess cost at a different budget."""
-    comparison = report["comparison"]
-    exceeded = {}
-    for budget, delta in comparison["cost_delta"].items():
-        over = [key for key, limit in limits.items() if delta[key] > limit]
-        if over:
-            exceeded[budget] = over
-    comparison.update(limits=limits, exceeded=exceeded)
-    if exceeded:
-        report["status"] = "failed"
+    comparison = {"baseline_sha256": saved["report_sha256"], "changes": changes, "cost_delta": delta}
+    if "pair_costs" in report:
+        comparison["pair_cost_delta"] = purple_costs.changes(saved["pair_costs"], report["pair_costs"])
+    return comparison
 
 
 def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None, *, suite="core",
-        max_byte_growth=None, max_token_growth=None):
-    limits = {key: n for key, n in (("prompt_bytes", max_byte_growth), ("prompt_tokens", max_token_growth))
-              if n is not None}
-    if limits and (baseline is None or any(type(n) is not int or n < 0 for n in limits.values())):
-        raise ValueError("--max-byte-growth e --max-token-growth exigem --baseline e limites inteiros não negativos.")
+        max_byte_growth=None, max_token_growth=None, breakdown=False,
+        max_pair_byte_growth=None, max_pair_token_growth=None):
+    limits = purple_costs.limits(max_byte_growth, max_token_growth, baseline)
+    pairs = purple_costs.limits(max_pair_byte_growth, max_pair_token_growth, baseline, pair=True)
+    breakdown = breakdown or bool(pairs)
     scenarios = scenarios_for(suite)
     if scenario is not None:
         if scenario not in scenarios:
@@ -319,19 +311,22 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
         raise ValueError("Use de um a oito orçamentos distintos.")
     previous = _reference(baseline) if baseline is not None else None
     counter = method = None
-    if count_tokens or max_token_growth is not None:
+    needs_tokens = max_token_growth is not None or max_pair_token_growth is not None
+    if count_tokens or needs_tokens:
         from .experiment_tokens import token_counter
 
         counter, method = token_counter()
-        if max_token_growth is not None and method == "bytes/4":
-            raise ValueError("--max-token-growth exige contagem local de tokens. Use --max-byte-growth para bytes.")
+        if needs_tokens and method == "bytes/4":
+            prefix = "--max-pair" if max_pair_token_growth is not None else "--max"
+            raise ValueError(f"{prefix}-token-growth exige contagem local de tokens. Use {prefix}-byte-growth para bytes.")
     if previous is not None:
         _check_settings(previous, suite, scenarios, budgets, method)
+        if breakdown or "pair_costs" in previous:
+            purple_costs.check_reference(previous, budgets, scenarios, counter is not None)
     with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
-        report = _evaluate(Path(tmp), suite, scenarios, budgets, counter, method)
+        report = _evaluate(Path(tmp), suite, scenarios, budgets, counter, method, breakdown)
     if previous is not None:
         report["comparison"] = _compare(previous, report)
-        if limits:
-            _check_growth(report, limits)
+        purple_costs.check_growth(report, limits, pairs)
     report["report_sha256"] = digest(report)
     return report

@@ -1,0 +1,181 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "5396c956ac0b49fd26f4b486e348e3fc51f60db61aa2cd3b8a0068a622d9b1cf",
+  "scenarios": [
+    "unused-labels",
+    "returned-labels",
+    "requested-label",
+    "mixed-labels",
+    "visible-locals"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 2,
+      "tn": 5,
+      "fp": 0,
+      "fn": 3,
+      "precision": 1.0,
+      "recall": 0.4,
+      "missed": [
+        "mixed-labels",
+        "returned-labels",
+        "unused-labels"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 19027,
+      "incomplete_evidence": [
+        "requested-label"
+      ],
+      "extra_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 20840,
+      "incomplete_evidence": [
+        "requested-label"
+      ],
+      "extra_evidence": [
+        "mixed-labels",
+        "unused-labels"
+      ]
+    },
+    "prompt_5400": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 20840,
+      "incomplete_evidence": [
+        "requested-label"
+      ],
+      "extra_evidence": [
+        "mixed-labels",
+        "unused-labels"
+      ]
+    }
+  },
+  "budget_changes": [
+    {
+      "from_bytes": 2400,
+      "to_bytes": 3050,
+      "recoveries": {
+        "missed": [
+          "mixed-labels",
+          "returned-labels",
+          "unused-labels"
+        ]
+      }
+    }
+  ],
+  "status": "failed",
+  "replay": {
+    "mixed-labels": "anaconda-experiment purple-team --suite labels --scenario mixed-labels --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "requested-label": "anaconda-experiment purple-team --suite labels --scenario requested-label --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "returned-labels": "anaconda-experiment purple-team --suite labels --scenario returned-labels --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "unused-labels": "anaconda-experiment purple-team --suite labels --scenario unused-labels --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "labels",
+  "pair_costs": {
+    "prompt_2400": {
+      "unused-labels": {
+        "prompt_bytes": 3664
+      },
+      "returned-labels": {
+        "prompt_bytes": 3664
+      },
+      "requested-label": {
+        "prompt_bytes": 3947
+      },
+      "mixed-labels": {
+        "prompt_bytes": 3664
+      },
+      "visible-locals": {
+        "prompt_bytes": 4088
+      }
+    },
+    "prompt_3050": {
+      "unused-labels": {
+        "prompt_bytes": 4253
+      },
+      "returned-labels": {
+        "prompt_bytes": 4289
+      },
+      "requested-label": {
+        "prompt_bytes": 3947
+      },
+      "mixed-labels": {
+        "prompt_bytes": 4263
+      },
+      "visible-locals": {
+        "prompt_bytes": 4088
+      }
+    },
+    "prompt_5400": {
+      "unused-labels": {
+        "prompt_bytes": 4253
+      },
+      "returned-labels": {
+        "prompt_bytes": 4289
+      },
+      "requested-label": {
+        "prompt_bytes": 3947
+      },
+      "mixed-labels": {
+        "prompt_bytes": 4263
+      },
+      "visible-locals": {
+        "prompt_bytes": 4088
+      }
+    }
+  },
+  "report_sha256": "acab3ffedfe8b3f6035b8c9a7ce9ab4603cecb539bc785c0925f6c8630f292cd"
+}

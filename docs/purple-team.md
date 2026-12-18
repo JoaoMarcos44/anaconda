@@ -1,0 +1,181 @@
+# Purple Team para investigar a seleção de contexto
+
+Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas que entrariam no prompt. Os [cenários](../anaconda_harness/purple_scenarios.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças. A opção padrão `--suite core` mantém os oito pares originais e suas referências.
+
+| Conjunto | Pares | O que exercita |
+| --- | ---: | --- |
+| `core` | 8 | Imports, escopos, escritas e orçamentos |
+| [`regressions`](#repetir-regressões-históricas) | 4 | Falhas de seleção já reproduzidas |
+| [`aliases`](#cópias-de-funções-e-módulos) | 8 | Atribuições diretas e cópias de módulos |
+| [`labels`](#linhas-necessárias-e-dispensáveis) | 5 | Valores usados, solicitados ou dispensáveis |
+| [`exports`](#nomes-publicados-pelo-pacote) | 4 | Atribuições no inicializador do pacote |
+| `all` | 29 | União dos conjuntos anteriores |
+
+Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
+
+```sh
+anaconda-experiment purple-team --list
+anaconda-experiment purple-team --strict --count-tokens
+anaconda-experiment purple-team --scenario two-callers --budget-bytes 2400 --budget-bytes 3050
+anaconda-experiment purple-team --scenario local-rebinding --budget-bytes 1960 --budget-bytes 3200
+```
+
+| ID | Variação do lado vermelho | Sinal verificado pelo lado azul |
+| --- | --- | --- |
+| `alias-switch` | Mesmo nome em dois módulos | Destino exato do import |
+| `loop-shadow` | Variável de laço com o nome do import | A chamada local fica fora das relações importadas |
+| `member-order` | Troca de atributo por outro alias | Somente a chamada anterior à troca aponta para o alvo |
+| `comprehension-write` | Atributo como alvo de uma compreensão | Escrita por outro nome do mesmo módulo invalida a relação |
+| `local-rebinding` | Atribuição antes ou depois da chamada | Import em vigor na linha chamada |
+| `package-export` | Dois nomes reexportados pelo pacote | Linha do import do pacote e do chamador |
+| `unicode-window` | Texto UTF-8 grande junto à chamada | Chamada e uso do resultado cabem juntos |
+| `two-callers` | Texto opcional disputa espaço com o segundo chamador | Presença das duas chamadas quando válidas |
+
+## Repetir regressões históricas
+
+Use `--suite regressions` para quatro casos que falhavam na revisão `04f459c`. Cada caso acompanha um controle em que o nome local se refere a outra função.
+
+| ID | Variação do lado vermelho | Sinal verificado pelo lado azul |
+| --- | --- | --- |
+| `caller-before-file` | A pergunta cita o chamador antes do caminho | Definição, reexportação do pacote e chamada correta |
+| `manager-entry` | O alvo de `with ... as` repete o nome do import | A chamada na entrada usa o import e a do corpo usa a variável local |
+| `markdown-title` | Título com cabeçalho Markdown e linha em branco dentro de uma string | A chamada e seu retorno continuam visíveis com pouco espaço |
+| `clipped-result` | String ultrapassa as seis linhas da janela do chamador | O retorno curto após a string entra junto com a chamada |
+
+```sh
+anaconda-experiment purple-team --suite regressions --list
+anaconda-experiment purple-team --suite regressions --scenario clipped-result --count-tokens
+anaconda-experiment purple-team --suite regressions --baseline benchmarks/purple-team-04f459c.json --strict
+```
+
+O último comando usa a [referência sem contagem de tokens](../benchmarks/purple-team-04f459c.json) na raiz do checkout. O mesmo medidor foi aplicado à busca e à prévia de `04f459c` e `6a41ebd`. Com 3.050 bytes por prompt, as quatro chamadas que faltavam voltaram e os quatro controles negativos permaneceram corretos. Na rodada com contagem local por `cl100k_base`, o total dos oito prompts subiu de 4.752 para 5.078 tokens. Com 5.400 bytes, a prévia recuperou duas chamadas e uma linha de retorno ausente. O total caiu de 5.677 para 5.547 tokens. Esses resultados descrevem apenas os quatro pares.
+
+## Como ler e repetir um resultado
+
+Para localizar a falha no terminal, use `--format text`. O resumo inclui os identificadores com falha e um comando por cenário para abrir a evidência completa em JSON. No exemplo abaixo, a chamada só cabe no orçamento maior.
+
+```sh
+anaconda-experiment purple-team --suite regressions --scenario manager-entry --budget-bytes 1960 --budget-bytes 3200 --count-tokens --format text
+```
+
+Leia as colunas `TP` e `TN` como positivos e negativos corretos, `FP` como inclusões indevidas e `FN` como omissões. `Incomplete` conta chamadas positivas que aparecem sem alguma linha necessária. Os custos somam os prompts dos dois controles de cada par no grupo. Com `--baseline`, `Fixed` indica falhas corrigidas, `New` indica regressões e `change` mostra a variação do custo. Use o formato padrão JSON para salvar referências.
+
+Cada par tem uma ligação real com a função alvo e um controle negativo. A pergunta, a definição e a busca são fixas no par. `search`, `calls` e `callers` conferem as relações. Cada grupo `prompt_N` mede a prévia final no limite de N bytes UTF-8. Os orçamentos padrão são 2.400, 3.050 e 5.400 bytes. É possível passar de um a oito valores distintos, avaliados em ordem crescente.
+
+- Em `missed`, a relação ou a linha esperada faltou. Em `false_positives`, o controle negativo apareceu como se chamasse o alvo.
+- Em `incomplete_evidence`, a prévia mostra a chamada positiva mas omite uma linha necessária, como a reexportação. Isso pode ocorrer mesmo com recall de 100%.
+- `budget_changes` mostra as perdas e recuperações entre orçamentos consecutivos. Se um limite maior perde uma chamada, observe as linhas opcionais que entraram no lugar dela.
+- `replay` oferece um comando por cenário com falha. Ao usar `--scenario`, confira `evidence.controls.positive` e `negative`. Cada controle mostra o commit, a chamada, os destinos da busca, as linhas necessárias e a seleção por orçamento. Em `selected_lines`, um arquivo com valor `null` entrou inteiro.
+
+Use `--strict` para obter código de saída 3 quando um controle falhar. O relatório continua disponível no formato escolhido. Uma entrada inválida ou uma medição inconclusiva, como um orçamento que nem comporta a definição, termina sem pontuação. O comando de listagem dispensa a criação de repositórios.
+
+## Comparar versões
+
+Na raiz do checkout, compare com a [referência de 5de9aa7](../benchmarks/purple-team-5de9aa7.json) sem a opção de contagem de tokens.
+
+```sh
+anaconda-experiment purple-team --baseline benchmarks/purple-team-5de9aa7.json --strict
+```
+
+Para medir versões próprias com o mesmo vocabulário, rode o primeiro comando na versão de referência e o segundo na candidata, mantendo o arquivo disponível.
+
+```sh
+anaconda-experiment purple-team --count-tokens > reference.json
+anaconda-experiment purple-team --count-tokens --baseline reference.json > candidate.json
+```
+
+`comparison.changes` identifica as regressões e recuperações por cenário, inclusive quando os totais coincidem. Em `cost_delta`, valores negativos indicam uma redução frente à referência. O comando recusa relatórios alterados ou incompatíveis em protocolo, entradas, cenários, orçamentos ou método de contagem. O hash SHA-256 permite detectar divergência do conteúdo guardado. Para confirmar a procedência, guarde o hash separadamente em um local de confiança.
+
+A referência usa o código de busca e prévia de `5de9aa71d9b926f274f3dd3690c4e588495a4909` com o mesmo medidor `anaconda-python-purple-v1`. A medição atual usa a revisão `d06ee14a02a53f2876652069e78f576d0ca9fb1e` desses componentes. Na rodada local com 3.050 bytes, a prévia passou de 3 para 8 acertos positivos, de 5 para 0 omissões e de 1 para 0 falsos positivos. Na rodada com `--count-tokens`, os 16 prompts somaram 10.581 e 10.568 tokens de `cl100k_base`. Os resultados medem a seleção local nesses exemplos sintéticos. A qualidade das respostas e o valor cobrado por um provedor dependem de uma avaliação separada.
+
+## Cópias de funções e módulos
+
+Use `--suite aliases` para comparar oito pares com os mesmos nomes de chamada. O lado vermelho varia a origem da referência, a ordem de uma escrita, um parâmetro ou uma variável de iteração. O lado azul verifica o destino nas três buscas e a presença das linhas que explicam o vínculo na prévia, inclusive as atribuições intermediárias.
+
+```bash
+anaconda-experiment purple-team --suite aliases --strict --baseline benchmarks/purple-team-1c4574c.json
+anaconda-experiment purple-team --suite aliases --scenario copy-reexport --budget-bytes 2400 --format text
+```
+
+A [referência em 1c4574c](../benchmarks/purple-team-1c4574c.json) usa os mesmos exemplos e orçamentos sem contagem de tokens. Em cada orçamento faltavam sete chamadas e aparecia uma chamada indevida por escrita em outra referência ao mesmo módulo. Com a correção foram incluídas as oito chamadas certas e excluídas as oito negativas. Com `cl100k_base`, o custo dos 16 prompts passou de 9.646 para 10.145 tokens por orçamento. O aumento inclui a evidência recuperada.
+
+A análise estática segue atribuições diretas com destino único e até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
+
+## Nomes publicados pelo pacote
+
+Em `--suite exports`, os dois controles mantêm o mesmo chamador. Só muda o conteúdo de `shop/__init__.py`. Os quatro pares verificam a origem da função publicada, a ordem entre cópia e substituição, a cópia de um módulo e a troca posterior do nome publicado. A prévia precisa mostrar tanto o import quanto as atribuições que explicam a chamada. O limite de 16 linhas de atribuição é compartilhado entre pacote e chamador.
+
+```bash
+anaconda-experiment purple-team --suite exports --strict --baseline benchmarks/purple-team-84dbee7.json
+anaconda-experiment purple-team --suite exports --scenario export-namespace --format text
+```
+
+Na [referência de 84dbee7](../benchmarks/purple-team-84dbee7.json), as três buscas e as prévias omitiram os quatro casos positivos. A correção recuperou os quatro e manteve os quatro negativos de fora. Nos oito prompts, a contagem local por `cl100k_base` passou de 4.752 para 5.134 tokens em cada orçamento padrão.
+
+## Linhas necessárias e dispensáveis
+
+`--suite labels` exercita cinco recibos sintéticos. Cada par troca o import da função por outro de mesmo nome. A prévia precisa mostrar a chamada, a linha de retorno e as linhas específicas de cada caso.
+
+| Cenário | O que verificar no controle positivo |
+| --- | --- |
+| `unused-labels` | Os quatro textos sem uso ficam fora do prompt |
+| `returned-labels` | A chamada e o retorno completo entram antes dos textos opcionais |
+| `requested-label` | O título citado pelo nome na pergunta aparece mesmo sem uso no retorno |
+| `mixed-labels` | O subtítulo usado permanece e os outros três textos ficam fora |
+| `visible-locals` | As duas atribuições continuam visíveis quando a função consulta `locals()` |
+
+```bash
+anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict --format text
+anaconda-experiment purple-team --suite labels --scenario mixed-labels --budget-bytes 3050
+```
+
+`extra_evidence` lista os cenários que trouxeram alguma linha marcada como dispensável. A coluna `Extra` conta cenários. Ela aparece só nos conjuntos que declaram essas linhas. Ao repetir um cenário, consulte `evidence.excluded_lines` e `extra_lines` na prévia para ver os números exatos. A seleção pode acertar todas as chamadas e mesmo assim falhar em `--strict` por evidência incompleta ou texto dispensável. Quando a chamada está ausente, o relatório registra a omissão sem pontuar suas linhas de apoio.
+
+Na [referência de 498584c](../benchmarks/purple-team-498584c.json), faltaram três chamadas a 2.400 bytes e o título pedido em todos os orçamentos. A 3.050 e 5.400 bytes, dois cenários traziam linhas dispensáveis. A revisão `1ab08fb` corrigiu os três sinais. Em medições locais com `cl100k_base` nos dez prompts, o total passou de 6.165 para 6.451 tokens a 2.400 bytes e de 6.817 para 6.588 em cada um dos dois orçamentos maiores.
+
+## Limites de custo por orçamento
+
+Use `--suite all` para reunir os conjuntos disponíveis. `--suite all --list --format text` mostra os pares sem criar repositórios. Para comparar revisões, guarde o primeiro relatório e rode o segundo comando na revisão candidata.
+
+```bash
+anaconda-experiment purple-team --suite all --count-tokens > reference.json
+anaconda-experiment purple-team --suite all --baseline reference.json --max-token-growth 0 --max-byte-growth 0 --strict --format text
+```
+
+Cada limite vale para o aumento da soma dos prompts positivos e negativos em **um mesmo orçamento**. Um aumento de 300 tokens com 2.400 bytes exige um limite de pelo menos 300, mesmo se houver economia com 5.400 bytes. Dentro de um mesmo orçamento os valores se compensam. Para identificar onde o custo mudou, use o [detalhamento por par](#custo-de-cada-par).
+
+- `--max-byte-growth N` usa bytes UTF-8. Para trabalhar só com bytes, gere a referência sem `--count-tokens`.
+- `--max-token-growth N` ativa a contagem local e exige a referência com o mesmo vocabulário. Sem o vocabulário local, a estimativa `bytes/4` continua disponível para `--count-tokens` e não serve para impor o limite de tokens.
+- Os limites são opcionais, inteiros e não negativos. A igualdade passa. Quando um limite é excedido, o relatório indica `failed` e `--strict` retorna 3. Uma referência inválida ou incompatível retorna 1 sem pontuação. Uma nova referência para `all` é necessária quando o catálogo muda.
+- O JSON acrescenta `comparison.limits` e `comparison.exceeded` somente com limites ativos. `replay` lista falhas de seleção por cenário. Uma falha só no custo agregado aparece em `exceeded` e pode ser reproduzida com os mesmos argumentos e a mesma referência.
+
+## Custo de cada par
+
+Um cenário pode consumir mais tokens mesmo quando o total do orçamento diminui. Use `--breakdown` para guardar a soma do controle positivo e do negativo por cenário em cada orçamento. O comando aproveita as prévias já medidas. Para ver as diferenças em uma referência real de [cinco recibos](../benchmarks/purple-team-498584c-pairs.json), rode na raiz do checkout.
+
+```sh
+anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c-pairs.json --breakdown --format text
+```
+
+Em 3.050 e 5.400 bytes, o título solicitado voltou à prévia e elevou o custo de um par. O texto dispensável de outros dois pares saiu. A tabela mostra a diferença observada em cada um desses orçamentos. A coluna de tokens vem da repetição local com `cl100k_base`.
+
+| Cenário | Bytes UTF-8 | Tokens |
+| --- | ---: | ---: |
+| `requested-label` | +156 | +25 |
+| `mixed-labels` | −258 | −117 |
+| `unused-labels` | −354 | −137 |
+| **Total dos cinco pares** | **−456** | **−229** |
+
+O resumo de texto mostra todos os pares na primeira medição. Na comparação, mostra só os que mudaram, com os que excederam algum limite primeiro. No JSON, `pair_costs` e `comparison.pair_cost_delta` preservam todos os pares. Um custo maior pode ser justificável quando o par recupera informação. Verifique também as linhas do cenário com `--suite labels --scenario requested-label`.
+
+Para controlar o custo na sua própria revisão, guarde uma referência com o detalhamento. Com o vocabulário de tokens disponível localmente, os comandos abaixo permitem até 25 tokens de aumento por par e exigem que o total de cada orçamento fique estável ou diminua.
+
+```sh
+anaconda-experiment purple-team --suite all --breakdown --count-tokens > pairs.json
+anaconda-experiment purple-team --suite all --baseline pairs.json --max-pair-token-growth 25 --max-token-growth 0 --strict --format text
+```
+
+- `--max-pair-byte-growth N` e `--max-pair-token-growth N` ativam o detalhamento na comparação. A referência também precisa de `--breakdown`. Os limites agregados continuam disponíveis de forma independente.
+- O limite inclui a igualdade. Um excesso aparece em `comparison.pairs_exceeded` por orçamento, cenário e métrica. Com `--strict`, a saída é 3 mesmo quando o total agregado atende ao limite. Para reproduzir um excesso, use as mesmas opções e a mesma referência.
+- Para trabalhar sem vocabulário, omita `--count-tokens` e use limites em bytes. A estimativa por bytes não permite impor limites em tokens.
+- Referências antigas continuam válidas para comparações agregadas. Uma comparação detalhada exige que os pares, métricas e somas sejam coerentes com os totais de cada orçamento.
