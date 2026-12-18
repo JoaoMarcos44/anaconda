@@ -127,11 +127,11 @@ O [guia do Purple Team local](purple-team.md) reúne os exemplos sintéticos, os
 - <a name="repetir-regressões-históricas"></a>[Repetir regressões históricas](purple-team.md#repetir-regressões-históricas)
 - <a name="como-ler-e-repetir-um-resultado"></a>[Como ler e repetir um resultado](purple-team.md#como-ler-e-repetir-um-resultado)
 - <a name="comparar-versões"></a>[Comparar versões](purple-team.md#comparar-versões)
-- <a name="cópias-de-funções-e-módulos"></a>[Cópias de funções e módulos](purple-team.md#cópias-de-funções-e-módulos)
-- <a name="nomes-publicados-pelo-pacote"></a>[Nomes publicados pelo pacote](purple-team.md#nomes-publicados-pelo-pacote)
-- <a name="linhas-necessárias-e-dispensáveis"></a>[Linhas necessárias e dispensáveis](purple-team.md#linhas-necessárias-e-dispensáveis)
+- <a name="cópias-de-funções-e-módulos"></a>[Cópias de funções e módulos](purple-scenarios.md#cópias-de-funções-e-módulos)
+- <a name="nomes-publicados-pelo-pacote"></a>[Nomes publicados pelo pacote](purple-scenarios.md#nomes-publicados-pelo-pacote)
+- <a name="linhas-necessárias-e-dispensáveis"></a>[Linhas necessárias e dispensáveis](purple-scenarios.md#linhas-necessárias-e-dispensáveis)
 - <a name="limites-de-custo-por-orçamento"></a>[Limites de custo por orçamento](purple-team.md#limites-de-custo-por-orçamento)
-- [Nomes temporários](purple-team.md#nomes-temporários)
+- [Nomes temporários](purple-scenarios.md#nomes-temporários)
 - [Custo de cada par](purple-team.md#custo-de-cada-par)
 
 ## Resultados históricos do desenho anterior

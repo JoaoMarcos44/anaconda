@@ -1,0 +1,151 @@
+# Busca e contexto
+
+No [console](anaconda.md#console-interativo), use `/buscar checkout` para encontrar
+o nome, `/search calls:checkout` para seguir o que a função chama e
+`/search callers:total` para descobrir quem chama `total`. Confira as linhas
+antes de enviar uma pergunta com `/orcamento prever Explique checkout()`.
+Os comandos de busca e prévia são locais.
+
+## Ordem dos resultados
+
+Ao buscar uma palavra, como em `/buscar saldo` ou `anaconda buscar saldo`,
+as linhas com a palavra inteira vêm antes de nomes como `saldo_mensal`.
+A comparação ignora maiúsculas e minúsculas. Uma ocorrência pode estar em
+um comentário, em uma definição ou em outro uso da palavra.
+
+Se a consulta nomeia uma função Python, como `close_order` ou `close_order()`,
+a busca usa três grupos, nesta ordem.
+
+1. Linhas com o nome inteiro (`exact_match`).
+2. Definições que essa função chama diretamente (`called_by_match`).
+3. Demais resultados, incluindo nomes parecidos como `close_order_preview`.
+
+Dentro de cada grupo, a tela ordena por caminho e linha e o JSON de
+`--search` por pontuação decrescente. Cada destino lista primeiro as chamadas
+feitas pela função pedida. Os limites continuam em 20 resultados, 16 relações
+por resultado no JSON e duas na tela. Se o nome inteiro ocupar a página,
+use `/search calls:close_order` para ver apenas os destinos. Esse filtro
+distingue maiúsculas e minúsculas, conforme os nomes do Python.
+
+## Localizações para scripts
+
+Para consumir apenas as localizações em um script, use a ação `--search`
+com `--format compact` no escopo que você está autorizado a ler.
+
+```sh
+anaconda --repo . --scope src --authorized --search checkout --format compact
+anaconda --repo . --scope src --authorized --search calls:checkout --format compact
+anaconda --repo . --scope src --authorized --search callers:total --format compact
+```
+
+O formato `anaconda-search-locations-v1` escreve uma única linha de JSON. Para
+cada item de `results`, `at` contém o índice em `paths` (começa em zero) e o
+número da linha no arquivo (começa em um). Em uma busca de texto ou
+`calls:`, `callers` indica as origens das chamadas da definição encontrada.
+Em `callers:`, `calls` indica os destinos da linha encontrada. Essas listas
+usam os mesmos pares e são omitidas quando vazias. `exact_match` e
+`called_by_match` só aparecem quando verdadeiros.
+
+Por exemplo, com `paths` igual a `["src/price.py","src/store.py"]`, o resultado
+`{"at":[0,1],"callers":[[1,3]]}` indica a definição em `src/price.py:1` e a
+chamada em `src/store.py:3`. A busca usa o commit indicado por `commit` e a
+mesma política local. Confira `coverage` e `limits` para interpretar omissões.
+O JSON compacto inclui os caminhos visíveis e dispensa trechos de código.
+Para ler os trechos, a pontuação, os IDs de blobs e as limitações da
+análise estática, peça `--format json`. A ordem dos resultados é a mesma.
+
+## Chamadas entre arquivos
+
+A busca de chamadas Python segue uma reexportação explícita de função em
+`__init__.py` ou em outro módulo. Por exemplo, se `shop/api.py` contém
+`from .calc import total as price`, uma chamada a `api.price()` depois de
+`from shop import api` pode aparecer em `/search callers:total`. A busca aponta
+para a definição em `shop/calc.py`. Se o chamador troca `calc.total`, a primeira
+carga de `shop.api` pode demonstrar que o módulo já tinha guardado o valor original.
+Na conversa, ao pedir a relação com um chamador, a linha que demonstra a
+reexportação acompanha a chamada. Se as duas não couberem juntas no orçamento,
+a seleção preserva o alvo principal. Cadeias de reexportações, nomes ambíguos
+e importações dinâmicas podem ficar sem resolução.
+
+Em perguntas como ``Explique total() para `checkout` em shop/calc.py`` ou
+``Explain total() for `checkout` in shop/calc.py``, o nome junto ao caminho
+tem prioridade se estiver definido naquele arquivo. Se apenas `total` estiver
+definida ali, a prévia seleciona seu corpo e procura a chamada em `checkout`.
+Se a pergunta muda a ordem do caminho e do chamador entre turnos, o
+ANACONDA refaz a seleção. Com os mesmos nomes, arquivo, revisão, configurações
+e evidências, preserva a confirmação e os turnos recentes que cabem no
+orçamento. Se a ordem muda a definição escolhida ou inclui outro chamador,
+o novo contexto exige confirmação e começa sem o histórico anterior.
+
+## Imports e mudanças de valor
+
+Dentro de uma função, a busca distingue chamadas feitas antes e depois de
+uma troca de atributo. Se `pricing.total()` aparece antes de
+`pricing.total = replacement`, a primeira chamada ainda aponta para a função
+importada. Uma chamada posterior perde esse vínculo. Isso vale também quando
+a troca usa outro nome do mesmo módulo. A análise considera a ordem direta
+das instruções e pode deixar uma ligação sem resposta em desvios ou laços.
+
+Se o import está dentro da função, a busca acompanha o nome até uma nova
+atribuição ou remoção. Um novo import direto pode trocar a origem. Por
+exemplo, em `from .calc import total as fee`, seguido de
+`from .other import total as fee`, uma chamada entre os imports usa
+`calc.total` e outra depois deles usa `other.total`. Uma cópia feita entre
+os imports preserva o primeiro valor. Se o nome representa um módulo, a
+escrita em um atributo afeta o módulo usado naquela linha.
+Se um parâmetro tem o mesmo nome, ele representa o argumento até a linha
+do import. Em `def checkout(fee)`, a chamada `fee()` só passa a apontar
+para `total` depois de `from .calc import total as fee`. Um import dentro
+de um `if` pode deixar o destino incerto. A busca preserva chamadas feitas
+antes da condição e volta a seguir um import direto posterior. Quando
+um nome pode indicar mais de um módulo, uma atribuição como
+`unit.total = other.total` pode afetar qualquer um deles. Nessa situação,
+a busca evita confirmar a definição original por outro nome até onde
+consegue acompanhar as cópias e os imports.
+Uma anotação local sem valor preserva um import local existente. A mesma
+ordem vale para um nome de módulo declarado com `global`. Uma variável
+local comum pode ocultar um nome externo antes mesmo de receber um valor.
+Em `with` e `async with`, cada gerenciador avalia sua entrada antes da
+atribuição com `as`. Por exemplo, depois de um import local de `fee`,
+`with manager(fee()) as fee` ainda chama a função importada. Dentro do bloco,
+o mesmo nome já representa o valor retornado pelo gerenciador.
+
+## Linhas que explicam uma chamada
+
+Ao mostrar o chamador Python, o ANACONDA prioriza a linha da chamada e as
+linhas que usam o resultado. Se um texto ou literal de bytes for maior que o
+restante do código do chamador, a seleção pode omitir sua atribuição local.
+Uma atribuição de uma linha sem referências fica fora do recorte, inclusive
+com anotação simples como `label: str`. Um valor referenciado ou um texto
+de várias linhas pode sair quando faltar espaço e voltar na próxima pergunta.
+A redução só retira instruções completas e preserva os comentários em linha.
+Em textos multilinha, títulos Markdown e fragmentos de URL com `#` fazem
+parte do texto. Quando o orçamento permite restaurar a atribuição, as
+linhas em branco do literal também voltam.
+
+A janela do chamador guarda até seis linhas de corpo por chamada. Se um
+literal local grande ocupar o fim da janela, o recorte pode trocar esse
+texto por um `return` curto que inclua diretamente o nome do resultado.
+A busca desse retorno pode atravessar comentários, linhas em branco e até
+quatro atribuições de uma linha com constantes de texto ou bytes a outros
+nomes. Uma operação intermediária ou uma troca do resultado interrompe a
+busca. Sem espaço para o retorno, a chamada continua tendo prioridade.
+
+Se a pergunta citar vários chamadores, a seleção tenta incluir cada chamada
+e seus imports na ordem da pergunta antes de acrescentar os textos opcionais.
+A prévia mostra as linhas selecionadas. No prompt, `…` marca a lacuna entre elas.
+
+## Caminhos e linhas
+
+Para caminhos com espaços ou pontuação, coloque o caminho completo entre aspas, como `"src\pasta com espaco\nota (final), v1.py"`, ou selecione-o com `/escopo`. Em listas, separe caminhos Windows por vírgula e espaço ou coloque cada caminho entre aspas. Após um rótulo de uma letra, use espaço antes das aspas para não parecer uma unidade.
+
+Na pergunta, `src\loja.py:12` identifica o arquivo inteiro. Um traceback como `File "src\loja.py", line 12` ou uma referência com linha e coluna como `src\loja.py:12:4` permite localizar a função da linha 12. Use caminhos relativos ao repositório. O harness ignora referências de rastros com unidade de disco, prefixo de rede ou `..` ao identificar arquivos. Para escolher uma fatia por linha, use `/escopo src/loja.py` e `/fatiar 12`.
+
+## Linhas do prompt
+
+Recortes numerados seguem para o provedor em texto compacto, aberto por uma legenda única. Cada arquivo começa com `@@ caminho (papel)`, como `alvo` ou `dependência`. Cada linha enviada aparece como `n|texto`, com o número físico da linha no arquivo, e `…` marca as linhas omitidas entre duas linhas enviadas. Nomes sem definição enviada aparecem em `sem definição: Nome (tipo, motivo)`; o rótulo `nomes externos` do alvo omite nomes cuja definição vai no mesmo envio. Um bloco de dependência não traz os próprios imports nem a linha `package`, exceto re-exportações, imports renomeados, sem nomes ou de `__future__`. Do alvo sai o import cujos nomes usados têm bloco de dependência no envio; a confirmação lista essas linhas, que voltam se o orçamento tirar o bloco. Dentro de uma linha, quebras de linha, outros caracteres de controle (exceto tabulação) e caracteres invisíveis de largura zero ou de direção do texto aparecem como `\U{hex}` (por exemplo `\U{2028}` ou `\U{202E}`). Uma barra invertida seguida de `U{` aparece como `\U{5C}`. No caminho do cabeçalho, `(` aparece como `\U{28}`, e no rótulo `sem definição`, `;` aparece como `\U{3B}`. Assim, o conteúdo de um arquivo não consegue simular um cabeçalho nem a linha de outro arquivo. Arquivos inteiros sem recorte continuam em JSON. A confirmação lista os mesmos caminhos e linhas enviados.
+
+Para linguagens com seleção por arquivo, como Go e Rust, defina `/escopo src/total.go` ou `/escopo src/total.rs` e cite um único `nome()`. O arquivo inteiro do commit entra no contexto quando cabe no orçamento.
+
+Para conferir a contagem local de tokens, ajustar o orçamento ou gerenciar
+o histórico, consulte [Perguntas, contexto e cache](anaconda.md#perguntas-contexto-e-cache).
