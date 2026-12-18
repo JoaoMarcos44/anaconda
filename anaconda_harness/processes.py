@@ -49,7 +49,7 @@ def owned_process(argv, *, resource_limits=None, **options):
         with job_process(argv, **options) as process:
             yield process
         return
-    # POSIX keeps the current behaviour: `limites` is accepted but not enforced here.
+    # POSIX keeps the current behaviour: `resource_limits` is accepted but not enforced here.
     with subprocess.Popen(argv, start_new_session=True, **options) as process:
         try:
             yield process

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 
-from .integrity import digest
+from .integrity import digest as digest
 from .local_tools import CORPUS, _read_json
 from .snapshot import _environment, _git_executable
 

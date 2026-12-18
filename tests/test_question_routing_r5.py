@@ -51,14 +51,14 @@ def test_python_type_dot_method_without_backticks_is_the_target(tmp_path):
     assert 5 in _lines(context, "loja/pedido.py") and "FORA_DO_RECORTE" not in context.text
 
 
-RS_FILA = ("pub struct Fila { itens: Vec<u32> }\n\nimpl Fila {\n    pub fn drenar(&mut self) -> u32 {\n"
+RS_QUEUE = ("pub struct Fila { itens: Vec<u32> }\n\nimpl Fila {\n    pub fn drenar(&mut self) -> u32 {\n"
            "        self.itens.pop().unwrap()\n    }\n}\n" + FILLER)
 RS_OTHER = "pub fn outro() -> u32 {\n    1\n}\n" + FILLER
 
 
 def test_rust_type_path_method_is_the_target(tmp_path):
     pytest.importorskip("tree_sitter_rust")  # slicer needs the grammar; runs in the native CI step
-    revision = _revision(tmp_path, {"src/fila.rs": RS_FILA, "src/outro.rs": RS_OTHER})
+    revision = _revision(tmp_path, {"src/fila.rs": RS_QUEUE, "src/outro.rs": RS_OTHER})
     context = _context(revision, "Fila::drenar trava com fila vazia")
     assert context.paths[0] == "src/fila.rs" and "src/outro.rs" not in context.paths
     assert 4 in _lines(context, "src/fila.rs") and "FORA_DO_RECORTE" not in context.text
@@ -171,7 +171,7 @@ def test_java_stack_frame_targets_the_method(tmp_path, monkeypatch):
 
 def test_rust_panic_location_targets_the_function(tmp_path):
     pytest.importorskip("tree_sitter_rust")  # slicer needs the grammar; runs in the native CI step
-    revision = _revision(tmp_path, {"src/fila.rs": RS_FILA, "src/outro.rs": RS_OTHER})
+    revision = _revision(tmp_path, {"src/fila.rs": RS_QUEUE, "src/outro.rs": RS_OTHER})
     context = _context(revision, "thread 'main' panicked at src/fila.rs:5:30:\ncalled `Option::unwrap()` on a `None` value")
     assert context.paths[0] == "src/fila.rs" and 4 in _lines(context, "src/fila.rs")
     assert "FORA_DO_RECORTE" not in context.text

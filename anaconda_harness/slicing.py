@@ -1209,7 +1209,7 @@ def target_closure_dependencies(source, name):
 
 
 def dependency_rows(source, name, members: frozenset[str] | None = None):
-    """A function, Classe.membro, class (only `membros` when given and proven) or module constant with its
+    """A function, Class.member, class (only `members` when given and proven) or module constant with its
     same-file closure; {} when unproven."""
     if "." in name:
         rows = (_target_closure(source, name) or ({},))[0]

@@ -16,8 +16,8 @@ from .circuit_breaker import CircuitBreaker
 from .executables import select as select_executable, verified
 from .processes import capture, interactive_process, temporary_workdir
 from .provenance import Reply, begin, finish, session
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
-from .review import INSTRUCTIONS as INSTRUCTIONS
+from .review import MAX_REPLY_BYTES, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
+from .review import INSTRUCTIONS as INSTRUCTIONS, SCHEMA as SCHEMA
 
 
 MAX_EVENTS_BYTES = 8 * 1024 * 1024

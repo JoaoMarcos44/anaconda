@@ -352,7 +352,7 @@ def _as_set(inventory) -> frozenset[str]:
 
 
 def _hidden_line_break(line: str) -> str:
-    """The first character Python treats as a line break in ``linha``, besides one final CR (CRLF files); else ''."""
+    """The first character Python treats as a line break in ``line``, besides one final CR (CRLF files); else ''."""
     body = line[:-1] if line.endswith("\r") else line
     return next((char for char in body if len(f"x{char}x".splitlines()) > 1), "")
 

@@ -591,14 +591,14 @@ def _status(args) -> int:
     path = journal_path(args.ledger_dir)
     recent = deque(maxlen=10)
     try:
-        total, ultimo = _chain(path, recent=recent)
+        total, last_digest = _chain(path, recent=recent)
     except IntegrityViolation as exc:
         return _status_error(args.format, "invalid", f"Diário RSI: ADULTERADO — {exc}")
     except (OSError, UnicodeError):
         return _status_error(args.format, "unreadable", f"Não foi possível ler o diário RSI em {safe_text(path)}.")
     summary = [_summarize_entry(entry) for entry in recent]
     if args.format == "json":
-        print(json.dumps({"status": "verified", "total": total, "last_sha256": ultimo if total else None,
+        print(json.dumps({"status": "verified", "total": total, "last_sha256": last_digest if total else None,
                           "recent": summary}))
         return 0
     print(f"Diário RSI íntegro: {total} entradas ({safe_text(path)}).")

@@ -85,7 +85,7 @@ _MODULES = frozenset(
 _PATH = re.compile(  # C7-2: an ALL-UPPERCASE name is data too (credited only when proven a literal constant)
     r"(?<![\w.$])(?<!::)((?:[a-z_][A-Za-z0-9_]*|[A-Z][A-Z0-9_]*(?![a-z]))(?:\s*\.\s*[A-Za-z_]\w*)*)\b")
 _OPENS = re.compile(r"\s*\(")
-_NOT_DADO = re.compile(r"\s*(?:::|!(?!=)|=(?!=)|:(?!:))")
+_NOT_DATA = re.compile(r"\s*(?:::|!(?!=)|=(?!=)|:(?!:))")
 _IDENT = re.compile(r"(?<![\w.$])(?<!::)([a-z_][A-Za-z0-9_]*)\b(?!\s*(?:\(|\.|::|!|=(?!=)|:(?!:)))")
 _WORDS = frozenset(
     "return await new with as if else elif not and or is true false none null nil self this let mut const var "
@@ -443,7 +443,7 @@ def _logic(lines: list[str], i: int) -> tuple[str, int]:
 def _union(patterns: tuple) -> tuple[re.Pattern, ...]:
     """The patterns joined in one alternation (group names made unique, global flags scoped); patterns with
     numbered backreferences stay separate. Searching the union is equivalent to searching each pattern."""
-    juntos, separated = [], []
+    alternatives, separated = [], []
     for k, p in enumerate(patterns):
         source = p.pattern
         if re.search(r"\\[1-9]", source):
@@ -454,8 +454,8 @@ def _union(patterns: tuple) -> tuple[re.Pattern, ...]:
             source = f"(?{m.group(1)}:{source[m.end():]})"
         source = re.sub(r"\(\?P<(\w+)>", lambda g: f"(?P<{g.group(1)}_{k}>", source)
         source = re.sub(r"\(\?P=(\w+)\)", lambda g: f"(?P={g.group(1)}_{k})", source)
-        juntos.append(f"(?:{source})")
-    return ((re.compile("|".join(juntos)),) if juntos else ()) + tuple(separated)
+        alternatives.append(f"(?:{source})")
+    return ((re.compile("|".join(alternatives)),) if alternatives else ()) + tuple(separated)
 
 
 def _required_literal(pattern: re.Pattern) -> tuple[str, bool] | None:
@@ -470,14 +470,14 @@ def _required_literal(pattern: re.Pattern) -> tuple[str, bool] | None:
     global_ci = bool(tree.state.flags & re.IGNORECASE)
 
     def best(items, ci):
-        finding, corrida = ("", ci), ""
+        finding, literal_run = ("", ci), ""
         for op, av in items:
             if op is _sre.LITERAL and not chr(av).isspace():
-                corrida += chr(av)
+                literal_run += chr(av)
                 continue
-            if len(corrida) > len(finding[0]):
-                finding = (corrida, ci)
-            corrida = ""
+            if len(literal_run) > len(finding[0]):
+                finding = (literal_run, ci)
+            literal_run = ""
             inside = None
             if op is _sre.SUBPATTERN:
                 inside = best(av[3], (ci or bool(av[1] & re.IGNORECASE)) and not av[2] & re.IGNORECASE)
@@ -485,7 +485,7 @@ def _required_literal(pattern: re.Pattern) -> tuple[str, bool] | None:
                 inside = best(av[2], ci)
             if inside is not None and len(inside[0]) > len(finding[0]):
                 finding = inside
-        return (corrida, ci) if len(corrida) > len(finding[0]) else finding
+        return (literal_run, ci) if len(literal_run) > len(finding[0]) else finding
 
     literal, ci = best(tree, global_ci)
     return (literal, ci) if len(literal) >= 3 else None
@@ -547,7 +547,7 @@ def _conjunctions(pattern: re.Pattern) -> tuple[frozenset[tuple[str, bool]], ...
                 else:
                     return None
             return None if not chars or len(chars) > 4 or any(c.isspace() for c in chars) else chars
-        if op is _sre.SUBPATTERN:  # a scoped flag change is handled by `conj` (it knows the case-insensitivity)
+        if op is _sre.SUBPATTERN:  # a scoped flag change is handled by `collection` (it knows the case-insensitivity)
             return None if (av[1] | av[2]) & re.IGNORECASE else finite(av[3])
         if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT) and av[1] <= 2:  # `x?`, `x{1,2}`: finite too
             base, union, current = finite(av[2]), set(), {""}
@@ -577,21 +577,21 @@ def _conjunctions(pattern: re.Pattern) -> tuple[frozenset[tuple[str, bool]], ...
         return max(sets, key=quality) if sets else None
 
     def collection(items, ci):
-        output, corrida, corrida_ci = [], {""}, ci
+        output, literal_run, run_ignore_case = [], {""}, ci
 
         def closes():
-            if corrida and all(corrida):
-                output.append(frozenset((x, corrida_ci) for x in corrida))
+            if literal_run and all(literal_run):
+                output.append(frozenset((x, run_ignore_case) for x in literal_run))
         for op, av in items:
             local_ci = ci
             if op is _sre.SUBPATTERN:
                 local_ci = (ci or bool(av[1] & re.IGNORECASE)) and not av[2] & re.IGNORECASE
-            f = product(corrida, element(op, av))
+            f = product(literal_run, element(op, av))
             if f is not None:
-                corrida, corrida_ci = f, corrida_ci or local_ci
+                literal_run, run_ignore_case = f, run_ignore_case or local_ci
                 continue
             closes()
-            corrida, corrida_ci = {""}, ci
+            literal_run, run_ignore_case = {""}, ci
             if op is _sre.SUBPATTERN:
                 output += collection(av[3], local_ci)
             elif op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT) and av[0] >= 1:
@@ -599,9 +599,9 @@ def _conjunctions(pattern: re.Pattern) -> tuple[frozenset[tuple[str, bool]], ...
             elif op is _sre.ASSERT and av[0] == 1:  # a positive lookahead matches inside the same text
                 output += collection(av[1], ci)
             elif op is _sre.BRANCH:
-                ramos = [best(collection(branch, ci)) for branch in av[1]]
-                if all(r is not None for r in ramos):
-                    output.append(frozenset().union(*ramos))
+                branches = [best(collection(branch, ci)) for branch in av[1]]
+                if all(r is not None for r in branches):
+                    output.append(frozenset().union(*branches))
         closes()
         return output
 
@@ -622,8 +622,8 @@ def _trie(words) -> str:
     def emit(node: dict) -> str:
         if "" in node:
             return ""
-        ramos = [re.escape(c) + emit(child) for c, child in sorted(node.items())]
-        return ramos[0] if len(ramos) == 1 else "(?:" + "|".join(ramos) + ")"
+        branches = [re.escape(c) + emit(child) for c, child in sorted(node.items())]
+        return branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
     return emit(root)
 
 
@@ -671,7 +671,7 @@ def _prefilter(patterns: tuple) -> tuple[_Requirement, tuple[tuple[_Requirement,
 
 
 def _live(patterns: tuple, text: str, index=None) -> list[tuple[_Requirement, ...]] | None:
-    """C7-1: requirement sets of the patterns whose every requirement occurs in `texto` (only those can match
+    """C7-1: requirement sets of the patterns whose every requirement occurs in `text` (only those can match
     there); None when some pattern has no requirement (anything may match)."""
     pattern_filter = _prefilter(patterns) if patterns else None
     if pattern_filter is None:
@@ -691,15 +691,15 @@ def _live(patterns: tuple, text: str, index=None) -> list[tuple[_Requirement, ..
 
 
 def _can_match(patterns: tuple, text: str, index=None) -> bool:
-    """C7-1: False only when no pattern can match anywhere in `texto` (strict over-approximation)."""
+    """C7-1: False only when no pattern can match anywhere in `text` (strict over-approximation)."""
     live = _live(patterns, text, index)
     return live is None or bool(live)
 
 
 def _can_match_in_targets(patterns: tuple, text: str, targets, index=None) -> bool:
-    """C7-1: like `_can_match` over `texto`, then (when every live pattern needs two or more literals) all of one
+    """C7-1: like `_can_match` over `text`, then (when every live pattern needs two or more literals) all of one
     pattern's requirements must occur in a single target string (a line, a joined statement or a normal form):
-    the per-line scan only ever searches such targets, and `texto` contains them all."""
+    the per-line scan only ever searches such targets, and `text` contains them all."""
     if not _can_match(patterns, text, index):
         return False
     live = _live(patterns, text)
@@ -724,7 +724,7 @@ def _candidate_lines(patterns, text: str, starts: list[int], logical) -> set[int
     return matching_lines | extras
 
 
-def _casa(patterns, lines: list[str], i: int, logic: tuple[str, int]) -> bool:
+def _matches_patterns(patterns, lines: list[str], i: int, logic: tuple[str, int]) -> bool:
     union = _union(tuple(patterns))
     line = lines[i].lstrip()  # leading indentation never decides a match; scanning it is quadratic
     text, end = logic
@@ -850,7 +850,7 @@ def _findings(lens_: Lens, language: str, path: str, lines: list[str], logical, 
         findings += [Signal(path, i + 1, "guard" if role == "sink" and _unused_import(language, lines, i, text)
                           else role)
                     for (role, patterns), cand in zip(groups, candidates)
-                    if (cand is None or i in cand) and (_casa(patterns, lines, i, logical[i]) or (
+                    if (cand is None or i in cand) and (_matches_patterns(patterns, lines, i, logical[i]) or (
                         i in normal and any(p.search(normal[i]) for p in _union(tuple(patterns)))))]
     # K8: an import line is never a sink by itself when every use of what it imports is a sink line of its own
     lines_sink = {s.line - 1 for s in findings if s.role == "sink"}
@@ -895,9 +895,9 @@ def _end_of_statement(lines: list[str], k: int) -> int:
     text, j = lines[k], k
     while j + 1 < len(lines) and j - k < 10:
         current, next_item = text.rstrip(), lines[j + 1].strip()
-        continua = (_balance(text) > 0 or current.endswith(("+", "(", ",", "\\", "||", "&&", ":=", "=", "%"))
+        continues = (_balance(text) > 0 or current.endswith(("+", "(", ",", "\\", "||", "&&", ":=", "=", "%"))
                     or next_item.startswith(("+", ".", "||", "%", '"', "'", "`", 'f"', "f'")))
-        if not continua or not next_item:
+        if not continues or not next_item:
             break
         text, j = text + " " + next_item, j + 1
     return j
@@ -939,7 +939,7 @@ def _expr_local() -> str:  # FA1: a value built only from the source file's loca
 
 def _local_constant(context: _Context, name: str, depth: int = 0) -> bool:
     """Shared 'trusted base' predicate (location constants); keep name and signature stable.
-    FA1: `nome` is a module constant (Python: never rebound in the analysed set, as `_CONST_LITERAL`) bound to
+    FA1: `name` is a module constant (Python: never rebound in the analysed set, as `_CONST_LITERAL`) bound to
     an expression of `__file__`/`__dirname`/`import.meta.url`, path helpers, literals, env/config reads and other
     such constants (up to 3 levels)."""
     if name in ("__dirname", "__file__"):
@@ -1467,7 +1467,7 @@ def _visible_sql_constant(context: _Context, name: str, i: int) -> bool:
 
 
 def _sql_constant(context: _Context, name: str, depth: int = 0) -> bool:
-    """C6/X1: `nome` is an immutable literal constant of its file (`_constant_literal`), or a Java/Kotlin
+    """C6/X1: `name` is an immutable literal constant of its file (`_constant_literal`), or a Java/Kotlin
     `static final String` / `const val` whose initializer statement (joined across lines up to `;`) holds only
     string literals, `+` and other such constants of the same file; bound once in the file."""
     if _constant_literal(context, name):
@@ -1502,7 +1502,7 @@ _RAW_IN_TEMPLATE = re.compile(r"(?<![\w$])(?:Prisma\.|sql\.)?(?:raw|unsafe|join)
 
 
 def _raw_interpolation(text: str) -> bool:
-    """A `${..}` of the tagged template starting `texto` calls raw()/unsafe()/join() over anything but plain
+    """A `${..}` of the tagged template starting `text` calls raw()/unsafe()/join() over anything but plain
     literals (those fragments are spliced, not bound as parameters)."""
     k = text.find("\x60")
     while k >= 0:
@@ -1566,7 +1566,7 @@ def _without_mapping_reads(context: _Context, text: str, i: int) -> str:
     return _READ_OF_MAPPING.sub(lambda m: _neutral(m) if _read_mapping(context, m.group("m"), i) else m.group(0), text)
 
 
-_JUNTA_PATH = re.compile(r"\b(?:os\.path\.join|posixpath\.join|path\.(?:join|resolve)|filepath\.Join|Paths\.get|Path\.of)\(")
+_PATH_JOIN = re.compile(r"\b(?:os\.path\.join|posixpath\.join|path\.(?:join|resolve)|filepath\.Join|Paths\.get|Path\.of)\(")
 
 
 _PATH_WRAPPERS = re.compile(r"(?<![\w.$])(?:str|int|float|String|Number|Path|PurePosixPath|os\.fspath|abspath|os\.path\.abspath"
@@ -1617,7 +1617,7 @@ def _trusted_expr(context: _Context, expr: str, i: int, depth: int) -> bool:
     context.index.spend(len(expr) // 16 + 1)
     injection = context.lens.id == "injecao"
     text = _without_mapping_reads(context, expr, i) if injection else _without_trusted_values(context, expr, i)
-    text = _PATH_WRAPPERS.sub("(", _JUNTA_PATH.sub("(", text))
+    text = _PATH_WRAPPERS.sub("(", _PATH_JOIN.sub("(", text))
     if context.language == "python":
         text = re.sub(r"\s/\s", " + ", text)  # pathlib `/`
     call = re.fullmatch(r"\s*\(?\s*(?P<f>[A-Za-z_]\w*)\((?P<a>.*)\)\s*\)?\s*", text)
@@ -1718,7 +1718,7 @@ _PRINCIPAL = {  # G-D: the session principal object of each framework, then an i
     "typescript": re.compile(r"(?<![\w.$])(?P<o>req\.user|request\.user|ctx\.state\.user)\s*[!?]?\s*\??\.(?P<a>"
                              + _ATTRIBUTES_OF_ID + r")\b(?!\s*(?:\(|=(?!=)))"),
 }
-_DADO_OF_REQUEST = re.compile(
+_REQUEST_DATA = re.compile(
     r"\breq\.(?:body|query|params|headers|cookies|get\(|header\()|\brequest\.(?:args|form|json|values|get_json|headers"
     r"|cookies|GET|POST|data|query_params|body|params|META|COOKIES)\b|\bctx\.(?:request\.body|query|params)\b")
 _JWT_WITHOUT_VERIFY = {  # cycle 9: a token decoded without signature check is request data
@@ -1732,7 +1732,7 @@ def _request_value(file: _Context, expr: str, k: int, depth: int = 0) -> bool:
     """Cycle 9 (G-D): `expr`, read at line k, carries request data: a request token, an unverified JWT decode, or a
     local of its function last bound before k from such an expression (followed up to 3 levels). Arguments of a
     verification call (`jwt.verify(token, key)`) are not followed."""
-    if _DADO_OF_REQUEST.search(expr):
+    if _REQUEST_DATA.search(expr):
         return True
     without_verify = _JWT_WITHOUT_VERIFY.get(file.language)
     if without_verify is not None and without_verify.search(expr):
@@ -1878,8 +1878,8 @@ def _host_list(context: _Context, sequence: str) -> bool:
 
 
 def _checks_host(context: _Context, text: str, p: str, analyzed: list[str], parsed: bool = False) -> bool:
-    """`texto` (one top-level conjunct, unnegated) requires the host parsed from `p` to be in a literal host list:
-    Python `urlparse(p).hostname in L` / `P.hostname in L` (P = urlparse(p) among `analisados` lines); TS
+    """`text` (one top-level conjunct, unnegated) requires the host parsed from `p` to be in a literal host list:
+    Python `urlparse(p).hostname in L` / `P.hostname in L` (P = urlparse(p) among `analyzed` lines); TS
     `L.has(new URL(p).hostname)` / `L.includes(u.hostname)` (u = new URL(p))."""
     v = re.escape(p)
     parse = {"python": r"(?:urllib\.parse\.)?urlparse\(\s*" + v + r"\s*\)", "typescript": r"new\s+URL\(\s*" + v + r"\s*\)",
@@ -1977,7 +1977,7 @@ def _host_helper(context: _Context, f: str, arguments: str, x: str) -> bool:
 
 
 def _literal_mapping(context: _Context, name: str) -> bool:
-    """C1: `nome` is a map constant with only literal keys and values, never written in the analysed files:
+    """C1: `name` is a map constant with only literal keys and values, never written in the analysed files:
     Python module-level dict literal, Java `static final Map.of/ofEntries`, TS `const` object `as const` /
     `Object.freeze` / `new Map([...])`, Go map literal (local or package)."""
     file = _file_context(context)
@@ -2084,7 +2084,7 @@ def _without_markers(context: _Context, text: str) -> str:
 
 
 def _slice_of_markers(context: _Context, name: str, text: str) -> bool:
-    """C3 (Go): every occurrence of slice `nome` in its function is its declaration (`make([]string, ..)`,
+    """C3 (Go): every occurrence of slice `name` in its function is its declaration (`make([]string, ..)`,
     `[]string{}`), a write of `"?"` / `fmt.Sprintf("$%d", INT)` / `"$"+strconv.Itoa(INT)` with INT built from loop
     indexes, int literals and `len(..)`, a `len(nome)` or a `strings.Join(nome, "..")`."""
     uses = [k for k, l in enumerate(context.code) if re.search(r"\bstrings\.Join\(\s*" + re.escape(name) + r"\b", l)]
@@ -2163,7 +2163,7 @@ _NAMES_COMMON = frozenset("get set len str format join to_string clone into as_s
 
 
 def _literal_function(context: _Context, name: str, qualified: bool) -> bool:
-    """C1: every analysed definition named `nome` (at least one) returns only string literals: each `return`,
+    """C1: every analysed definition named `name` (at least one) returns only string literals: each `return`,
     each Rust/Java match/switch arm and the Rust tail expression. A qualified call (`p.sort.column()`) resolves by
     name only, so for it Rust definitions must also declare `-> &'static str`, and common names never qualify."""
     project_index = context.index
@@ -2206,9 +2206,9 @@ def _truncated_statement(lines: list[str], k: int) -> bool:
     text, j = lines[end], end
     while j + 1 < len(lines) and j - k < 400:
         current, next_item = text.rstrip(), lines[j + 1].strip()
-        continua = (_balance(text) > 0 or current.endswith(("+", "(", ",", "\\", "||", "&&", ":=", "=", "%"))
+        continues = (_balance(text) > 0 or current.endswith(("+", "(", ",", "\\", "||", "&&", ":=", "=", "%"))
                     or next_item.startswith(("+", ".", "||", "%", '"', "'", "`", 'f"', "f'")))
-        if not continua or not next_item:
+        if not continues or not next_item:
             break
         text, j = next_item, j + 1
     return j > end
@@ -2227,8 +2227,8 @@ def _neutralized_statement(neutral, sinks, context: _Context, i: int) -> bool:
         return _neutralized(neutral, sinks, context, i)
     if _truncated_statement(context.lines, start):
         return False  # R-a
-    vista = context.instructions()
-    return _neutralized(neutral, sinks, vista, start)
+    context_view = context.instructions()
+    return _neutralized(neutral, sinks, context_view, start)
 
 
 def _alias_calls(language: str, path: str, lines: list[str], logical, findings, index):
@@ -2392,8 +2392,8 @@ class _Context:
         return self._texts[key]
 
     def aliases(self, value: str, i: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """One level of aliasing inside the sink's function: names assigned from `valor`, and the names
-        `valor` was last assigned from before line `i`."""
+        """One level of aliasing inside the sink's function: names assigned from `value`, and the names
+        `value` was last assigned from before line `i`."""
         key = self._key("funcao", i)
         memo = ("apelidos", value, key, i)
         if memo not in self._searches:
@@ -2429,7 +2429,7 @@ def _compile(model: str, value: str) -> re.Pattern:
 
 
 def _first_argument(text: str) -> str:
-    """Text of the first argument of the first call in `texto` (up to a top-level comma or the closing paren)."""
+    """Text of the first argument of the first call in `text` (up to a top-level comma or the closing paren)."""
     start = text.find("(")
     if start < 0:
         return ""
@@ -2469,7 +2469,7 @@ def _paths(text: str) -> tuple[list[str], list[str]]:
     """Full access paths (`opts.repo`, `job.source`) used as data, and receivers of method calls (`cliente`)."""
     data, receivers = [], []
     for m in _PATH.finditer(text):
-        if _NOT_DADO.match(text, m.end()):
+        if _NOT_DATA.match(text, m.end()):
             continue
         parts = re.sub(r"\s+", "", m.group(1)).split(".")
         if _OPENS.match(text, m.end()):
@@ -2535,7 +2535,7 @@ def _mutated_url(context: _Context, name: str, i: int) -> bool:
 
 
 def _stable_derivative(context: _Context, derived: str, value: str, i: int) -> bool:
-    """`derivado` was last assigned from `valor` before line i, and neither name is rebound from there to the sink
+    """`derived` was last assigned from `value` before line i, and neither name is rebound from there to the sink
     (a check on `u = new URL(base)` says nothing about `base` once `base = base + path`)."""
     usage = re.compile(r"(?<![\w.$])" + re.escape(value) + r"\b")
     lines = context.lines
@@ -2607,7 +2607,7 @@ _GLOBALS_TS = frozenset("JSON Math Object Number String Array Date Promise Buffe
 
 
 def _qualifier(context: _Context, name: str) -> bool:
-    """Item 2: `nome` is a package/module/class qualifier, not a value: a Go import name or alias, a Python
+    """Item 2: `name` is a package/module/class qualifier, not a value: a Go import name or alias, a Python
     `import x` / `from m import x` name, a TS default / namespace / named import, a Java imported or java.lang type,
     or a TS built-in namespace object (`JSON`, `Math`, ...)."""
     if "." in name:
@@ -2646,7 +2646,7 @@ _HANDLE_TS = frozenset({"Pool", "PoolClient", "Client", "Connection", "Database"
 
 
 def _receiver_handle(context: _Context, name: str) -> bool:
-    """C7-2: `nome` (optionally `this.`/`self.`) is bound, everywhere in its file, only to a database handle:
+    """C7-2: `name` (optionally `this.`/`self.`) is bound, everywhere in its file, only to a database handle:
     Java a field/param/local typed Statement/Connection/JdbcTemplate/EntityManager/DataSource or assigned from
     `.createStatement()`/`.getConnection(..)`; Python the result of `x.cursor()` or `sqlite3.connect(..)` (never a
     parameter); Go a `*sql.DB`/`*sql.Tx`/`*sql.Conn`; TypeScript (extension) a param/field annotated with a driver
@@ -2675,7 +2675,6 @@ def _receiver_handle(context: _Context, name: str) -> bool:
 def _only_handle(language: str, code: list[str], h: str) -> bool:
     n = re.escape(h)
     word = re.compile(r"(?<![\w$])" + n + r"(?![\w$])")
-    handle_java = "|".join(sorted(_HANDLE_JAVA))
     bindings = 0
     for line in code:
         if not word.search(line):
@@ -2973,7 +2972,7 @@ def _indent(line: str) -> int:
 
 
 def _arguments(text: str) -> list[str]:
-    """Top-level arguments of the call whose '(' is the first one in `texto`."""
+    """Top-level arguments of the call whose '(' is the first one in `text`."""
     start = text.find("(")
     if start < 0:
         return []
@@ -2993,7 +2992,7 @@ def _arguments(text: str) -> list[str]:
 
 
 def _call_end(text: str) -> int:
-    """Index just after the call whose '(' is the first one in `texto` (len(texto) if unbalanced)."""
+    """Index just after the call whose '(' is the first one in `text` (len(texto) if unbalanced)."""
     level = 0
     for k in range(text.find("("), len(text)):
         if text[k] == "(":
@@ -3067,7 +3066,7 @@ def _parameters(language: str, lines: list[str], start_index: int, name: str) ->
 class _Summary(NamedTuple):
     """Helper summary: parameter positions checked by a guard that raises/panics (`exc`), that makes the helper
     return an error (`err`), positions for which every return is the positive check (`pred`), and whether every
-    returned value is a literal or a checked value (`retorna`)."""
+    returned value is a literal or a checked value (`returns_value`)."""
     exc: frozenset
     err: frozenset
     pred: frozenset
@@ -3115,7 +3114,7 @@ def _declaration_text(lines: list[str], k: int, start: int) -> str | None:
 
 
 def _only_literals(lines: list[str], k: int, start: int) -> bool:
-    """The collection whose value starts at column `inicio` of line k is built only from literals."""
+    """The collection whose value starts at column `start` of line k is built only from literals."""
     text = _declaration_text(lines, k, start)
     if text is None:
         return False
@@ -3141,8 +3140,8 @@ class _Index:
         self._words: dict[str, frozenset[str]] | None = None
 
     def with_word(self, name: str) -> frozenset[str]:
-        """C7-1: files whose raw text contains `nome` as a whole `[\\w$]` token. Blanking only turns characters
-        into spaces, so a file where `nome` is not a token cannot define, mention or rebind it. Built once."""
+        """C7-1: files whose raw text contains `name` as a whole `[\\w$]` token. Blanking only turns characters
+        into spaces, so a file where `name` is not a token cannot define, mention or rebind it. Built once."""
         if self._words is None:
             words: dict[str, set[str]] = {}
             for c, (_, lines) in self.files.items():
@@ -3211,7 +3210,7 @@ class _Index:
         return frozenset(self._aliases.get(language, ()))
 
     def _constants(self, path: str | None) -> set[str]:
-        """Names defined in file `caminho` that could be an allowlist or a regex constant and are bound exactly
+        """Names defined in file `path` that could be an allowlist or a regex constant and are bound exactly
         once in all files, never mutated, never passed or aliased as a bare value. C7-1: per-name results are
         cached; only files whose text contains one of the names are blanked and scanned (a line can only change a
         name's count when it mentions it)."""
@@ -3256,7 +3255,7 @@ class _Index:
         return {n for n in candidates if self._count[n]}
 
     def lists(self, path: str | None = None) -> str:
-        """Regex of the constant collections of file `caminho` that are immutable, built only from literals, bound
+        """Regex of the constant collections of file `path` that are immutable, built only from literals, bound
         once and never mutated or passed on (keyed by file: a name in another file or language never counts)."""
         if self._lists is None:
             self._lists = {}
@@ -3277,7 +3276,7 @@ class _Index:
         return self._lists[path]
 
     def regexes(self, path: str | None = None) -> tuple[str, str]:
-        """(anchored, full-match) alternations of the names of file `caminho` bound once to a safe pattern literal."""
+        """(anchored, full-match) alternations of the names of file `path` bound once to a safe pattern literal."""
         if self._regexes is None:
             self._regexes = {}
         if path not in self._regexes:
@@ -3305,16 +3304,16 @@ class _Index:
         return self._regexes[path]
 
     def defs(self, language: str, name: str) -> list[tuple[str, int, list[str], list[str]]]:
-        """(file, first line, parameters, blanked body) of each definition (test files included: `resumo` keeps
+        """(file, first line, parameters, blanked body) of each definition (test files included: `summary` keeps
         them for same-file calls only)."""
         if self._defs is None:
             self._defs, self._defs_ready, self._defs_by_file = {}, {}, set()
-        # C7-1: only files where `nome` is a token can define it; each file is indexed (and charged) once
+        # C7-1: only files where `name` is a token can define it; each file is indexed (and charged) once
         order = {c: k for k, c in enumerate(self.files)}
         for c in sorted(self.with_word(name) - self._defs_by_file, key=order.__getitem__):
             lang, lines = self.files[c]
             self._defs_by_file.add(c)
-            if lang == CONFIG:  # test files are indexed for same-file calls only (see resumo)
+            if lang == CONFIG:  # test files are indexed for same-file calls only (see summary)
                 continue
             self.spent += len(lines)
             if self.exhausted():  # an incomplete index could hide a second candidate: report none at all
@@ -3336,7 +3335,7 @@ class _Index:
         return self._defs_ready[key]
 
     def cited_outside(self, name: str, path: str) -> bool:
-        """`nome` occurs (as a whole word) in some analysed file other than `caminho`."""
+        """`name` occurs (as a whole word) in some analysed file other than `path`."""
         key = ("citado", name)
         if key not in self._summaries:
             ref = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
@@ -3356,7 +3355,7 @@ class _Index:
         return self._summaries[key]
 
     def classes(self, path: str, line: int) -> tuple[str, ...]:
-        """Names of the classes/impl blocks enclosing `linha`, innermost first."""
+        """Names of the classes/impl blocks enclosing `line`, innermost first."""
         key = ("classes", path, line)
         if key not in self._summaries:
             self._summaries[key] = _classes(self.files[path][0], self.code(path), line)
@@ -3364,7 +3363,7 @@ class _Index:
 
     def summary(self, lens_: Lens, language: str, name: str, path: str = "", qualifier: str | None = "",
                line: int | None = None, waits: bool = False) -> _Summary:
-        """Summary of the single definition the call at `linha` of `caminho` resolves to:
+        """Summary of the single definition the call at `line` of `path` resolves to:
         - unqualified: a function of the same file (module level or a method of an enclosing class), else the one
           named by an explicit import of an analysed file/module;
         - self/this: a method of the caller's own innermost class/impl;
@@ -3441,7 +3440,7 @@ def _classes(language: str, code: list[str], line: int) -> tuple[str, ...]:
 
 
 def _imported_module(language: str, code: list[str], name: str, as_module: bool) -> str | None:
-    """Module path an import of the caller's file binds `nome` to (only analysable, local forms), or None."""
+    """Module path an import of the caller's file binds `name` to (only analysable, local forms), or None."""
     n = re.escape(name)
     for line in code:
         if language == "python":
@@ -3476,7 +3475,7 @@ def _ends_in(path: str, suffix: str) -> bool:
 
 
 def _matches_module(importer: str, path: str, module: str, language: str) -> bool:
-    """The file is the module an import of `importador` names, resolved against the importer's own path: Python
+    """The file is the module an import of `importer` names, resolved against the importer's own path: Python
     relative dots from the importer's package or a dotted path the file path ends with; a TS relative specifier
     from the importer's directory (extensions, index files); Rust `crate::`/`mod` paths the file path ends with.
     Anything else → False (no credit)."""
@@ -3516,7 +3515,7 @@ def _package(code: list[str]) -> str:
 
 def _package_ok(caller: list[str], class_name: str, definer: list[str]) -> bool:
     """Java: the caller sees the defining file's class — same `package`, or a single-type import `<pkg>.Classe` —
-    and no import binds `classe` to another package. Wildcard imports or no import → False."""
+    and no import binds `class_name` to another package. Wildcard imports or no import → False."""
     package, imports = _package(definer), False
     for line in caller:
         m = re.match(r"\s*import\s+(?:static\s+)?([\w.]+)\.(\w+)\s*;", line)
@@ -3678,7 +3677,7 @@ def _without_blocks(language: str, lines: list[str]) -> _Code:
     """Blank comments and the bodies of literals that span lines (docstrings, template literals, raw strings, text
     blocks) so guard scans never read text that is not code; single-line literals stay as they are (columns kept).
     Lines whose lexing is uncertain (unterminated or ambiguous literals, Java unicode escapes, nested f-string
-    quotes, multi-line templates with `${`) are recorded in `incertas`."""
+    quotes, multi-line templates with `${`) are recorded in `uncertain`."""
     pattern = _LEXICAL.get(language)
     text = "\n".join(lines)
     if pattern is None:
@@ -3918,7 +3917,7 @@ def _parameter_closure(text: str, value: str) -> bool:
 
 
 def _last_assignment(context: _Context, value: str, start_index: int, i: int) -> int | None:
-    """Last line before i that (re)binds `valor` in the function. Any binding inside a closure/nested function of
+    """Last line before i that (re)binds `value` in the function. Any binding inside a closure/nested function of
     the same function, or a closure parameter on the sink line, counts as a rebinding right before the sink."""
     if _parameter_closure(_without_texts(context.code[i]), value):
         return max(start_index, i - 1)
@@ -3979,7 +3978,7 @@ def _all_loops(context: _Context) -> list[tuple[int, int]]:
 
 
 def _loop_reassigns(context: _Context, value: str, start_index: int, i: int) -> int | None:
-    """Header of the innermost loop enclosing the sink whose body (re)binds `valor` anywhere, also after the sink:
+    """Header of the innermost loop enclosing the sink whose body (re)binds `value` anywhere, also after the sink:
     the next iteration reaches the sink with that value, so only a guard inside that loop counts."""
     for h, end in _loops(context, start_index, i):
         if any(_reassigns(context.code[k], value) for k in range(i + 1, end + 1)):
@@ -4116,7 +4115,7 @@ def _output(context: _Context, k: int) -> str:
 
 
 def _sink_in_branch(context: _Context, k: int, start: int) -> bool:
-    """Some lens sink pattern matches the body of the `if` at line k (its text from column `inicio`)."""
+    """Some lens sink pattern matches the body of the `if` at line k (its text from column `start`)."""
     if context.lens is None:
         return False
     sinks = dict(context.lens.sinks).get(context.language, ())
@@ -4151,7 +4150,7 @@ def _argument_is(argument: str, value: str) -> bool:
 
 
 def _guard_helper(context: _Context, value: str, k: int) -> str:
-    """Line k calls a local helper that checks `valor` itself and stops the caller on failure: kind of exit or ''."""
+    """Line k calls a local helper that checks `value` itself and stops the caller on failure: kind of exit or ''."""
     line, lang = context.code[k], context.language
     if context.index is None:
         return ""
@@ -4298,7 +4297,7 @@ def _levels(context: _Context, start_index: int, end: int) -> tuple[dict, tuple[
 
 
 def _guarded(context: _Context, value: str, i: int) -> bool:
-    """A top-level guard of `valor` in the sink's own function, after its last assignment, before line i."""
+    """A top-level guard of `value` in the sink's own function, after its last assignment, before line i."""
     start_index, _, own = _scope(context, i)
     if not own:
         return False
@@ -4364,7 +4363,7 @@ _MAC_HELPER = {
 
 
 def _mac_verified(context: _Context, value: str, k: int) -> bool:
-    """K8: line k is `if !<constant-time compare>(a, b) <exit>` where a or b is a keyed MAC of `valor` (inline, or
+    """K8: line k is `if !<constant-time compare>(a, b) <exit>` where a or b is a keyed MAC of `value` (inline, or
     through a strictly resolved same-file helper), the key is not a literal, and the other operand is not itself a
     MAC. Known limit (skeptic L1, adversarial only): a key that is a function parameter is accepted, since verifier
     helpers legitimately take their key as an argument."""
@@ -4390,7 +4389,7 @@ def _mac_verified(context: _Context, value: str, k: int) -> bool:
 
 
 def _looks_mac(context: _Context, expression: str, k: int) -> bool:
-    """`expressao` is a MAC computation (inline or a same-file MAC helper over any argument), or a name bound to one
+    """`expression` is a MAC computation (inline or a same-file MAC helper over any argument), or a name bound to one
     in the function before line k."""
     names = re.findall(r"(?<![\w$.])[A-Za-z_]\w*", expression)
     if any(_mac_of(context, expression, n, k) for n in names) or re.search(r"\b(?:hmac\.(?:new|digest|New)|createHmac|"
@@ -4485,7 +4484,7 @@ def _narrow_rule(rule: str) -> bool:
 
 
 def _shadowed(context: _Context, name: str, k: int) -> bool:
-    """`nome` is declared as a local or a parameter of the function enclosing line k (it shadows the field)."""
+    """`name` is declared as a local or a parameter of the function enclosing line k (it shadows the field)."""
     start_index, _, own = _scope(context, k)
     if not own:
         return True
@@ -4816,7 +4815,7 @@ def _file_context(context: _Context) -> _Context:
 
 
 def _imported_from_path(context: _Context, name: str) -> bool:
-    """TS: `nome` is a named import from "path"/"node:path" and no local definition shadows it."""
+    """TS: `name` is a named import from "path"/"node:path" and no local definition shadows it."""
     context = _file_context(context)
     n = re.escape(name)
     imported = any(re.match(r"\s*import\s*\{[^}]*(?<![\w$])" + n + r"(?![\w$])(?!\s+as\b)[^}]*\}\s*from\s*[\"'](?:node:)?path[\"']",
@@ -4826,7 +4825,7 @@ def _imported_from_path(context: _Context, name: str) -> bool:
 
 
 def _fixed(context: _Context, value: str, i: int) -> bool:
-    """The last assignment of `valor` (dominating line i) takes it only from a literal constant collection."""
+    """The last assignment of `value` (dominating line i) takes it only from a literal constant collection."""
     start_index, _, own = _scope(context, i)
     if not own:
         return False
@@ -4873,7 +4872,7 @@ def _allowlist(context: _Context, value: str, i: int) -> bool:
 
 
 def _from_helper(context: _Context, value: str, i: int) -> bool:
-    """`valor` was last assigned (dominating line i) from a local helper whose every returned value is checked."""
+    """`value` was last assigned (dominating line i) from a local helper whose every returned value is checked."""
     start_index, _, own = _scope(context, i)
     if not own or context.index is None:
         return False
@@ -5017,7 +5016,7 @@ def _validated_argv(context: _Context, i: int) -> bool:
 
 
 def _alias_not_shell(code: list[str], name: str) -> bool:
-    """Every definition of alias `nome` in this file binds a non-shell child_process API."""
+    """Every definition of alias `name` in this file binds a non-shell child_process API."""
     definitions = [re.match(r"\s*(?:export\s+)?(?:const|let|var)\s+" + re.escape(name) + r"\s*(?::[^=\n]{1,80})?=\s*(?:(?:util\.)?"
                            r"promisify\(\s*)?(?:[\w$]+\.)?(?P<f>\w+)", l) for l in code]
     definitions = [d for d in definitions if d]
@@ -5074,7 +5073,7 @@ def _argv_ok(context: _Context, line: str, start: int, j: int) -> bool:
 
 def _constant_argv(context: _Context, name: str, j: int) -> str | None:
     """M10: the array literal of `const nome = [..]`, bound once in the function of line j before it, when every
-    other occurrence of `nome` is the argv argument at line j (never mutated, aliased or passed elsewhere)."""
+    other occurrence of `name` is the argv argument at line j (never mutated, aliased or passed elsewhere)."""
     start_index, end, own = _scope(context, j)
     if not own:
         return None
@@ -5213,7 +5212,7 @@ def _const_local(context: _Context, name: str, j: int) -> tuple[str, int] | None
 
 
 def _guard_not_negative(context: _Context, name: str, j: int) -> bool:
-    """A dominating exiting guard on a const `nome` whose condition (or one disjunct, no assignment) is `nome < 0`,
+    """A dominating exiting guard on a const `name` whose condition (or one disjunct, no assignment) is `nome < 0`,
     `nome <= 0`, `nome < 1` or `!(nome >= 0)`."""
     if _const_local(context, name, j) is None:
         return False
@@ -5231,9 +5230,9 @@ def _guard_not_negative(context: _Context, name: str, j: int) -> bool:
 
 
 def _constant_object(context: _Context, name: str, j: int) -> list[dict[str, tuple[str, int]]] | None:
-    """Fields of options object `nome` (one dict per possible object): `const nome = {..}` or, M10b-1,
+    """Fields of options object `name` (one dict per possible object): `const nome = {..}` or, M10b-1,
     `const nome = [await] h(..)` with h a same-file non-exported ES-module function whose every return is an
-    object literal without spread. `nome` is bound once in j's function before j, no field is ever written and
+    object literal without spread. `name` is bound once in j's function before j, no field is ever written and
     every other use reads a field (never passed on or spread)."""
     start_index, end, own = _scope(context, j)
     if not own:
@@ -5359,7 +5358,7 @@ def _value_constant_ts(context: _Context, name: str) -> str:
 
 
 def _without_dash_initial(context: _Context, value: str, j: int) -> bool:
-    """Every check of `valor` before line j in its function is a literal anchored regex whose first atom cannot match
+    """Every check of `value` before line j in its function is a literal anchored regex whose first atom cannot match
     `-` (so the checked value is never read as an option); membership checks (no regex) are fine."""
     start_index, _, _ = _scope(context, j)
     v = re.escape(value)
@@ -5391,7 +5390,7 @@ _SLICE_SHORT = (  # a prefix/suffix of at most 4 characters of the parameter @p@
 )
 
 
-def _mascara(context: _Context, name: str) -> bool:
+def _masks_value(context: _Context, name: str) -> bool:
     """K12: a same-file helper whose every return is a literal, a <=4-character slice of its first parameter joined
     with literals, or a conditional of those: its result never carries the secret."""
     if context.index is None or context.path not in context.index.files:
@@ -5425,13 +5424,13 @@ def _without_masks(context: _Context, logic: str) -> str | None:
     """The line with every call `h(x)` to a body-proved masking helper blanked, or None if there is none."""
     swapped, output = False, logic
     for m in reversed(list(re.finditer(r"(?<![\w$.])(?P<f>[A-Za-z_]\w*)\(\s*&?[\w.]{1,80}\s*\)", logic))):
-        if _mascara_cache(context, m.group("f")):  # cycle 7b budget: indexed, memoized K12 lookup
+        if _cached_mask_check(context, m.group("f")):  # cycle 7b budget: indexed, memoized K12 lookup
             output, swapped = output[:m.start()] + " " * (m.end() - m.start()) + output[m.end():], True
     return output if swapped else None
 
 
 def _sentinel_excluded(context: _Context, value: str, k: int, i: int) -> bool:
-    """A top-level guard between lines k and i exits when `valor` is the null sentinel."""
+    """A top-level guard between lines k and i exits when `value` is the null sentinel."""
     v = re.escape(value)
     null = re.compile(r"^\s*if\s*\(?\s*(?:!\s*" + v + r"|" + v + r"\s*===?\s*(?:null|undefined|nil)|not\s+" + v
                       + r"|" + v + r"\s+is\s+None)\s*\)?\s*(?:[:{]|return\b|throw\b|$)")
@@ -5450,9 +5449,9 @@ def _returns(language: str, body: list[str]) -> list[tuple[int, str, str]] | Non
     if len(returns) != total:
         return None
     if language == "rust":
-        cauda = [(j, l) for j, l in enumerate(body) if l.strip() and l.strip() not in ("}", "{")][1:]
-        if cauda and not cauda[-1][1].rstrip().endswith((";", "{", "}")) and "return" not in cauda[-1][1]:
-            returns.append((cauda[-1][0], cauda[-1][1], _without_texts(cauda[-1][1])))
+        remaining_lines = [(j, l) for j, l in enumerate(body) if l.strip() and l.strip() not in ("}", "{")][1:]
+        if remaining_lines and not remaining_lines[-1][1].rstrip().endswith((";", "{", "}")) and "return" not in remaining_lines[-1][1]:
+            returns.append((remaining_lines[-1][0], remaining_lines[-1][1], _without_texts(remaining_lines[-1][1])))
     return returns
 
 
@@ -5563,7 +5562,7 @@ _PARSE = r"(?:(?:urllib\.parse\.)?url(?:parse|split)|new\s+URL|url\.Parse|Url::p
 
 
 def _derived(context: _Context, name: str, j: int) -> list[str]:
-    """Names bound exactly once before line j to a single parse of `nome`, with `nome` itself never rebound."""
+    """Names bound exactly once before line j to a single parse of `name`, with `name` itself never rebound."""
     code = context.code
     if any(_reassigns(code[k], name) for k in range(1, j)):
         return []
@@ -5577,7 +5576,7 @@ def _derived(context: _Context, name: str, j: int) -> list[str]:
 
 
 def _guards_json(context: _Context, value: str) -> list[re.Pattern]:
-    """The lens's own JSON GUARD alternatives for this language, bound to `valor`."""
+    """The lens's own JSON GUARD alternatives for this language, bound to `value`."""
     if context.lens is None:
         return []
     patterns = []
@@ -5591,7 +5590,7 @@ def _guards_json(context: _Context, value: str) -> list[re.Pattern]:
 
 
 def _lens_json_guard(context: _Context, value: str, j: int) -> bool:
-    """`valor` is guarded before line j by a top-level `if` built from one of the lens's JSON GUARD alternatives."""
+    """`value` is guarded before line j by a top-level `if` built from one of the lens's JSON GUARD alternatives."""
     return any(_json_guard(context, p, value, j) for p in _guards_json(context, value))
 
 
@@ -5605,9 +5604,9 @@ def _statement(lines: list[str], k: int) -> str:
     text, j = lines[k], k
     while j + 1 < len(lines) and j - k < 10:
         current, next_item = text.rstrip(), lines[j + 1].strip()
-        continua = (_balance(text) > 0 or current.endswith(("+", "(", ",", "\\", "||", "&&", ":=", "=", "%"))
+        continues = (_balance(text) > 0 or current.endswith(("+", "(", ",", "\\", "||", "&&", ":=", "=", "%"))
                     or next_item.startswith(("+", ".", "||", "%", '"', "'", "`", 'f"', "f'")))
-        if not continua or not next_item:
+        if not continues or not next_item:
             break
         text, j = text + " " + next_item, j + 1
     return text
@@ -5746,7 +5745,7 @@ def _helper_numeric(context: _Context, name: str) -> str:
 
 
 def _return_original(context: _Context, start_index: int, j: int, blind: str) -> str:
-    """The returned expression at body line j with its literals restored (`codigo` blanks rune literals)."""
+    """The returned expression at body line j with its literals restored (`code` blanks rune literals)."""
     m = re.search(r"\breturn\b(?P<e>[^;\n}]*)", context.lines[start_index + j])
     return m.group("e").strip().rstrip(";").strip() if m else blind
 
@@ -5819,8 +5818,8 @@ def _protected(context: _Context, value: str, i: int) -> bool:
                 trusted = _without_trusted_values(context, right, k)
                 if trusted != right:  # G-B/D/E: literal-map reads, principal/entity ids and config carry no data
                     right = trusted
-                    juntos = _data_names(_JUNTA_PATH.sub("(", right))  # a join of trusted parts is trusted
-                    if juntos is not None and all(x != value and own(x, k) for x in juntos):
+                    joined_names = _data_names(_PATH_JOIN.sub("(", right))  # a join of trusted parts is trusted
+                    if joined_names is not None and all(x != value and own(x, k) for x in joined_names):
                         result = True
                 if context.lens.id in _LENSES_P4 and _READ_CONFIG.search(right):
                     # P4: env/config reads are operator data; with only those (and literals) the value is credited
@@ -5829,11 +5828,11 @@ def _protected(context: _Context, value: str, i: int) -> bool:
                         result = True
                 origins = _data_names(right)
                 origins = [x for x in origins or () if x != value]
-                result = result or (bool(origins) and all(own(o, k) or _reverso(context, o, k) for o in origins))
+                result = result or (bool(origins) and all(own(o, k) or _all_callers_protected(context, o, k) for o in origins))
         if not result:  # cycle 8: a Java try-with-resources stream over a proven buffer
             result = _resource_java(context, value, i)
         if not result:
-            result = _reverso(context, value, i)
+            result = _all_callers_protected(context, value, i)
         context._searches[memo] = result
     return context._searches[memo]
 
@@ -6026,7 +6025,7 @@ def _ctx_file(context: _Context, c: str) -> _Context:
 
 
 def _defined_in_file(file: _Context, name: str) -> bool:
-    """`nome` (its first segment) is bound somewhere in the file other than by an import."""
+    """`name` (its first segment) is bound somewhere in the file other than by an import."""
     first = name.split(".")[0]
     word = re.compile(r"(?<![\w$.])" + re.escape(first) + r"(?![\w$])")
     return any(word.search(l) and _reassigns(l, first) and not re.match(r"\s*(?:import|from|use)\b", l)
@@ -6088,11 +6087,11 @@ def _origin_imported(file: _Context, name: str) -> tuple[str, str] | None:
                 return None
             # L2: the package directory is the one whose whole path is a path suffix of the import path; several
             # such directories (or none) give no credit
-            pastas = {posixpath.dirname(c) for c, (l, _) in file.index.files.items() if l == "go"}
-            pastas = {d for d in pastas if d and (path == d or path.endswith("/" + d))}
-            if len(pastas) != 1:
+            directories = {posixpath.dirname(c) for c, (l, _) in file.index.files.items() if l == "go"}
+            directories = {d for d in directories if d and (path == d or path.endswith("/" + d))}
+            if len(directories) != 1:
                 return None
-            folder = pastas.pop()
+            folder = directories.pop()
             define = [c for c, (l, lines) in sorted(file.index.files.items()) if l == "go"
                        and posixpath.dirname(c) == folder
                        and any(re.match(r"\s*(?:const\s+)?" + re.escape(m.group(2)) + r"\b[^=\n]*=", x) for x in lines)]
@@ -6160,7 +6159,7 @@ def _constant_literal_in(file: _Context, name: str, shape: str) -> bool:
 
 
 def _shadowed_until(context: _Context, name: str, j: int) -> bool:
-    """M2a/M5 (L1, L2): `nome` occurs in a binding position anywhere in its file other than its own single
+    """M2a/M5 (L1, L2): `name` occurs in a binding position anywhere in its file other than its own single
     top-level definition (conservative whole-file scan; `j` is unused): in any parameter list (types, defaults,
     destructuring and rest included), or as a local, loop target, catch / pattern binding, lambda or closure
     parameter, Go `var (` member or result, or a second declaration. A precise scope would keep leaking."""
@@ -6250,7 +6249,7 @@ def _parameter_identifiers(file: _Context) -> frozenset[str]:
 
 
 def _line_binds(file: _Context, line: str, name: str, word: re.Pattern) -> bool:
-    """Line binds `nome` (any form but parameter lists, which `_parameter_identifiers` covers)."""
+    """Line binds `name` (any form but parameter lists, which `_parameter_identifiers` covers)."""
     text, n, lang = _without_texts(line), re.escape(name), file.language
     loop = re.match(r"\s*(?:\}\s*)?(?:for|foreach)\b\s*\(?(?P<t>.*?)(?:\s(?:in|of)\s|:=|(?<![:<>=!]):(?!:)|$)", text)
     if loop:
@@ -6346,7 +6345,7 @@ def _in_type_ts(code: list[str], i: int) -> bool:
 
 
 def _from_projection(context: _Context, name: str, j: int) -> bool:
-    """`nome` is bound exactly once in its function, before line j, by `const nome = [await] f(..)` where f is a
+    """`name` is bound exactly once in its function, before line j, by `const nome = [await] f(..)` where f is a
     same-file non-exported function of an ES module whose every return is an object literal with no spread and no
     secret-named key or value."""
     start_index, end, own = _scope(context, j)
@@ -6458,8 +6457,8 @@ def _private(context: _Context, name: str, start_index: int) -> bool:
     return False
 
 
-def _reverso(context: _Context, value: str, i: int) -> bool:
-    """`valor` is a never-reassigned parameter of a private function referenced only by direct calls in its own
+def _all_callers_protected(context: _Context, value: str, i: int) -> bool:
+    """`value` is a never-reassigned parameter of a private function referenced only by direct calls in its own
     file, and every call site passes a literal or a value protected at that call site."""
     start_index, end, own = _scope(context, i)
     if not own or context.index is None or context.path not in context.index.files:
@@ -6633,8 +6632,8 @@ def _construction_verified(context: _Context, i: int) -> str | None:
 
 
 def _all_definition_verified(context: _Context, value: str, i: int) -> bool:
-    """K6: every write of `valor` in its function is a construction immediately followed by the lens guard, and
-    `valor` is not used (nor a parameter) before its first definition: every value it can hold was checked."""
+    """K6: every write of `value` in its function is a construction immediately followed by the lens guard, and
+    `value` is not used (nor a parameter) before its first definition: every value it can hold was checked."""
     if _CONSTRUCTION.get((context.lens.id, context.language)) is None:
         return False
     start_index, end, own = _scope(context, i)
@@ -6926,7 +6925,7 @@ def _only_field_config(project_index, lang: str, field: str) -> bool:
 
 
 def _call_receiver(text: str, start: int) -> str:
-    """C7-2: the receiver expression right before a `.method(` match at `inicio` (a name path, possibly a call
+    """C7-2: the receiver expression right before a `.method(` match at `start` (a name path, possibly a call
     chain with balanced parentheses); "" when the call has no receiver."""
     k = start
     if k >= len(text) or text[k] != ".":
@@ -6967,7 +6966,7 @@ def _rooted(context: _Context, text: str) -> str:
 
 
 def _from_rooted(context: _Context, value: str, i: int) -> bool:
-    """`valor` was last assigned (dominating line i) exactly a rooted clean join of a constant base."""
+    """`value` was last assigned (dominating line i) exactly a rooted clean join of a constant base."""
     start_index, _, own = _scope(context, i)
     k = _last_assignment(context, value, start_index, i) if own else None
     if k is None or not _at_top(context, k, i):
@@ -7007,7 +7006,7 @@ _NO_DATA = re.compile(r"\s*\.\s*(?:map_err|unwrap_or_else|or_else|catch|pipe)\("
 _NO_SSRF_DATA = re.compile(r"\s*\.\s*(?:map_err|unwrap_or_else|or_else|catch|pipe|query|queryParam|queryParams|header|"
                             r"headers|json|body|bodyValue|form|multipart|bearer_auth|basic_auth|timeout|"
                             r"searchParams\s*\.\s*(?:set|append))\(")
-_HEADER_SETA = re.compile(r"(?:\basync\s+)?\(\s*(?:[\w$]+\s*(?::\s*[\w$.<>\[\]| ]{1,60})?\s*,\s*){0,6}"
+_ARROW_HEADER = re.compile(r"(?:\basync\s+)?\(\s*(?:[\w$]+\s*(?::\s*[\w$.<>\[\]| ]{1,60})?\s*,\s*){0,6}"
                              r"(?:[\w$]+\s*(?::\s*[\w$.<>\[\]| ]{1,60})?)?\s*\)\s*(?::\s*[\w$.<>\[\]| ]{1,60})?\s*=>")
 # M2b: process-builder I/O redirections carry handles, never command text (injection lens only)
 _NO_INJECTION_DATA = re.compile(r"\s*\.\s*(?:map_err|unwrap_or_else|or_else|catch|pipe|stdout|stderr|stdin)\(")
@@ -7025,7 +7024,7 @@ def _reduce_roles(context: _Context, text: str) -> str:
     """Keep only the dangerous-role arguments of the first well-known API call, and drop error-mapper closures and
     calls chained on a result (`.map_err(|e| ..)`, `.catch(e => ..)`, `.pipe(res)`)."""
     if context.language == "typescript":  # P2f: a callback's parameter list declares names, it passes no data
-        text = _HEADER_SETA.sub(" ", text)
+        text = _ARROW_HEADER.sub(" ", text)
     blind = _blind(text)
     lens_id = context.lens.id if context.lens is not None else None
     no_data = _NO_INJECTION_DATA if lens_id == "injecao" else _NO_SSRF_DATA if lens_id == "ssrf_xxe_redirect" else _NO_DATA
@@ -7074,9 +7073,9 @@ def _join_constant(context: _Context, argument: str, i: int) -> bool:
     """The query text is only literals joined with `.join(X)` where X is an immutable literal-only collection of
     the file or a composed list proven at the sink (literals/allowlisted parts only)."""
     lists = _lists_visible(context, i)
-    juncoes = list(_JOIN_SQL.finditer(argument))
-    if not juncoes or not all(re.fullmatch(lists, x) or _protected(context, x, i)
-                              for x in (next(g for g in m.groups() if g) for m in juncoes)):
+    join_calls = list(_JOIN_SQL.finditer(argument))
+    if not join_calls or not all(re.fullmatch(lists, x) or _protected(context, x, i)
+                              for x in (next(g for g in m.groups() if g) for m in join_calls)):
         return False
     rest = _JOIN_SQL.sub(" ", argument)
     return _data_names(rest) == [] and not re.search(r"[\w$]\s*[(\[]", _without_texts(rest))
@@ -7172,7 +7171,7 @@ def _calls(files, defs, names: set[tuple[str, str]], index=None) -> list[Signal]
 # lenses.json). Classes: R2 Mongo filters fed by request data (injecao), R3 whole request headers/body/cookies logged
 # and R4 secret-bearing types serialized into a response (segredos), R8 unsigned client-state cookies decoded into a
 # struct (desserializacao, CWE-565). Each class judges its own lines: an open line is a sink no later control clears
-# (reported in `duros`); a credited one is a 'guard'. The credits reuse the existing machinery (_protected: K8/P13 MAC
+# (reported in `hard`); a credited one is a 'guard'. The credits reuse the existing machinery (_protected: K8/P13 MAC
 # guards, allowlists, helpers; _sem_mascaras: K12). `_R7B_CLASSES` maps (lens, language) to (trigger, class): the
 # trigger is a regex over the blanked file and the literal prefilter of the class (a file it does not match is never
 # analysed by that class).
@@ -7185,7 +7184,7 @@ _R7B_DESTRUCTURES = re.compile(r"^\s*(?:const|let|var)\s*[\[{](?P<lhs>[^\]}=\n]*
 
 def _with_recall_7b(lens_: Lens, language: str, path: str, lines: list[str], logical, findings, hard, index):
     """Merge the code-defined recall sinks of the file into the line signals: open lines are added as sinks (and to
-    `duros`, so no later control clears them); credited ones as 'guard' when the line has no signal yet."""
+    `hard`, so no later control clears them); credited ones as 'guard' when the line has no signal yet."""
     marks = _recall_7b_sinks(lens_, language, path, lines, index, logical)
     if not marks:
         return findings, hard
@@ -7292,8 +7291,8 @@ class _SingleFunctionIndex:
         return getattr(self._index, name)
 
 
-def _mascara_cache(context: _Context, name: str) -> bool:
-    """`_mascara` (K12) memoized per (file, helper name), with the definitions looked up in a per-file name index
+def _cached_mask_check(context: _Context, name: str) -> bool:
+    """`_masks_value` (K12) memoized per (file, helper name), with the definitions looked up in a per-file name index
     built once and charged: the shared body then sees only that helper's definition (same result, linear cost)."""
     index = context.index
     if index is None or context.path not in index.files:
@@ -7313,9 +7312,9 @@ def _mascara_cache(context: _Context, name: str) -> bool:
         else:
             _, start_index, end = sequence[0]
             index.spend((end - start_index) // 8 + 1)
-            vista = _Context(context.language, context.lines, context.logical, context.text, context.lens,
+            context_view = _Context(context.language, context.lines, context.logical, context.text, context.lens,
                               _SingleFunctionIndex(index, context.path, sequence[0]), context.code, context.path)
-            index._summaries[memo] = _mascara(vista, name)
+            index._summaries[memo] = _masks_value(context_view, name)
     return index._summaries[memo]
 
 
@@ -7843,7 +7842,7 @@ def _r2_function_route(context: _Context, start_index: int) -> str | None:
 
 
 def _r2_callers(context: _Context, parameter: str, i: int) -> bool | None:
-    """`parametro` is a parameter of the named function enclosing line i: whether some call of that function in the
+    """`parameter` is a parameter of the named function enclosing line i: whether some call of that function in the
     analysed files (same language) passes an uncoerced, unguarded request body/query value in that position; None
     when it is not a parameter. Memoized per (file, function, parameter)."""
     index = context.index
@@ -8110,14 +8109,14 @@ def _r4_go_qualified(index, path: str, q: str, candidates: list) -> list:
     """L2: a Go qualifier resolved through the file's imports: an alias names its import, else the imported
     directory's `package` clause does (versioned dirs `models/v2` keep package `models`); the import path matches a
     type's directory by its trailing path segments. Without a matching import: the directory basename or package."""
-    def casa(path_imp: str, directory: str) -> bool:
+    def matches_package(path_imp: str, directory: str) -> bool:
         return path_imp == directory or path_imp.endswith("/" + directory) or (
             posixpath.basename(path_imp) == posixpath.basename(directory) and bool(directory))
     imports = _r4_go_imports(index, path) if path in index.files else []
     output = []
     for alias, path_imp in imports:
         for k in candidates:
-            if casa(path_imp, k[0]) and (alias or _r4_go_name_package(index, k[0])) == q and k not in output:
+            if matches_package(path_imp, k[0]) and (alias or _r4_go_name_package(index, k[0])) == q and k not in output:
                 output.append(k)
     if output or imports and any(a == q for a, _ in imports):
         return output
@@ -8369,7 +8368,7 @@ _R1_READ_PY = re.compile(
     r"|(?:pkgutil\.get_data|importlib\.resources\.read_text|resources\.read_text)\(\s*" + _LIT_ARQ + r"\s*,\s*"
     + _LIT_ARQ + r"\s*\)(?:\.decode\([^()\n]{0,30}\))?)")
 _R6_ROOT_CONFIG = r"(?:(?:this|self|[a-z]\w{0,20})\.)?(?:cfg|config|conf|settings|opts|options|Config|Settings)\b"
-_R6_DADO_REQUEST = re.compile(
+_R6_REQUEST_DATA = re.compile(
     r"\b(?:req|request|r|c|ctx)\.(?:body|query|params|Query|Param|FormValue|URL|PostForm|Form|QueryParam|getParameter)\b"
     r"|getParameter\(|FormValue\(|QueryParam\(|@RequestParam\b|\.Query\(")
 _R7_TERNARY = r"^\s*(?P<l>@L@)\.(?:contains|includes|has|containsKey)\(\s*(?P<x>[\w$]+)\s*\)\s*\?\s*(?P=x)\s*:\s*" + _LIT + r"\s*;?\s*$"
@@ -8431,7 +8430,7 @@ def _r6_config(context: _Context, expression: str) -> bool:
         if file.index is not None:
             file.index.spend(len(file.code) // 8 + 1)
         target = re.compile(r"\b(?:Bind\w*|ShouldBind\w*|MustBind\w*|BodyParser|Decode|Unmarshal)\([^()\n]*&\s*" + root + r"\b")
-        file._searches[key] = not any(((a := assigns.search(l)) and _R6_DADO_REQUEST.search(a.group("r")))
+        file._searches[key] = not any(((a := assigns.search(l)) and _R6_REQUEST_DATA.search(a.group("r")))
                                          or target.search(l) for l in file.code)  # L1: a decode/bind target is request data
     return file._searches[key]
 
@@ -8486,7 +8485,7 @@ def _r92_without_numeric(context: _Context, text: str) -> str:
 
 
 def _r92_numeric(context: _Context, name: str, start_index: int, k: int) -> bool:
-    """`nome` is last bound (before line k, in the function) to a numeric conversion, a length or an index:
+    """`name` is last bound (before line k, in the function) to a numeric conversion, a length or an index:
     `limit = int(request.args.get("l", 10))`, `const n = Number(req.query.n) || 10`, `for i in range(len(x))`."""
     n = re.escape(name)
     for j in range(k - 1, start_index - 1, -1):
@@ -8668,7 +8667,7 @@ _C2_END = r"\s*;?\s*(?:(?://|#)[^\n]*)?(?:\n|$)"
 
 
 def _c2_constant(context: _Context, name: str) -> bool:
-    """`nome` is bound exactly once in its file, at top level (Java: `static final String`; Go: also a `const (..)`
+    """`name` is bound exactly once in its file, at top level (Java: `static final String`; Go: also a `const (..)`
     block line), to one string literal that may span lines (Python triple quotes, Rust `\\`-continued or raw strings,
     Go/TS backtick text without `${`), and no analysed file of the language assigns it again (`global` included)."""
     shape = _C2_DEFINITION.get(context.language)
@@ -8973,7 +8972,7 @@ def _environment_keys(context: _Context) -> list[str]:
 
 
 def _rebound_outside(file: _Context, name: str) -> bool:
-    """Some analysed file rebinds `nome` (`global`, `setattr`, `mod.NAME =`, a second binding)."""
+    """Some analysed file rebinds `name` (`global`, `setattr`, `mod.NAME =`, a second binding)."""
     n = re.escape(name)
     rebinds = re.compile(r"\bglobal\s+(?:\w+\s*,\s*){0,20}" + n + r"\b|\bsetattr\s*\(|(?<![\w$])(?:\w+\.)?" + n
                         + r"\s*(?:[-+*/%&|^]|//|\*\*|<<|>>|\?\?|\|\||&&)?=(?![=>])")
@@ -9067,7 +9066,7 @@ def _checks_mac(context: _Context, k: int) -> list[tuple[str, str]]:
 
 
 def _binding_unique(context: _Context, name: str, start_index: int, k: int) -> tuple[int, str] | None:
-    """(line, right-hand side) of the single binding of `nome` in lines ini..k-1 (None when 0 or several)."""
+    """(line, right-hand side) of the single binding of `name` in lines ini..k-1 (None when 0 or several)."""
     bindings = [j for j in range(start_index, k) if _reassigns(context.code[j], name)]
     if len(bindings) != 1:
         return None
@@ -9147,8 +9146,8 @@ def _result_mac(context: _Context, expr: str, start_index: int, k: int, level: i
 
 
 def _mac_before(context: _Context, value: str, k: int, last_assignment: int | None) -> bool:
-    """D1a (with P13 keys): line k aborts unless a constant-time compare of the full keyed MAC over `valor` (or over
-    one of several MAC parts) with an external tag passes; the key is not a literal; `valor` is not rebound between the
+    """D1a (with P13 keys): line k aborts unless a constant-time compare of the full keyed MAC over `value` (or over
+    one of several MAC parts) with an external tag passes; the key is not a literal; `value` is not rebound between the
     MAC and the decode (`_guarded` checks the guard is after the last binding and dominates the sink)."""
     if context.index is None or context.language not in ("python", "java", "typescript", "go", "rust"):
         return False
@@ -9174,7 +9173,7 @@ def _mac_before(context: _Context, value: str, k: int, last_assignment: int | No
 
 
 def _resource_java(context: _Context, value: str, i: int) -> bool:
-    """`valor` is the single resource of a Java `try (T valor = new XStream(new ByteArrayInputStream(x)))` header, or a
+    """`value` is the single resource of a Java `try (T valor = new XStream(new ByteArrayInputStream(x)))` header, or a
     top-level `T valor = new XStream(..)` declaration (its last binding before line i): it carries exactly the bytes of `x`, so it is protected when `x` is at that header."""
     if context.language != "java" or context.index is None:
         return False
@@ -9247,7 +9246,7 @@ def _datasets(c: str, lang: str) -> list[str]:
 
 
 def _check_p9(clause: str, value: str) -> tuple[str, bool] | None:
-    """(check, negated) of one clause about `valor`, or None."""
+    """(check, negated) of one clause about `value`, or None."""
     c, neg = _without_parentheses_external(clause), False
     while True:
         m = re.fullmatch(r"(?:!\s*|not\s+)(?P<x>.+)", c, re.S)
@@ -9267,7 +9266,7 @@ def _check_p9(clause: str, value: str) -> tuple[str, bool] | None:
 
 
 def _coverage(condition: str, value: str, lang: str, rejection: bool) -> set[str]:
-    """Checks that a condition establishes for `valor`: an exiting condition (rejeicao) through its disjuncts, an
+    """Checks that a condition establishes for `value`: an exiting condition (rejeicao) through its disjuncts, an
     accepting one through its conjuncts. A `len > 1 &&` guard only qualifies second-character checks."""
     covers, c = set(), _without_parentheses_external(condition)
     if _ASSIGNS_IN.search(_without_texts(c).replace("==", "  ").replace("!=", "  ").replace("<=", "  ").replace(">=", "  ")):
@@ -9331,7 +9330,7 @@ def _bases_constants(context: _Context, start_index: int, end: int) -> frozenset
 
 
 def _origins_constants(context: _Context, name: str) -> bool:
-    """`nome` is a top-level constant collection (`new Set([..])`, `[..]`, `frozenset({..})`, `Set.of(..)`) of exact
+    """`name` is a top-level constant collection (`new Set([..])`, `[..]`, `frozenset({..})`, `Set.of(..)`) of exact
     origins (`scheme://host[:port]`, literals or literal constants), bound once and never mutated in the file."""
     file = _file_context(context)
     key = ("p9_origens", name)
@@ -9384,7 +9383,7 @@ def _origin_equal(context: _Context, clause: str, t: str, bases: frozenset, lang
 
 
 def _validator_redirect(context: _Context, name: str) -> tuple[int, int | None] | None:
-    """P9: the same-file helper `nome` (one definition, never rebound) returns only constants or a validated value of
+    """P9: the same-file helper `name` (one definition, never rebound) returns only constants or a validated value of
     one parameter: (validated parameter position, base parameter position for P9a or None). Memoized per file."""
     file = _file_context(context)
     key = ("p9_validador", name)
@@ -9469,7 +9468,7 @@ def _valid_body(file: _Context, params: list[str], position: int, start_index: i
 
 
 def _go_rebuilt(file: _Context, target: str, p: str, start_index: int, j: int) -> str | None:
-    """Go: `alvo` is `X.String()` where X is bound once to `url.URL{Path: u.Path[, RawQuery: u.RawQuery][, Fragment:
+    """Go: `target` is `X.String()` where X is bound once to `url.URL{Path: u.Path[, RawQuery: u.RawQuery][, Fragment:
     u.Fragment]}` and u once to `url.Parse(p)`: returns "u.Path" (re-serialization escapes backslashes)."""
     m = re.fullmatch(r"(?P<x>[a-z_]\w*)\.String\(\)", target)
     lx = _binding_unique(file, m.group("x"), start_index, j) if m else None
@@ -9584,11 +9583,11 @@ def _valid_rust(file: _Context, params: list[str], position: int, start_index: i
     p, text = params[position], "\n".join(file.code[start_index:end + 1])
     if re.search(r"(?<![\w$])return\b", _without_texts(text)):
         return None
-    cauda = _body_rust(text)
-    arms = _arms_rust(cauda) if cauda else None
+    tail_expression = _body_rust(text)
+    arms = _arms_rust(tail_expression) if tail_expression else None
     if not arms:
         return None
-    j = re.match(r"match\s+&?(?P<b>[a-z_]\w*)\.join\(\s*&?" + re.escape(p) + r"\s*\)", cauda)
+    j = re.match(r"match\s+&?(?P<b>[a-z_]\w*)\.join\(\s*&?" + re.escape(p) + r"\s*\)", tail_expression)
     if j:
         b = j.group("b")
         base_param = params.index(b) if b in params else None
@@ -9632,7 +9631,7 @@ def _call_redirect_ok(context: _Context, expr: str, i: int) -> bool:
 
 
 def _redirect_validated(context: _Context, target: str, i: int) -> bool:
-    """P9 (public): the redirect target expression `alvo` at line i is proven safe: a constant, a call to a same-file
+    """P9 (public): the redirect target expression `target` at line i is proven safe: a constant, a call to a same-file
     validator helper (every return a constant or the parameter after a same-origin check against a constant base
     (P9a) or the local-path checks: starts with "/", not "//", no backslash, control characters rejected (P9b)), or a
     name whose every binding in its function is one of these (Rust `match`/`if` arms included). Callable by any
@@ -9846,7 +9845,7 @@ _D5_JDK = frozenset("ArrayList LinkedList HashMap LinkedHashMap TreeMap HashSet 
 
 
 def _class_declared(context: _Context, name: str) -> bool:
-    """A class/record/interface/enum `nome` is declared in some analysed Java file."""
+    """A class/record/interface/enum `name` is declared in some analysed Java file."""
     return any(context.index.files[c][0] == "java" and any(
         re.search(r"\b(?:class|record|interface|enum)\s+" + re.escape(name) + r"\b", l) for l in context.index.code(c))
         for c in sorted(context.index.with_word(name)))
@@ -10145,14 +10144,14 @@ def _xxe_hardened(context: _Context, i: int) -> bool:
     return True
 
 
-_C3_RUINS = re.compile(r"\b(?:load_dtd|dtd_validation|huge_tree_dtd)\s*=\s*True\b|\bno_network\s*=\s*False\b|\*\*|"
+_C3_UNSAFE_OPTIONS = re.compile(r"\b(?:load_dtd|dtd_validation|huge_tree_dtd)\s*=\s*True\b|\bno_network\s*=\s*False\b|\*\*|"
                        r"\bresolve_entities\s*=\s*(?!False\b)")
 
 
 def _constructor_lxml_safe(text: str) -> bool:
     m = re.fullmatch(r"(?:lxml\.)?etree\.XMLParser\((?P<a>.*)\)", re.sub(r"\s+", " ", text.strip()))
     return bool(m) and re.search(r"\bresolve_entities\s*=\s*False\b", m.group("a")) is not None \
-        and not _C3_RUINS.search(m.group("a")) and "(" not in m.group("a").replace("etree.", "")
+        and not _C3_UNSAFE_OPTIONS.search(m.group("a")) and "(" not in m.group("a").replace("etree.", "")
 
 
 def _parser_lxml(context: _Context, expr: str) -> bool:
@@ -10215,7 +10214,7 @@ def _lxml_safe(sinks, context: _Context, i: int) -> bool:
 # pattern on literal contents only. Every whole-file scan is charged `len // 8 + 1`; the cross-file type index is built
 # once per selection and cached on the index.
 
-_SEG_FORTE = re.compile(
+_SEG_STRONG = re.compile(
     r"[a-z]*?(?:password|passwd|passphrase|secret|segredo|credential|credencial)s?|credenciais|[a-z]*token|pwd|"
     r"senha[a-z]*|creds|(?:api|secret|private|priv|signing|hmac|jwt|pgp|gpg|webhook|encryption|master|access|client|"
     r"auth|session)keys?|chave(?:api|secreta|privada|jwt|acesso|mestra)")
@@ -10246,7 +10245,7 @@ def _seg_secret(name: str) -> bool:
     parts = [p.lower() for p in _SEG_PARTS.findall(name or "")]
     if not parts or any(p in _SEG_EXCLUDES for p in parts):
         return False
-    if any(_SEG_FORTE.fullmatch(p) for p in parts):
+    if any(_SEG_STRONG.fullmatch(p) for p in parts):
         return True
     return any(p in _SEG_KEY for p in parts) and any(p in _SEG_QUALIFIES for p in parts)
 
@@ -10277,7 +10276,7 @@ def _seg_caller(text: str, pos: int) -> str:
 
 
 def _seg_span(text: str, opens: int) -> str:
-    """Text of the call/tuple whose opening parenthesis is at `abre` (to its balanced close, or the end)."""
+    """Text of the call/tuple whose opening parenthesis is at `opens` (to its balanced close, or the end)."""
     return text[opens:opens + _call_end(text[opens:])]
 
 
@@ -10285,7 +10284,7 @@ _SEG_LITERALS = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|\x60[^\x
 _SEG_PWD_LITERAL = re.compile(r"(?i)\b(?:password|pwd)\s*=\s*(?![$%{<])[^\s;\"'\x60]{3,}")
 
 
-def _seg_casa(p: re.Pattern, text: str) -> bool:
+def _seg_matches(p: re.Pattern, text: str) -> bool:
     """X2b: the in-literal password pattern is read on literal contents only (it could start at a closing quote)."""
     if p.pattern.startswith("(?i)[\\\"'\\x60][^\\\"'\\x60\\n]{0,200}\\b(?:password|pwd)"):
         return any(_SEG_PWD_LITERAL.search(m.group(0)[1:-1]) for m in _SEG_LITERALS.finditer(text))
@@ -10503,10 +10502,10 @@ _SEG_STACK = {
 }
 
 
-def _seg_text_error(language: str, snippet: str, errors: frozenset[str], plano: bool = False) -> bool:
+def _seg_text_error(language: str, snippet: str, errors: frozenset[str], allow_plain_text: bool = False) -> bool:
     """Error text in a response: a stack trace always; otherwise the message of a bound error. Go (precision
     decision): `%+v` of a bound error (pkg/errors stack) always; a plain `err.Error()` / `%v` / `%s` only when
-    `plano` (the response is a 5xx)."""
+    `allow_plain_text` (the response is a 5xx)."""
     if _SEG_STACK[language].search(snippet):
         return True
     if language == "go":
@@ -10515,9 +10514,9 @@ def _seg_text_error(language: str, snippet: str, errors: frozenset[str], plano: 
             output_format = next((a for a in args if a.startswith(('"', "\x60"))), "")
             if not any(a.lstrip("&") in errors for a in args):
                 continue
-            if "%+v" in output_format or (plano and (re.search(r"%[-# 0-9.]*[vsq]", output_format) or not output_format)):
+            if "%+v" in output_format or (allow_plain_text and (re.search(r"%[-# 0-9.]*[vsq]", output_format) or not output_format)):
                 return True
-        return plano and any(m.group("e") in errors for m in _SEG_S5_TEXT["go"].finditer(snippet))
+        return allow_plain_text and any(m.group("e") in errors for m in _SEG_S5_TEXT["go"].finditer(snippet))
     for m in _SEG_S5_TEXT[language].finditer(snippet):
         name = next((g for g in m.groups() if g), "")
         if name in errors:
@@ -10856,7 +10855,7 @@ def _seg_types(index, language: str, path: str, lines: list[str]):
     return result
 
 
-_SEG_PLANO = {
+_SEG_PLAIN = {
     "java": re.compile(r"(?:java\.lang\.)?(?:String|CharSequence)|char\s*\[\]|byte\s*\[\]"),
     "go": re.compile(r"\*?string|\[\]byte"),
     "python": re.compile(r"str|bytes|Optional\[(?:str|bytes)\]|(?:str|bytes)\s*\|\s*None|None\s*\|\s*(?:str|bytes)"),
@@ -10879,16 +10878,16 @@ def _seg_base(kind: str) -> str:
     return re.split(r"::|\.", t)[-1].strip() if t else ""
 
 
-def _seg_plano(language: str, kind: str, types) -> bool:
+def _seg_plain(language: str, kind: str, types) -> bool:
     t = kind.strip()
-    if _SEG_PLANO[language].fullmatch(t):
+    if _SEG_PLAIN[language].fullmatch(t):
         return True
     base = _seg_base(t)
     for info in types.get(base, ()):
         if language == "go" and not info.fields and not info.redacts:
             return True  # a named string type with no redacting String()
         if language == "rust" and len(info.fields) == 1 and info.render == "padrao" \
-                and _SEG_PLANO["rust"].fullmatch(info.fields[0][1].strip()):
+                and _SEG_PLAIN["rust"].fullmatch(info.fields[0][1].strip()):
             return True  # a derived-Debug newtype over a plain string
     return False
 
@@ -10907,7 +10906,7 @@ def _seg_reference(language: str, body: str, field: str) -> bool:
 
 
 def _seg_leaks(language: str, types, name: str, shape: str, pointer: bool = False, depth: int = 0) -> bool:
-    """The default/own rendering of type `nome` (form "repr", or Python "dump") prints a plain secret field."""
+    """The default/own rendering of type `name` (form "repr", or Python "dump") prints a plain secret field."""
     if depth > 2:
         return False
     for info in types.get(name, ()):
@@ -10920,7 +10919,7 @@ def _seg_leaks(language: str, types, name: str, shape: str, pointer: bool = Fals
                 if not _seg_reference(language, info.body, field):
                     continue
                 sub = _seg_base(kind)
-                if (_seg_secret(field) and _seg_plano(language, kind, types)) or (
+                if (_seg_secret(field) and _seg_plain(language, kind, types)) or (
                         sub and sub != name and sub in types
                         and _seg_leaks(language, types, sub, shape, False, depth + 1)):
                     return True
@@ -10928,7 +10927,7 @@ def _seg_leaks(language: str, types, name: str, shape: str, pointer: bool = Fals
         for field, kind, outside_repr, outside_dump in info.fields:
             if (outside_dump if shape == "dump" else outside_repr):
                 continue
-            if _seg_secret(field) and _seg_plano(language, kind, types):
+            if _seg_secret(field) and _seg_plain(language, kind, types):
                 return True
             sub = _seg_base(kind)
             if language == "go" and field[:1].islower() and _seg_secret(field) and sub in types:
@@ -10950,7 +10949,7 @@ _SEG_LOG = {
 
 
 def _seg_resolver(language: str, code: list[str], i: int, name: str, funcs) -> tuple[str, bool] | None:
-    """Static type (and Go pointer-ness) of `nome` at line i: its closest declaration or constructor/factory binding."""
+    """Static type (and Go pointer-ness) of `name` at line i: its closest declaration or constructor/factory binding."""
     v = re.escape(name)
     pads = {
         "java": [r"\b(?P<t>[A-Z][\w.]*)(?:<[^<>\n]*>)?\s+" + v + r"\s*[;,)=]"],
@@ -11260,7 +11259,7 @@ def _seg_verification_py(t: str) -> str:
 
 
 def _seg_closes(text: str, opens: int) -> int:
-    """Index after the bracket that closes the one at `abre` (any of `([{`; the end when unbalanced)."""
+    """Index after the bracket that closes the one at `opens` (any of `([{`; the end when unbalanced)."""
     level = 0
     for k in range(opens, len(text)):
         if text[k] in "([{":
@@ -11306,7 +11305,7 @@ def _seg_credit(sinks, context: _Context, i: int) -> bool:
         t = _seg_consumer(context, i, t)
     if lang == "java" and "+" in t:
         t = _seg_tostring_redacted(context, i, t)
-    return not any(_seg_casa(p, t) for p in sinks)
+    return not any(_seg_matches(p, t) for p in sinks)
 
 
 # --- Cycle 8, caminho lens: C4 (path profile), C11-C16 and the P2/P3/P8/P12 leftovers -------------------------------
@@ -11335,7 +11334,7 @@ _C8_NORMALIZES = frozenset("canonicalize normalize toAbsolutePath toRealPath get
 _C8_PARENT = frozenset("parent getParentFile getParent".split())
 _C8_BOX = frozenset("lower upper toLowerCase toUpperCase to_ascii_lowercase to_lowercase to_uppercase".split())
 # join-like calls: (regex on the callee, an absolute component replaces the base, Go rooted components allowed)
-_C8_JUNCOES = {
+_C8_JOINS = {
     "python": ((r"os\.path\.join", True, False), (r"(?:pathlib\.)?(?:Pure|Posix)?Path", True, False)),
     "typescript": ((r"path\.(?:posix\.)?join", False, False), (r"path\.(?:posix\.)?resolve", True, False)),
     "go": ((r"filepath\.Join", False, True), (r"path\.Join", False, False)),
@@ -11401,7 +11400,7 @@ def _c8_type_literal(value: str) -> str:
 
 
 def _c8_closes(blind: str, opens: int) -> int:
-    """Index just after the group opened at `abre` (len when unbalanced)."""
+    """Index just after the group opened at `opens` (len when unbalanced)."""
     level = 0
     for k in range(opens, len(blind)):
         if blind[k] in "([{":
@@ -11414,7 +11413,7 @@ def _c8_closes(blind: str, opens: int) -> int:
 
 
 def _c8_args(text: str, opens: int) -> list[str]:
-    """Top-level arguments of the call whose '(' is at `abre` (string literals respected)."""
+    """Top-level arguments of the call whose '(' is at `opens` (string literals respected)."""
     blind = _blind(text)
     end = _c8_closes(blind, opens)
     parts, k = [], opens + 1
@@ -11425,7 +11424,7 @@ def _c8_args(text: str, opens: int) -> list[str]:
 
 
 def _c8_receiver(text: str, dot: int) -> int:
-    """Start index of the receiver expression ending right before index `ponto` (names, `.`/`::` paths, balanced
+    """Start index of the receiver expression ending right before index `dot` (names, `.`/`::` paths, balanced
     call or index groups, literals)."""
     blind, j = _blind(text), dot - 1
     while j >= 0 and blind[j] == " ":
@@ -11465,7 +11464,7 @@ _C8_MODULE = re.compile(
 
 
 def _c8_final(text: str) -> tuple[str, str, list[str]] | None:
-    """`texto` is (or ends with) a call: (receiver or "", callee name, arguments). A module/class qualifier is kept
+    """`text` is (or ends with) a call: (receiver or "", callee name, arguments). A module/class qualifier is kept
     in the callee name (`os.path.join`, `Paths.get`); a value receiver is returned apart (`self.root`, `Path::new(x)`)."""
     t = text.rstrip()
     blind = _blind(t)
@@ -11555,7 +11554,7 @@ def _c8_expr(context: _Context, expr: str, k: int, depth: int = 0) -> str:
     if re.fullmatch(patterns[2], name) and len(args) == 1:
         kind = _c8_expr(context, args[0], k, depth)
         return kind if kind in ("base", "caminho") else ""
-    for pattern, overlaps, root in _C8_JUNCOES.get(lang, ()):
+    for pattern, overlaps, root in _C8_JOINS.get(lang, ()):
         if re.fullmatch(pattern, name) and len(args) >= 2:
             return _c8_join(context, args[0], args[1:], k, depth, overlaps, root)
     if lang == "go" and re.fullmatch(r"(?:filepath|path)\.Clean", name) and len(args) == 1:
@@ -11605,7 +11604,7 @@ def _c8_parts(text: str, separator: str) -> list[str]:
 
 def _c8_join(context: _Context, base: str, components: list[str], k: int, depth: int, overlaps: bool,
                root: bool) -> str:
-    """A join of `base` with `componentes`: "caminho" when the base is trusted and no component can leave it."""
+    """A join of `base` with `components`: "caminho" when the base is trusted and no component can leave it."""
     type_base = _c8_expr(context, base, k, depth)
     if type_base not in ("base", "caminho"):  # integration: a raw parameter is no base (closed-world callers refused)
         return ""
@@ -11852,7 +11851,7 @@ def _c8_binding_in_constructor(code: list[str], lines: list[str], definition: st
 
 
 def _c8_request(project_index, c: str, j: int, text: str, sources) -> bool:
-    """`texto` (arguments at line j of file c) reads a request source, directly or through a name bound from one in
+    """`text` (arguments at line j of file c) reads a request source, directly or through a name bound from one in
     the enclosing function."""
     if any(p.search(text) for p in sources):
         return True
@@ -11896,7 +11895,7 @@ def _c8_construction_with_request(project_index, lang: str, types: set, sources)
 
 
 def _c8_name(context: _Context, name: str, k: int, depth: int = 0) -> str:
-    """Kind of the name `nome` as read at line k."""
+    """Kind of the name `name` as read at line k."""
     if depth > _C8_DEPTH:
         return ""
     return _c8_memo(context, ("c8_nome", name, k), lambda: _c8_name_calc(context, name, k, depth))
@@ -11931,7 +11930,7 @@ def _c8_name_calc(context: _Context, name: str, k: int, depth: int) -> str:
 
 
 def _c8_pattern(context: _Context, name: str, start_index: int, k: int) -> int | None:
-    """Rust: the last line before k (in the function) that binds `nome` in an option/result pattern: `let Some(n) =
+    """Rust: the last line before k (in the function) that binds `name` in an option/result pattern: `let Some(n) =
     .. else`, `if let Some(n) =`, `while let Some(n) =`, or a match arm `Some(n) =>` (P2d)."""
     if context.language != "rust":
         return None
@@ -11948,7 +11947,7 @@ def _c8_pattern(context: _Context, name: str, start_index: int, k: int) -> int |
 
 
 def _c8_end_anonymous(code: list[str], i: int, start: int) -> int:
-    """Last line of an anonymous function whose header starts at column `inicio` of line i. Braces before the
+    """Last line of an anonymous function whose header starts at column `start` of line i. Braces before the
     header on that line (`}, async (req, res) => {` closing an options object) are not counted (cycle-8 fix: the
     callback used to end on its own header line)."""
     if not code[i][:start].strip().startswith("}"):
@@ -11964,7 +11963,7 @@ def _c8_end_anonymous(code: list[str], i: int, start: int) -> int:
 
 
 def _c8_bindings(context: _Context, name: str) -> list[int]:
-    """Lines of the file view that (re)bind `nome` (the `_constant_base` scan), computed once per file view and
+    """Lines of the file view that (re)bind `name` (the `_constant_base` scan), computed once per file view and
     name: once more sinks are credited, every later sink of a large file asked for the same whole-file scan."""
     memo = context.__dict__.setdefault("_c8_bindings", {})
     if name not in memo:
@@ -11976,7 +11975,7 @@ def _c8_bindings(context: _Context, name: str) -> list[int]:
 
 
 def _c8_parameter(context: _Context, name: str, start_index: int, end: int) -> bool:
-    """`nome` is a parameter of the function starting at ini and is never rebound in it."""
+    """`name` is a parameter of the function starting at ini and is never rebound in it."""
     head = " ".join(context.code[start_index:min(start_index + 6, end + 1)])
     head = head[:head.find("{")] if "{" in head else head
     if context.language == "python":  # integration: the header ends at `):` (the body's calls are no parameters)
@@ -11988,7 +11987,7 @@ def _c8_parameter(context: _Context, name: str, start_index: int, end: int) -> b
 
 
 def _c8_binding(context: _Context, name: str, j: int, k: int, depth: int) -> str:
-    """Kind given by the binding of `nome` at line j, valid at line k."""
+    """Kind given by the binding of `name` at line j, valid at line k."""
     code = context.code
     line = context.logical[j][0]
     n = re.escape(name)
@@ -12051,7 +12050,7 @@ def _c8_output(context: _Context, g: int, k: int) -> bool:
 
 
 def _c8_guards(context: _Context, name: str, k: int, last_assignment: int | None) -> str:
-    """Strongest kind proven for `nome` at line k by a dominating `if` that always exits, after its last binding:
+    """Strongest kind proven for `name` at line k by a dominating `if` that always exits, after its last binding:
     "caminho" (containment), "comp" (single-component checks), "pontos" (rejects "", "." and "..") or ""."""
     start_index, _, own = _scope(context, k)
     if not own:
@@ -12072,7 +12071,7 @@ def _c8_guards(context: _Context, name: str, k: int, last_assignment: int | None
 
 
 def _c8_condition(context: _Context, name: str, g: int, last_assignment: int | None) -> str:
-    """Kind proven for `nome` when the condition of the `if` at g is false (extra disjuncts only narrow)."""
+    """Kind proven for `name` when the condition of the `if` at g is false (extra disjuncts only narrow)."""
     condition = _condition(context, g)
     if condition is None:
         return ""
@@ -12206,7 +12205,7 @@ def _c8_base_normalized(context: _Context, base: str, k: int) -> bool:
 
 
 def _c8_regex_guard(context: _Context, name: str, p: str) -> bool:
-    """C4 (path profile): a negated full match of `nome` against a literal or constant regex whose language is a
+    """C4 (path profile): a negated full match of `name` against a literal or constant regex whose language is a
     subset of [A-Za-z0-9_.-] and rejects "", "." and ".."."""
     n, lang = re.escape(name), context.language
     shapes = {
@@ -12717,7 +12716,7 @@ def _c8_line(sinks, context: _Context, i: int) -> bool:
             return True
         text = context.logical[i][0]
         if context.language == "typescript":
-            text = _HEADER_SETA.sub(lambda m: " " * len(m.group(0)), text)
+            text = _ARROW_HEADER.sub(lambda m: " " * len(m.group(0)), text)
         blind = _blind(text)
         findings = [m for p in sinks for m in p.finditer(blind)]
         return bool(findings) and all(_c8_match(context, text, m, i) for m in findings)
@@ -12794,7 +12793,7 @@ def _ga_memo(index) -> dict:
 
 def _ga_definition(context: _Context, name: str, q: str, k: int):
     """(file, first line, last line) of the single analysed definition the call at line k resolves to (the same
-    resolution as `_Index.resumo`; Go: also a plain function of the same package directory), else None."""
+    resolution as `_Index.summary`; Go: also a plain function of the same package directory), else None."""
     project_index, language, path = context.index, context.language, context.path
     candidates = [d for d in project_index.defs(language, name) if d[0] == path or not _TEST.search(d[0])]
     q = q.strip()
@@ -12952,7 +12951,7 @@ class _GaContext(_Context):
 
 
 def _ga_return_ok(context: _Context, c: str, j: int, a: int, b: int, value: str) -> bool:
-    """The helper's file with this return replaced by the lens's synthetic sink of `valor`: the lens's own inline
+    """The helper's file with this return replaced by the lens's synthetic sink of `value`: the lens's own inline
     guards (dominating checks with exit, containment, allowlists) credit that sink."""
     project_index, lens_ = context.index, context.lens
     language, lines = project_index.files[c]
@@ -13129,7 +13128,7 @@ def _ga_deny(condition: str, python: bool) -> str | None:
     stripped = _without_texts(condition)
     if re.search(r"\|\||\bor\b", stripped) or _balance(condition) != 0:
         return None
-    parts, marker, level = [], 0, 0
+    parts, marker = [], 0
     separator = re.compile(r"\s+and\s+" if python else r"\s*&&\s*")
     for m in separator.finditer(stripped):
         before = stripped[:m.start()]
@@ -13473,7 +13472,7 @@ def _gb_without_joins(context: _Context, text: str, i: int) -> str:
 
 
 def _gb_start_receiver(text: str, end: int) -> int | None:
-    """Start of the receiver expression ending at `fim` (a dotted name or one wrapped call like `Path::new("x")`)."""
+    """Start of the receiver expression ending at `end` (a dotted name or one wrapped call like `Path::new("x")`)."""
     m = re.search(r"(?:(?:std::path::)?(?:PathBuf::from|Path::new)|Paths\.get|Path\.of)\([^()]*\)$|"
                   r"(?<![\w$.:])[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$", text[:end])
     return m.start() if m else None
@@ -13716,22 +13715,22 @@ _G3_BINDS = (r"^\s*(?:(?:let|const|var|final|val|mut|static|pub|private|public|p
 
 
 def _g3_rhs(context: _Context, name: str, j: int) -> str | None:
-    """Right-hand side of the (single) binding of `nome` at line j (whole statement), or None."""
+    """Right-hand side of the (single) binding of `name` at line j (whole statement), or None."""
     text, _ = _g3_statement(context.code, j)
     m = re.match(_G3_BINDS.format(n=re.escape(name)), text, re.S)
     return m.group("r").strip() if m else None
 
 
 def _g3_bindings(context: _Context, name: str, start_index: int, end: int) -> list[int]:
-    """Lines of the function that (re)bind or mutate `nome` (assignments, `x.f = ..`, `x[k] = ..`, setters, push)."""
+    """Lines of the function that (re)bind or mutate `name` (assignments, `x.f = ..`, `x[k] = ..`, setters, push)."""
     n = re.escape(name)
     mutates = re.compile(r"(?<![\w$.])" + n + r"\s*(?:\.\s*\w+\s*|\[[^\]\n]*\]\s*)(?:[-+*/|&]|<<|>>)?=(?![=>])|"
                       r"(?<![\w$.])" + n + r"\s*\.\s*(?:set_\w+|set[A-Z]\w*|clear|remove|discard|pop|delete|"
                       r"splice|unshift)\s*\(|\bdelete\(\s*" + n + r"\s*,")
-    continua = _g3_continuations(context)
+    continuations = _g3_continuations(context)
     walrus = re.compile(r"(?<![\w$.])" + n + r"\s*:=")
     return [j for j in range(start_index, end + 1)
-            if (_reassigns(context.code[j], name) if j not in continua else walrus.search(_without_texts(context.code[j])))
+            if (_reassigns(context.code[j], name) if j not in continuations else walrus.search(_without_texts(context.code[j])))
             or mutates.search(_without_texts(context.code[j]))]
 
 
@@ -13783,7 +13782,7 @@ def _g3_fn_rust(context: _Context, i: int) -> tuple[int, int, bool] | None:
 
 
 def _g3_unique(context: _Context, name: str, i: int) -> tuple[int, str] | None:
-    """(line, rhs) of the only binding of local `nome` in the function of line i, placed before i, never mutated."""
+    """(line, rhs) of the only binding of local `name` in the function of line i, placed before i, never mutated."""
     start_index, end, own = _g3_scope(context, i)
     if not own or not re.fullmatch(r"[A-Za-z_]\w*", name or ""):
         return None
@@ -13869,17 +13868,17 @@ def _g3_negation(clause: str) -> tuple[str, bool]:
         c, neg = _without_parentheses_external(m.group("x")), not neg
 
 
-_G3_SEGUE = re.compile(r"follow_redirects\s*=\s*True|allow_redirects\s*=\s*True|Redirect\.(?:ALWAYS|NORMAL)\b|"
+_G3_FOLLOWS = re.compile(r"follow_redirects\s*=\s*True|allow_redirects\s*=\s*True|Redirect\.(?:ALWAYS|NORMAL)\b|"
                        r"CheckRedirect\s*:\s*func\s*\([^)]*\)\s*error\s*\{\s*return\s+nil\b|redirect\s*:\s*[\"']follow[\"']|"
                        r"followRedirects?\s*:\s*true|maxRedirects\s*:\s*[1-9]|redirect::Policy::(?:limited|custom)|"
                        r"\.redirect\(\s*(?:reqwest::)?(?:redirect::)?Policy::(?:limited|custom)")
 
 
-def _g3_segue_redirects(context: _Context) -> bool:
+def _g3_follows_redirects(context: _Context) -> bool:
     """The file visibly configures some client to follow redirects (defaults are neither credited nor penalized)."""
     def calculate():
         _g3_spend(context, context.text)
-        return any(_G3_SEGUE.search(l) for l in context.code)
+        return any(_G3_FOLLOWS.search(l) for l in context.code)
     return _g3_memo(context, ("segue",), calculate)
 
 
@@ -13937,7 +13936,7 @@ def _g3_parse(lang: str, rhs: str) -> list[str] | None:
 
 
 def _g3_parsed(context: _Context, name: str, i: int) -> int | None:
-    """Line of the only binding of `nome` (function of line i, before i, never mutated) to a URL parse."""
+    """Line of the only binding of `name` (function of line i, before i, never mutated) to a URL parse."""
     u = _g3_unique(context, name, i)
     return u[0] if u and _g3_parse(context.language, u[1]) is not None else None
 
@@ -13981,7 +13980,7 @@ _G3_ITEMS = r"\s*(?:(?:\"[^\"\\\n]+\"|'[^'\\\n]+')\s*,\s*)*(?:\"[^\"\\\n]+\"|'[^
 
 
 def _g3_collection(context: _Context, name: str) -> bool:
-    """C1 rule 3: `nome` is a file-level constant collection of string literals (set/frozenset/tuple/list, Set.of,
+    """C1 rule 3: `name` is a file-level constant collection of string literals (set/frozenset/tuple/list, Set.of,
     new Set([..]), array literal, map[string]bool{..: true}, Rust array/HashSet::from), bound once in the analysed
     files, never mutated. A Python str (substring `in`) is not a collection."""
     def calculate():
@@ -14028,7 +14027,7 @@ def _g3_memo_selection(context: _Context, key: tuple, calculation):
 
 
 def _g3_mutators(context: _Context, name: str) -> tuple[frozenset, frozenset]:
-    """Analysed files that may mutate or rebind module constant `nome`: a mutating method call, an item write, or a
+    """Analysed files that may mutate or rebind module constant `name`: a mutating method call, an item write, or a
     qualified rebinding (`mod.NAME = ..`); second item: Go files with an unqualified write (package scope is shared)."""
     def calculate():
         n = re.escape(name)
@@ -14200,7 +14199,7 @@ def _g3_reconstruction(context: _Context, rhs: str, i: int) -> str | None:
 
 
 def _g3_t_reconstructed(context: _Context, name: str, i: int) -> str | None:
-    """`nome` is first bound to a rebuild (rule 6) and then only extended with `+=` of P's parts: returns P."""
+    """`name` is first bound to a rebuild (rule 6) and then only extended with `+=` of P's parts: returns P."""
     start_index, end, own = _g3_scope(context, i)
     if not own or not re.fullmatch(r"[A-Za-z_]\w*", name):
         return None
@@ -14236,7 +14235,7 @@ def _g3_c1_line(sinks, context: _Context, i: int) -> bool:
     """C1 at sink line i: every sink match is either a request taking a guarded P (or its rebuild), the rebuild
     binding itself, or the parse site of a P whose every consuming request sink is credited (rule 8)."""
     def calculate():
-        if _g3_segue_redirects(context):
+        if _g3_follows_redirects(context):
             return False
         logic = context.logical[i][0]
         findings = [m for p in sinks for m in p.finditer(logic)]
@@ -14413,14 +14412,14 @@ def _g3_c8_helper(context: _Context, expr: str) -> bool:
         text = "\n".join(context.code[a:b + 1])
         if re.search(r"(?<![\w$])return\b", _without_texts(text)):
             return False
-        cauda = _body_rust(text)
-        return bool(cauda) and cauda.startswith("match") and _g3_c8_match(context, cauda, b)
+        tail_expression = _body_rust(text)
+        return bool(tail_expression) and tail_expression.startswith("match") and _g3_c8_match(context, tail_expression, b)
     return _g3_memo(context, ("c8_aj", m.group("f")), calculate)
 
 
 def _g3_c8_line(sinks, context: _Context, i: int) -> bool:
     """C8 at line i: every request sink takes T (or its serialization) proven by `_g3_c8_target`."""
-    if _g3_segue_redirects(context):
+    if _g3_follows_redirects(context):
         return False
     logic = context.logical[i][0]
     findings = [m for p in sinks for m in p.finditer(logic)]
@@ -14605,7 +14604,7 @@ def _g3_c4_line(sinks, context: _Context, i: int) -> bool:
 # ---------------------------------------------------------------- C5: connect-time IP validation hook (Go)
 
 def _g3_go_block(context: _Context, name: str) -> str | None:
-    """Text of the single binding of Go name `nome` in the file (composite literal joined), or None."""
+    """Text of the single binding of Go name `name` in the file (composite literal joined), or None."""
     bindings = _g3_bindings(context, name, 0, len(context.code) - 1)
     if len(bindings) != 1 or context.index is None or _g3_mutators(context, name)[1] - {context.path}:
         return None
@@ -14613,7 +14612,7 @@ def _g3_go_block(context: _Context, name: str) -> str | None:
 
 
 def _g3_control_go(context: _Context, name: str) -> bool:
-    """C5 rule 3: same-file func `nome` parses its address and returns an error when the ip is nil or loopback,
+    """C5 rule 3: same-file func `name` parses its address and returns an error when the ip is nil or loopback,
     private, link-local unicast or unspecified (no earlier `return nil`)."""
     def calculate():
         defs = [(a, b) for n, a, b in context.index.functions(context.path) if n == name]
@@ -14646,7 +14645,7 @@ def _g3_control_go(context: _Context, name: str) -> bool:
 
 
 def _g3_client_go(context: _Context, name: str) -> bool:
-    """C5 rules 1-2: Go client `nome` (single binding) is `&http.Client{.. Transport: &http.Transport{DialContext:
+    """C5 rules 1-2: Go client `name` (single binding) is `&http.Client{.. Transport: &http.Transport{DialContext:
     (&net.Dialer{.. Control: F}).DialContext ..}}` (Transport/Dialer possibly through one named binding each), with no
     Proxy other than nil."""
     def calculate():
@@ -14678,7 +14677,7 @@ def _g3_client_go(context: _Context, name: str) -> bool:
 
 
 def _g3_def_ts(context: _Context, name: str) -> str | None:
-    """Text of the only same-file TS definition of `nome` (function or const arrow), or None."""
+    """Text of the only same-file TS definition of `name` (function or const arrow), or None."""
     defs = [(a, b) for n, a, b in context.index.functions(context.path) if n == name]
     if len(defs) != 1 or len(_g3_bindings(context, name, 0, len(context.code) - 1)) > 1:
         return None
@@ -14700,7 +14699,7 @@ def _g3_predicate_ts(context: _Context, expr: str, var: str) -> bool:
 
 
 def _g3_lookup_ts(context: _Context, name: str) -> bool:
-    """C5 (TS) rule 2: same-file lookup `nome` calls `dns.lookup(h, {all: true}, ..)` and fails (returns the callback
+    """C5 (TS) rule 2: same-file lookup `name` calls `dns.lookup(h, {all: true}, ..)` and fails (returns the callback
     with an Error) unless `.every(pred)` holds over the addresses."""
     def calculate():
         body = _g3_def_ts(context, name)
@@ -14876,7 +14875,7 @@ _G3_DANGEROUS = {"noent": "true", "dtdload": "true", "nonet": "false", "dtdvalid
 
 
 def _g3_object_base(context: _Context, code: list[str], name: str, keys: set[str]) -> bool:
-    """File-level `const nome = { .. }` literal, bound once, never mutated, setting every key of `chaves` safe."""
+    """File-level `const nome = { .. }` literal, bound once, never mutated, setting every key of `keys` safe."""
     bindings = [j for j, l in enumerate(code) if _reassigns(l, name)]
     if len(bindings) != 1 or not re.match(r"\s*(?:export\s+)?const\s+" + re.escape(name) + r"\b", code[bindings[0]]):
         return False

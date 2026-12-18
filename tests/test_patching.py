@@ -365,7 +365,7 @@ def test_ast_distinguishes_text_from_call() -> None:
     assert validate(create("pkg/ok.py", lines)).accepted is True
 
 
-def _diff_cauda(path: str, base: list[str], new: str) -> str:
+def _tail_diff(path: str, base: list[str], new: str) -> str:
     n = len(base)
     context = "".join(f" {l}\n" for l in base[-3:])
     return (f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
@@ -381,7 +381,7 @@ def _write(root: Path, lines: list[str]) -> Path:
 
 def test_applied_patch_resolves_alias_outside_hunk(tmp_path) -> None:
     base = ["import os as sistema", "", "", "", "", "def f():", "    return 1"]
-    diff = _diff_cauda("pkg/modulo.py", base, "sistema._exit(0)")
+    diff = _tail_diff("pkg/modulo.py", base, "sistema._exit(0)")
     assert validate(diff).accepted is True  # The isolated fragment does not reveal the alias.
     _write(tmp_path, [*base, "sistema._exit(0)"])
     assert any("saída forçada" in m for m in patching.applied_reasons(tmp_path, diff))
@@ -389,7 +389,7 @@ def test_applied_patch_resolves_alias_outside_hunk(tmp_path) -> None:
 
 def test_applied_patch_ignores_existing_use_and_rejects_parse_error(tmp_path) -> None:
     base = ["import sys", "", "", "", "sys.exit(main())", "", "x = 1"]
-    diff = _diff_cauda("pkg/modulo.py", base, "y = 2")
+    diff = _tail_diff("pkg/modulo.py", base, "y = 2")
     _write(tmp_path, [*base, "y = 2"])
     assert patching.applied_reasons(tmp_path, diff) == []
     _write(tmp_path, ["def quebrado(:", *base, "y = 2"])

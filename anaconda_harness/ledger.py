@@ -477,24 +477,24 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
         conn.executemany("""INSERT INTO anaconda_git_blobs VALUES (?, ?, ?, ?)
             ON CONFLICT(repository, path) DO UPDATE SET oid = excluded.oid, digest = excluded.digest""",
             blob_rows)
-        for position, (finding_id, identity, legacy_id, legacy_identity, observation, finding_json) in enumerate(findings):
+        for position, (finding_id, identity_json, legacy_id, legacy_identity, observation, finding_json) in enumerate(findings):
             existing = conn.execute(
                 "SELECT 1 FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
             ).fetchone()
             if existing is None and legacy_id and _legacy_matches(conn, legacy_id, legacy_identity, observation):
-                finding_id, identity = legacy_id, legacy_identity
+                finding_id, identity_json = legacy_id, legacy_identity
                 finding = json.loads(finding_json)
                 finding["finding_id"] = finding_id
                 finding_json = _json(finding)
             inserted = conn.execute(
                 "INSERT INTO anaconda_findings VALUES (?, ?) ON CONFLICT(finding_id) DO NOTHING",
-                (finding_id, identity),
+                (finding_id, identity_json),
             )
             if not inserted.rowcount:
                 existing = conn.execute(
                     "SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
                 ).fetchone()
-                if existing[0] != identity:
+                if existing[0] != identity_json:
                     raise ValueError("finding identity conflict")
             conn.execute("INSERT INTO anaconda_audit_findings VALUES (?, ?, ?, ?)",
                          (audit_id, finding_id, position, finding_json))

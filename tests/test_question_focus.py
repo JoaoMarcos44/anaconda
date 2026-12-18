@@ -1,7 +1,5 @@
 """Question focus: the cited target body is sliced around the statements the question points at."""
 
-import pytest
-
 from anaconda_harness import conversation, envelope, question_focus
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.conversation import GitScope

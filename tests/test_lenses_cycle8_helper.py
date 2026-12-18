@@ -211,7 +211,7 @@ def test_ga_path_credited(name):
     assert "caminho" not in _lenses(CREDITS_PATH[name]), name
 
 
-MANTEM_PATH = {
+RETAINED_PATHS = {
     # the helper hands the raw input back on one path
     "ts-cru-num-caminho": _ts(TS_HELPER.replace('''  if (!tenantRoot.startsWith(INVOICE_ROOT + path.sep)) {
     return null;
@@ -286,9 +286,9 @@ def download():''')},
 
 @pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(
     strict=True, reason="pre-existing: _de_ajudante (not G-A) credits a helper shadowed by a local binding"))
-    if n.endswith("-xfail") else n for n in sorted(MANTEM_PATH)])
+    if n.endswith("-xfail") else n for n in sorted(RETAINED_PATHS)])
 def test_ga_path_retained(name):
-    assert "caminho" in _lenses(MANTEM_PATH[name]), name
+    assert "caminho" in _lenses(RETAINED_PATHS[name]), name
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -342,10 +342,10 @@ def test_ga_ssrf_credited():
 
 
 def test_ga_ssrf_retained():
-    cru = PY_SSRF.replace('''        return None
+    raw_source = PY_SSRF.replace('''        return None
     return raw''', '''        return raw
     return raw''')
-    assert "ssrf_xxe_redirect" in _lenses({"app/fetch.py": cru})
+    assert "ssrf_xxe_redirect" in _lenses({"app/fetch.py": raw_source})
     without_exclusion = PY_SSRF.replace('''    if not url:
         abort(400)
 ''', "")
@@ -542,12 +542,12 @@ def test_ga_java():
         }
 ''', "")
     assert "caminho" in _lenses({"src/main/java/com/app/docs/DocStore.java": without_exclusion})
-    cru = JAVA_HELPER.replace('''            return null;
+    raw_source = JAVA_HELPER.replace('''            return null;
         }
         return candidate;''', '''            return Paths.get(name);
         }
         return candidate;''')
-    assert "caminho" in _lenses({"src/main/java/com/app/docs/DocStore.java": cru})
+    assert "caminho" in _lenses({"src/main/java/com/app/docs/DocStore.java": raw_source})
 
 
 # ---------------------------------------------------------------------------------------------------------------

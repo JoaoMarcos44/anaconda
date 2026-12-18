@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import textwrap
 from types import SimpleNamespace
@@ -18,7 +17,6 @@ from unittest.mock import patch
 import venv
 import zipfile
 
-from anaconda_harness.updater import update_package
 from anaconda_harness import updater
 
 
