@@ -1743,37 +1743,42 @@ def _join_companion(text, merged, path, rows, source, role):
     return text + "\n" + _numbered_source(role, {"path": path, "lines": list(rows.items())})
 
 
-def _with_companions(context, companions, budget):
-    """Call sites of a caller named in the question (or of an outer frame) join the context.
-
-    Try each in mention order. A caller that does not fit must not crowd out a smaller one.
-    """
-    best = context
+def _companion_choices(companions):
+    """Try all requested calls before expanding any of them with optional text."""
+    expansions = []
     for definition, rows, source in companions:
-        shared = dict(best.lines_by_path)
-        prefix = best.text
-        choices = (rows,)
         if isinstance(rows, question_focus.CallSite):
-            for path, (proof, package) in rows.exports.items():
-                prefix = _join_companion(prefix, shared, path, proof, package, "reexportação")
-                if prefix is None:
-                    break
+            yield definition, rows.required_rows(), source, rows.exports
+            if rows.optional:
+                expansions.append((definition, rows.rows, source, rows.exports))
+        else:
+            yield definition, rows, source, {}
+    yield from expansions
+
+
+def _with_companions(context, companions, budget):
+    """Fit callers in mention order. A caller and its reexports enter or leave together."""
+    best = context
+    for definition, rows, source, exports in _companion_choices(companions):
+        merged = dict(best.lines_by_path)
+        prefix = best.text
+        for path, (proof, package) in exports.items():
+            prefix = _join_companion(prefix, merged, path, proof, package, "reexportação")
             if prefix is None:
-                continue
-            choices = rows.choices()
-        for option in choices:
-            merged = shared.copy()
-            text = _join_companion(prefix, merged, definition.path, option, source,
-                                   f"chamador ou símbolo citado: {definition.name}")
-            if text is None or text == best.text:
-                continue
-            lines = merged[context.paths[0]] if context.lines else context.lines
-            # A longer follow-up can drop optional lines before losing the caller.
-            candidate = SourceContext(context.revision, tuple(merged), text, lines, context,
-                                      fallback_factory=lambda previous=best: previous,
-                                      lines_by_path=tuple(merged.items()), restorable=context.restorable)
-            if candidate.size_bytes <= budget:
-                best = candidate
+                break
+        if prefix is None:
+            continue
+        text = _join_companion(prefix, merged, definition.path, rows, source,
+                               f"chamador ou símbolo citado: {definition.name}")
+        if text is None or text == best.text:
+            continue
+        lines = merged[context.paths[0]] if context.lines else context.lines
+        # A longer follow-up drops expansions first, retaining the approved call sites.
+        candidate = SourceContext(context.revision, tuple(merged), text, lines, context,
+                                  fallback_factory=lambda previous=best: previous,
+                                  lines_by_path=tuple(merged.items()), restorable=context.restorable)
+        if candidate.size_bytes <= budget:
+            best = candidate
     return best
 
 
