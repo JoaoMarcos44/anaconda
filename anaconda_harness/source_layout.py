@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 
+from .python_parsing import parse_module
+
 _PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, OverflowError)
 
 _GO_PACKAGE = re.compile(r"^[ \t]*package[ \t]+(\w+)", re.MULTILINE)
@@ -44,7 +46,7 @@ def _python_layout(source):
     """Lines inside multi-line strings are protected; tokenizer and parser must both accept the file."""
     text = _normalized(source).removeprefix("\ufeff")
     try:
-        tree = ast.parse(text)
+        tree = parse_module(text)
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
         return None

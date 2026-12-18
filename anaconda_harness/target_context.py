@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from . import chat_context, cross_file, envelope, java_context
 from .review import ProviderError
 from .slicing import _conversation_source_variants, parse_source, physical_lines
+from .python_parsing import parse_module
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
 from .chat_context import (
@@ -136,7 +137,7 @@ def _definition_lines(source, names):
     if not lines:
         return lines
     try:
-        tree = ast.parse(source)
+        tree = parse_module(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return lines
     for node in ast.walk(tree):

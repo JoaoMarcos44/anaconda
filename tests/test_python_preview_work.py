@@ -1,0 +1,100 @@
+"""Bound Python work within a single context build, with no retained session parser state."""
+import ast
+from collections import Counter
+import gc
+import weakref
+from unittest.mock import patch
+
+import pytest
+
+from anaconda_harness import python_calls
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
+from anaconda_harness.experiment_data import fixture_repository
+
+TARGET = "shop/calc.py"
+CALLER = "shop/cart.py"
+QUESTION = "Explain total() in shop/calc.py for `checkout` and `invoice`"
+FILES = {
+    TARGET: "def total(): return 17  # preço\n" + "".join(f"def other_{i}(): return {i}\n" for i in range(180)),
+    CALLER: "from .calc import total as fee\ndef checkout(): return fee() * 2\ndef invoice(): return fee() * 3\n",
+}
+
+
+@pytest.fixture
+def scope(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, FILES, "Two mentions in one file [skip ci]")
+    return GitScope(repo, ".", tmp_path / "profile")
+
+
+def test_each_source_and_caller_import_map_are_analyzed_once_per_preview(scope, monkeypatch):
+    counts, modules = Counter(), Counter()
+    parse, bindings = ast.parse, python_calls._module_bindings
+
+    def observe(text, *args, **kwargs):
+        for path, source in FILES.items():
+            if source == text:
+                counts[path] += 1
+        return parse(text, *args, **kwargs)
+
+    def record(path, node, *args, **kwargs):
+        if isinstance(node, ast.Module):
+            modules[path] += 1
+        return bindings(path, node, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", observe)
+    monkeypatch.setattr(python_calls, "_module_bindings", record)
+    chat = Conversation()
+    for turn in (1, 2):
+        preview = chat.preview(QUESTION, ChatSettings(budget=4000), scope)
+        assert dict(preview.lines_by_path) == {TARGET: (1,), CALLER: (1, 2, 3)}
+        assert counts == {TARGET: turn, CALLER: turn}
+        assert modules[CALLER] == turn
+    assert not chat.history and chat.context is None
+
+
+def test_interrupted_preview_releases_the_parsed_modules(scope, monkeypatch):
+    seen = []
+    parse = ast.parse
+
+    def watch(text, *args, **kwargs):
+        tree = parse(text, *args, **kwargs)
+        if text in FILES.values():
+            seen.append(weakref.ref(tree))
+        return tree
+
+    monkeypatch.setattr(ast, "parse", watch)
+    chat = Conversation()
+    with patch.object(python_calls, "_module_bindings", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            chat.preview(QUESTION, ChatSettings(budget=4000), scope)
+    gc.collect()
+    assert seen and all(ref() is None for ref in seen)
+    with patch.object(Prompt, "submit", side_effect=AssertionError("provider")):
+        assert CALLER in dict(chat.preview(QUESTION, ChatSettings(budget=4000), scope).lines_by_path)
+
+
+def test_parse_reuse_is_bounded_and_ends_even_for_a_copied_context():
+    from contextvars import copy_context
+
+    from anaconda_harness.python_bindings import parse_source
+    from anaconda_harness.python_parsing import reuse_module_trees
+    from anaconda_harness.snapshot import MAX_FILE_BYTES
+
+    code = "price"
+    large = "# " + "é" * (MAX_FILE_BYTES // 2)
+    with reuse_module_trees():
+        saved = copy_context()
+        outer = parse_source(code)
+        assert parse_source(code) is outer
+        assert isinstance(parse_source(code, mode="eval"), ast.Expression)
+        with reuse_module_trees():
+            assert parse_source(code) is not outer
+        assert parse_source(code) is outer
+        assert parse_source(large) is not parse_source(large)
+        for i in range(4):
+            parse_source(f"other_{i}")
+        assert parse_source(code) is not outer
+
+    assert parse_source(code) is not parse_source(code)
+    assert saved.run(parse_source, code) is not saved.run(parse_source, code)

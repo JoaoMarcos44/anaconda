@@ -26,6 +26,8 @@ class PythonTargets:
         self.modules = {}
         self.definitions = set()
         self.owners = {}
+        self._verified = {}
+        self._caller_bindings = {}
         for path in files:
             if path.casefold().endswith(".py"):
                 for name in _aliases(_module(path), scope):
@@ -46,8 +48,20 @@ class PythonTargets:
                     continue
         return _ImportIndex(self.modules, self.definitions, packages.items())
 
+    def call_scope(self, path, tree, function):
+        """Share the module map across callers in one question. Local writes belong to each function."""
+        if path not in self._caller_bindings:
+            self._caller_bindings[path] = self.imports.bindings(path, tree)
+        return _CallScope(self._caller_bindings[path], path, function, self.imports)
+
     def has_binding(self, path, owner, leaf):
-        """Check that the selected declaration still owns its name in the module."""
+        """Check each requested declaration once against this inventory."""
+        key = path, owner, leaf
+        if key not in self._verified:
+            self._verified[key] = self._check_binding(path, owner, leaf)
+        return self._verified[key]
+
+    def _check_binding(self, path, owner, leaf):
         if (path, owner) not in self.owners.get(leaf, ()):
             return False
         tree = parse_source(self.files[path])
@@ -126,8 +140,7 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
         parameter = _method_receiver(function)
     scope = None
     if python_target:
-        module = targets.imports.bindings(caller.path, tree)
-        scope = _CallScope(module, caller.path, function, targets.imports)
+        scope = targets.call_scope(caller.path, tree, function)
     # A unique free function may appear as a bare call in a file with no competing binding.
     allow_bare = False
     if scope and not owner and caller.path != target_path and not scope.origin(leaf):

@@ -18,6 +18,7 @@ from pathlib import PurePosixPath
 
 from .architecture import _aliases, _module, _relative_base
 from .privacy import privacy_flags
+from .python_parsing import parse_module
 from .snapshot import read_inventory
 
 from .source_layout import (
@@ -562,7 +563,7 @@ _CONSTANT_DEFINITIONS[".tsx"] = _CONSTANT_DEFINITIONS[".ts"]
 
 def _python_imported(source):
     try:
-        tree = ast.parse(_normalized(source))
+        tree = parse_module(_normalized(source))
     except _PARSE_ERRORS:
         return []
     return [(alias.name, "." * node.level + (node.module or "")) for node in tree.body
