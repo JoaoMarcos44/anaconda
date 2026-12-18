@@ -91,6 +91,26 @@ class Control:
         return self.observation(commit, destinations, previews)
 
 
+def observations(scenarios, measured):
+    """Keep measured positions and costs only. Bind the reconstruction to the original fixture text."""
+    controls = {}
+    catalog = {}
+    for name, scenario in scenarios.items():
+        rows, sources = {}, {}
+        for role, observed in measured[name].items():
+            sources[role] = Control.create(scenario, role).files
+            rows[role] = {
+                "commit": observed["commit"], "destinations": observed["destinations"],
+                "previews": {
+                    budget: {k: row[k] for k in ("selected_lines", "prompt_bytes", "prompt_tokens") if k in row}
+                    for budget, row in observed["previews"].items()
+                },
+            }
+        controls[name] = rows
+        catalog[name] = (scenario.red, scenario.blue, sources)
+    return {"catalog_sha256": digest(catalog), "controls": controls}
+
+
 def fingerprint(scenarios, measured):
     manifest = {}
     for name, scenario in scenarios.items():

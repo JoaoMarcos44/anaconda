@@ -30,6 +30,10 @@ def add_parser(sub, suites):
                       help="consultar ou comparar uma medição original salva, sem Git ou nova execução")
     pick.add_argument("--repeat", action=_SingleValue, type=Path, metavar="JSON",
                       help="medir novamente os cenários e orçamentos de um relatório original")
+    p.add_argument("--keep-evidence", action="store_true",
+                   help="guardar no JSON as linhas, destinos e custos dos controles de cada par")
+    p.add_argument("--inspect", action=_SingleValue, metavar="ID",
+                   help="com --from-report, examinar um par salvo com --keep-evidence sem executar Git")
     p.add_argument("--failed-only", action="store_true",
                    help="com --repeat, medir só os pares com falhas de seleção ou evidência")
     p.add_argument("--report-sha256", action=_SingleValue, type=str.lower, metavar="SHA256",
@@ -52,6 +56,8 @@ def add_parser(sub, suites):
 
 
 def _validate_list(args):
+    if args.inspect is not None:
+        raise ValueError("--inspect exige --from-report.")
     if args.failed_only:
         raise ValueError("--failed-only exige --repeat.")
     if args.format == "compact":
@@ -69,6 +75,8 @@ def _validate_list(args):
 def run(args):
     from . import experiment_purple
 
+    if args.keep_evidence and (args.list or args.format != "json"):
+        raise ValueError("--keep-evidence exige uma medição com saída JSON completa.")
     if args.list:
         _validate_list(args)
         value = experiment_purple.catalog(args.suite or "core")
@@ -79,6 +87,7 @@ def run(args):
             max_byte_growth=args.max_byte_growth, max_token_growth=args.max_token_growth,
             breakdown=args.breakdown, max_pair_byte_growth=args.max_pair_byte_growth,
             max_pair_token_growth=args.max_pair_token_growth, repeat=args.repeat, failed_only=args.failed_only,
+            keep_evidence=args.keep_evidence, inspect=args.inspect,
         )
 
     if args.format == "html":

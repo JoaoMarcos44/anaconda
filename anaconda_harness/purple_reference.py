@@ -58,6 +58,8 @@ def settings(report, breakdown, *, source="--from-report"):
         fields.add("pair_costs")
     if len(scenarios) == 1:
         fields.add("evidence")
+    elif "observations" in report:
+        fields.add("observations")
     if report.keys() != fields:
         raise ValueError("Campos incompatíveis no relatório salvo.")
     validate(report, suite, scenarios, budgets, method, breakdown)
@@ -170,7 +172,7 @@ def budget_changes(groups, budgets):
     return changes
 
 
-def compare(saved, report):
+def compare(saved, report, *, original_sha256=None):
     # The input digest includes the actual fixture commits and cannot be checked in advance.
     if saved["inputs_sha256"] != report["inputs_sha256"]:
         raise ValueError("Referência incompatível. Confira as entradas e os grupos de comparação.")
@@ -183,7 +185,8 @@ def compare(saved, report):
         for metric in ("prompt_bytes", "prompt_tokens"):
             if metric in current:
                 delta.setdefault(name, {})[metric] = current[metric] - prior[metric]
-    comparison = {"baseline_sha256": saved["report_sha256"], "changes": changes, "cost_delta": delta}
+    # Refer to the file that was validated, even when the comparison only uses a single pair from it.
+    comparison = {"baseline_sha256": original_sha256 or saved["report_sha256"], "changes": changes, "cost_delta": delta}
     if "pair_costs" in report:
         comparison["pair_cost_delta"] = purple_costs.changes(saved["pair_costs"], report["pair_costs"])
     return comparison
