@@ -469,7 +469,27 @@ def _preferred_method(question, name, path_spans):
 
 
 class _AdjacentNames(tuple):
-    """Names recognized only beside the cited file: when unproven, the whole file is sent."""
+    """Try these names in order in the cited file, then fall back to the file."""
+
+
+def _single_symbol(names):
+    return len(names) == 1 or isinstance(names, _AdjacentNames)
+
+
+_CALL_FOR = re.compile(
+    r"(?<![\w.:`])(`?)([^\W\d]\w*)\(\)\1(?:[ \t]+\w+)*?[ \t]+(?:for|para)[ \t]+`([^`\n]+)`", re.I
+)
+
+
+def _adjacent_python_names(question, adjacent, path_spans):
+    """In 'total() for `checkout` in calc.py', either function may live in the cited file."""
+    if adjacent.isidentifier() and question.count("()") == 1:
+        pair = _CALL_FOR.search(question)
+        if (pair and pair[3] == adjacent and pair[2] != adjacent and pair[2].isidentifier()
+                and _ADJACENT_BEFORE.fullmatch(question, pair.end(), path_spans[0][0])):
+            # Keep both in the conversation key. A different callee needs a new selection.
+            return _AdjacentNames((adjacent, pair[2]))
+    return _AdjacentNames((adjacent,))
 
 
 def _adjacent_target(question, path_spans, suffix):
@@ -694,6 +714,8 @@ def _question_target(question, *, java_scope="", go_scope=""):
             or suffix == ".java" and _NEW_JAVA_METHOD_PREFIX.search(question)):
         adjacent = ""
     go_method = _go_qualified_reference(question, definitions, path_spans) if suffix == ".go" else ""
+    if adjacent and not explicit and suffix == ".py":
+        return tuple(paths), _adjacent_python_names(question, adjacent, path_spans)
     if adjacent:
         functions = {adjacent}
     elif go_method:
@@ -747,7 +769,7 @@ class _UnresolvedName(ValueError):
 
 
 def _resolve_named_targets(files, root, functions, requested):
-    """Add files containing the requested definitions and return Java spans."""
+    """Resolve the requested definitions, returning Java spans and the selected names."""
     resolved = {name: set() for name in functions}
     java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
     possible = ({p: s for p, s in java_sources.items() if _may_declare_java(s, functions[0])}
@@ -772,7 +794,7 @@ def _resolve_named_targets(files, root, functions, requested):
         if len(matches) != 1:
             raise ValueError("Método Java qualificado ausente ou ambíguo. Confira a classe ou cite o arquivo Java.")
         requested.update(matches)
-        return java_methods
+        return java_methods, functions
     for path, source in files.items():
         if not path.casefold().endswith(".py"):
             continue
@@ -783,10 +805,14 @@ def _resolve_named_targets(files, root, functions, requested):
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
                 resolved[node.name].add(path)
+    if isinstance(functions, _AdjacentNames) and len(functions) > 1:
+        selected = next((name for name in functions if resolved[name]), functions[0])
+        functions = (selected,)
+        resolved = {selected: resolved[selected]}
     named_files = bool(requested)
     # Explicit files can still supply full source when Java methods could not be indexed.
     if named_files and not java_methods and not any(path.casefold().endswith(".py") for path in requested):
-        return java_methods
+        return java_methods, functions
     for paths in resolved.values():
         if not paths or (not named_files and len(paths) != 1):
             if java_methods is None:
@@ -795,7 +821,7 @@ def _resolve_named_targets(files, root, functions, requested):
                 raise ValueError("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
             raise _UnresolvedName("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
         requested.update(paths)
-    return java_methods
+    return java_methods, functions
 
 
 class _MissingTarget(ValueError):
@@ -1682,12 +1708,11 @@ def _inferred_target(index, question, target):
         return None
 
 
-def _with_named_callers(index, question, target, context, budget, *, previous=None):
+def _with_named_callers(index, question, functions, context, budget, *, previous=None):
     """Explicit route: callers of the target the question names send their call sites (never other symbols).
 
     A refinement over untrusted text: an ambiguous name, any failure or the time budget leaves the context as is.
     """
-    _, functions = target
     if len(functions) != 1 or not question or not context.paths or context.reference_paths:
         return context
     leaf = functions[0].replace("::", ".").rsplit(".", 1)[-1]
@@ -1783,6 +1808,7 @@ def _with_companions(context, companions, budget):
 
 
 def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False, question=""):
+    """Return the captured context and the names that actually resolved in it."""
     filenames, functions = target
     adjacent = isinstance(functions, _AdjacentNames)
     cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
@@ -1821,7 +1847,7 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
     java_methods = {}
     if functions and not language_qualified:
         try:
-            java_methods = _resolve_named_targets(snapshot.files, revision.root, functions, requested)
+            java_methods, functions = _resolve_named_targets(snapshot.files, revision.root, functions, requested)
         except ValueError as error:
             if adjacent:
                 # Fall back to the cited file alone, reusing its snapshot and the file-only routing rules.
@@ -1844,7 +1870,7 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         # Only a lookup restricted to the target file proves its same-file dependency closure.
         java_methods = find_methods(files, functions, revision.root)
     if mixed:
-        return _java_reference_context(files, revision, functions[0], budget, java_methods)
+        return _java_reference_context(files, revision, functions[0], budget, java_methods), functions
     full = None
     if oversized:
         budget = min(budget, MAX_FILE_BYTES)
@@ -1852,10 +1878,10 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         text = _source_json(files, _FULL_HEADER)
         if len(text.encode("utf-8")) <= budget:
             if unresolved is None and not len(files) == len(functions) == 1:
-                return _whole_files_context(index, revision, files, text, budget, question)
+                return _whole_files_context(index, revision, files, text, budget, question), functions
             full = _WholeFile(revision, *next(iter(files.items())), budget, text)
             if unresolved is not None:
-                return full.context
+                return full.context, functions
     if unresolved is not None:
         raise unresolved
     if len(files) == len(functions) == 1:
@@ -1864,9 +1890,9 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         if context is not None:
             (path, source), = files.items()
             if not proven:
-                return context
+                return context, functions
             context = _cross_file_context(context, index, revision, path, source, functions[0], budget, question)
-            return _question_focus(context, index, path, source, functions[0], question)
+            return _question_focus(context, index, path, source, functions[0], question), functions
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
                          "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
@@ -1946,7 +1972,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     data_names = [name for name in filenames if _is_data(name)]
     if data_names:
         return _with_cited_data(revision, budget, target, data_names, scoped_java=scoped_java, question=question)
-    exact_python = (len(functions) == 1 and "." not in functions[0] and revision.scope.casefold().endswith(".py")
+    exact_python = (_single_symbol(functions) and "." not in functions[0]
+                    and revision.scope.casefold().endswith(".py")
                     and (not filenames or len(filenames) == 1 and _cited_scope(filenames[0]) == revision.scope))
     exact_java = (not scoped_java and len(filenames) == len(functions) == 1 and "." in functions[0]
                   and revision.scope.casefold().endswith(".java") and _cited_scope(filenames[0]) == revision.scope)
@@ -1963,8 +1990,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if inferred is not None and time.monotonic() - started < _INFERENCE_SECONDS / 2:
         definition, companions = inferred
         try:
-            context = _targeted_context(index, revision, budget, ((definition.path,), (definition.name,)),
-                                        question=question)
+            context, _ = _targeted_context(index, revision, budget, ((definition.path,), (definition.name,)),
+                                           question=question)
         except Exception:  # noqa: BLE001 - an implied target never fails a question the previous route answers
             context = None
         if context is not None:
@@ -1976,8 +2003,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     target = _without_frames(target, index.resolution_paths)
     if any(target):
         try:
-            context = _targeted_context(index, revision, budget, target, exact_java=exact_java,
-                                        scoped_java=scoped_java, question=question)
+            context, resolved = _targeted_context(index, revision, budget, target, exact_java=exact_java,
+                                                  scoped_java=scoped_java, question=question)
         except _UnresolvedName:
             frames = tuple(name for name in cited[0] if isinstance(name, _Frame))
             # Java and new-method proposals keep their hard errors: a missing name there may be a new method
@@ -1986,7 +2013,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                     or any(path.casefold().endswith(".java") for path in index.entries)):
                 raise
             return _unnamed_context(revision, budget, frames, question, cited_paths)
-        context = _with_named_callers(index, question, target, context, budget, previous=previous)
+        context = _with_named_callers(index, question, resolved, context, budget, previous=previous)
         return _with_referenced_data(context, revision, budget, cited_paths)
     # Only the whole-file plan may drop files to make room for a long question.
     if plan_limit is not None:
@@ -2203,13 +2230,17 @@ class Conversation:
         # _Frame compares equal to the literal path and drops its line. Keep the
         # ordered trace separately so a new frame can select a different function.
         frames = tuple(_question_frames(question)) if any(isinstance(p, _Frame) for p in paths) else None
-        repeats_approved_symbols = self.approved and not paths and bool(symbols) and symbols == self.target[1]
+        # A pair of alternatives and two explicitly requested functions can spell the same names.
+        last_symbols = self.target[1]
+        same_symbols = symbols == last_symbols and _single_symbol(symbols) == _single_symbol(last_symbols)
+        repeats_approved_symbols = self.approved and not paths and bool(symbols) and same_symbols
         # A pasted trace may spell the same path differently. Resolve the new
         # frames before deciding whether the approved evidence has changed.
         compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames
                           and not symbols and not self.target[1]
                           and all(isinstance(p, _Frame) for p in (*paths, *self.target[0])))
-        if self.binding != binding or (any(target) and target != self.target
+        same_target = paths == self.target[0] and same_symbols
+        if self.binding != binding or (any(target) and not same_target
                                        and not repeats_approved_symbols and not compare_traces):
             previous = self.binding[0] if self.binding else settings
             preserve = previous == settings or previous.provider != settings.provider
@@ -2226,9 +2257,9 @@ class Conversation:
             # A new caller can change the evidence even when the operator omits the approved path.
             target, frames = self.target, self._frames
         if context is None or changed_trace or (
-            revision.line is None and (not any(target) or len(symbols) == 1)
+            revision.line is None and (not any(target) or _single_symbol(symbols))
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
-                                                explicit=symbols[0] if symbols else None)
+                                                explicit=symbols[0] if len(symbols) == 1 else None)
         ):
             remaining = settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
             # Keep the usual half-budget ceiling for untargeted sources.

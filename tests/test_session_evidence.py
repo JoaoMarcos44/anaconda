@@ -1015,3 +1015,45 @@ def test_caller_never_compacts_side_effects_or_inline_notes(tmp_path, monkeypatc
     assert ask(question, budget=2400)["selected"] == ["src/a.py"]
     assert ask(question, budget=5400)["selected"] == list(files)
     assert text in sent[-1]
+
+
+def test_switching_the_function_before_a_quoted_caller_needs_new_evidence(tmp_path, monkeypatch):
+    filler = "# unrelated\n" * 350
+    files = {
+        "src/pricing.py": "def total(): return 17\n\ndef subtotal(): return 42\n" + filler,
+        "src/front.py": ("from .pricing import total as cost, subtotal as net\n"
+                         "def checkout(): return cost(), net()\n"),
+    }
+    chat, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    for i, (target, value) in enumerate((("total", 17), ("subtotal", 42)), 1):
+        reply = ask(f"Explain {target}() for `checkout` in src/pricing.py", budget=2600)
+        assert set(reply["selected"]) == set(files)
+        assert f"return {value}" in sent[-1] and "unrelated" not in sent[-1]
+        assert len(chat.history) == 1 and confirm.call_count == i
+    assert "return 17" not in sent[-1]
+
+
+def test_cited_file_keeps_its_own_quoted_definition_ahead_of_another_call(tmp_path, monkeypatch):
+    files = {
+        "src/front.py": ("def checkout(): return 20\n\ndef total(): return 99\n" + "# unrelated\n" * 350),
+        "src/pricing.py": "def total(): return 17\n",
+    }
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Explain total() for `checkout` in src/front.py")["selected"] == ["src/front.py"]
+    assert "return 20" in sent[-1] and "return 99" not in sent[-1]
+    ask("Explain checkout() and total() in src/front.py")
+    assert "return 20" in sent[-1] and "return 99" in sent[-1]
+    assert confirm.call_count == 2
+
+
+def test_repeating_a_caller_question_can_add_a_second_proven_caller(tmp_path, monkeypatch):
+    files = {
+        "src/calc.py": "def total(): return 17\n",
+        "src/front.py": "from .calc import total\ndef checkout(): return total()\n",
+        "src/accounts.py": "from .calc import total\ndef invoice(): return total()\n",
+    }
+    _, ask, confirm, _ = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() for `checkout` in src/calc.py"
+    assert set(ask(question)["selected"]) == {"src/calc.py", "src/front.py"}
+    assert set(ask(question + " and `invoice`")["selected"]) == set(files)
+    assert confirm.call_count == 2
