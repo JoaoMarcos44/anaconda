@@ -436,8 +436,12 @@ def main(argv=None):
     p.add_argument("--source-bytes", type=int, default=320)
     p = sub.add_parser("context-check", help="medir busca e prévia em controles pareados de chamadas Python")
     p.add_argument("--budget-bytes", type=int, default=3200, help="orçamento por prompt UTF-8, incluindo a pergunta")
-    p.add_argument("--suite", choices=("callers", "bindings"), default="callers", help="conjunto de controles")
+    p.add_argument("--suite", choices=("callers", "bindings", "order"), default="callers", help="conjunto de controles")
     p.add_argument("--count-tokens", action="store_true", help="medir tokens com cl100k_base em cache ou estimar por bytes")
+    detail = p.add_mutually_exclusive_group()
+    detail.add_argument("--list-pairs", action="store_true", help="listar os pares disponíveis sem executar a medição")
+    detail.add_argument("--pair", metavar="ID", help="repetir um par e mostrar fontes, relações e linhas da prévia")
+    detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
     p = sub.add_parser("audit-fixture", help="criar revisões sintéticas para a auditoria normal")
     p.add_argument("--output", type=Path, required=True, help="novo diretório do repositório Git")
     p = sub.add_parser("audit-evaluate", help="consolidar julgamentos vinculados a auditorias do perfil")
@@ -454,10 +458,16 @@ def main(argv=None):
         elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "context-check":
-            from .experiment_calls import check_callers
+            from .experiment_calls import check_callers, list_pairs
 
-            with tempfile.TemporaryDirectory(prefix="anaconda-context-") as tmp:
-                value = check_callers(Path(tmp), args.budget_bytes, suite=args.suite, count_tokens=args.count_tokens)
+            if args.list_pairs:
+                value = list_pairs(args.suite)
+            else:
+                with tempfile.TemporaryDirectory(prefix="anaconda-context-") as tmp:
+                    value = check_callers(Path(tmp), args.budget_bytes, suite=args.suite,
+                                          count_tokens=args.count_tokens, pair=args.pair)
+                if args.summary:
+                    del value["cases"]
         elif args.operation == "offline":
             if args.source_bytes < 0:
                 raise ValueError("O orçamento deve ser não negativo.")

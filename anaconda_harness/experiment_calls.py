@@ -21,6 +21,7 @@ _QUESTION = "Confira total() em loja/calculo.py para fechar_caixa"
 class _Case:
     source: str
     extra: tuple[str, ...] = ()
+    anchor: str = "return "
 
 
 # Each pair changes the binding, leaving the target and the question fixed.
@@ -120,25 +121,66 @@ _BINDINGS = {
     ),
 }
 
+
+def _order_case(body: str) -> _Case:
+    header = ("from . import calculo as billing\ndef fechar_caixa(other):\n"
+              "    from . import calculo as alias\n    ")
+    return _Case(header + body.replace("\n", "\n    "), anchor="billing.total()")
+
+
+_ORDER = {
+    "reassignment": (
+        _order_case("value = billing.total()\nalias.total = other\nreturn value"),
+        _order_case("alias.total = other\nvalue = billing.total()\nreturn value"),
+    ),
+    "deletion": (
+        _order_case("value = billing.total()\ndel alias.total\nalias.total = other\nreturn value"),
+        _order_case("del alias.total\nalias.total = other\nvalue = billing.total()\nreturn value"),
+    ),
+    "assignment_value": (
+        _order_case("alias.total = billing.total()\nreturn alias.total"),
+        _order_case("alias.total = other\nalias.total = billing.total()\nreturn alias.total"),
+    ),
+    "annotation": (
+        _order_case("alias.total: object = billing.total()\nreturn alias.total"),
+        _order_case("alias.total: object = other\nreturn billing.total()"),
+    ),
+    "unpacking": (
+        _order_case("_, alias.total = (0, billing.total())\nreturn alias.total"),
+        _order_case("_, alias.total = (0, other)\nreturn billing.total()"),
+    ),
+    "loop_target": (
+        _order_case("for alias.total in (billing.total(),):\n    return alias.total"),
+        _order_case("for alias.total in (other,):\n    return billing.total()"),
+    ),
+}
+
 _SUITES = {
     "callers": (PROTOCOL, _PAIRS),
     "bindings": ("anaconda-python-bindings-v1", _BINDINGS),
+    "order": ("anaconda-python-order-v1", _ORDER),
 }
+
+
+def list_pairs(suite: str) -> dict:
+    """List stable pair IDs without creating repositories or loading a tokenizer."""
+    protocol, controls = _SUITES[suite]
+    return {"protocol": protocol, "pairs": list(controls)}
 
 
 def _visible(selected, path, number):
     return path in selected and (selected[path] is None or number in selected[path])
 
 
-def _measure(folder, case, settings, protocol, queries, counter=None):
+def _measure(folder, case, settings, message, queries, counter, *, explain):
     files = {
         _TARGET: "def total():\n    return 17\n", "loja/outro.py": "def total():\n    return 99\n",
         _CALLER: case.source + "\n", **{name: "valor = 0\n" for name in case.extra},
     }
-    line, = (i for i, row in enumerate(case.source.splitlines(), 1) if "return " in row)
+    line, = (i for i, row in enumerate(case.source.splitlines(), 1) if case.anchor in row)
     folder.mkdir()
     repo = folder / "repo"
-    commit = fixture_repository(repo, files, protocol)
+    commit = fixture_repository(repo, files, message)
     index = inventory(repo, ".")
     preview = Conversation().preview(_QUESTION, settings, GitScope(repo, ".", folder / "profile"), count_tokens=counter)
     selected = dict(preview.lines_by_path)
@@ -151,23 +193,41 @@ def _measure(folder, case, settings, protocol, queries, counter=None):
     }
     if preview.prompt_tokens is not None:
         trial["prompt_tokens"] = preview.prompt_tokens
+    if explain:
+        trial["evidence"] = {
+            "files": files, "checked_relation": edge, "selected_lines": selected, "destinations": {},
+        }
     for group, query in queries.items():
         found = search_index(index, query)
         coverage = found["coverage"]
         if (found["commit"] != commit or coverage["python_parsed"] != len(files)
-                or not coverage["examined_calls"] or coverage["omitted_relations"]):
+                or not coverage["examined_calls"] or coverage["omitted_relations"]
+                or coverage["relations_limit_reached"]):
             raise ValueError("Medição de chamadores inconclusiva por falta de cobertura.")
-        trial[group] = any(edge in row["relations"] for row in found["results"])
+        relations = [link for row in found["results"] for link in row["relations"]]
+        trial[group] = edge in relations
+        if explain:
+            trial["evidence"]["destinations"][group] = [
+                (link["target_path"], link["target_line"]) for link in relations
+                if link["source_path"] == _CALLER and link["source_line"] == line
+            ]
     return trial
 
 
-def check_callers(folder: Path, budget: int, *, suite: str = "callers", count_tokens: bool = False) -> dict:
-    """Measure each surface independently. Only the scorer sees the expected labels."""
+def check_callers(folder: Path, budget: int, *, suite: str = "callers", count_tokens: bool = False,
+                  pair: str | None = None) -> dict:
+    """Measure each surface independently. Keep expected labels out of the measurement."""
     if suite not in _SUITES:
         raise ValueError("Conjunto de controles de chamadas desconhecido.")
     protocol, controls = _SUITES[suite]
+    if pair is not None:
+        if pair not in controls:
+            raise ValueError(f"Par desconhecido em {suite}. Use um de {', '.join(controls)}.")
+        controls = {pair: controls[pair]}
+    # The original fixture messages are part of the two published sets of commit IDs.
+    message = protocol if suite in ("callers", "bindings") else protocol + " [skip ci]"
     queries = {"search": "fechar_caixa"}
-    if suite == "bindings":
+    if suite != "callers":
         queries.update(calls="calls:fechar_caixa", callers="callers:total")
     counter = method = None
     if count_tokens:
@@ -177,13 +237,16 @@ def check_callers(folder: Path, budget: int, *, suite: str = "callers", count_to
     settings = ChatSettings(budget=budget)
     cases, pairs, trials = {}, {}, {}
     groups = {name: {} for name in (*queries, "prompt")}
-    for name, pair in controls.items():
+    for name, variants in controls.items():
         pairs[name] = {"finding": "caller"}
-        for role, case in zip(("positive", "negative"), pair, strict=True):
+        for role, case in zip(("positive", "negative"), variants, strict=True):
             key = f"{name}_{role}"
             pairs[name][role] = key
             cases[key] = {"expected_findings": ["caller"] if role == "positive" else []}
-            trials[key] = _measure(folder / str(len(trials)), case, settings, protocol, queries, counter)
+            trials[key] = _measure(folder / str(len(trials)), case, settings, message, queries, counter,
+                                   explain=pair is not None)
+            if pair is not None:
+                trials[key]["expected"] = role == "positive"
             for group, observations in groups.items():
                 observations[key] = ["caller"] if trials[key][group] else []
     report = score({"cases": cases, "groups": groups, "paired_controls": {"pairs": pairs}})
@@ -192,6 +255,8 @@ def check_callers(folder: Path, budget: int, *, suite: str = "callers", count_to
         "budget_bytes": budget, "prompt_bytes": sum(row["prompt_bytes"] for row in trials.values()),
         "groups": report["groups"], "cases": trials,
     }
+    if pair is not None:
+        result["pair"] = {"name": pair, "question": _QUESTION, "queries": queries}
     if count_tokens:
         result.update(token_method=method, tokens_estimated=method == "bytes/4",
                       prompt_tokens=sum(row["prompt_tokens"] for row in trials.values()))
