@@ -86,16 +86,26 @@ def _locations(paths):
                      for path, numbers in paths.items())
 
 
-def _preview_lines(evidence, budget):
+def preview_rows(evidence, budget):
+    """Keep cost and line ranges identical in each presentation."""
     for role, control in evidence["controls"].items():
         view = control["previews"][budget]
         cost = f"{view['prompt_bytes']} bytes"
         if "prompt_tokens" in view:
             cost += f"  {view['prompt_tokens']} tokens"
-        yield f"  {role}  {cost}  {_locations(view['selected_lines'])}"
+        locations = _locations(view["selected_lines"])
+        notes = []
         for key, label in (("missing_lines", "Missing"), ("extra_lines", "Unnecessary")):
             paths = {}
             for path, n in view.get(key, ()):
                 paths.setdefault(path, []).append(n)
             if paths:
-                yield f"    {label}  {_locations(paths)}"
+                notes.append((label, _locations(paths)))
+        yield role, cost, locations, notes
+
+
+def _preview_lines(evidence, budget):
+    for role, cost, locations, notes in preview_rows(evidence, budget):
+        yield f"  {role}  {cost}  {locations}"
+        for label, paths in notes:
+            yield f"    {label}  {paths}"
