@@ -133,6 +133,8 @@ Add a pair to the catalog once. Both the CLI and the combined suite use that reg
 
 For a single saved pair, `--from-report` rebuilds the measurement from the recorded coordinates and costs. For multiple pairs it checks the stored aggregates. With `--keep-evidence`, the multi-pair report also records coordinates and a digest of the selected fixtures. Validate all observations against the catalog and recompute the whole report before extracting one pair with `--inspect`. Check externally supplied hashes against the complete input files.
 
+For `--failed-only`, derive the IDs from the source report. Validate the entire reference before rebuilding its measurements for those same IDs. The reference can have a different set of failures. A saved selection needs observations to reconstruct costs and commits. Defer loading the tokenizer for a fresh run until the reference and its options pass validation.
+
 A fresh measurement with `--repeat` exercises the installed search implementation. It preserves the saved IDs, budgets and token method. A rerun of the full selection verifies the combined input fingerprint from new Git commits. A smaller `--failed-only` selection has a new fingerprint, which can also be verified when the original records all controls. Derive failures from validated group signals and use only catalog scenarios for measurement.
 
 Presentation is independent of measurement. The compact view refers to the original measurement by its digest. Keep the original JSON for later comparisons. Both live measurement and chat use `source_budget` to account for instructions, serialized question and separator before fitting source.

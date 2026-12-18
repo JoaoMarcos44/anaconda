@@ -199,6 +199,42 @@ adicional com esse limite exato recuperou ambas as linhas.
   `--baseline-sha256` com os valores dos arquivos completos, guardados à parte.
   O campo `comparison.baseline_sha256` identifica a referência completa.
 
+## Isolar falhas de uma medição salva
+
+Se tiver o arquivo `run.json` com `--keep-evidence` do exemplo anterior,
+você pode consultar todos os pares que falharam. Os dois primeiros comandos
+usam só os dados salvos. O terceiro mede os mesmos pares com a versão
+instalada e compara o resultado com a execução original.
+
+```sh
+anaconda-experiment purple-team --from-report run.json --failed-only --format compact
+anaconda-experiment purple-team --from-report run.json --failed-only > failures.json
+anaconda-experiment purple-team --repeat run.json --failed-only --baseline run.json --format text
+```
+
+O filtro reúne os IDs que tiveram uma chamada ausente, uma inclusão
+indevida, uma linha obrigatória ausente ou uma linha dispensável presente
+em qualquer grupo. Conserva todos os orçamentos desses pares. Com apenas
+um par no recorte, o JSON já inclui as linhas e os dois controles.
+Se o relatório estiver aprovado em todos os grupos, o filtro informa que
+não há falhas e encerra com código 1. Escolha `--inspect ID` ou `--failed-only`
+em cada consulta.
+
+Para comparar arquivos salvos de duas revisões sem executar outra medição,
+use `--from-report run.json --failed-only --baseline old.json`. O recorte
+segue os pares que falharam em `run.json`, inclusive os que passaram em
+`old.json`. Cada arquivo é verificado por inteiro. Se a referência contém
+outros pares, ela precisa ter as observações de `--keep-evidence` para
+recuperar os custos e os commits do recorte. Os limites de custo avaliam
+só os pares selecionados. A referência continua identificada pelo hash
+do arquivo completo. Omita o filtro para avaliar o conjunto inteiro.
+
+Na medição de 73 pares, o filtro isolou quatro. O recorte salvo em `failures.json`
+coincidiu com o relatório de uma medição direta desses quatro pares,
+sem criar os oito commits locais ou calcular as 16 prévias novamente.
+O resumo compacto ocupou 664 bytes. A comparação das duas medições
+continuou apontando as falhas com 2.210 bytes e a recuperação com 2.400.
+
 ## Medir de novo os mesmos pares
 
 Use `--repeat` com o JSON original de uma medição, gerado sem `--baseline`. O comando cria novos repositórios temporários e executa a versão instalada da busca e da prévia. Ele recupera os IDs na ordem do catálogo, os orçamentos e o método de contagem. Assim, uma seleção salva com `--suite all` pode ser repetida mesmo depois de o catálogo ganhar novos pares.
@@ -207,6 +243,7 @@ Use `--repeat` com o JSON original de uma medição, gerado sem `--baseline`. O 
 | --- | --- | --- |
 | Consultar o resultado salvo | `--from-report run.json` | Sem Git ou nova medição |
 | Ver as linhas de um par salvo | `--from-report run.json --inspect return-used` | Reconstrói o par a partir das observações salvas |
+| Consultar só as falhas salvas | `--from-report run.json --failed-only` | Usa os controles registrados com `--keep-evidence` |
 | Repetir os pares originais | `--repeat run.json` | Novas observações, com verificação das entradas originais |
 | Conferir o que melhorou ou piorou | `--repeat run.json --baseline run.json` | Compara a nova medição com a salva |
 | Investigar só as falhas anteriores | `--repeat run.json --failed-only` | Mede os pares afetados em todos os orçamentos originais |
