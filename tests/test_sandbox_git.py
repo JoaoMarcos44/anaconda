@@ -140,9 +140,32 @@ def _exits_within(pid, timeout_s):
     return False
 
 
-def test_timeout_terminates_process_tree(tmp_path):
-    marker = tmp_path / "neto.pid"
-    pending_marker = tmp_path / "neto.pid.tmp"
+@pytest.fixture
+def adopt_timeout_grandchild():
+    """Temporarily adopt the test's orphan on Linux, even when the container has no reaping init."""
+    if not sys.platform.startswith("linux") or not Path("/proc/self/stat").is_file():
+        yield False
+        return
+
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    set_subreaper, get_subreaper = 36, 37
+    previous = ctypes.c_int()
+    if prctl(get_subreaper, ctypes.byref(previous), 0, 0, 0) or prctl(set_subreaper, 1, 0, 0, 0):
+        # A restricted runner can still perform the original process-tree check.
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        if prctl(set_subreaper, previous.value, 0, 0, 0):
+            raise OSError(ctypes.get_errno(), "Cannot restore the child subreaper flag")
+
+
+def test_timeout_terminates_process_tree(tmp_path, adopt_timeout_grandchild):
+    marker = tmp_path / "grandchild.pid"
+    pending_marker = tmp_path / "grandchild.pid.tmp"
     grandchild = "import time; time.sleep(30)"
     child = (
         "import os, subprocess, sys, time; "
@@ -156,8 +179,13 @@ def test_timeout_terminates_process_tree(tmp_path):
     outcome = execute([PYTHON_BASE, "-c", child], tmp_path, 1.5)
     assert outcome.timed_out and outcome.code != 0
     assert time.monotonic() - start < 15
-    assert marker.exists(), "o filho não chegou a gravar o PID do neto antes do prazo"
-    assert _exits_within(int(marker.read_text()), 5), "o neto sobreviveu ao estouro do prazo"
+    assert marker.exists(), "The child did not record the grandchild PID before the deadline"
+    pid = int(marker.read_text())
+    assert _exits_within(pid, 5), "The grandchild survived the timeout"
+    if adopt_timeout_grandchild:
+        # Reap only this known descendant, after checking that the timeout stopped it.
+        reaped, _ = os.waitpid(pid, os.WNOHANG)
+        assert reaped == pid
 
 
 def test_output_truncated_at_limit(tmp_path):
