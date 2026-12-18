@@ -9,6 +9,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from itertools import chain, islice
 
+from .python_parsing import parse_module
+
 
 def parse_source(source, *, mode="exec"):
     with warnings.catch_warnings():
@@ -16,7 +18,7 @@ def parse_source(source, *, mode="exec"):
         warnings.simplefilter("ignore", DeprecationWarning)
         # Python accepts a UTF-8 BOM on disk, but ast.parse rejects it in decoded text.
         if mode == "exec" and isinstance(source, str):
-            source = source.removeprefix("\ufeff")
+            return parse_module(source.removeprefix("\ufeff"))
         return ast.parse(source, mode=mode)
 
 

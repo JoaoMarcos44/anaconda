@@ -18,6 +18,7 @@ from .policy import ScopePolicy as ScopePolicy
 from .privacy import privacy_flags as privacy_flags
 from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS as DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES
+from .python_parsing import reuse_module_trees
 from .slicing import committed_slice
 from .snapshot import MAX_FILE_BYTES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory as read_inventory
 
@@ -569,8 +570,9 @@ class Conversation:
             available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:
                 reuse = not any(target) or (self.approved and not resolve_again)
-                context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
-                                         previous=self.context if reuse else None, plan_limit=remaining)
+                with reuse_module_trees():
+                    context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
+                                             previous=self.context if reuse else None, plan_limit=remaining)
             except (Exception, KeyboardInterrupt):
                 # Keep approval only if the new selection proved equivalent.
                 if resolve_again and self.context is not None:
