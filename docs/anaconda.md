@@ -137,6 +137,12 @@ importada. Uma chamada posterior perde esse vínculo. Isso vale também quando
 a troca usa outro nome do mesmo módulo. A análise considera a ordem direta
 das instruções e pode deixar uma ligação sem resposta em desvios ou laços.
 
+Se o import está dentro da função, a busca acompanha o nome até uma nova
+atribuição ou remoção. Um novo import da mesma origem volta a vinculá-lo.
+Uma anotação local sem valor preserva um import local existente. A mesma
+ordem vale para um nome de módulo declarado com `global`. Uma variável
+local comum pode ocultar um nome externo antes mesmo de receber um valor.
+
 Ao mostrar o chamador Python, o ANACONDA prioriza a linha da chamada e as
 linhas que usam o resultado. Se um texto ou literal de bytes for maior que o
 restante do código do chamador, a seleção pode omitir sua atribuição local.

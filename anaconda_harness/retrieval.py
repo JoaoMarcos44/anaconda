@@ -92,7 +92,7 @@ def _unpacked_targets(targets):
             yield target
 
 
-def _ordered_members(function):
+def _ordered_targets(function):
     """Only direct statements have a known order. Keep writes in nested control flow conservative."""
     targets = []
     for statement in function.body:
@@ -100,7 +100,7 @@ def _ordered_members(function):
             targets.extend(statement.targets)
         elif isinstance(statement, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
             targets.append(statement.target)
-    return {target for target in _unpacked_targets(targets) if isinstance(target, ast.Attribute)}
+    return set(_unpacked_targets(targets))
 
 
 def _comprehension_steps(node, outer):
@@ -199,7 +199,7 @@ def _first_write(positions, key, location):
         positions[key] = location
 
 
-def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_writes=None) -> set[str]:
+def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_writes=None, tracked=()) -> set[str]:
     """With import tracking, collect attribute writes separately and leave direct imports to the resolver."""
     args = node.args
     names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
@@ -209,23 +209,22 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_wri
     if args.kwarg:
         names.add(args.kwarg.arg)
     ordered = None
-    # A global declaration alone leaves the module binding visible. Assignments and deletions still count.
-    # Direct imports can be tracked with their source positions. Conditional imports still shadow names.
+    # Ordinary local names shadow the module throughout a function, including before assignment.
+    # Direct imports and explicit globals have an independent binding that we can follow in order.
     for item in _function_body_nodes(node, skip_comprehension_targets=True, skip_direct_imports=import_writes is not None):
         if binding := _named_binding(item):
             names.add(binding)
-        elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
-            names.add(item.id)
-        elif isinstance(item, ast.Attribute) and isinstance(item.ctx, (ast.Store, ast.Del)):
-            if import_writes is not None:
+        elif isinstance(item, (ast.Name, ast.Attribute)) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            member = isinstance(item, ast.Attribute)
+            if import_writes is not None and (member or item.id in tracked):
                 if ordered is None:
-                    ordered = _ordered_members(node)
+                    ordered = _ordered_targets(node)
                 if item in ordered:
                     continue
-            member = _dotted_name(item)
-            names.add(member)
-            if import_writes is not None:
-                _first_write(import_writes, member, (item.lineno, item.col_offset))
+            name = _dotted_name(item) if member else item.id
+            names.add(name)
+            if member and import_writes is not None:
+                _first_write(import_writes, name, (item.lineno, item.col_offset))
         elif item is not node and isinstance(item, (*_FUNCTION, ast.ClassDef)):
             names.add(item.name)
         elif isinstance(item, ast.Nonlocal):
@@ -242,9 +241,20 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
     local = scope.locals if scope else _function_locals(node)
     # A method receiver can still be shadowed by an iteration variable.
     local.discard(receiver)
+    tracked = scope.rebindings if scope else ()
     pending = [(statement, local) for statement in reversed(node.body)]
     while pending:
         current, shadowed = pending.pop()
+        if tracked:
+            if isinstance(current, ast.Name) and isinstance(current.ctx, (ast.Store, ast.Del)):
+                if current.id in tracked and current.id not in shadowed:
+                    local.add(current.id)
+            elif isinstance(current, (ast.Import, ast.ImportFrom)):
+                # A later direct import rebinds its own name, without restoring changed attributes.
+                for alias in current.names:
+                    name = alias.asname or alias.name.partition(".")[0]
+                    if name in tracked:
+                        local.discard(name)
         # Names, constants and operators cannot contain a call or a member write.
         if not current._fields or isinstance(current, _CALL_LEAVES):
             continue
@@ -260,6 +270,8 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
             # Local annotation expressions never run. A bare attribute only evaluates its receiver.
             target = current.target
             if current.value is None:
+                if isinstance(target, ast.Name):
+                    continue
                 children = [(target.value if isinstance(target, ast.Attribute) else target, shadowed)]
             else:
                 children = [(current.value, shadowed), (target, shadowed)]
@@ -303,6 +315,10 @@ def _module_bindings(path, tree, definitions, targets):
         bindings[name] = value
 
     for statement in tree.body:
+        # Function writes are handled by _function_locals and _function_calls. Folding them
+        # into the import here would hide calls made before a later assignment.
+        if isinstance(tree, _FUNCTION) and not isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
         if isinstance(statement, _FUNCTION):
             add(statement.name, ("definition", path, statement.name))
         elif isinstance(statement, ast.ClassDef):
@@ -418,11 +434,19 @@ class _CallScope:
 
     def __init__(self, module, path, function, index):
         self.module = module
-        self.imports = {}
-        if any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in function.body):
-            self.imports = index.bindings(path, function).imports
+        has_import = False
+        self.rebindings = set()
+        for statement in function.body:
+            if isinstance(statement, ast.Global):
+                # A dotted import names the full module but binds its root in the global scope.
+                self.rebindings.update(n for n in statement.names if n in module.names or n in module.imports)
+            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+                has_import = True
+        self.imports = index.bindings(path, function).imports if has_import else {}
+        self.rebindings.update(self.imports)
         writes = {}
-        self.locals = _function_locals(function, import_writes=writes)
+        self.locals = _function_locals(function, import_writes=writes, tracked=self.rebindings)
+        self.rebindings.difference_update(self.locals)
         self.changed = _written_members(writes, self._binding, self.locals)
 
     def record_member(self, target, shadowed):
