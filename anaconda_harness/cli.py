@@ -27,7 +27,7 @@ from .policy import policy_for, set_policy
 from .privacy import display_path, privacy_flags
 from .provenance import digest, finish, require_identity
 from .reporting import compare_evidence
-from .retrieval import search_index
+from .retrieval import search_index, search_locations
 from .review import (
     AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, TIMEOUT_SECONDS, render_prompt,
     unique_object, validate_settings,
@@ -235,7 +235,8 @@ def _repository_action(args):
         if index.repo != root:
             raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
         if args.search is not None:
-            return search_index(index, args.search)
+            result = search_index(index, args.search)
+            return search_locations(result) if args.format == "compact" else result
         stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
         if case is not None:
             if case["commit"] != index.commit:
@@ -417,6 +418,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     try:
         args.words = _cli_alias(_undo_msys_words(args.words))
         args.ast_cache = ast_cache
+        if args.format == "compact" and args.search is None:
+            raise ValueError("O formato compact exige --search.")
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
             raise ValueError("--rule, --review-bytes e --test-results exigem --analyze.")
         if args.review_bytes is not None and args.review_bytes < 0:
@@ -578,6 +581,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             print(audit_markdown(args.ledger_dir, result))
         elif on_json is not None:
             on_json(result)
+        elif args.format == "compact":
+            print(json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False))
         else:
             if args.index or args.plan or args.policy or args.set_policy:
                 result = _public_preview(result)

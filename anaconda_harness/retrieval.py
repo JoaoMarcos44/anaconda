@@ -360,3 +360,32 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             "O filtro de privacidade usa heurísticas e não garante a ausência de dados sensíveis.",
         ],
     }
+
+
+def search_locations(report: dict) -> dict:
+    """Encode the ordered, already filtered hits and visible edges without copying source text."""
+    paths = {}
+    direction = report.get("direction", "text")
+    incoming = direction == "callers"
+
+    def point(path, line):
+        return [paths.setdefault(path, len(paths)), line]
+
+    results = []
+    for hit in report["results"]:
+        row = {"at": point(hit["path"], hit["start_line"])}
+        for signal in ("exact_match", "called_by_match"):
+            if hit.get(signal):
+                row[signal] = True
+        if hit["relations"]:
+            # Incoming results are call sites. Other results are destinations.
+            if incoming:
+                row["calls"] = [point(edge["target_path"], edge["target_line"]) for edge in hit["relations"]]
+            else:
+                row["callers"] = [point(edge["source_path"], edge["source_line"]) for edge in hit["relations"]]
+        results.append(row)
+    return {
+        "view": "anaconda-search-locations-v1", "commit": report["commit"], "scope": report["scope"],
+        "direction": direction, "paths": list(paths), "results": results,
+        "coverage": report["coverage"], "limits": report["limits"],
+    }

@@ -115,8 +115,8 @@ def _build_parser() -> Parser:
                            help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
 
     output = parser.section("Saída e dados")
-    output.add_argument("--format", choices=("json", "markdown", "text", "sarif"), metavar="FORMATO",
-                        help="formato de saída: json, markdown, text ou sarif")
+    output.add_argument("--format", choices=("json", "markdown", "text", "sarif", "compact"), metavar="FORMATO",
+                        help="json, markdown, text ou sarif. Use compact com --search para ver só as localizações")
     output.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"), metavar="DIRETORIO",
                         help="pasta onde o ANACONDA guarda as análises (padrão: .anaconda no diretório atual)")
     output.add_argument("--evidence-file", type=Path, metavar="ARQUIVO_JSON", help="incluir registros de evidência em --claims")

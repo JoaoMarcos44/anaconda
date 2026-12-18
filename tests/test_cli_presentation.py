@@ -1,7 +1,8 @@
 """Presentation of the CLI: sectioned help, short errors and human views on a rich terminal.
 
 Plain output (pipes, capsys) and ``--format json`` keep the legacy bytes; the parse
-semantics extend origin/main 715b809 with four English aliases. Rich mode needs a real TTY (D1): tests
+semantics extend origin/main 715b809 with four English aliases and a compact search export.
+Rich mode needs a real TTY (D1): tests
 force it with the ``rich_tty`` fixture of ``conftest.py``; FORCE_COLOR changes nothing.
 """
 from __future__ import annotations
@@ -24,8 +25,8 @@ from anaconda_harness.static_rules import BY_ID
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _RULES, _SKILLS, _PROVIDERS = tuple(BY_ID), tuple(SKILLS), tuple(DEFAULT_MODELS)
 
-# Parser semantics of origin/main (715b809) with English spellings for four existing flags.
-# The first option, destination, type, choices, default and action are unchanged. Metavars use
+# Parser contract with English spellings for four existing flags and the fifth format for --search.
+# Keep every prior format, option, destination, type, default and action. Metavars use
 # Portuguese names, and FOCO/PROVEDOR/REGRA/MODO/FORMATO instead of inline choices, which are
 # still validated and listed in the help text.
 FROZEN_ACTIONS = (
@@ -49,7 +50,7 @@ FROZEN_ACTIONS = (
     (('--evidence-file',), 'evidence_file', None, None, None, None, 'Path', '_StoreAction', 'ARQUIVO_JSON'),
     (('--expect-selection',), 'expect_selection', None, None, None, None, None, '_StoreAction', 'SHA256'),
     (('--expected-root',), 'expected_root', None, None, None, None, None, '_StoreAction', 'RAIZ'),
-    (('--format',), 'format', None, ('json', 'markdown', 'text', 'sarif'), None, None, None, '_StoreAction', 'FORMATO'),
+    (('--format',), 'format', None, ('json', 'markdown', 'text', 'sarif', 'compact'), None, None, None, '_StoreAction', 'FORMATO'),
     (('--include-config',), 'include_config', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--index',), 'index', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--ledger-dir',), 'ledger_dir', '.anaconda', None, None, None, 'Path', '_StoreAction', 'DIRETORIO'),
@@ -187,6 +188,7 @@ def test_help_metavars_are_portuguese_and_choices_are_listed(plain, capsys):
         assert invocation in out, invocation
     assert "{" not in out and "STATE" not in out
     assert "codex ou claude-code" in flat and "json, markdown, text ou sarif" in flat and "allow ou deny" in flat
+    assert "compact com --search" in flat
     assert all(rule in flat for rule in _RULES)
 
 

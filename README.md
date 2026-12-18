@@ -27,6 +27,8 @@ anaconda budget tokens "How is total() calculated in src/shop.py?"
 
 In the console, `/budget preview TEXT` shows the serialized request size and selected locations without contacting a provider. Use `/budget tokens TEXT` to count the fitted prompt with a cached `cl100k_base` vocabulary. Without that vocabulary, the preview labels its estimate of one token per four UTF-8 bytes. The provider may use a different tokenizer. Use `/tokens` to see reported usage.
 
+For [search locations](docs/anaconda.md) in a script, use `anaconda --repo . --scope src --authorized --search calls:checkout --format compact` on an authorized scope. The single JSON line keeps the commit, paths, line numbers, visible links and coverage totals. Use `--format json` for source snippets and scores.
+
 Use `/clear keep 2` to keep two complete turns and the current context. Use `/clear keep 0` to remove all turns while preserving the context. Use `/clear` to reset both.
 
 Use `/ask TEXT` or `anaconda --prompt "TEXT"` for a question that starts with a command. These routes can contact the configured provider. Commands such as `/implement` and `/apply` keep the review and authorization requirements of their Portuguese equivalents.
