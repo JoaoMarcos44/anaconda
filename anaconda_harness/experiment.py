@@ -448,7 +448,8 @@ def main(argv=None):
     p.add_argument("--format", choices=("json", "text"), default="json", help="JSON completo ou resumo de texto")
     pick = p.add_mutually_exclusive_group()
     pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
-    pick.add_argument("--scenario", metavar="ID", help="repetir um cenário e mostrar evidências por orçamento")
+    pick.add_argument("--scenario", action="append", metavar="ID",
+                      help="selecionar um ou mais cenários, repetível. Um único ID mostra as linhas por orçamento")
     p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
     p.add_argument("--count-tokens", action="store_true", help="contar tokens localmente ou estimar por bytes")
     p.add_argument("--baseline", type=Path, help="comparar com um relatório anterior dos mesmos controles")

@@ -517,3 +517,62 @@ def test_lifetime_suite_keeps_earlier_captures_and_writes_after_rebinding(capsys
     replay = _run(capsys, *args, "--scenario", "later-client-import")
     for preview in replay["evidence"]["controls"]["positive"]["previews"].values():
         assert preview["selected_lines"]["shop/app.py"] == [1, 2, 4]
+
+
+def test_repeated_scenarios_keep_every_failure_regardless_of_option_order(capsys, tmp_path):
+    args = ["--budget-bytes", "2060", "--breakdown", "--strict"]
+    failing, passing = (["--scenario", name] for name in ("local-rebinding", "alias-switch"))
+    alone = _run(capsys, *args, *failing, code=3)
+    other = _run(capsys, *args, *passing)
+    selected = _run(capsys, *args, *failing, *passing, code=3)
+    assert _run(capsys, *args, *passing, *failing, code=3) == selected
+    assert selected["scenarios"] == ["alias-switch", "local-rebinding"]
+    assert selected["replay"] == alone["replay"]
+    assert selected["groups"]["prompt_2060"]["missed"] == ["local-rebinding"]
+    assert selected["groups"]["prompt_2060"]["prompt_bytes"] == sum(
+        r["groups"]["prompt_2060"]["prompt_bytes"] for r in (alone, other)
+    )
+    ref = tmp_path / "subset.json"
+    ref.write_text(json.dumps(selected), encoding="utf-8")
+    report = _run(capsys, *args, *passing, *failing, "--baseline", str(ref), "--max-pair-byte-growth", "0", code=3)
+    assert report["comparison"]["changes"] == {} and report["comparison"]["pairs_exceeded"] == {}
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        assert experiment.main(["purple-team", *args, *passing, "--baseline", str(ref)]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "incompatível" in err
+
+
+@pytest.mark.parametrize("invalid", ["unknown-pair", "alias-switch"])
+def test_invalid_or_duplicate_scenario_in_a_list_stops_before_git(invalid, capsys):
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        assert experiment.main(["purple-team", "--scenario", invalid, "--scenario", "alias-switch"]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "ANACONDA" in err
+
+
+def test_replay_subset_spans_suites_without_running_unrequested_pairs(capsys, monkeypatch):
+    from anaconda_harness import experiment_purple
+
+    fixture = experiment_purple.fixture_repository
+    calls = []
+
+    def record(repo, files, message):
+        calls.append(repo)
+        return fixture(repo, files, message)
+
+    monkeypatch.setattr(experiment_purple, "fixture_repository", record)
+    report = _run(capsys, "--suite", "all", "--scenario", "retired-write", "--scenario", "copy-local", "--strict")
+    assert len(calls) == 4 and all(not repo.exists() for repo in calls)
+    assert report["scenarios"] == ["copy-local", "retired-write"]
+    assert all(group["tp"] == group["tn"] == 2 for group in report["groups"].values())
+
+
+def test_text_replay_shows_the_first_caller_that_fits_each_budget(capsys):
+    text = _output(capsys, "--format", "text", "--scenario", "two-callers",
+                   "--budget-bytes", "2080", "--budget-bytes", "2100", "--budget-bytes", "2400")
+    first, rest = text.split("prompt_2100")
+    second, full = rest.split("prompt_2400")
+    assert "shop/app.py:1-2" in first and "Missing  shop/cart.py:1,3" in first
+    assert "shop/cart.py:1-3,5" in second and "shop/app.py:1-2" not in second
+    assert "shop/cart.py:1-3,5" in full and "shop/app.py:1-2" in full
+    assert "shop/calc.py (full)" in text

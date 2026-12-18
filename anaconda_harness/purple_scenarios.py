@@ -4,6 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+SIGNALS = {
+    "missed": "missed calls", "false_positives": "false positives", "incomplete_evidence": "incomplete evidence",
+    "extra_evidence": "unnecessary lines",
+}
+
+
 TARGET = "shop/calc.py"
 CALLER = "shop/app.py"
 _QUESTION = "Explain total() in shop/calc.py for `checkout`"
@@ -341,3 +347,17 @@ def scenarios_for(name: str) -> dict[str, Scenario]:
     if name not in _SUITES:
         raise ValueError("Conjunto Purple Team desconhecido.")
     return _SUITES[name]
+
+
+def select_scenarios(suite, requested):
+    """Validate the full selection before measuring. The catalog fixes the order and the input hash."""
+    cases = scenarios_for(suite)
+    if requested is None:
+        return cases
+    names = [requested] if isinstance(requested, str) else list(requested)
+    if not names or any(not isinstance(name, str) or name not in cases for name in names):
+        raise ValueError(f"Cenário desconhecido. Consulte purple-team --suite {suite} --list.")
+    selected = set(names)
+    if len(selected) != len(names):
+        raise ValueError("Cenário repetido. Use cada ID uma única vez com --scenario.")
+    return {name: case for name, case in cases.items() if name in selected}
