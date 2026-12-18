@@ -378,8 +378,8 @@ _LOCALS = {
 }
 
 
-def _spaced(red, blue, between, *, keep=()):
-    source = ("def checkout():\n    amount = fee()\n" + between + "    return amount\n")
+def _spaced(red, blue, between, *, keep=(), returned="amount"):
+    source = ("def checkout():\n    amount = fee()\n" + between + f"    return {returned}\n")
     result = len(source.splitlines()) + 1
     return Scenario(
         red, blue, _IMPORT + source, "from .other import total as fee\n" + source,
@@ -528,10 +528,46 @@ _IMPORTS = {
 }
 
 
+_DETAIL = "    note: str = '" + "receipt " * 14 + "'\n"
+_PAUSE = "    # inventory notes\n" * 8
+_RETURNS = {
+    "return-two": _spaced(
+        "Put two long labels after the call and separate the return with comments.",
+        "Show the direct return without introducing the unused labels.",
+        _LABEL + _DETAIL + _PAUSE,
+    ),
+    "return-between": _spaced(
+        "Move the comments between two unused labels.",
+        "Count assignments in the window independently of the number of comment lines.",
+        _LABEL + _PAUSE + _DETAIL,
+    ),
+    "return-mixed": _spaced(
+        "Combine a byte string, a Unicode banner and a gap of blank lines.",
+        "Keep the result without spending the window on either constant.",
+        "    stub = b'" + "price " * 20 + "'\n" + _LABEL + "\n" * 7,
+    ),
+    "return-four": _spaced(
+        "Put four constants between the call and its result, followed by comments.",
+        "Recover the return at the five-statement limit and omit all four unused values.",
+        _LABEL + _DETAIL + "    city = '" + "東京" * 20 + "'\n    shop = '" + "grocery " * 15 + "'\n" + _PAUSE,
+    ),
+    "return-used": _spaced(
+        "Return one of two labels alongside the amount after a comment block.",
+        "Include the used assignment and the return while excluding the other label.",
+        _LABEL + _DETAIL + _PAUSE, keep=(5,), returned="amount, note",
+    ),
+    "return-near": _spaced(
+        "Place the return immediately after two unrelated labels.",
+        "Keep the call even at a budget that cannot also fit its result.",
+        _LABEL + _DETAIL,
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
-    "spacing": _SPACING, "chains": _CHAINS, "imports": _IMPORTS,
+    "spacing": _SPACING, "chains": _CHAINS, "imports": _IMPORTS, "returns": _RETURNS,
 }
 SUITE_NAMES = (*_SUITES, "all")
 

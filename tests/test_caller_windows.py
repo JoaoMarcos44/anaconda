@@ -557,3 +557,36 @@ def test_call_boundary_never_splits_a_second_call_note_or_reassignment(tmp_path,
     full = ask(question, budget=2800)
     assert set(full["selected"]) == set(files) and tail.splitlines()[-1].strip() in sent[-1]
     assert ask(question, budget=full["prompt_bytes"] - 1)["selected"] == ["src/a.py"]
+
+
+@pytest.mark.parametrize("count", [2, 4])
+@pytest.mark.parametrize("gap", ["", "    # receipt\n" * 9], ids=["adjacent", "spaced"])
+def test_label_run_preserves_the_call_when_only_the_result_stops_fitting(tmp_path, monkeypatch, count, gap):
+    labels = "".join(f"    unit{i}: str = '{'果物' * 24}'\n" for i in range(count))
+    code = ("from .a import total as fee\ndef checkout():\n    charge = fee\n    amount = charge()\n"
+            + labels + gap + "    return amount\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": code}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    full = ask(question, budget=5400)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, 4, len(code.splitlines()))
+    assert "return amount" in sent[-1] and "果物" not in sent[-1]
+    assert ask(question, budget=full["prompt_bytes"] - 1)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, 4)
+    assert "amount = charge()" in sent[-1] and "return amount" not in sent[-1]
+
+
+@pytest.mark.parametrize("middle", [
+    "amount = 'changed'\n    title = 'receipt'",
+    "title = 'receipt'\n    amount = b'changed'\n    city = 'here'",
+    "title = 'receipt'\n    send(amount)\n    city = 'here'",
+    "title = 'receipt'\n    amount = unit()",
+    "one = '1'\n    two = '2'\n    three = '3'\n    four = '4'\n    five = '5'",
+], ids=["overwrite-first", "overwrite-middle", "other-call", "calculation", "outside-window"])
+def test_label_run_stops_at_an_overwrite_computation_or_statement_limit(tmp_path, monkeypatch, middle):
+    caller = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n    "
+              + middle + "\n" + "    # gap\n" * 8 + "    return amount\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Explain total() in src/a.py for `checkout`", budget=5400)["selected"] == list(files)
+    assert "amount = fee()" in sent[-1] and "return amount" not in sent[-1]

@@ -325,7 +325,7 @@ def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
                   for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime",
-                               "locals", "spacing", "chains", "imports")]
+                               "locals", "spacing", "chains", "imports", "returns")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -648,3 +648,17 @@ def test_import_suite_keeps_a_saved_value_and_uses_the_active_import(capsys):
     restored = _run(capsys, *args, "--scenario", "import-restore")
     for preview in restored["evidence"]["controls"]["positive"]["previews"].values():
         assert {1, 5, 6} <= set(preview["selected_lines"]["shop/app.py"])
+
+
+def test_returns_suite_recovers_line_evidence_at_unchanged_call_counts(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-17e5348.json"
+    report = _run(capsys, "--repeat", str(reference), "--baseline", str(reference), "--strict")
+    assert all(row["tp"] == row["tn"] == 6 for row in report["groups"].values())
+    assert report["comparison"]["changes"] == {
+        f"prompt_{cap}": {"recoveries": {"incomplete_evidence": [
+            "return-between", "return-four", "return-mixed", "return-two", "return-used",
+        ]}} for cap in report["budgets"]
+    }
+    used = _run(capsys, "--suite", "returns", "--scenario", "return-used", "--strict")
+    for row in used["evidence"]["controls"]["positive"]["previews"].values():
+        assert row["selected_lines"]["shop/app.py"] == [1, 2, 3, 5, 14]
