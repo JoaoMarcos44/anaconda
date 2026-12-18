@@ -138,13 +138,16 @@ a troca usa outro nome do mesmo módulo. A análise considera a ordem direta
 das instruções e pode deixar uma ligação sem resposta em desvios ou laços.
 
 Ao mostrar o chamador Python, o ANACONDA prioriza a linha da chamada e as
-linhas que usam o resultado. Se uma atribuição local de texto ou bytes em uma
-linha vizinha custar mais que o restante do código do chamador, um valor sem
-referências fica fora do recorte. Um valor referenciado pode sair quando faltar
-espaço e voltar na próxima pergunta. Se a pergunta citar vários chamadores,
-a seleção tenta incluir cada chamada e seus imports na ordem da pergunta
-antes de acrescentar os textos opcionais. A prévia mostra as linhas
-selecionadas. No prompt, `…` marca a lacuna entre elas.
+linhas que usam o resultado. Se um texto ou literal de bytes for maior que o
+restante do código do chamador, a seleção pode omitir sua atribuição local.
+Uma atribuição de uma linha sem referências fica fora do recorte, inclusive
+com anotação simples como `label: str`. Um valor referenciado ou um texto
+de várias linhas pode sair quando faltar espaço e voltar na próxima pergunta.
+A redução só retira instruções completas e preserva os comentários em linha.
+
+Se a pergunta citar vários chamadores, a seleção tenta incluir cada chamada
+e seus imports na ordem da pergunta antes de acrescentar os textos opcionais.
+A prévia mostra as linhas selecionadas. No prompt, `…` marca a lacuna entre elas.
 
 Em linhas longas, o trecho de até 240 caracteres se desloca para mostrar
 a ocorrência. A coluna informada em `snippet_start_column` começa em 1 e
