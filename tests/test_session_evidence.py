@@ -1079,3 +1079,37 @@ def test_multiline_content_does_not_hide_a_real_call(tmp_path, monkeypatch, lite
     assert ask(question, budget=5400)["selected"] == list(files)
     assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == tuple(range(1, last + 1))
     assert content in sent[-1]
+
+
+@pytest.mark.parametrize("height", [5, 6, 18])
+def test_caller_window_keeps_the_return_instead_of_an_oversized_literal(tmp_path, monkeypatch, height):
+    literal = "'''heading\n" + "語" * 460 + "\n" + "another line\n" * (height - 3) + "end'''"
+    caller = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n"
+              f"    title = {literal}\n    return amount, title\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    for budget in (2400, 5400):
+        reply = ask(question, budget=budget)
+        assert reply["selected"] == list(files)
+        assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, height + 4)
+        assert "return amount, title" in sent[-1] and "heading" not in sent[-1]
+    assert ask(question, budget=reply["prompt_bytes"] - 1)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3)
+
+
+@pytest.mark.parametrize("result", [
+    "return amount, '" + "x" * 1000 + "'",
+    "return amount; unrelated()",
+    "return 90",
+    "return [amount for amount in title]",
+], ids=["large-return", "shared-line", "unrelated", "shadowed"])
+def test_caller_window_does_not_pull_in_unrelated_or_oversized_returns(tmp_path, monkeypatch, result):
+    literal = "'''heading\n" + "語" * 460 + "\nsecond\nthird\nend'''"
+    caller = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n"
+              f"    title = {literal}\n    {result}\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    assert ask("Explain total() in src/a.py for `checkout`", budget=2400)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3)
+    assert "amount = fee()" in sent[-1] and result not in sent[-1]

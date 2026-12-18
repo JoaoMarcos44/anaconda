@@ -165,6 +165,13 @@ Em textos multilinha, títulos Markdown e fragmentos de URL com `#` fazem
 parte do texto. Quando o orçamento permite restaurar a atribuição, as
 linhas em branco do literal também voltam.
 
+A janela do chamador guarda até seis linhas de corpo por chamada. Se um
+literal local grande ocupar o fim da janela, o recorte pode trocar esse
+texto por um `return` curto na linha seguinte à atribuição. Isso exige que
+o resultado da chamada tenha sido atribuído a um nome antes do literal e
+que o retorno inclua esse nome diretamente. Sem espaço para o retorno,
+a linha da chamada continua tendo prioridade.
+
 Se a pergunta citar vários chamadores, a seleção tenta incluir cada chamada
 e seus imports na ordem da pergunta antes de acrescentar os textos opcionais.
 A prévia mostra as linhas selecionadas. No prompt, `…` marca a lacuna entre elas.
