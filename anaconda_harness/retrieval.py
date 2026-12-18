@@ -389,11 +389,11 @@ def _written_members(writes, resolve, shadowed=()):
 class _CallScope:
     """Resolve calls against the same imports and member changes for search and prompt selection."""
 
-    def __init__(self, module, path, function, definitions, targets):
+    def __init__(self, module, path, function, index):
         self.module = module
         self.imports = {}
         if any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in function.body):
-            self.imports = _module_bindings(path, function, definitions, targets).imports
+            self.imports = index.bindings(path, function).imports
         writes = {}
         self.locals = _function_locals(function, import_writes=writes)
         self.changed = _written_members(writes, self._binding, self.locals)
@@ -466,6 +466,59 @@ class _CallScope:
             member = member.rpartition(".")[0]
         return False
 
+    def function_target(self, call, local):
+        """Resolve the name at the call site before following any package export."""
+        func = call.func
+        if isinstance(func, ast.Name) and func.id not in local:
+            binding = self.resolve(func.id, call)
+            if binding and binding[0] == "definition":
+                return binding[1], binding[2]
+        elif isinstance(func, ast.Attribute):
+            receiver = _dotted_name(func.value)
+            binding = self.resolve(receiver, call)
+            if (binding and binding[0] == "module" and not self.shadowed(f"{receiver}.{func.attr}", local)
+                    and not self.overwritten(binding[1], func.attr)):
+                return binding[1], func.attr
+        return None
+
+
+@dataclass(frozen=True)
+class _Export:
+    target: tuple[str, str]
+    origin: _Import
+
+
+def _package_exports(packages, definitions, targets):
+    """One explicit import from a real definition. Never follow a chain or traverse an import cycle."""
+    exports = {}
+    for path, tree in packages:
+        module = _module(path)
+        if not module:
+            continue
+        bindings = _module_bindings(path, tree, definitions, targets)
+        for name, (kind, source, leaf) in bindings.names.items():
+            if kind != "definition" or source == path or f"{module}.{name}" in targets:
+                continue
+            origin = bindings.imports[name][-1]
+            statement = origin.statement
+            changed = bindings.changed.get((source, leaf))
+            if (path, name) in bindings.changed or (changed and changed < (statement.lineno, statement.col_offset)):
+                continue
+            exports[path, name] = _Export((source, leaf), origin)
+    return exports
+
+
+class _ImportIndex:
+    """Resolve module and function imports against the same authorized set of definitions."""
+
+    def __init__(self, modules, definitions, packages):
+        self.modules = modules
+        self.exports = _package_exports(packages, definitions, modules)
+        self.names = self.exports.keys() | definitions
+
+    def bindings(self, path, tree):
+        return _module_bindings(path, tree, self.names, self.modules)
+
 
 def _parsed_python(files, scope):
     trees = {}
@@ -510,9 +563,10 @@ def _parsed_python(files, scope):
     for path in trees:
         for alias in _aliases(_module(path), scope_directory):
             targets[alias].add(path)
-    bindings = {path: _module_bindings(path, tree, definitions, targets)
-                for path, tree in trees.items()}
-    return functions, definitions, bindings, targets, counts
+    packages = ((path, tree) for path, tree in trees.items() if path.endswith("/__init__.py"))
+    imports = _ImportIndex(targets, definitions, packages)
+    bindings = {path: imports.bindings(path, tree) for path, tree in trees.items()}
+    return functions, definitions, bindings, imports, counts
 
 
 def _text_candidates(lines_by_path, functions, terms):
@@ -608,7 +662,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         else:
             files[path] = text
 
-    functions, definitions, bindings, targets, parse_counts = _parsed_python(files, index.scope)
+    functions, definitions, bindings, imports, parse_counts = _parsed_python(files, index.scope)
     lines_by_path = {path: physical_lines(text) for path, text in files.items()}
     incoming = direction == "callers"
     if direction:
@@ -634,24 +688,15 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         node = definitions.get((source, name))
         if node is None or node.lineno != lineno:
             continue
-        scope = _CallScope(bindings[source], source, node, definitions, targets)
+        scope = _CallScope(bindings[source], source, node, imports)
         for item, local in _function_calls(node, scope):
             if relation_count >= MAX_RELATIONS:
                 relations_limited = True
                 break
             examined_calls += 1
-            target = None
-            if isinstance(item.func, ast.Name) and item.func.id not in local:
-                binding = scope.resolve(item.func.id, item)
-                if binding and binding[0] == "definition":
-                    target = (binding[1], binding[2])
-            elif isinstance(item.func, ast.Attribute):
-                receiver = _dotted_name(item.func.value)
-                binding = scope.resolve(receiver, item)
-                if (binding and binding[0] == "module"
-                        and not scope.shadowed(f"{receiver}.{item.func.attr}", local)
-                        and not scope.overwritten(binding[1], item.func.attr)):
-                    target = (binding[1], item.func.attr)
+            target = scope.function_target(item, local)
+            if export := imports.exports.get(target):
+                target = export.target
             if target and bindings[target[0]].names.get(target[1]) != ("definition", *target):
                 target = None
             definition = definitions.get(target) if target else None

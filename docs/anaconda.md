@@ -121,6 +121,15 @@ ordena por caminho e linha. O JSON de `--search` indica o grupo em
 `exact_match` e ordena por pontuação decrescente dentro dele. Uma ocorrência
 pode estar em um comentário, em uma definição ou em outro uso da palavra.
 
+A busca de chamadas Python segue uma reexportação explícita de função em
+`__init__.py`. Por exemplo, se `shop/__init__.py` contém
+`from .calc import total as price`, uma chamada a `shop.price()` pode aparecer
+em `/search callers:total`. A busca aponta para a definição em `shop/calc.py`.
+Na conversa, ao pedir a relação com um chamador, a linha que demonstra a
+reexportação acompanha a chamada. Se as duas não couberem juntas no orçamento,
+a seleção preserva o alvo principal. Cadeias de reexportações, nomes ambíguos
+e importações dinâmicas podem ficar sem resolução.
+
 Em linhas longas, o trecho de até 240 caracteres se desloca para mostrar
 a ocorrência. A coluna informada em `snippet_start_column` começa em 1 e
 conta caracteres da linha original antes de escapar os controles.
