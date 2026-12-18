@@ -11,7 +11,8 @@ from collections import defaultdict
 from . import snapshot
 from .architecture import _aliases, _module
 from .privacy import display_path, privacy_flags
-from .python_calls import _CallScope, _FUNCTION, _ImportIndex, _SCOPE, _function_body_nodes, _function_calls
+from .python_calls import _CallScope, _ImportIndex
+from .python_flow import _FUNCTION, _SCOPE, _function_body_nodes, _function_calls
 from .reader import _safe_line
 from .slicing import parse_source, physical_lines
 

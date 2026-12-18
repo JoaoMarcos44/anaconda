@@ -1,6 +1,6 @@
 # Purple Team para investigar a seleção de contexto
 
-Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas que entrariam no prompt. Os [cenários](../anaconda_harness/purple_scenarios.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças. A opção padrão `--suite core` mantém os oito pares originais e suas referências.
+Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas que entrariam no prompt. Os [cenários](../anaconda_harness/_purple_cases) do [catálogo](../anaconda_harness/purple_scenarios.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças. A opção padrão `--suite core` mantém os oito pares originais e suas referências.
 
 | Conjunto | Pares | O que exercita |
 | --- | ---: | --- |
