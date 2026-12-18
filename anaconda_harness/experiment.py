@@ -445,7 +445,8 @@ def main(argv=None):
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
     p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
     p.add_argument("--suite", choices=PURPLE_SUITES, default="core", help="conjunto de cenários")
-    p.add_argument("--format", choices=("json", "text"), default="json", help="JSON completo ou resumo de texto")
+    p.add_argument("--format", choices=("json", "text", "html"), default="json",
+                   help="JSON completo, resumo em texto ou relatório HTML local")
     pick = p.add_mutually_exclusive_group()
     pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
     pick.add_argument("--scenario", action="append", metavar="ID",
@@ -527,7 +528,11 @@ def main(argv=None):
             if args.operation == "run":
                 with tempfile.TemporaryDirectory(prefix="anaconda-experiment-") as tmp:
                     value = run(value, Path(tmp), args.output, args.max_calls)
-        if args.operation == "purple-team" and args.format == "text":
+        if args.operation == "purple-team" and args.format == "html":
+            from .purple_html import format_html
+
+            print(format_html(value, suite=args.suite))
+        elif args.operation == "purple-team" and args.format == "text":
             print(experiment_purple.format_text(value))
         else:
             print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))

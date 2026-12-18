@@ -89,6 +89,24 @@ anaconda-experiment purple-team --scenario two-callers --budget-bytes 2080 --bud
 
 Neste exemplo, a pergunta cita primeiro `invoice` e depois `checkout`. No controle positivo, com 2.080 bytes só cabe a chamada de `checkout`. Com 2.100, a chamada de `invoice` passa a caber e tem prioridade. Com 2.208, as duas aparecem. Um orçamento maior pode trocar as linhas selecionadas. Confira a evidência de cada prévia antes de interpretar a mudança de pontuação.
 
+## Ler o relatório sem rede
+
+Use `--format html` para gerar uma página autônoma no terminal. O comando escreve na saída padrão. Escolha nomes de arquivos novos para evitar que o redirecionamento substitua resultados anteriores.
+
+```sh
+anaconda-experiment purple-team --suite all --list --format html > catalog.html
+anaconda-experiment purple-team --suite all --breakdown --count-tokens --strict --format html > controls.html
+anaconda-experiment purple-team --scenario two-callers --budget-bytes 2080 --budget-bytes 2100 --budget-bytes 2208 --format html > callers.html
+```
+
+Abra o arquivo localmente. O catálogo reúne a variação e o resultado esperado. Na página de resultados, cada orçamento tem sua própria tabela. Expanda **Pair costs** para ver os custos por par. A página já abre os grupos com excesso de custo e lista os pares acima do limite primeiro. As diferenças com sinal usam a referência da opção `--baseline`. As mudanças entre dois orçamentos são identificadas pelo orçamento anterior.
+
+- `Precision n/a` indica que a busca ou a prévia não trouxe nenhuma chamada positiva nem falsa positiva. Confira o recall e as omissões.
+- Um controle pode falhar com precisão e recall de 100% se uma linha de apoio estiver ausente, entrar uma linha dispensável ou o custo exceder o limite.
+- Com um ID, confira as linhas por controle. Com vários, consulte o comando para repetir cada falha de seleção.
+- A página contém apenas texto e estilos locais, dispensa JavaScript e não carrega recursos da internet. `--strict` continua retornando 3 para falhas mesmo quando o relatório foi escrito com sucesso.
+- O SHA-256 em **Scenarios and report identity** identifica o conteúdo medido no protocolo JSON. Para usar `--baseline`, guarde o relatório em JSON.
+
 ## Comparar versões
 
 Na raiz do checkout, compare com a [referência de 5de9aa7](../benchmarks/purple-team-5de9aa7.json) sem a opção de contagem de tokens.
