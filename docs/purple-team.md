@@ -155,6 +155,46 @@ anaconda-experiment purple-team --from-report receipts.json --baseline benchmark
 - Se a medição inclui `--breakdown`, a referência para compará-la também precisa incluir o detalhamento. Custos que não foram registrados ficam indisponíveis. Uma estimativa de tokens continua sendo uma estimativa ao reabrir.
 - Com `--report-sha256` e `--baseline-sha256`, confira os dois identificadores registrados separadamente. Para um único cenário, o leitor confere as linhas e os destinos das chamadas e recalcula os indicadores a partir das observações salvas. Com vários cenários, o JSON permite conferir os totais, as listas de falhas e os custos registrados. Em ambos os casos, a comparação usa os identificadores de entrada salvos. A versão instalada da busca só é exercitada em uma nova medição.
 
+## Investigar um par da medição original
+
+Para descobrir quais linhas faltaram mesmo depois de atualizar o harness, use
+`--keep-evidence` ao medir. Consulte o resumo e escolha um ID. No exemplo
+abaixo, só o primeiro comando cria repositórios e calcula prévias.
+
+```sh
+anaconda-experiment purple-team --suite all --budget-bytes 2210 --budget-bytes 2400 --count-tokens --breakdown --keep-evidence > run.json
+anaconda-experiment purple-team --from-report run.json --format compact
+anaconda-experiment purple-team --from-report run.json --inspect return-used --format text
+anaconda-experiment purple-team --from-report run.json --inspect return-used --format html > return-used.html
+```
+
+O JSON de vários pares ganha `observations`. Para cada controle o arquivo
+registra o commit sintético, os destinos encontrados nas três buscas,
+as linhas selecionadas e os custos por orçamento. O texto vem dos exemplos
+instalados. O leitor verifica o hash desses exemplos e recalcula os
+indicadores de todos os pares antes de mostrar um deles. Se um exemplo
+registrado mudou, abra o arquivo com a versão do catálogo que o gerou.
+O acréscimo de outros IDs ao catálogo não altera a consulta.
+
+Com 73 pares e esses dois orçamentos, o arquivo passou de 18.176 para
+168.955 bytes. Os 146 commits sintéticos e as 292 prévias foram os mesmos.
+Em `return-used`, o retorno da linha 14 e a atribuição da linha 5 ficaram
+de fora com 2.210 bytes. A prévia completa ocupou 2.211 bytes. Uma medição
+adicional com esse limite exato recuperou ambas as linhas.
+
+- Use `--keep-evidence` na saída JSON de uma medição original, sem
+  `--baseline`. Com um único par o JSON já inclui as linhas. Em um relatório
+  agregado antigo, `--repeat run.json --keep-evidence` cria uma medição
+  atual. As linhas da execução antiga não podem ser recuperadas pelos totais.
+- Com `--inspect ID`, o resultado tem o formato e o hash próprios de uma
+  medição individual. `--strict` avalia o par escolhido. Para avaliar o
+  conjunto completo, omita `--inspect`.
+- Para comparar o mesmo par em dois arquivos, acrescente `--baseline old.json`.
+  Os dois devem incluir esse ID, as evidências e as mesmas condições de
+  medição para o par. Os demais IDs podem variar. Use `--report-sha256` e
+  `--baseline-sha256` com os valores dos arquivos completos, guardados à parte.
+  O campo `comparison.baseline_sha256` identifica a referência completa.
+
 ## Medir de novo os mesmos pares
 
 Use `--repeat` com o JSON original de uma medição, gerado sem `--baseline`. O comando cria novos repositórios temporários e executa a versão instalada da busca e da prévia. Ele recupera os IDs na ordem do catálogo, os orçamentos e o método de contagem. Assim, uma seleção salva com `--suite all` pode ser repetida mesmo depois de o catálogo ganhar novos pares.
@@ -162,6 +202,7 @@ Use `--repeat` com o JSON original de uma medição, gerado sem `--baseline`. O 
 | Objetivo | Opção | O que muda |
 | --- | --- | --- |
 | Consultar o resultado salvo | `--from-report run.json` | Sem Git ou nova medição |
+| Ver as linhas de um par salvo | `--from-report run.json --inspect return-used` | Reconstrói o par a partir das observações salvas |
 | Repetir os pares originais | `--repeat run.json` | Novas observações, com verificação das entradas originais |
 | Conferir o que melhorou ou piorou | `--repeat run.json --baseline run.json` | Compara a nova medição com a salva |
 | Investigar só as falhas anteriores | `--repeat run.json --failed-only` | Mede os pares afetados em todos os orçamentos originais |
@@ -181,7 +222,7 @@ anaconda-experiment purple-team --repeat run.json --failed-only --format html > 
 ```
 
 - `--failed-only` seleciona a união das omissões, falsos positivos, evidências incompletas e linhas dispensáveis, sem duplicar pares. Os IDs vêm dos indicadores conferidos. A CLI nunca executa comandos gravados no relatório. Se todos passaram, a opção retorna código 1 sem iniciar Git. Use `--strict` para obter código 3 se a nova medição ainda apresentar falhas.
-- Uma repetição completa confere o hash de entrada depois de reconstruir os commits. O relatório original só contém o hash do conjunto inteiro. Quando a seleção diminui, a repetição usa os IDs correspondentes do catálogo instalado e produz seu próprio hash. Para comparar esse subconjunto, forneça uma referência dos mesmos pares e orçamentos. Confira `--report-sha256` e `--baseline-sha256` com valores guardados separadamente.
+- Uma repetição completa confere o hash de entrada depois de reconstruir os commits. Com `--keep-evidence` na medição original, a repetição também confere os commits do subconjunto de falhas. Um relatório agregado sem as observações só permite conferir o conjunto inteiro. Para comparar um subconjunto, forneça uma referência dos mesmos pares e orçamentos. Confira `--report-sha256` e `--baseline-sha256` com valores guardados separadamente.
 - Para repetir, omita `--list`, `--scenario`, `--suite`, `--budget-bytes`, `--count-tokens` e `--from-report`. O detalhamento por par é preservado e pode ser acrescentado com `--breakdown`. Uma medição estimada continua usando `bytes/4`. Uma medição com `cl100k_base` exige o vocabulário local correspondente.
 - Valores conflitantes de conjunto, arquivo de medição, referência, hash esperado ou limite de crescimento retornam código 1 antes da medição. A seleção manual aceita vários IDs com `--scenario` e até oito valores distintos de `--budget-bytes`.
 

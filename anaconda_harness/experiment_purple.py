@@ -10,7 +10,7 @@ from .experiment_calls import call_destinations
 from .experiment_data import fixture_repository
 from .integrity import digest
 from .paired_controls import score_controls
-from .purple_evidence import Control, fingerprint
+from .purple_evidence import Control, fingerprint, observations
 from .purple_reference import PROTOCOL as PROTOCOL, QUERIES as _QUERIES
 from .purple_report import format_text as format_text
 from .purple_scenarios import (
@@ -101,7 +101,7 @@ def _score(measured, costs):
     return results
 
 
-def _summarize(measured, suite, scenarios, budgets, method, breakdown):
+def _summarize(measured, suite, scenarios, budgets, method, breakdown, *, keep_evidence=False):
     costs = purple_costs.by_pair(measured, budgets, method is not None)
     results = _score(measured, costs)
     changes = purple_reference.budget_changes(results, budgets)
@@ -126,24 +126,35 @@ def _summarize(measured, suite, scenarios, budgets, method, breakdown):
         }
         if scenario.excluded:
             report["evidence"]["excluded_lines"] = [{"path": p, "line": n} for p, n in scenario.excluded]
+    elif keep_evidence:
+        report["observations"] = observations(scenarios, measured)
     return report
 
 
 def _check_evidence(report, suite, scenarios, budgets, method):
-    """Single-pair reports contain enough observations to reconstruct every derived field."""
-    (name, scenario), = scenarios.items()
+    """Rebuild every recorded pair before accepting the report or extracting any one pair."""
+    multiple = len(scenarios) > 1
+    if multiple and "observations" not in report:
+        return None
     try:
-        controls = report["evidence"]["controls"]
-        measured = {name: {
-            role: Control.create(scenario, role).restore(controls[role], budgets, method is not None)
-            for role in ("positive", "negative")
-        }}
-        rebuilt = _summarize(measured, suite, scenarios, budgets, method, "pair_costs" in report)
+        if multiple:
+            controls = report["observations"]["controls"]
+        else:
+            controls = {next(iter(scenarios)): report["evidence"]["controls"]}
+        measured = {}
+        for name, scenario in scenarios.items():
+            measured[name] = {
+                role: Control.create(scenario, role).restore(controls[name][role], budgets, method is not None)
+                for role in ("positive", "negative")
+            }
+        rebuilt = _summarize(measured, suite, scenarios, budgets, method, "pair_costs" in report,
+                             keep_evidence=multiple)
         if "comparison" in report:
             # A prior cost limit can change the status without changing the raw observations.
             rebuilt.update(comparison=report["comparison"], status=report["status"])
         if digest(rebuilt) != report["report_sha256"]:
             raise ValueError
+        return measured
     except (KeyError, TypeError, ValueError, IndexError):
         raise ValueError("Evidência incompatível com os controles do relatório salvo.") from None
 
@@ -162,25 +173,36 @@ def _repeat_counter(method):
     return counter
 
 
-def _restore_selection(saved, source, breakdown, failed_only):
+def _restore_selection(saved, source, breakdown, *, failed_only=False, inspect=None):
     """Validate all original controls before focusing on any subset. Never run saved command text."""
     suite, scenarios, budgets, method = purple_reference.settings(
-        saved, breakdown and source == "--from-report", source=source,
+        saved, breakdown and source != "--repeat", source=source,
     )
-    if len(scenarios) == 1:
-        _check_evidence(saved, suite, scenarios, budgets, method)
-    if failed_only:
+    measured = _check_evidence(saved, suite, scenarios, budgets, method)
+    if inspect is not None:
+        if not isinstance(inspect, str) or inspect not in scenarios:
+            raise ValueError(f"Cenário de --inspect ausente em {source}.")
+        if measured is None:
+            raise ValueError(f"{source} sem linhas por par. Gere uma nova medição com --keep-evidence.")
+        scenarios = {inspect: scenarios[inspect]}
+    elif failed_only:
         failures = purple_reference.failed_scenarios(saved["groups"])
         if not failures:
             raise ValueError("Nenhum cenário com falha para repetir. Remova --failed-only para medir todos.")
         scenarios = select_scenarios(suite, failures)
-    return suite, scenarios, budgets, method
+    if measured is not None and list(scenarios) != saved["scenarios"]:
+        # A recorded subset can verify its own fixture commits on a fresh run.
+        subset = {name: measured[name] for name in scenarios}
+        saved = _summarize(subset, suite, scenarios, budgets, method, "pair_costs" in saved, keep_evidence=True)
+        saved["report_sha256"] = digest(saved)
+    return suite, scenarios, budgets, method, saved
 
 
 def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None, *, suite=None,
         max_byte_growth=None, max_token_growth=None, breakdown=False,
         max_pair_byte_growth=None, max_pair_token_growth=None, baseline_sha256=None,
-        from_report: Path | None = None, report_sha256=None, repeat: Path | None = None, failed_only=False):
+        from_report: Path | None = None, report_sha256=None, repeat: Path | None = None, failed_only=False,
+        keep_evidence=False, inspect=None):
     limits = purple_costs.limits(max_byte_growth, max_token_growth, baseline)
     pairs = purple_costs.limits(max_pair_byte_growth, max_pair_token_growth, baseline, pair=True)
     breakdown = breakdown or bool(pairs)
@@ -189,6 +211,10 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
         raise ValueError("--failed-only exige --repeat.")
     if repeat is not None and from_report is not None:
         raise ValueError("Escolha --from-report ou --repeat.")
+    if inspect is not None and from_report is None:
+        raise ValueError("--inspect exige --from-report.")
+    if keep_evidence and (from_report is not None or baseline is not None):
+        raise ValueError("--keep-evidence exige uma nova medição sem --baseline ou --from-report.")
     source, path = ("--repeat", repeat) if repeat is not None else ("--from-report", from_report)
     if path is not None and (suite is not None or scenario is not None or budgets is not None or count_tokens):
         raise ValueError(f"{source} já define o conjunto, os cenários, os orçamentos e a contagem de tokens.")
@@ -196,8 +222,11 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
     previous = purple_reference.read(baseline, baseline_sha256)
     counter = method = report = None
     if saved is not None:
-        suite, scenarios, budgets, method = _restore_selection(saved, source, breakdown, failed_only)
+        suite, scenarios, budgets, method, saved = _restore_selection(
+            saved, source, breakdown, failed_only=failed_only, inspect=inspect,
+        )
         breakdown = breakdown or "pair_costs" in saved
+        keep_evidence = keep_evidence or "observations" in saved
         if from_report is not None:
             report = saved
             report.pop("report_sha256")
@@ -219,19 +248,21 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
         prefix = "--max-pair" if max_pair_token_growth is not None else "--max"
         raise ValueError(f"{prefix}-token-growth exige contagem local de tokens. Use {prefix}-byte-growth para bytes.")
     if previous is not None:
+        original_sha256 = previous["report_sha256"]
+        if inspect is not None and "observations" in previous:
+            *_, previous = _restore_selection(previous, "--baseline", breakdown, inspect=inspect)
         purple_reference.validate(previous, suite, scenarios, budgets, method, breakdown)
-        if len(scenarios) == 1:
-            _check_evidence(previous, suite, scenarios, budgets, method)
+        _check_evidence(previous, suite, scenarios, budgets, method)
     if report is None:
         with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
             measured = _measure(Path(tmp), scenarios, settings, counter)
-        report = _summarize(measured, suite, scenarios, budgets, method, breakdown)
-        # A subset has a new digest. The original only records a combined digest for the full selection.
+        report = _summarize(measured, suite, scenarios, budgets, method, breakdown, keep_evidence=keep_evidence)
+        # Older aggregate reports lack the individual commits needed for a subset fingerprint.
         if (saved is not None and report["scenarios"] == saved["scenarios"]
                 and report["inputs_sha256"] != saved["inputs_sha256"]):
             raise ValueError("As entradas de --repeat mudaram desde a medição salva.")
     if previous is not None:
-        report["comparison"] = purple_reference.compare(previous, report)
+        report["comparison"] = purple_reference.compare(previous, report, original_sha256=original_sha256)
         purple_costs.check_growth(report, limits, pairs)
     report["report_sha256"] = digest(report)
     return report

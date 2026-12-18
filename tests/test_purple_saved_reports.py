@@ -234,3 +234,126 @@ def test_conflicting_sources_identities_and_limits_cannot_be_silently_replaced(t
         error = _read(capsys, *options, name, first, name, last, "--strict", code=1, archived=True)
         assert name in error and "incompatível" in error
     assert _read(capsys, *saved, *saved, "--strict", archived=True) == report
+
+
+_ARCHIVE = ("--suite", "all", "--scenario", "alias-switch", "--scenario", "two-callers",
+            "--budget-bytes", "2080", "--budget-bytes", "2400")
+
+
+def test_archived_coordinates_reproduce_a_passing_and_a_failing_pair_without_rerunning(tmp_path, capsys):
+    from anaconda_harness.experiment_data import fixture_repository
+
+    path = tmp_path / "controls.json"
+    args = [*_ARCHIVE, "--count-tokens", "--breakdown", "--strict"]
+    ordinary = json.loads(_read(capsys, *args, code=3))
+    with patch("anaconda_harness.experiment_purple.fixture_repository", wraps=fixture_repository) as create:
+        text = _read(capsys, *args, "--keep-evidence", code=3)
+    assert create.call_count == 4
+    path.write_text(text, encoding="utf-8")
+    archive = json.loads(text)
+    assert set(archive) == set(ordinary) | {"observations"}
+    assert all(archive[k] == ordinary[k] for k in ordinary if k != "report_sha256")
+    rows = archive["observations"]["controls"]
+    assert list(rows) == ordinary["scenarios"]
+    for pair in rows.values():
+        for row in pair.values():
+            assert set(row) == {"commit", "destinations", "previews"}
+            assert set(row["previews"]["2080"]) == {"selected_lines", "prompt_bytes", "prompt_tokens"}
+    saved = ["--from-report", str(path), "--report-sha256", archive["report_sha256"], "--strict"]
+    assert _read(capsys, *saved, code=3, archived=True) == text
+    for name, code in (("alias-switch", 0), ("two-callers", 3)):
+        direct = ["--suite", "all", "--scenario", name, "--budget-bytes", "2080", "--budget-bytes", "2400",
+                  "--count-tokens", "--breakdown", "--strict"]
+        for mode in ("json", "compact", "text", "html"):
+            expected = _read(capsys, *direct, "--format", mode, code=code)
+            assert _read(capsys, *saved, "--inspect", name, "--format", mode, code=code, archived=True) == expected
+    assert _read(capsys, "--repeat", str(path), "--strict", code=3) == text
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_inspection_compares_the_same_pair_in_two_pinned_archives(tmp_path, capsys):
+    old = tmp_path / "old.json"
+    new = tmp_path / "new.json"
+    args = [*_ARCHIVE, "--breakdown", "--keep-evidence"]
+    old.write_text(_read(capsys, *args), encoding="utf-8")
+    new.write_text(_read(capsys, *args, "--scenario", "loop-shadow"), encoding="utf-8")
+    prior = json.loads(old.read_text(encoding="utf-8"))
+    stamp = json.loads(new.read_text(encoding="utf-8"))["report_sha256"]
+    options = ["--from-report", str(new), "--report-sha256", stamp, "--inspect", "alias-switch",
+               "--baseline", str(old), "--baseline-sha256", prior["report_sha256"], "--max-pair-byte-growth", "0"]
+    checked = json.loads(_read(capsys, *options, "--strict", archived=True))
+    assert checked["scenarios"] == ["alias-switch"]
+    assert checked["comparison"]["baseline_sha256"] == prior["report_sha256"]
+    assert not checked["comparison"]["pairs_exceeded"]
+    assert checked["comparison"]["pair_cost_delta"]["prompt_2080"] == {"alias-switch": {"prompt_bytes": 0}}
+    _read(capsys, *options, "--inspect", "loop-shadow", code=1, archived=True)
+    _read(capsys, "--from-report", str(new), "--inspect", "loop-shadow", "--baseline", str(old),
+          code=1, archived=True)
+
+
+def test_inspection_validates_even_the_unselected_pair_for_each_input(tmp_path, capsys):
+    path = tmp_path / "bad.json"
+    good = tmp_path / "good.json"
+    original = _read(capsys, *_ARCHIVE, "--keep-evidence")
+    good.write_text(original, encoding="utf-8")
+    for field, value in (("prompt_bytes", 1), ("selected_lines", {"shop/app.py": [1, 1]}),
+                         ("selected_lines", {"shop/app.py": [999]}), ("caller", True)):
+        data = json.loads(original)
+        data["observations"]["controls"]["two-callers"]["positive"]["previews"]["2400"][field] = value
+        _store(path, data)
+        for args in (["--from-report", str(path), "--inspect", "alias-switch"], ["--repeat", str(path)],
+                     ["--from-report", str(good), "--inspect", "alias-switch", "--baseline", str(path)],
+                     [*_ARCHIVE, "--baseline", str(path)]):
+            assert "Evidência" in _read(capsys, *args, code=1, archived=True)
+    for key in ("negative", "positive"):
+        data = json.loads(original)
+        del data["observations"]["controls"]["two-callers"][key]
+        _store(path, data)
+        _read(capsys, "--from-report", str(path), "--inspect", "alias-switch", code=1, archived=True)
+
+
+def test_inspection_rejects_catalog_drift_outside_the_recorded_lines(tmp_path, capsys):
+    from dataclasses import replace
+    from anaconda_harness.purple_scenarios import scenarios_for
+
+    path = tmp_path / "archive.json"
+    args = ["--scenario", "alias-switch", "--scenario", "loop-shadow", "--keep-evidence"]
+    path.write_text(_read(capsys, *args), encoding="utf-8")
+    cases = scenarios_for("core")
+    changed = replace(cases["loop-shadow"], negative=cases["loop-shadow"].negative + "# new fixture\n")
+    with patch.dict(cases, {"loop-shadow": changed}):
+        for source in (["--from-report", str(path), "--inspect", "alias-switch"], ["--repeat", str(path)]):
+            _read(capsys, *source, code=1, archived=True)
+
+
+def test_inspection_requires_recorded_observations_and_an_existing_id(tmp_path, capsys):
+    path = tmp_path / "saved.json"
+    saved = ["--from-report", str(path)]
+    path.write_text(_read(capsys, *_ARCHIVE), encoding="utf-8")
+    assert "--keep-evidence" in _read(capsys, *saved, "--inspect", "alias-switch", code=1, archived=True)
+    for options in (["--list", "--keep-evidence"], ["--list", "--inspect", "alias-switch"],
+                    ["--inspect", "alias-switch"], ["--repeat", str(path), "--inspect", "alias-switch"],
+                    [*saved, "--keep-evidence"], ["--keep-evidence", "--baseline", str(path)],
+                    *(["--format", mode, "--keep-evidence"] for mode in ("compact", "text", "html"))):
+        _read(capsys, *options, code=1, archived=True)
+    single = _read(capsys, "--scenario", "alias-switch")
+    assert _read(capsys, "--scenario", "alias-switch", "--keep-evidence") == single
+    path.write_text(single, encoding="utf-8")
+    assert _read(capsys, *saved, "--inspect", "alias-switch", archived=True) == single
+    _read(capsys, *saved, "--inspect", "loop-shadow", code=1, archived=True)
+    _read(capsys, *saved, "--inspect", "alias-switch", "--report-sha256", "0" * 64, code=1, archived=True)
+
+
+def test_failed_subset_of_an_archive_verifies_the_recreated_fixture_commits(tmp_path, capsys):
+    from anaconda_harness.experiment_data import fixture_repository
+
+    path = tmp_path / "controls.json"
+    path.write_text(_read(capsys, *_ARCHIVE, "--keep-evidence"), encoding="utf-8")
+    args = ["--repeat", str(path), "--failed-only"]
+
+    def changed_commit(repo, files, message):
+        return fixture_repository(repo, files, message + " new input")
+
+    with patch("anaconda_harness.experiment_purple.fixture_repository", side_effect=changed_commit):
+        assert "entradas" in _read(capsys, *args, code=1)
+    assert json.loads(_read(capsys, *args))["scenarios"] == ["two-callers"]
