@@ -174,7 +174,8 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
             alias = scope.copied(name)
             if alias:
                 evidence.update(alias.rows)
-            if origin and (alias or link.export or isinstance(func, ast.Attribute) or name != leaf):
+            if origin and (alias or link.export or isinstance(func, ast.Attribute)
+                           or name != leaf or name in scope.reused_imports):
                 evidence.update(_import_lines(origin))
             if link.first_load:
                 evidence.update(_import_lines(link.first_load))
@@ -186,7 +187,7 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
             continue
         if (parameter and isinstance(func, ast.Attribute) and func.attr == leaf
                 and isinstance(func.value, ast.Name) and func.value.id == parameter):
-            if not scope.shadowed(f"{parameter}.{leaf}", shadowed) and not scope.overwritten(target_path, target_member):
+            if not scope.shadowed(f"{parameter}.{leaf}", shadowed, call) and not scope.overwritten(target_path, target_member):
                 calls.append(call)
             continue
         resolution = _method_call_binding(func, caller.path, owner, leaf, target_path)
@@ -199,7 +200,7 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
         member = target_member if expected[0] == "module" else leaf
         captured = owner if origin and expected[0] == "definition" else ""
         if (scope.overwritten(target_path, target_member, captured=captured)
-                or scope.shadowed(f"{name}.{member}", shadowed)):
+                or scope.shadowed(f"{name}.{member}", shadowed, call)):
             continue
         if origin:
             if scope.resolve(name, call) != expected:

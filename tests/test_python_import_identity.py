@@ -9,13 +9,17 @@ from anaconda_harness.retrieval import search_index
 from anaconda_harness.snapshot import inventory
 
 
-def _observe(tmp_path: Path, caller, *, method=False):
-    repo = tmp_path / "repo"
-    fixture_repository(repo, {
+def _identity_files(caller):
+    return {
         "loja/calculo.py": "def total(): return 17\nclass Conta:\n    def total(self): return 42\n",
         "loja/outro.py": "def total(): return 99\nclass Conta:\n    def total(self): return 78\n",
         "loja/app.py": caller,
-    }, "Identidade de imports")
+    }
+
+
+def _observe(tmp_path: Path, caller, *, method=False):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, _identity_files(caller), "Identidade de imports")
     target = "método `Conta.total`" if method else "total()"
     question = f"Confira {target} em loja/calculo.py para fechar_caixa"
     preview = Conversation().preview(question, ChatSettings(), GitScope(repo, ".", tmp_path / "profile"))
@@ -135,11 +139,30 @@ def test_repeated_dotted_import_does_not_restore_a_replaced_package_member(tmp_p
     ([_DIRECT, _WRITE, _DIRECT, "return f()"], False),
     ([_DIRECT, _WRITE, "return f()", _DIRECT], True),
     ([_DIRECT, _DIRECT, _WRITE, "return f()"], True),
-    ([_DIRECT, "from .outro import total as f", "return f()"], False),
 ])
 def test_repeated_local_import_uses_the_capture_at_the_call(tmp_path, steps, expected):
     caller = _MOD + "\ndef fechar_caixa():\n    " + "\n    ".join(steps) + "\n"
     assert _observe(tmp_path, caller) is expected
+
+
+def test_repeated_local_import_excludes_the_old_definition_and_resolves_the_new_one(tmp_path):
+    # The shared helper assumes the alternative to calculo is an unresolved call.
+    # Here the second import has its own known destination.
+    caller = f"{_MOD}\ndef fechar_caixa():\n    {_DIRECT}\n    from .outro import total as f\n    return f()\n"
+    repo = tmp_path / "repo"
+    fixture_repository(repo, _identity_files(caller), "Local import destinations [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("fechar_caixa", "calls:fechar_caixa", "callers:total"):
+        found = search_index(index, query)
+        assert [edge for row in found["results"] for edge in row["relations"]] == [
+            {"kind": "calls", "source_path": "loja/app.py", "source_line": 5,
+             "target_path": "loja/outro.py", "target_line": 1},
+        ]
+    scope = GitScope(repo, ".", tmp_path / "profile")
+    for name, expected in (("calculo", False), ("outro", True)):
+        question = f"Confira total() em loja/{name}.py para fechar_caixa"
+        preview = Conversation().preview(question, ChatSettings(), scope)
+        assert ("loja/app.py" in dict(preview.lines_by_path)) is expected
 
 
 @pytest.mark.parametrize("statement, expected", [
@@ -531,3 +554,58 @@ def test_conditional_member_uses_the_name_at_the_enclosing_statement(tmp_path, b
     source = ("from . import calculo as rates, outro as backup\ndef fechar_caixa(flag, unit, change):\n    "
               + body.replace("\n", "\n    ") + "\n")
     assert _observe(tmp_path, source) is expected
+
+
+def test_local_import_switch_keeps_distinct_destinations_at_each_call(tmp_path):
+    repo = tmp_path / "repo"
+    source = ("def checkout():\n    from .first import total\n    initial = total()\n"
+              "    from .second import total\n    middle = total()\n"
+              "    from .first import total\n    return initial, middle, total()\n")
+    fixture_repository(repo, {
+        "shop/first.py": "def total(): return 17\n",
+        "shop/second.py": "def total(): return 99\n",
+        "shop/cart.py": source,
+    }, "Local import switch [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        report = search_index(index, query)
+        hits = sorted((edge["source_line"], edge["target_path"]) for row in report["results"]
+                      for edge in row["relations"] if edge["source_path"] == "shop/cart.py")
+        assert hits == [(3, "shop/first.py"), (5, "shop/second.py"), (7, "shop/first.py")]
+        assert report["coverage"]["unresolved_calls"] == 0
+    scope = GitScope(repo, ".", tmp_path / "profile")
+    for module, expected in (("first", {2, 3, 6, 7}), ("second", {4, 5})):
+        question = f"Explain total() in shop/{module}.py for `checkout`"
+        preview = Conversation().preview(question, ChatSettings(budget=2600), scope)
+        assert expected <= set(dict(preview.lines_by_path)["shop/cart.py"])
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("from . import outro as aux\nfrom . import calculo as aux\nreturn aux.Conta().total()", True),
+    ("from . import calculo as aux\nfrom . import outro as aux\nreturn aux.Conta().total()", False),
+    ("from .calculo import Conta as Box\nbox = Box()\nfrom .outro import Conta as Box\nreturn Box().total()", False),
+    ("from .calculo import Conta as Box\nvalue = Box().total()\nfrom .outro import Conta as Box\nreturn value", True),
+])
+def test_method_receiver_follows_the_current_local_import(tmp_path, body, expected):
+    caller = "def fechar_caixa():\n    " + body.replace("\n", "\n    ") + "\n"
+    assert _observe(tmp_path, caller, method=True) is expected
+
+
+@pytest.mark.parametrize("before, after, expected", [
+    ("import price", "import spare as price", False),
+    ("import spare as price", "import price", True),
+    ("import spare as price", "if flag: import price", True),
+])
+def test_member_change_stays_on_the_plain_module_import_that_received_it(tmp_path, before, after, expected):
+    repo = tmp_path / "repo"
+    source = ("def checkout(other, flag):\n    import price as original\n"
+              f"    {before}\n    price.total = other\n    {after}\n    return original.total()\n")
+    fixture_repository(repo, {
+        "price.py": "def total(): return 17\n", "spare.py": "def total(): return 99\n", "cart.py": source,
+    }, "Member change on a reused root [skip ci]")
+    result = search_index(inventory(repo, "."), "calls:checkout")
+    links = [(e["source_line"], e["target_path"]) for row in result["results"] for e in row["relations"]]
+    assert links == ([(6, "price.py")] if expected else [])
+    view = Conversation().preview("Explain total() in price.py for `checkout`", ChatSettings(),
+                                  GitScope(repo, ".", tmp_path / "profile"))
+    assert ("cart.py" in dict(view.lines_by_path)) is expected

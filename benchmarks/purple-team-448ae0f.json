@@ -1,0 +1,244 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "dc67d241ce5c98d8afd911a4f9611f51a70d61848775ad3fb32348c6fdeaddd7",
+  "scenarios": [
+    "switch-latest",
+    "switch-same-name",
+    "switch-first",
+    "switch-captured",
+    "switch-member",
+    "switch-write",
+    "switch-restore",
+    "switch-after"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "switch-captured",
+        "switch-first",
+        "switch-latest",
+        "switch-member",
+        "switch-restore",
+        "switch-same-name"
+      ],
+      "false_positives": [
+        "switch-after",
+        "switch-write"
+      ]
+    },
+    "calls": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "switch-captured",
+        "switch-first",
+        "switch-latest",
+        "switch-member",
+        "switch-restore",
+        "switch-same-name"
+      ],
+      "false_positives": [
+        "switch-after",
+        "switch-write"
+      ]
+    },
+    "callers": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "switch-captured",
+        "switch-first",
+        "switch-latest",
+        "switch-member",
+        "switch-restore",
+        "switch-same-name"
+      ],
+      "false_positives": [
+        "switch-after",
+        "switch-write"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "switch-captured",
+        "switch-first",
+        "switch-latest",
+        "switch-member",
+        "switch-restore",
+        "switch-same-name"
+      ],
+      "false_positives": [
+        "switch-after",
+        "switch-write"
+      ],
+      "prompt_bytes": 30188,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "switch-captured",
+        "switch-first",
+        "switch-latest",
+        "switch-member",
+        "switch-restore",
+        "switch-same-name"
+      ],
+      "false_positives": [
+        "switch-after",
+        "switch-write"
+      ],
+      "prompt_bytes": 30188,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "switch-captured",
+        "switch-first",
+        "switch-latest",
+        "switch-member",
+        "switch-restore",
+        "switch-same-name"
+      ],
+      "false_positives": [
+        "switch-after",
+        "switch-write"
+      ],
+      "prompt_bytes": 30188,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "switch-after": "anaconda-experiment purple-team --suite reimports --scenario switch-after --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "switch-captured": "anaconda-experiment purple-team --suite reimports --scenario switch-captured --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "switch-first": "anaconda-experiment purple-team --suite reimports --scenario switch-first --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "switch-latest": "anaconda-experiment purple-team --suite reimports --scenario switch-latest --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "switch-member": "anaconda-experiment purple-team --suite reimports --scenario switch-member --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "switch-restore": "anaconda-experiment purple-team --suite reimports --scenario switch-restore --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "switch-same-name": "anaconda-experiment purple-team --suite reimports --scenario switch-same-name --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "switch-write": "anaconda-experiment purple-team --suite reimports --scenario switch-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "reimports",
+  "pair_costs": {
+    "prompt_2400": {
+      "switch-latest": {
+        "prompt_bytes": 3664
+      },
+      "switch-same-name": {
+        "prompt_bytes": 3664
+      },
+      "switch-first": {
+        "prompt_bytes": 3664
+      },
+      "switch-captured": {
+        "prompt_bytes": 3664
+      },
+      "switch-member": {
+        "prompt_bytes": 3664
+      },
+      "switch-write": {
+        "prompt_bytes": 4102
+      },
+      "switch-restore": {
+        "prompt_bytes": 3664
+      },
+      "switch-after": {
+        "prompt_bytes": 4102
+      }
+    },
+    "prompt_3050": {
+      "switch-latest": {
+        "prompt_bytes": 3664
+      },
+      "switch-same-name": {
+        "prompt_bytes": 3664
+      },
+      "switch-first": {
+        "prompt_bytes": 3664
+      },
+      "switch-captured": {
+        "prompt_bytes": 3664
+      },
+      "switch-member": {
+        "prompt_bytes": 3664
+      },
+      "switch-write": {
+        "prompt_bytes": 4102
+      },
+      "switch-restore": {
+        "prompt_bytes": 3664
+      },
+      "switch-after": {
+        "prompt_bytes": 4102
+      }
+    },
+    "prompt_5400": {
+      "switch-latest": {
+        "prompt_bytes": 3664
+      },
+      "switch-same-name": {
+        "prompt_bytes": 3664
+      },
+      "switch-first": {
+        "prompt_bytes": 3664
+      },
+      "switch-captured": {
+        "prompt_bytes": 3664
+      },
+      "switch-member": {
+        "prompt_bytes": 3664
+      },
+      "switch-write": {
+        "prompt_bytes": 4102
+      },
+      "switch-restore": {
+        "prompt_bytes": 3664
+      },
+      "switch-after": {
+        "prompt_bytes": 4102
+      }
+    }
+  },
+  "report_sha256": "3049c3418c1be71b98679d4131ae9ac04ee983052f71fcbe1190d80f99554470"
+}

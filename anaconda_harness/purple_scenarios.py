@@ -625,11 +625,61 @@ _FACADES = {
 }
 
 
+_REIMPORTS = {
+    "switch-latest": _reuse_import(
+        "Import functions from two modules into the same local name.",
+        "Use the second function for a call after both imports.",
+        "from .{secondary} import total as fee\nfrom .{primary} import total as fee\nreturn fee()", (3,),
+    ),
+    "switch-same-name": _reuse_import(
+        "Import two functions with the same spelling without an alias.",
+        "Show which local import supplies the bare call.",
+        "from .{secondary} import total\nfrom .{primary} import total\nreturn total()", (3,), "total()",
+    ),
+    "switch-first": _reuse_import(
+        "Change the module after computing the amount.",
+        "Use the earlier import at the original call site.",
+        "import shop.{primary} as unit\namount = unit.total()\nimport shop.{secondary} as unit\nreturn amount",
+        (2,), "unit.total()",
+    ),
+    "switch-captured": _reuse_import(
+        "Keep a copy of a function while replacing its original local name.",
+        "Use the import in force at the copy.",
+        "from .{primary} import total as price\nfee = price\nfrom .{secondary} import total as price\nreturn fee()",
+        (2, 3),
+    ),
+    "switch-member": _reuse_import(
+        "Select a function through a module name and then restore the first module.",
+        "Keep the intervening import and the member capture.",
+        "from . import {secondary} as unit\nfrom . import {primary} as unit\nfee = unit.total\n"
+        "from . import {secondary} as unit\nreturn fee()", (3, 4),
+    ),
+    "switch-write": _reuse_import(
+        "Write a member through one import before changing its local name.",
+        "Invalidate a call through another alias of the modified module only.",
+        "from . import calc, other\nfrom . import {secondary} as unit\nunit.total = other.total\n"
+        "from . import {primary} as unit\nreturn calc.total()", (2,), "calc.total()",
+    ),
+    "switch-restore": _reuse_import(
+        "Write to one module and use the same name for another one.",
+        "Do not transfer a member change to the next module.",
+        "from . import other\nfrom . import {secondary} as unit\nunit.total = other.total\n"
+        "from . import {primary} as unit\nreturn unit.total()", (5,), "unit.total()",
+    ),
+    "switch-after": _reuse_import(
+        "Rebind the imported module before changing one of its members.",
+        "Check earlier aliases against the module modified by the later import.",
+        "from . import calc, other\nfrom . import {primary} as unit\nfrom . import {secondary} as unit\n"
+        "unit.total = other.total\nreturn calc.total()", (2,), "calc.total()",
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
     "spacing": _SPACING, "chains": _CHAINS, "imports": _IMPORTS, "returns": _RETURNS,
-    "facades": _FACADES,
+    "facades": _FACADES, "reimports": _REIMPORTS,
 }
 SUITE_NAMES = (*_SUITES, "all")
 
