@@ -1,0 +1,128 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "d344d6f36224c8cf166718d346f01f2dd784ec4d8b2e8d6b3d8b51cdc1161a47",
+  "scenarios": [
+    "caller-before-file",
+    "manager-entry",
+    "markdown-title",
+    "clipped-result"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 3,
+      "tn": 4,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1.0,
+      "recall": 0.75,
+      "missed": [
+        "manager-entry"
+      ],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 3,
+      "tn": 4,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1.0,
+      "recall": 0.75,
+      "missed": [
+        "manager-entry"
+      ],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 3,
+      "tn": 4,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1.0,
+      "recall": 0.75,
+      "missed": [
+        "manager-entry"
+      ],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "caller-before-file",
+        "clipped-result",
+        "manager-entry",
+        "markdown-title"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 14656,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "caller-before-file",
+        "clipped-result",
+        "manager-entry",
+        "markdown-title"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 14656,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 0,
+      "fn": 2,
+      "precision": 1.0,
+      "recall": 0.5,
+      "missed": [
+        "caller-before-file",
+        "manager-entry"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 17975,
+      "incomplete_evidence": [
+        "clipped-result"
+      ]
+    }
+  },
+  "budget_changes": [
+    {
+      "from_bytes": 3050,
+      "to_bytes": 5400,
+      "recoveries": {
+        "missed": [
+          "clipped-result",
+          "markdown-title"
+        ]
+      }
+    }
+  ],
+  "status": "failed",
+  "replay": {
+    "caller-before-file": "anaconda-experiment purple-team --suite regressions --scenario caller-before-file --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "clipped-result": "anaconda-experiment purple-team --suite regressions --scenario clipped-result --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "manager-entry": "anaconda-experiment purple-team --suite regressions --scenario manager-entry --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "markdown-title": "anaconda-experiment purple-team --suite regressions --scenario markdown-title --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400"
+  },
+  "suite": "regressions",
+  "report_sha256": "05c0628a4db58d344e92c344cb3e7e172bf55ef989875b90543bc0402d8f46a2"
+}
