@@ -228,3 +228,17 @@ def test_initializer_capture_uses_the_binding_live_at_that_statement(tmp_path, i
     selected = check(project(tmp_path, initializer, caller), bool(proof))
     if proof:
         assert selected[PACKAGE] == proof
+
+
+@pytest.mark.parametrize("last, expected", [
+    ("price = p17.total", False),
+    ("p17.total = None\nprice = p0.total", False),
+    ("p17.unit = None\nprice = p0.total", True),
+    ("price = p0.total\np17.total = None", True),
+])
+def test_long_module_chain_cannot_prove_a_call_but_can_disprove_one(tmp_path, last, expected):
+    copies = "".join(f"p{i + 1} = p{i}\n" for i in range(17))
+    package = f"from . import calc as p0\n{copies}{last}\n"
+    selected = check(project(tmp_path, package, "from shop import price\ndef checkout(): return price()\n"), expected)
+    if expected:
+        assert selected[PACKAGE] == (1, 20 if last.startswith("p17") else 19)

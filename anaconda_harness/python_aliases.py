@@ -46,7 +46,8 @@ _MAX_ALIAS_LINES = 16
 class _Copy:
     binding: tuple[str, str, str]
     origin: _Import | None
-    rows: tuple[int, ...] = ()
+    # None retains an identity for writes after the complete proof no longer fits.
+    rows: tuple[int, ...] | None = ()
     member_at: ast.AST | None = None
 
 
@@ -96,9 +97,11 @@ def _copy_value(statement, lookup):
         owner = lookup(prefix)
         if owner and owner.binding[0] == "module":
             source = _Copy(("definition", owner.binding[1], member), owner.origin, owner.rows, statement)
-    if source is None or len(source.rows) + statement.end_lineno - statement.lineno + 1 > _MAX_ALIAS_LINES:
+    if source is None:
         return None
-    rows = (*source.rows, *range(statement.lineno, statement.end_lineno + 1))
+    rows = None
+    if source.rows is not None and len(source.rows) + statement.end_lineno - statement.lineno + 1 <= _MAX_ALIAS_LINES:
+        rows = (*source.rows, *range(statement.lineno, statement.end_lineno + 1))
     return _Copy(source.binding, source.origin, rows, source.member_at)
 
 
