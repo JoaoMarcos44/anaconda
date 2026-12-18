@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from anaconda_harness import conversation, envelope, slicing
+from anaconda_harness import conversation, envelope, python_bindings, python_closure, slicing
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_context import context, prepare
 from anaconda_harness.experiment_data import fixture_repository
@@ -796,7 +796,8 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
         sent.append(prompt)
         return "Simulado com uma resposta longa.", None
 
-    monkeypatch.setattr(slicing, "parse_source", parse_once)
+    for layer in (slicing, python_bindings, python_closure):
+        monkeypatch.setattr(layer, "parse_source", parse_once)
     monkeypatch.setattr(conversation, "read_inventory", capture)
     monkeypatch.setattr(conversation.codex, "complete", complete)
     chat, settings = Conversation(), ChatSettings(budget=budget)

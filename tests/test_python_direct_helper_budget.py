@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import conversation, slicing, terminal
+from anaconda_harness import conversation, python_bindings, python_closure, slicing, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt, SourceContext
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
@@ -100,7 +100,8 @@ def test_followup_drops_only_the_helper_then_the_module_without_reparsing(contex
     settings = ChatSettings(budget=wire_size(choices["helper"]))
     parsed = Mock(wraps=slicing.parse_source)
     numbered = Mock(wraps=conversation._numbered_source)
-    monkeypatch.setattr(slicing, "parse_source", parsed)
+    for layer in (slicing, python_bindings, python_closure):
+        monkeypatch.setattr(layer, "parse_source", parsed)
     monkeypatch.setattr(conversation, "_numbered_source", numbered)
     sent = []
     confirm = Mock(return_value=True)
@@ -185,7 +186,8 @@ def test_long_python_preview_warns_before_unicode_followup(long_contexts, monkey
     numbered = Mock(wraps=conversation._numbered_source)
     transport = Mock(return_value=("Resposta local.", None))
     answer = Mock(return_value="sim" if approved else "não")
-    monkeypatch.setattr(slicing, "parse_source", parsed)
+    for layer in (slicing, python_bindings, python_closure):
+        monkeypatch.setattr(layer, "parse_source", parsed)
     monkeypatch.setattr(conversation, "_numbered_source", numbered)
     monkeypatch.setattr(conversation.codex, "complete", transport)
     monkeypatch.setattr("builtins.input", answer)

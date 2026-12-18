@@ -37,3 +37,15 @@ python -m pytest -q tests/test_lenses_recall_7b.py tests/test_lenses_cycle8_help
 | Resolve names across authorized files or explain an omission | `cross_file.py` |
 
 `question_focus` and `cross_file` keep the existing entry points. Layout operations work with text in memory. Inventory access and the per-question dependency cache stay in `cross_file`. The layout, caller and definition passes share the same per-line scan bound.
+
+## Slices and language parsers
+
+Use `slicing.py` for named Python excerpts, statement slices and committed slices. The Python passes have separate responsibilities.
+
+| Module | Owns |
+| --- | --- |
+| `python_bindings.py` | Parsing, lexical bindings, annotation references and direct helper spans |
+| `python_closure.py` | Same-file dependency closure, member state and references to other files |
+| `statement_graph.py` | Control flow, statement origins and the backwards slice |
+
+`typescript_context.py` owns the host side of optional parsing for TypeScript, TSX, Go and Rust. It selects the installed grammar location, enforces the input and time limits, and checks the results. The isolated worker in `_syntax/worker.py` loads a selector only for a requested language. The selectors share byte spans, line numbering and field writer limits in `_syntax/common.py`. Batched requests parse each source once and preserve the order of targets.
