@@ -1,0 +1,182 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "efc0a95f0c067f305f5677b33b9d5a74b1fef7791d8d42448493a29cc66edbfc",
+  "scenarios": [
+    "return-two",
+    "return-between",
+    "return-mixed",
+    "return-four",
+    "return-used",
+    "return-near"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 6,
+      "tn": 6,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 6,
+      "tn": 6,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 6,
+      "tn": 6,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 6,
+      "tn": 6,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 23411,
+      "incomplete_evidence": [
+        "return-between",
+        "return-four",
+        "return-mixed",
+        "return-two",
+        "return-used"
+      ],
+      "extra_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 6,
+      "tn": 6,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 23411,
+      "incomplete_evidence": [
+        "return-between",
+        "return-four",
+        "return-mixed",
+        "return-two",
+        "return-used"
+      ],
+      "extra_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 6,
+      "tn": 6,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 23411,
+      "incomplete_evidence": [
+        "return-between",
+        "return-four",
+        "return-mixed",
+        "return-two",
+        "return-used"
+      ],
+      "extra_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "return-between": "anaconda-experiment purple-team --suite returns --scenario return-between --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "return-four": "anaconda-experiment purple-team --suite returns --scenario return-four --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "return-mixed": "anaconda-experiment purple-team --suite returns --scenario return-mixed --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "return-two": "anaconda-experiment purple-team --suite returns --scenario return-two --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "return-used": "anaconda-experiment purple-team --suite returns --scenario return-used --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "returns",
+  "pair_costs": {
+    "prompt_2400": {
+      "return-two": {
+        "prompt_bytes": 3875
+      },
+      "return-between": {
+        "prompt_bytes": 3875
+      },
+      "return-mixed": {
+        "prompt_bytes": 3875
+      },
+      "return-four": {
+        "prompt_bytes": 3875
+      },
+      "return-used": {
+        "prompt_bytes": 4012
+      },
+      "return-near": {
+        "prompt_bytes": 3899
+      }
+    },
+    "prompt_3050": {
+      "return-two": {
+        "prompt_bytes": 3875
+      },
+      "return-between": {
+        "prompt_bytes": 3875
+      },
+      "return-mixed": {
+        "prompt_bytes": 3875
+      },
+      "return-four": {
+        "prompt_bytes": 3875
+      },
+      "return-used": {
+        "prompt_bytes": 4012
+      },
+      "return-near": {
+        "prompt_bytes": 3899
+      }
+    },
+    "prompt_5400": {
+      "return-two": {
+        "prompt_bytes": 3875
+      },
+      "return-between": {
+        "prompt_bytes": 3875
+      },
+      "return-mixed": {
+        "prompt_bytes": 3875
+      },
+      "return-four": {
+        "prompt_bytes": 3875
+      },
+      "return-used": {
+        "prompt_bytes": 4012
+      },
+      "return-near": {
+        "prompt_bytes": 3899
+      }
+    }
+  },
+  "report_sha256": "8fa7261c23ab6456f761a6e82097c5fdfc93a5ed8ab16e1c16eef7d195724653"
+}

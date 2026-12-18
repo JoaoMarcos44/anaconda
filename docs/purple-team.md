@@ -14,7 +14,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`spacing`](#comentários-e-linhas-em-branco) | 5 | Retornos separados da chamada e peso de comentários |
 | [`chains`](#atribuições-encadeadas) | 6 | Uma origem comum para dois ou mais nomes |
 | [`imports`](#nomes-importados-e-reutilizados) | 8 | Nomes importados que passam a guardar outros valores |
-| `all` | 60 | União dos conjuntos anteriores |
+| [`returns`](#retornos-após-vários-textos) | 6 | Retorno direto depois de várias atribuições de texto |
+| `all` | 66 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -171,7 +172,7 @@ anaconda-experiment purple-team --repeat benchmarks/purple-team-65c2652.json --b
 anaconda-experiment purple-team --repeat benchmarks/purple-team-65c2652.json --failed-only --format compact
 ```
 
-Para reproduzir uma triagem de orçamento, salve o relatório antes de restringir a seleção. Com 60 pares e os orçamentos abaixo, três pares falharam em 2.210 bytes e passaram em 2.400. A segunda medição criou seis repositórios em vez de 120 e refez 12 prévias em vez de 240. Com `cl100k_base`, o total de tokens dessas prévias passou de 152.639 para 7.623 porque a seleção ficou menor. O custo por par repetido permaneceu igual. Nenhuma prévia foi enviada a um modelo.
+Para reproduzir uma triagem de orçamento, salve o relatório antes de restringir a seleção. No catálogo de 66 pares que inclui `returns`, quatro pares falharam em 2.210 bytes e passaram em 2.400. A segunda medição criou oito repositórios em vez de 132 e refez 16 prévias em vez de 264. Com `cl100k_base`, o total de tokens dessas prévias passou de 167.838 para 10.172 porque a seleção ficou menor. O custo por par repetido permaneceu igual. Nenhuma prévia foi enviada a um modelo.
 
 ```sh
 anaconda-experiment purple-team --suite all --budget-bytes 2210 --budget-bytes 2400 --breakdown --count-tokens > run.json
@@ -254,6 +255,20 @@ anaconda-experiment purple-team --suite imports --scenario import-conditional --
 Os oito pares cobrem troca do nome, exclusão de uma cópia, escrita antes e depois da troca, reimportação e alterações condicionais. Uma possível escrita dentro de um `if` ou laço afeta o módulo acessível ao entrar no bloco. Chamadas e capturas anteriores ao bloco mantêm a ligação que tinham. A busca continua conservadora dentro de um laço, pois uma chamada pode ocorrer depois de uma escrita da iteração anterior. Imports locais conflitantes ou sem origem comprovada podem ficar sem resolução.
 
 Na [referência de 65c2652](../benchmarks/purple-team-65c2652.json), as três buscas e as prévias em cada orçamento apresentavam seis omissões e duas relações incorretas. Com a correção os oito positivos e oito negativos passaram. Os 16 prompts passaram de 9.788 para 10.118 tokens por orçamento com `cl100k_base`, incluindo as linhas recuperadas.
+
+## Retornos após vários textos
+
+Se o valor de uma chamada volta ao usuário depois de dois textos de apresentação e várias linhas de comentário, a busca pode identificar a função certa e ainda omitir o `return`. O conjunto `returns` verifica separadamente a chamada, o retorno e os textos que devem ficar dentro ou fora da prévia.
+
+```sh
+anaconda-experiment purple-team --repeat benchmarks/purple-team-17e5348.json --baseline benchmarks/purple-team-17e5348.json --strict --format text
+anaconda-experiment purple-team --suite returns --scenario return-used --format html > result.html
+anaconda-experiment purple-team --suite returns --scenario return-near --budget-bytes 2060 --budget-bytes 2400 --format compact
+```
+
+A janela padrão considera até cinco instruções depois da chamada para recuperar um retorno direto. Pode atravessar até quatro atribuições de uma linha com constantes de texto ou bytes, sem contar comentários isolados e linhas vazias. A análise para se encontrar outra operação ou se o nome do resultado tiver sido sobrescrito. Um texto pedido na pergunta ou usado pelo código ainda pode ser incluído. Em um orçamento menor, a chamada e as linhas que explicam sua origem têm prioridade sobre um retorno simples.
+
+Na [referência de 17e5348](../benchmarks/purple-team-17e5348.json), todos os pares já tinham a ligação correta. Cinco dos seis positivos não mostravam o retorno. Com a correção os seis pares passaram e os 12 prompts passaram de 7.579 para 7.616 tokens de `cl100k_base` por orçamento. A métrica `incomplete_evidence` identifica uma linha necessária ausente mesmo com precisão e recall de 100%.
 
 ## Nomes publicados pelo pacote
 

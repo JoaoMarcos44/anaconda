@@ -281,13 +281,13 @@ def _literal_assignments(function, rows, lines):
         yield target, numbers, size, position
 
 
-def _direct_result(before, after, calls, lines, replaced=None):
-    """Only a direct call assignment and a one-line return, optionally separated by a string."""
+def _direct_result(before, after, calls, lines, replaced=()):
+    """Require the directly assigned value to survive until a one-line return."""
     assigned = _assigned_name(before)
     if (assigned is None or before.value not in calls
             or not isinstance(after, ast.Return) or after.lineno != after.end_lineno):
         return None
-    if replaced is not None and replaced.id == assigned.id:
+    if assigned.id in replaced:
         return None
     line = lines[after.lineno - 1].encode("utf-8")
     if line[:after.col_offset].strip() or line[after.end_col_offset:].strip():
@@ -303,16 +303,22 @@ def _call_results(body, rows, lines, calls, after, code_bytes):
     """Recover short results across gaps and recognize simple returns we can omit as a last resort."""
     added, removable = set(), set()
     for index, result in enumerate(body):
-        if not index or not isinstance(result, ast.Return):
+        if not index or after < 1 or not isinstance(result, ast.Return):
             continue
-        before = body[index - 1]
-        replaced = _literal_target(before)
-        if replaced is not None:
-            if index < 2 or after < 2 or before.lineno != before.end_lineno:
-                continue
-            before = body[index - 2]
+        # Count statements across blank lines and comments. Reserve one slot for
+        # the return and keep the original window bound even if a label is omitted.
+        position = index - 1
+        before = body[position]
+        replaced = []
+        while position and index - position < after:
+            target = _literal_target(before)
+            if target is None or before.lineno != before.end_lineno:
+                break
+            replaced.append(target.id)
+            position -= 1
+            before = body[position]
         # Multi-line statements have their own window rules.
-        if after < 1 or before.lineno not in rows or before.lineno != before.end_lineno:
+        if before.lineno not in rows or before.lineno != before.end_lineno:
             continue
         number = _direct_result(before, result, calls, lines, replaced)
         if not number:
@@ -333,7 +339,7 @@ def _result_after_literal(body, position, calls, lines):
         return None
     before, literal, after = body[position - 1:position + 2]
     if after.lineno == literal.end_lineno + 1:
-        return _direct_result(before, after, calls, lines, _assigned_name(literal))
+        return _direct_result(before, after, calls, lines, (_assigned_name(literal).id,))
     return None
 
 
