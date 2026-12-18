@@ -161,7 +161,7 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
 
     try:
         with temporary_workdir(prefix="anaconda-java-") as work:
-            launcher = _java_launcher(work, require_bundle)
+            launcher = _java_launcher(work, require_bundle, java)
             if launcher is None:
                 return None
             argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, *encoded_names]
@@ -170,14 +170,22 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
         return None
 
 
-def _java_launcher(work, require_bundle):
+def _java_launcher(work, require_bundle, java):
     snapshot = Path(work) / "JavaScope.jar"
     # Java splits classpaths on the platform separator even inside a single argument.
     bundle = _verified_bundle() if os.pathsep not in str(snapshot) else None
     if bundle is not None:
         snapshot.write_bytes(bundle)
         return ["-cp", str(snapshot), "JavaScope"]
-    return None if require_bundle else ["--source", "17", str(_PARSER)]
+    if require_bundle:
+        return None
+    # Some modular runtimes include jdk.compiler but omit the historical API
+    # archive. Explicit --source then fails even for the packaged parser.
+    executable = Path(java)
+    library = executable.parent.parent / "lib"
+    if executable.is_absolute() and (library / "modules").is_file() and not (library / "ct.sym").exists():
+        return [str(_PARSER)]
+    return ["--source", "17", str(_PARSER)]
 
 
 def _decoded(text):
@@ -244,7 +252,7 @@ def find_closures(entries, repo=None, *, require_bundle=False):
     env = {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
     try:
         with temporary_workdir(prefix="anaconda-java-") as work:
-            launcher = _java_launcher(work, require_bundle)
+            launcher = _java_launcher(work, require_bundle, java)
             if launcher is None:
                 return empty
             argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, "--closure-deps"]

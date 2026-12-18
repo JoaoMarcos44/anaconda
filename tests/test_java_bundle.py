@@ -106,3 +106,37 @@ def test_compiled_java_bundle_selects_all_methods_without_wildcard_expansion(tmp
     source = "package demo;\nclass Exemplo {\n    int a() { return 1; }\n    int a(int n) { return n; }\n}\n"
     result = java_context.find_methods({"Exemplo.java": source}, (), repo, require_bundle=True, all_methods=True)
     assert result == {"Exemplo.java": {"*": [(3, 3), (4, 4)], "-": [(1, 1)]}}
+
+
+def test_java_runtime_without_historical_symbols_compiles_the_packaged_parser(tmp_path, monkeypatch):
+    """A modular runtime may provide javac APIs but omit the JDK release archive."""
+    runtime = tmp_path / "runtime"
+    java = runtime / "bin" / "java"
+    java.parent.mkdir(parents=True)
+    java.touch()
+    library = runtime / "lib"
+    library.mkdir()
+    (library / "modules").touch()
+    monkeypatch.setattr(java_context, "select", lambda *_args, **_kwargs: str(java))
+    monkeypatch.setattr(java_context, "_verified_bundle", lambda: None)
+    calls = []
+
+    def capture(argv, work, payload, read, _deadline, **options):
+        assert argv[0] == str(java)
+        calls.append(argv[4:])
+        return read(BytesIO(b""))
+
+    monkeypatch.setattr(java_context, "capture", capture)
+    sources = {"Sample.java": "class Sample { int sum() { return 1; } }"}
+    repo = tmp_path / "repo"
+    java_context.find_methods(sources, {"sum"}, repo, require_bundle=True)
+    java_context.find_closures([(sources["Sample.java"], "sum")], repo, require_bundle=True)
+    assert calls == []
+
+    java_context.find_methods(sources, {"sum"}, repo)
+    java_context.find_closures([(sources["Sample.java"], "sum")], repo)
+    assert calls[0][0] == str(java_context._PARSER)
+    assert calls[1] == [str(java_context._PARSER), "--closure-deps"]
+    (library / "ct.sym").touch()
+    java_context.find_methods(sources, {"sum"}, repo)
+    assert calls[2][:3] == ["--source", "17", str(java_context._PARSER)]
