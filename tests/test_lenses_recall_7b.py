@@ -4,6 +4,7 @@ import time
 import pytest
 
 from anaconda_harness import lenses
+from anaconda_harness._lenses import prefilter, scan
 
 
 SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
@@ -993,8 +994,8 @@ def test_c7_prefilter_preserves_cycle7b_sinks(monkeypatch):
         s = lenses.select(files)
         return [l.id for l in s.lenses], {k: sorted(map(repr, v)) for k, v in s.signals_by_lens.items()}, s.exhausted
     with_prefilter = [summary(a) for a in entries]
-    monkeypatch.setattr(lenses, "_no_possible_signal", lambda *a, **k: False)
-    monkeypatch.setattr(lenses, "_can_match", lambda *a, **k: True)
+    monkeypatch.setattr(scan, "_no_possible_signal", lambda *a, **k: False)
+    monkeypatch.setattr(prefilter, "_can_match", lambda *a, **k: True)
     assert [summary(a) for a in entries] == with_prefilter
 
 
