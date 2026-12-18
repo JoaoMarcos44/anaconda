@@ -442,6 +442,14 @@ def main(argv=None):
     detail.add_argument("--list-pairs", action="store_true", help="listar os pares disponíveis sem executar a medição")
     detail.add_argument("--pair", metavar="ID", help="repetir um par e mostrar fontes, relações e linhas da prévia")
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
+    p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
+    pick = p.add_mutually_exclusive_group()
+    pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
+    pick.add_argument("--scenario", metavar="ID", help="repetir um cenário e mostrar evidências por orçamento")
+    p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
+    p.add_argument("--count-tokens", action="store_true", help="contar tokens localmente ou estimar por bytes")
+    p.add_argument("--baseline", type=Path, help="comparar com um relatório anterior dos mesmos controles")
+    p.add_argument("--strict", action="store_true", help="retornar código 3 se algum controle falhar")
     p = sub.add_parser("audit-fixture", help="criar revisões sintéticas para a auditoria normal")
     p.add_argument("--output", type=Path, required=True, help="novo diretório do repositório Git")
     p = sub.add_parser("audit-evaluate", help="consolidar julgamentos vinculados a auditorias do perfil")
@@ -457,6 +465,13 @@ def main(argv=None):
             value = evaluate_audits(args.profile, args.input)
         elif args.operation == "api-catalog":
             value = api_inventory()
+        elif args.operation == "purple-team":
+            from .experiment_purple import catalog as purple_catalog, run as purple_run
+
+            if args.list:
+                value = purple_catalog()
+            else:
+                value = purple_run(args.scenario, args.budget_bytes, args.count_tokens, args.baseline)
         elif args.operation == "context-check":
             from .experiment_calls import check_callers, list_pairs
 
@@ -491,6 +506,8 @@ def main(argv=None):
                 with tempfile.TemporaryDirectory(prefix="anaconda-experiment-") as tmp:
                     value = run(value, Path(tmp), args.output, args.max_calls)
         print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
+        if args.operation == "purple-team" and args.strict and value.get("status") == "failed":
+            return 3
         return int(args.operation == "run" and value["state"].startswith("stopped_"))
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         print(f"ANACONDA: {exc}", file=sys.stderr)

@@ -1,0 +1,173 @@
+"""Paired context challenges, with synthetic Python text and no transport."""
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from anaconda_harness import experiment
+from anaconda_harness.conversation import Prompt
+
+
+def _run(capsys, *args, code=0):
+    with patch.object(Prompt, "submit", side_effect=AssertionError("provider")), \
+         patch("socket.socket", side_effect=AssertionError("network")):
+        assert experiment.main(["purple-team", *args]) == code
+    out, err = capsys.readouterr()
+    assert not err
+    return json.loads(out)
+
+
+def test_catalog_does_not_need_git_and_describes_both_roles(capsys):
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        catalog = _run(capsys, "--list")
+    assert catalog["protocol"] == "anaconda-python-purple-v1"
+    assert "Git" in catalog["prerequisites"] and catalog["cleanup"]
+    scenarios = catalog["scenarios"]
+    assert "two-callers" in scenarios and "local-rebinding" in scenarios
+    assert all(s["red"] and s["blue"] for s in scenarios.values())
+
+
+def test_offline_matrix_checks_both_roles_and_cleans_up(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    report = _run(capsys, "--strict")
+    assert not list(tmp_path.iterdir())
+    assert report["synthetic"] and report["model_calls"] == 0
+    assert report["status"] == "passed" and report["replay"] == {}
+    assert report["budgets"] == [2400, 3050, 5400]
+    assert set(report["groups"]) == {"search", "calls", "callers", "prompt_2400", "prompt_3050", "prompt_5400"}
+    assert not report["budget_changes"]
+    for result in report["groups"].values():
+        assert result["tp"] == result["tn"] == len(report["scenarios"]) == 8
+        assert result["precision"] == result["recall"] == 1
+        assert result["missed"] == result["false_positives"] == []
+    assert "prompt_tokens" not in report["groups"]["prompt_2400"]
+
+
+def test_pair_separates_search_from_budget_and_preserves_replay_inputs(capsys):
+    args = ["--scenario", "local-rebinding", "--budget-bytes", "3200", "--budget-bytes", "1960", "--count-tokens"]
+    report = _run(capsys, *args)
+    assert _run(capsys, *args, "--strict", code=3) == report
+    assert report["status"] == "failed" and report["budgets"] == [1960, 3200]
+    assert report["groups"]["prompt_1960"]["missed"] == ["local-rebinding"]
+    assert not report["groups"]["search"]["missed"] and not report["groups"]["prompt_3200"]["missed"]
+    assert report["budget_changes"][0]["recoveries"]["missed"] == ["local-rebinding"]
+    command = report["replay"]["local-rebinding"].split()
+    assert command[:2] == ["anaconda-experiment", "purple-team"]
+    assert _run(capsys, *command[2:]) == report
+    details = report["evidence"]["controls"]
+    assert details["positive"]["commit"] != details["negative"]["commit"]
+    assert details["positive"]["destinations"]["calls"] == [["shop/calc.py", 1]]
+    assert details["negative"]["destinations"]["calls"] == []
+    assert "shop/app.py" not in details["positive"]["previews"]["1960"]["selected_lines"]
+    assert "shop/app.py" in details["positive"]["previews"]["3200"]["selected_lines"]
+    for budget in ("1960", "3200"):
+        rows = [case["previews"][budget] for case in details.values()]
+        assert sum(r["prompt_tokens"] for r in rows) == report["groups"]["prompt_" + budget]["prompt_tokens"]
+        assert all(0 < r["prompt_bytes"] <= int(budget) for r in rows)
+
+
+def test_budget_guard_keeps_both_callers_and_restores_the_label(capsys):
+    result = _run(capsys, "--scenario", "two-callers")
+    previews = result["evidence"]["controls"]["positive"]["previews"]
+    for budget, row in previews.items():
+        lines = row["selected_lines"]
+        assert 2 in lines["shop/app.py"] and 3 in lines["shop/cart.py"]
+        assert (4 in lines["shop/cart.py"]) is (budget == "5400")
+
+
+@pytest.mark.parametrize("args", [
+    ["--budget-bytes", "150"],
+    ["--budget-bytes", "2400", "--budget-bytes", "2400"],
+    ["--scenario", "not-in-catalog"],
+])
+def test_invalid_or_incomplete_run_returns_no_score(args, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    assert experiment.main(["purple-team", *args]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "ANACONDA" in err and "Traceback" not in err
+    assert not list(tmp_path.iterdir())
+
+
+def test_reference_tracks_missing_import_evidence_even_when_recall_is_unchanged(tmp_path, capsys, monkeypatch):
+    from dataclasses import replace
+    from anaconda_harness.conversation import Conversation
+
+    options = ["--scenario", "package-export", "--budget-bytes", "3050", "--count-tokens"]
+    baseline = tmp_path / "baseline.json"
+    original = _run(capsys, *options)
+    baseline.write_text(json.dumps(original), encoding="utf-8")
+    preview = Conversation.preview
+
+    def without_import(*args, **kwargs):
+        view = preview(*args, **kwargs)
+        lines = tuple(row for row in view.lines_by_path if row[0] != "shop/__init__.py")
+        return replace(view, lines_by_path=lines)
+
+    with monkeypatch.context() as m:
+        m.setattr(Conversation, "preview", without_import)
+        failed = _run(capsys, *options, "--baseline", str(baseline), "--strict", code=3)
+    assert failed["groups"]["prompt_3050"]["recall"] == 1
+    changes = failed["comparison"]["changes"]
+    assert changes == {"prompt_3050": {"regressions": {"incomplete_evidence": ["package-export"]}}}
+    baseline.write_text(json.dumps(failed), encoding="utf-8")
+    repaired = _run(capsys, *options, "--baseline", str(baseline), "--strict")
+    assert repaired["comparison"]["baseline_sha256"] == failed["report_sha256"]
+    assert repaired["comparison"]["changes"]["prompt_3050"]["recoveries"]["incomplete_evidence"] == ["package-export"]
+    assert repaired["comparison"]["cost_delta"]["prompt_3050"] == {"prompt_bytes": 0, "prompt_tokens": 0}
+
+
+def test_rejects_damaged_reports_and_incompatible_baselines(tmp_path, capsys):
+    baseline = tmp_path / "baseline.json"
+    options = ["--scenario", "loop-shadow", "--budget-bytes", "2400"]
+    original = _run(capsys, *options)
+    baseline.write_text(json.dumps(original), encoding="utf-8")
+    for change in (["--budget-bytes", "3200"], ["--count-tokens"]):
+        assert experiment.main(["purple-team", *options, *change, "--baseline", str(baseline)]) == 1
+        out, err = capsys.readouterr()
+        assert not out and "incompatível" in err
+    original["groups"]["prompt_2400"]["missed"] = ["loop-shadow"]
+    for invalid in (json.dumps(original), "[]", '{"mode":0,"mode":0}', "[" * 1500):
+        baseline.write_text(invalid, encoding="utf-8")
+        assert experiment.main(["purple-team", *options, "--baseline", str(baseline)]) == 1
+        out, err = capsys.readouterr()
+        assert not out and "inválid" in err and "Traceback" not in err
+
+
+def test_comprehension_write_stops_the_call_through_both_aliases(capsys):
+    report = _run(capsys, "--scenario", "comprehension-write", "--strict")
+    controls = report["evidence"]["controls"]
+    assert "alias.unit" in controls["positive"]["call"] and "alias.total" in controls["negative"]["call"]
+    for role, case in controls.items():
+        assert all(bool(edges) == (role == "positive") for edges in case["destinations"].values())
+        assert all(row["caller"] == (role == "positive") for row in case["previews"].values())
+
+
+def test_missing_caller_does_not_count_as_recovered_proof(capsys, monkeypatch):
+    from dataclasses import replace
+    from anaconda_harness.conversation import Conversation
+
+    preview = Conversation.preview
+
+    def lose_caller(self, question, settings, *args, **kwargs):
+        view = preview(self, question, settings, *args, **kwargs)
+        removed = "shop/app.py" if settings.budget == 3050 else "shop/__init__.py"
+        return replace(view, lines_by_path=tuple(row for row in view.lines_by_path if row[0] != removed))
+
+    monkeypatch.setattr(Conversation, "preview", lose_caller)
+    result = _run(capsys, "--scenario", "package-export", "--budget-bytes", "2400", "--budget-bytes", "3050")
+    assert result["budget_changes"] == [{
+        "from_bytes": 2400, "to_bytes": 3050, "regressions": {"missed": ["package-export"]},
+    }]
+
+
+def test_published_reference_identifies_real_omissions_and_wrong_destinations(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-5de9aa7.json"
+    report = _run(capsys, "--baseline", str(reference), "--strict")
+    changes = report["comparison"]["changes"]
+    assert changes["calls"]["recoveries"]["false_positives"] == ["comprehension-write"]
+    assert changes["prompt_3050"]["recoveries"]["missed"] == [
+        "local-rebinding", "member-order", "package-export", "two-callers", "unicode-window",
+    ]
+    assert all("regressions" not in group for group in changes.values())
