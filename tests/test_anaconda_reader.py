@@ -15,6 +15,17 @@ from anaconda_harness import cli, console_ui, investigations, reader, snapshot, 
 from anaconda_harness.policy import set_policy
 
 
+def test_package_python_sources_fit_the_regular_reader_limit():
+    """The reader checks a committed blob's size before it can paginate the file."""
+    package = Path(reader.__file__).resolve().parent
+    oversized = {}
+    for path in package.rglob("*.py"):
+        size = path.stat().st_size
+        if size > snapshot.MAX_FILE_BYTES:
+            oversized[path.relative_to(package).as_posix()] = size
+    assert not oversized, f"Python modules above the {snapshot.MAX_FILE_BYTES}-byte source limit: {oversized}"
+
+
 def git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args], check=True,
