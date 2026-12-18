@@ -127,3 +127,27 @@ def test_direct_class_import_retains_the_class_but_not_a_replaced_method(tmp_pat
 def test_repeated_dotted_import_does_not_restore_a_replaced_package_member(tmp_path, module, expected):
     caller = f"{module}\ndef fechar_caixa():\n    import loja.calculo\n    return loja.calculo.total()\n"
     assert _observe(tmp_path, caller) is expected
+
+
+@pytest.mark.parametrize("steps, expected", [
+    ([_DIRECT, "return f()", _DIRECT], True),
+    (["return f()", _DIRECT, _DIRECT], False),
+    ([_DIRECT, _WRITE, _DIRECT, "return f()"], False),
+    ([_DIRECT, _WRITE, "return f()", _DIRECT], True),
+    ([_DIRECT, _DIRECT, _WRITE, "return f()"], True),
+    ([_DIRECT, "from .outro import total as f", "return f()"], False),
+])
+def test_repeated_local_import_uses_the_capture_at_the_call(tmp_path, steps, expected):
+    caller = _MOD + "\ndef fechar_caixa():\n    " + "\n    ".join(steps) + "\n"
+    assert _observe(tmp_path, caller) is expected
+
+
+@pytest.mark.parametrize("statement, expected", [
+    ("amount: total()", False),
+    ("amount: total() = 0", False),
+    ("amount: float = total()", True),
+    ("total().amount: float", True),
+])
+def test_local_annotation_expression_is_not_a_runtime_call(tmp_path, statement, expected):
+    caller = f"from .calculo import total\ndef fechar_caixa():\n    {statement}\n    return 0\n"
+    assert _observe(tmp_path, caller) is expected

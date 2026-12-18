@@ -56,3 +56,21 @@ def test_small_budget_reports_omissions_separately_from_search(tmp_path):
     assert report["groups"]["prompt"]["paired_controls"]["missed"]
     assert report["groups"]["search"]["paired_controls"]["missed"] == []
     assert report["budget_bytes"] == 1960 and all(r["prompt_bytes"] <= 1960 for r in report["cases"].values())
+
+
+def test_binding_controls_measure_both_search_directions_and_real_prompts(capsys):
+    with patch.object(Prompt, "submit", side_effect=AssertionError("transport")), \
+         patch("socket.socket", side_effect=AssertionError("network")):
+        assert experiment.main(["context-check", "--suite", "bindings"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["protocol"] == "anaconda-python-bindings-v1"
+    assert report["synthetic"] and report["model_calls"] == 0
+    assert len(report["cases"]) == 20
+    assert set(report["groups"]) == {"search", "calls", "callers", "prompt"}
+    for group in report["groups"].values():
+        metrics = group["paired_controls"]
+        assert metrics["missed"] == metrics["false_positives"] == []
+        assert metrics["passed"] == metrics["pairs"] == 10
+    for key, case in report["cases"].items():
+        assert all(case[group] == key.endswith("_positive") for group in report["groups"]), key
+        assert 0 < case["source_bytes"] < case["prompt_bytes"] <= report["budget_bytes"]
