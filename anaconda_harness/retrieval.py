@@ -100,6 +100,9 @@ def _ordered_targets(function):
             targets.extend(statement.targets)
         elif isinstance(statement, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
             targets.append(statement.target)
+        elif isinstance(statement, (ast.With, ast.AsyncWith)):
+            # Each withitem visits its context expression, then binds its target before the next item.
+            targets.extend(item.optional_vars for item in statement.items if item.optional_vars is not None)
     return set(_unpacked_targets(targets))
 
 

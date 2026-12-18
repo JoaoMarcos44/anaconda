@@ -149,6 +149,10 @@ atribuição ou remoção. Um novo import da mesma origem volta a vinculá-lo.
 Uma anotação local sem valor preserva um import local existente. A mesma
 ordem vale para um nome de módulo declarado com `global`. Uma variável
 local comum pode ocultar um nome externo antes mesmo de receber um valor.
+Em `with` e `async with`, cada gerenciador avalia sua entrada antes da
+atribuição com `as`. Por exemplo, depois de um import local de `fee`,
+`with manager(fee()) as fee` ainda chama a função importada. Dentro do bloco,
+o mesmo nome já representa o valor retornado pelo gerenciador.
 
 Ao mostrar o chamador Python, o ANACONDA prioriza a linha da chamada e as
 linhas que usam o resultado. Se um texto ou literal de bytes for maior que o
