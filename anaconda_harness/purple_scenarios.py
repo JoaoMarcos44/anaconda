@@ -564,10 +564,72 @@ _RETURNS = {
 }
 
 
+def _facade(red, blue, positive, negative, proof, *, client=None, anchor="fee()", imports=(), omit=()):
+    path = "shop/api.py"
+    source = client or "from .api import price as fee\ndef checkout(): return fee()\n"
+    return Scenario(
+        red, blue, source, source, anchor=anchor, extras=((path, positive),), negative_extras=((path, negative),),
+        proof=tuple((path, n) for n in proof) + tuple((CALLER, n) for n in imports),
+        excluded=tuple((path, n) for n in omit),
+    )
+
+
+_SPLIT_NAMES = " import (\n    total as spare,\n    total,\n)\n"
+_PRICE = "from .calc import total as price\n"
+_RATES = "def checkout():\n    from . import calc as rates\n"
+_LOAD = "    import shop.api\n"
+_CHANGE = "    rates.total = None\n"
+_PUBLIC_CALL = "    from .api import price as fee\n    return fee()\n"
+_FACADES = {
+    "facade-split": _facade(
+        "Move a function out of a public module and keep the old import path.",
+        "Show the matching name and parentheses without an unused sibling import.",
+        "from .calc" + _SPLIT_NAMES, "from .other" + _SPLIT_NAMES, (1, 3, 4), omit=(2,),
+        client="from .api import total\ndef checkout(): return total()\n", anchor="total()",
+    ),
+    "facade-renamed": _facade(
+        "Expose a renamed function from one of two modules with the same original name.",
+        "Resolve a qualified call through the public module to the actual definition.",
+        "from shop.calc import total as price\n", "from shop.other import total as price\n", (1,),
+        client="import shop.api as menu\ndef checkout(): return menu.price()\n", anchor="menu.price()",
+    ),
+    "facade-capture": _facade(
+        "Release a temporary name after copying its value to a public name.",
+        "Keep the original import and both captures across the two files.",
+        _BASE + "base = None\n", "from .other import total as base\nprice = base\nbase = None\n", (1, 2),
+        client="from . import api\ndef checkout():\n    fee = api.price\n    return fee()\n", imports=(3,), omit=(3,),
+    ),
+    "facade-overwrite": _facade(
+        "Change the public name or an unrelated setting after the import.",
+        "Reject a replaced name and omit the unrelated setting from the proof.",
+        _PRICE + "version = 2\n", _PRICE + "price = None\n", (1,), omit=(2,),
+    ),
+    "facade-member": _facade(
+        "Move an assignment to a member across the public capture.",
+        "Use the member only if it was intact when the module read it.",
+        _SOURCE + "price = costs.total\ncosts.total = None\n",
+        _SOURCE + "costs.total = None\nprice = costs.total\n", (1, 2), omit=(3,),
+    ),
+    "facade-local": _facade(
+        "Import the forwarded name inside the calling function.",
+        "Retain the local import and the module import together.",
+        _PRICE, "from .other import total as price\n", (1,),
+        client="def checkout():\n    from .api import price as fee\n    return fee()\n", imports=(2,),
+    ),
+    "facade-load": Scenario(
+        "Change the original member just before or after the public module first loads.",
+        "Require the earlier load when a later import relies on the captured value.",
+        _RATES + _LOAD + _CHANGE + _PUBLIC_CALL, _RATES + _CHANGE + _LOAD + _PUBLIC_CALL,
+        extras=(("shop/api.py", _PRICE),), proof=((CALLER, 3), (CALLER, 5), ("shop/api.py", 1)),
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
     "spacing": _SPACING, "chains": _CHAINS, "imports": _IMPORTS, "returns": _RETURNS,
+    "facades": _FACADES,
 }
 SUITE_NAMES = (*_SUITES, "all")
 

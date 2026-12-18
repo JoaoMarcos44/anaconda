@@ -6,6 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import chain
+from typing import NamedTuple
 
 from .architecture import _lookup_module, _module, _relative_base
 from .python_aliases import (
@@ -238,6 +239,7 @@ def _module_bindings(path, tree, definitions, targets):
     # A name can carry a module or function only after a definition, import or copy.
     tracked = set()
     sources = {}
+    parents = {}
     writes = {}
     module = _module(path)
     wildcard = False
@@ -282,6 +284,9 @@ def _module_bindings(path, tree, definitions, targets):
             parent, ambiguous = _lookup_module(targets, base, relative=relative) if base else (None, False)
             if parent and _imported_module(base, targets, relative=relative) is None:
                 ambiguous = True
+            if parent and not ambiguous:
+                # A sibling import loads the same module even when the name is a constant.
+                parents[statement] = parent
             for alias in statement.names:
                 if alias.name == "*":
                     wildcard = True
@@ -321,7 +326,7 @@ def _module_bindings(path, tree, definitions, targets):
                 elif isinstance(item, (*_FUNCTION, ast.ClassDef)):
                     shadow(item.name)
     if wildcard:
-        return _Bindings({}, writes, _import_origins(tree, {}))
+        return _import_origins(tree, {}, writes, {}, {})
     # Imports of sibling modules can share a package. Any other binding of
     # that root makes the entire chain uncertain.
     for root, parts in packages.items():
@@ -334,26 +339,52 @@ def _module_bindings(path, tree, definitions, targets):
             if dest and not competing:
                 add(part.name, sources[part])
     unique = {name: value for name, value in bindings.items() if value is not None}
-    result = _Bindings(unique, writes, _import_origins(tree, unique))
+    result = _import_origins(tree, unique, writes, sources, parents)
     if isinstance(tree, ast.Module) and steps:
         result.collect_copies(tree, steps, sources)
     return result
 
 
-def _import_origins(block, names):
+def _import_origins(block, names, writes, sources, parents):
     """Retain the origin of each import, including unresolved names that rule out an outer binding."""
     local = isinstance(block, _FUNCTION)
-    imports = {}
+    result = _Bindings(names, writes, {})
     for node in block.body:
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
         for alias in node.names:
             name = alias.asname or alias.name
-            imports.setdefault(name, []).append(_Import(names.get(name), node, alias, local))
+            origin = _Import(names.get(name), node, alias, local)
+            result.imports.setdefault(name, []).append(origin)
+            if source := sources.get(alias):
+                result.first_load.setdefault(source[1], origin)
+            if parent := parents.get(node):
+                result.first_load.setdefault(parent, origin)
             # A dotted import also binds its root, never the bare name of its last component.
             if "." in name:
-                imports.setdefault(name.partition(".")[0], [_Import(None, node, alias, local)])
-    return imports
+                result.imports.setdefault(name.partition(".")[0], [_Import(None, node, alias, local)])
+    return result
+
+
+@dataclass(frozen=True)
+class _Export:
+    target: tuple[str, str]
+    origin: _Import
+    rows: tuple[int, ...] = ()
+
+
+class _CallLink(NamedTuple):
+    """A resolved name and the source evidence for one explicit reexport."""
+    site: tuple[str, str] | None
+    export: _Export | None = None
+    first_load: _Import | None = None
+
+    @property
+    def target(self):
+        return self.export.target if self.export else self.site
+
+
+_NO_LINK = _CallLink(None)
 
 
 class _CallScope:
@@ -361,7 +392,7 @@ class _CallScope:
 
     def __init__(self, module, path, function, index):
         self.module = module
-        self.exports = index.exports
+        self.index = index
         self.copies = {}
         has_import = False
         assignments = []
@@ -375,7 +406,9 @@ class _CallScope:
                 has_import = True
             elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
                 assignments.append(statement)
-        self.imports = index.bindings(path, function).imports if has_import else {}
+        local = index.bindings(path, function) if has_import else None
+        self.imports = local.imports if local else {}
+        self.first_load = local.first_load if local else None
         self.assignments = (_assignments(function, assignments, self.imports, module.names, module.copies)
                             if assignments else {})
         self.reused_imports = ({t.id for t in self.assignments if t.id in self.imports}
@@ -501,72 +534,99 @@ class _CallScope:
         return False
 
     def function_target(self, call, local):
-        """Resolve the name at the call site before following any package export."""
+        return self.function_link(call, local).target
+
+    def function_link(self, call, local) -> _CallLink:
+        """Return the call site and any forwarding or earlier load needed to justify it."""
         func = call.func
         if isinstance(func, ast.Name) and func.id not in local:
             name = func.id
             binding = self.resolve(name, call)
             if not binding or binding[0] != "definition":
-                return None
+                return _NO_LINK
             site = binding[1], binding[2]
         elif isinstance(func, ast.Attribute):
             name = _dotted_name(func.value)
             binding = self.resolve(name, call)
             if (not binding or binding[0] != "module" or self.shadowed(f"{name}.{func.attr}", local)
                     or self.overwritten(binding[1], func.attr)):
-                return None
+                return _NO_LINK
             site = binding[1], func.attr
         else:
-            return None
-        # A package boundary must not reset the proof budget.
-        if (exported := self.exports.get(site)) and exported.rows:
+            return _NO_LINK
+
+        exported = self.index.export(site)
+        if not exported:
+            return _CallLink(site)
+        # A module boundary must not reset the proof budget.
+        if exported.rows:
             alias = self.copied(name)
             if alias and len(alias.rows) + len(exported.rows) > _MAX_ALIAS_LINES:
-                return None
-        return site
+                return _NO_LINK
+        if exported.target not in self.module.changed and exported.target not in self.changed:
+            return _CallLink(site, exported)
+        # Importing a child first initializes its package and captures its exports.
+        path = site[0]
+        if path.endswith("/__init__.py") and exported.target[0].startswith(path.removesuffix("__init__.py")):
+            return _CallLink(site, exported)
+        # An explicit import of any name loads the forwarding module once. A later
+        # import sees that captured value even after the implementation has changed.
+        first = self.module.first_load.get(path) or (self.first_load and self.first_load.get(path))
+        if not first or (first.local and exported.target in self.module.changed):
+            return _NO_LINK
+        write = (self.changed if first.local else self.module.changed).get(exported.target)
+        if write and write < (first.statement.lineno, first.statement.col_offset):
+            return _NO_LINK
+        return _CallLink(site, exported, first)
 
 
-@dataclass(frozen=True)
-class _Export:
-    target: tuple[str, str]
-    origin: _Import
-    rows: tuple[int, ...] = ()
-
-
-def _package_exports(packages, definitions, targets):
-    """Follow one package boundary, using only imports from actual definitions."""
+def _direct_exports(path, tree, definitions, targets):
+    """Resolve one forwarding module. Its imports may only refer to real definitions."""
+    module = _module(path)
+    if not module or tree is None:
+        return {}
+    # Passing the underlying definitions here, without the index, also stops import cycles.
+    bindings = _module_bindings(path, tree, definitions, targets)
     exports = {}
-    for path, tree in packages:
-        module = _module(path)
-        if not module:
+    for name in chain(bindings.names, bindings.copies):
+        kind, source, leaf = bindings._binding(name)
+        target = source, leaf
+        if (kind != "definition" or source == path or target not in definitions
+                or f"{module}.{name}" in targets or (path, name) in bindings.changed):
             continue
-        bindings = _module_bindings(path, tree, definitions, targets)
-        for name in chain(bindings.names, bindings.copies):
-            kind, source, leaf = bindings._binding(name)
-            target = source, leaf
-            if (kind != "definition" or source == path or target not in definitions
-                    or f"{module}.{name}" in targets or (path, name) in bindings.changed):
-                continue
-            if alias := bindings.copies.get(name):
-                # collect_copies already checked writes at the capture statement.
-                if alias.origin and alias.rows is not None:
-                    exports[path, name] = _Export(target, alias.origin, alias.rows)
-                continue
-            origin = bindings.imports[name][-1]
-            statement = origin.statement
-            changed = bindings.changed.get(target)
-            if not changed or changed >= (statement.lineno, statement.col_offset):
-                exports[path, name] = _Export(target, origin)
+        if alias := bindings.copies.get(name):
+            # collect_copies already checked writes at the capture statement.
+            if alias.origin and alias.rows is not None:
+                exports[name] = _Export(target, alias.origin, alias.rows)
+            continue
+        origin = bindings.imports[name][-1]
+        statement = origin.statement
+        changed = bindings.changed.get(target)
+        if not changed or changed >= (statement.lineno, statement.col_offset):
+            exports[name] = _Export(target, origin)
     return exports
 
 
 class _ImportIndex:
-    """Resolve module and function imports against the same authorized set of definitions."""
+    """Resolve imports against one authorized inventory, including explicit reexports."""
 
-    def __init__(self, modules, definitions, packages):
+    def __init__(self, modules, definitions, load_tree):
         self.modules = modules
-        self.exports = _package_exports(packages, definitions, modules)
-        self.names = self.exports.keys() | definitions
+        self._definitions = definitions
+        self._load_tree = load_tree
+        self._exports = {}
+
+    def export(self, site):
+        if site is None or site in self._definitions:
+            return None
+        path, name = site
+        if path not in self._exports:
+            tree = self._load_tree(path)
+            self._exports[path] = _direct_exports(path, tree, self._definitions, self.modules)
+        return self._exports[path].get(name)
+
+    def __contains__(self, site):
+        return site in self._definitions or self.export(site) is not None
 
     def bindings(self, path, tree):
-        return _module_bindings(path, tree, self.names, self.modules)
+        return _module_bindings(path, tree, self, self.modules)

@@ -122,9 +122,11 @@ ordena por caminho e linha. O JSON de `--search` indica o grupo em
 pode estar em um comentário, em uma definição ou em outro uso da palavra.
 
 A busca de chamadas Python segue uma reexportação explícita de função em
-`__init__.py`. Por exemplo, se `shop/__init__.py` contém
-`from .calc import total as price`, uma chamada a `shop.price()` pode aparecer
-em `/search callers:total`. A busca aponta para a definição em `shop/calc.py`.
+`__init__.py` ou em outro módulo. Por exemplo, se `shop/api.py` contém
+`from .calc import total as price`, uma chamada a `api.price()` depois de
+`from shop import api` pode aparecer em `/search callers:total`. A busca aponta
+para a definição em `shop/calc.py`. Se o chamador troca `calc.total`, a primeira
+carga de `shop.api` pode demonstrar que o módulo já tinha guardado o valor original.
 Na conversa, ao pedir a relação com um chamador, a linha que demonstra a
 reexportação acompanha a chamada. Se as duas não couberem juntas no orçamento,
 a seleção preserva o alvo principal. Cadeias de reexportações, nomes ambíguos
@@ -174,10 +176,11 @@ linhas em branco do literal também voltam.
 
 A janela do chamador guarda até seis linhas de corpo por chamada. Se um
 literal local grande ocupar o fim da janela, o recorte pode trocar esse
-texto por um `return` curto na linha seguinte à atribuição. Isso exige que
-o resultado da chamada tenha sido atribuído a um nome antes do literal e
-que o retorno inclua esse nome diretamente. Sem espaço para o retorno,
-a linha da chamada continua tendo prioridade.
+texto por um `return` curto que inclua diretamente o nome do resultado.
+A busca desse retorno pode atravessar comentários, linhas em branco e até
+quatro atribuições de uma linha com constantes de texto ou bytes a outros
+nomes. Uma operação intermediária ou uma troca do resultado interrompe a
+busca. Sem espaço para o retorno, a chamada continua tendo prioridade.
 
 Se a pergunta citar vários chamadores, a seleção tenta incluir cada chamada
 e seus imports na ordem da pergunta antes de acrescentar os textos opcionais.

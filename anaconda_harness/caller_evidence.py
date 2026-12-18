@@ -39,14 +39,18 @@ class PythonTargets:
 
     @cached_property
     def imports(self):
-        packages = {}
-        for path, source in self.files.items():
-            if path.endswith("/__init__.py"):
-                try:
-                    packages[path] = parse_source(source)
-                except _PARSE_ERRORS:
-                    continue
-        return _ImportIndex(self.modules, self.definitions, packages.items())
+        files = self.files
+
+        def load_tree(path):
+            source = files[path]
+            if "import" not in source:
+                return None
+            try:
+                return parse_source(source)
+            except _PARSE_ERRORS:
+                return None
+
+        return _ImportIndex(self.modules, self.definitions, load_tree)
 
     def call_scope(self, path, tree, function):
         """Share the module map across callers in one question. Local writes belong to each function."""
@@ -160,21 +164,22 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
                 calls.append(call)
             continue
         if not owner:
-            site = scope.function_target(call, shadowed)
-            exported = targets.imports.exports.get(site)
+            link = scope.function_link(call, shadowed)
             bare = (allow_bare and isinstance(func, ast.Name) and func.id == leaf
                     and leaf not in shadowed and not scope.copied(leaf))
-            if (exported.target if exported else site) != (target_path, leaf) and not bare:
+            if link.target != (target_path, leaf) and not bare:
                 continue
             name = func.id if isinstance(func, ast.Name) else _dotted_name(func.value)
             origin = scope.origin(name, call)
             alias = scope.copied(name)
             if alias:
                 evidence.update(alias.rows)
-            if origin and (alias or exported or isinstance(func, ast.Attribute) or name != leaf):
+            if origin and (alias or link.export or isinstance(func, ast.Attribute) or name != leaf):
                 evidence.update(_import_lines(origin))
-            if exported:
-                proof = exports.setdefault(site[0], set())
+            if link.first_load:
+                evidence.update(_import_lines(link.first_load))
+            if exported := link.export:
+                proof = exports.setdefault(link.site[0], set())
                 proof.update(_import_lines(exported.origin))
                 proof.update(exported.rows)
             calls.append(call)
