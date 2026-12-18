@@ -134,6 +134,7 @@ Para investigar regressões de contexto, execute o [Purple Team local](docs/purp
 - Veja o [custo de cada par](docs/purple-team.md#custo-de-cada-par) com `--breakdown`. Use [`--format compact`](docs/purple-team.md#comparar-orçamentos-em-pouco-espaço) para localizar o orçamento aprovado de menor custo.
 - Use [`--format html`](docs/purple-team.md#ler-o-relatório-sem-rede) para consultar a medição e as linhas selecionadas em uma página local. Com [`--from-report`](docs/purple-team.md#reabrir-uma-medição-salva), consulte um JSON original sem executar a busca.
 - Guarde as posições com [`--keep-evidence`](docs/purple-team.md#investigar-um-par-da-medição-original). Abra um par com `--from-report run.json --inspect alias-switch` sem refazer os testes.
+- Para [isolar as falhas salvas](docs/purple-team.md#isolar-falhas-de-uma-medição-salva) sem refazer o experimento, use `--from-report run.json --failed-only` com uma medição que guardou as evidências.
 - Para [medir de novo](docs/purple-team.md#medir-de-novo-os-mesmos-pares), use `--repeat run.json`. Acrescente `--failed-only` para repetir só os pares que falharam.
 
 ```sh

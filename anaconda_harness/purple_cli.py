@@ -35,7 +35,7 @@ def add_parser(sub, suites):
     p.add_argument("--inspect", action=_SingleValue, metavar="ID",
                    help="com --from-report, examinar um par salvo com --keep-evidence sem executar Git")
     p.add_argument("--failed-only", action="store_true",
-                   help="com --repeat, medir só os pares com falhas de seleção ou evidência")
+                   help="filtrar pares com falhas de busca ou de contexto em --repeat ou --from-report")
     p.add_argument("--report-sha256", action=_SingleValue, type=str.lower, metavar="SHA256",
                    help="conferir o report_sha256 da medição salva com um valor externo")
     p.add_argument("--budget-bytes", type=int, action="append", help="até oito orçamentos UTF-8 distintos, repetível")
@@ -59,7 +59,7 @@ def _validate_list(args):
     if args.inspect is not None:
         raise ValueError("--inspect exige --from-report.")
     if args.failed_only:
-        raise ValueError("--failed-only exige --repeat.")
+        raise ValueError("--failed-only exige --repeat ou --from-report.")
     if args.format == "compact":
         raise ValueError("--format compact exige uma medição. Use --list com json, text ou html.")
     if args.baseline is not None or args.count_tokens or args.budget_bytes is not None:

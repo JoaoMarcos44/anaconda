@@ -173,25 +173,24 @@ def _repeat_counter(method):
     return counter
 
 
-def _restore_selection(saved, source, breakdown, *, failed_only=False, inspect=None):
+def _restore_selection(saved, source, breakdown, *, failed_only=False, selected=None):
     """Validate all original controls before focusing on any subset. Never run saved command text."""
     suite, scenarios, budgets, method = purple_reference.settings(
         saved, breakdown and source != "--repeat", source=source,
     )
     measured = _check_evidence(saved, suite, scenarios, budgets, method)
-    if inspect is not None:
-        if not isinstance(inspect, str) or inspect not in scenarios:
-            raise ValueError(f"Cenário de --inspect ausente em {source}.")
-        if measured is None:
+    if failed_only:
+        selected = purple_reference.failed_scenarios(saved["groups"])
+        if not selected:
+            raise ValueError("Nenhum cenário com falha. Remova --failed-only para incluir todos.")
+    if selected is not None:
+        if any(not isinstance(name, str) or name not in scenarios for name in selected):
+            raise ValueError(f"Cenário da seleção ausente em {source}.")
+        if measured is None and source != "--repeat":
             raise ValueError(f"{source} sem linhas por par. Gere uma nova medição com --keep-evidence.")
-        scenarios = {inspect: scenarios[inspect]}
-    elif failed_only:
-        failures = purple_reference.failed_scenarios(saved["groups"])
-        if not failures:
-            raise ValueError("Nenhum cenário com falha para repetir. Remova --failed-only para medir todos.")
-        scenarios = select_scenarios(suite, failures)
+        scenarios = select_scenarios(suite, selected)
     if measured is not None and list(scenarios) != saved["scenarios"]:
-        # A recorded subset can verify its own fixture commits on a fresh run.
+        # Rebuild the subset with its own totals and input digest from the original observations.
         subset = {name: measured[name] for name in scenarios}
         saved = _summarize(subset, suite, scenarios, budgets, method, "pair_costs" in saved, keep_evidence=True)
         saved["report_sha256"] = digest(saved)
@@ -207,8 +206,10 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
     pairs = purple_costs.limits(max_pair_byte_growth, max_pair_token_growth, baseline, pair=True)
     breakdown = breakdown or bool(pairs)
     needs_tokens = max_token_growth is not None or max_pair_token_growth is not None
-    if failed_only and repeat is None:
-        raise ValueError("--failed-only exige --repeat.")
+    if failed_only and repeat is None and from_report is None:
+        raise ValueError("--failed-only exige --repeat ou --from-report.")
+    if failed_only and inspect is not None:
+        raise ValueError("Escolha --failed-only ou --inspect.")
     if repeat is not None and from_report is not None:
         raise ValueError("Escolha --from-report ou --repeat.")
     if inspect is not None and from_report is None:
@@ -223,7 +224,7 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
     counter = method = report = None
     if saved is not None:
         suite, scenarios, budgets, method, saved = _restore_selection(
-            saved, source, breakdown, failed_only=failed_only, inspect=inspect,
+            saved, source, breakdown, failed_only=failed_only, selected=[inspect] if inspect is not None else None,
         )
         breakdown = breakdown or "pair_costs" in saved
         keep_evidence = keep_evidence or "observations" in saved
@@ -238,9 +239,7 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
             raise ValueError("Use de um a oito orçamentos distintos.")
     if report is None:
         settings = _settings(scenarios, budgets)
-        if repeat is not None:
-            counter = _repeat_counter(method)
-        elif count_tokens or needs_tokens:
+        if repeat is None and (count_tokens or needs_tokens):
             from .experiment_tokens import token_counter
 
             counter, method = token_counter()
@@ -249,11 +248,16 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
         raise ValueError(f"{prefix}-token-growth exige contagem local de tokens. Use {prefix}-byte-growth para bytes.")
     if previous is not None:
         original_sha256 = previous["report_sha256"]
-        if inspect is not None and "observations" in previous:
-            *_, previous = _restore_selection(previous, "--baseline", breakdown, inspect=inspect)
+        # Compare the candidate's IDs, even when the reference failed on different pairs.
+        project_baseline = (inspect is not None or failed_only) and previous.get("scenarios") != list(scenarios)
+        if project_baseline:
+            *_, previous = _restore_selection(previous, "--baseline", breakdown, selected=scenarios)
         purple_reference.validate(previous, suite, scenarios, budgets, method, breakdown)
-        _check_evidence(previous, suite, scenarios, budgets, method)
+        if not project_baseline:
+            _check_evidence(previous, suite, scenarios, budgets, method)
     if report is None:
+        if repeat is not None:
+            counter = _repeat_counter(method)
         with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
             measured = _measure(Path(tmp), scenarios, settings, counter)
         report = _summarize(measured, suite, scenarios, budgets, method, breakdown, keep_evidence=keep_evidence)

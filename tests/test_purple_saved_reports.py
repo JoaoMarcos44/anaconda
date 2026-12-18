@@ -357,3 +357,60 @@ def test_failed_subset_of_an_archive_verifies_the_recreated_fixture_commits(tmp_
     with patch("anaconda_harness.experiment_purple.fixture_repository", side_effect=changed_commit):
         assert "entradas" in _read(capsys, *args, code=1)
     assert json.loads(_read(capsys, *args))["scenarios"] == ["two-callers"]
+
+
+def test_archived_failures_can_be_read_and_compared_without_replaying_the_successes(tmp_path, capsys):
+    from anaconda_harness.experiment_data import fixture_repository
+
+    args = ["--suite", "all", "--scenario", "inline-label", "--scenario", "return-used", "--breakdown",
+            "--budget-bytes", "2210", "--budget-bytes", "2400", "--keep-evidence", "--strict"]
+    current = tmp_path / "current.json"
+    prior = tmp_path / "before.json"
+    direct = _read(capsys, *args, code=3)
+    current.write_text(_read(capsys, *args, "--scenario", "alias-switch", code=3), encoding="utf-8")
+    # Another failure exists only in the reference. It must not affect this subset or its costs.
+    prior.write_text(_read(capsys, *args, "--scenario", "requested-label", code=3), encoding="utf-8")
+    original = json.loads(current.read_bytes())
+    baseline = json.loads(prior.read_bytes())
+    assert set(original["replay"]) == {"inline-label", "return-used"}
+    assert set(baseline["replay"]) == set(original["replay"]) | {"requested-label"}
+    options = [str(current), "--report-sha256", original["report_sha256"], "--failed-only", "--strict"]
+    comparison = ["--baseline", str(prior), "--baseline-sha256", baseline["report_sha256"],
+                  "--max-pair-byte-growth", "0", "--max-byte-growth", "0"]
+    focused = _read(capsys, "--from-report", *options, code=3, archived=True)
+    assert focused == direct
+    assert json.loads(focused)["inputs_sha256"] != original["inputs_sha256"]
+    seen = _read(capsys, "--from-report", *options, *comparison, code=3, archived=True)
+    with patch("anaconda_harness.experiment_purple.fixture_repository", wraps=fixture_repository) as create:
+        assert _read(capsys, "--repeat", *options, *comparison, code=3) == seen
+    assert create.call_count == 4
+    compared = json.loads(seen)["comparison"]
+    assert compared["baseline_sha256"] == baseline["report_sha256"]
+    assert not compared["changes"] and not compared["exceeded"] and not compared["pairs_exceeded"]
+    for costs in compared["pair_cost_delta"].values():
+        assert costs == {name: {"prompt_bytes": 0} for name in original["replay"]}
+
+
+def test_archived_failure_filter_requires_the_original_evidence_and_validates_unselected_pairs(tmp_path, capsys):
+    good = tmp_path / "good.json"
+    bad = tmp_path / "bad.json"
+    text = _read(capsys, *_ARCHIVE, "--keep-evidence", "--count-tokens")
+    good.write_text(text, encoding="utf-8")
+    saved = ["--from-report", str(good), "--failed-only"]
+    one = _read(capsys, "--from-report", str(good), "--inspect", "two-callers", archived=True)
+    assert _read(capsys, *saved, archived=True) == one
+    _read(capsys, *saved, "--inspect", "alias-switch", code=1, archived=True)
+    corrupted = json.loads(text)
+    del corrupted["observations"]["controls"]["alias-switch"]["positive"]
+    _store(bad, corrupted)
+    for action in ("--from-report", "--repeat"):
+        error = _read(capsys, action, str(good), "--failed-only", "--baseline", str(bad), code=1, archived=True)
+        assert "Evidência" in error
+    _read(capsys, "--from-report", str(bad), "--failed-only", code=1, archived=True)
+    aggregate = json.loads(text)
+    del aggregate["observations"]
+    _store(bad, aggregate)
+    error = _read(capsys, "--from-report", str(bad), "--failed-only", code=1, archived=True)
+    assert "--keep-evidence" in error
+    error = _read(capsys, "--repeat", str(good), "--failed-only", "--baseline", str(bad), code=1, archived=True)
+    assert "--keep-evidence" in error
