@@ -321,7 +321,7 @@ def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
 def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
-                  for name in ("core", "regressions", "aliases")]
+                  for name in ("core", "regressions", "aliases", "labels")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -356,3 +356,46 @@ def test_growth_comparison_still_checks_fixture_identity_after_settings_match(tm
     assert experiment.main(["purple-team", *args, "--baseline", str(path), "--max-byte-growth", "0"]) == 1
     out, err = capsys.readouterr()
     assert not out and "incompatível" in err
+
+
+def test_receipt_reference_separates_missed_calls_missing_proof_and_surplus(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-498584c.json"
+    report = _run(capsys, "--suite", "labels", "--baseline", str(reference), "--strict")
+    for group in report["groups"].values():
+        assert group["tp"] == group["tn"] == 5
+    changes = report["comparison"]["changes"]
+    assert changes["prompt_2400"]["recoveries"] == {
+        "missed": ["mixed-labels", "returned-labels", "unused-labels"],
+        "incomplete_evidence": ["requested-label"],
+    }
+    assert changes["prompt_3050"]["recoveries"] == {
+        "extra_evidence": ["mixed-labels", "unused-labels"],
+        "incomplete_evidence": ["requested-label"],
+    }
+    assert report["comparison"]["cost_delta"]["prompt_3050"]["prompt_bytes"] < 0
+    assert "extra_evidence" not in report["groups"]["search"]
+
+
+def test_extra_line_fails_the_pair_even_when_call_metrics_are_perfect(capsys, monkeypatch):
+    from dataclasses import replace
+    from anaconda_harness.conversation import Conversation
+
+    args = ["--suite", "labels", "--scenario", "mixed-labels", "--budget-bytes", "3050"]
+    preview = Conversation.preview
+
+    def add_heading(*args, **kwargs):
+        view = preview(*args, **kwargs)
+        rows = tuple((path, tuple(sorted((4, *numbers))) if path == "shop/app.py" else numbers)
+                     for path, numbers in view.lines_by_path)
+        return replace(view, lines_by_path=rows)
+
+    monkeypatch.setattr(Conversation, "preview", add_heading)
+    report = _run(capsys, *args, "--strict", code=3)
+    group = report["groups"]["prompt_3050"]
+    assert group["precision"] == group["recall"] == 1
+    assert group["extra_evidence"] == ["mixed-labels"] and not group["incomplete_evidence"]
+    positive = report["evidence"]["controls"]["positive"]["previews"]["3050"]
+    assert positive["extra_lines"] == [["shop/app.py", 4]]
+    assert _run(capsys, *report["replay"]["mixed-labels"].split()[2:]) == report
+    summary = _output(capsys, *args, "--format", "text")
+    assert "Extra" in summary and "unnecessary lines  mixed-labels" in summary

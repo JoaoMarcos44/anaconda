@@ -1,7 +1,6 @@
 """Offline red/blue exercises for Python context selection. All fixture text is static."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,216 +10,16 @@ from .experiment_data import fixture_repository
 from .integrity import digest
 from .local_tools import _read_json
 from .paired_controls import score_controls
+from .purple_scenarios import CALLER as _CALLER, TARGET as _TARGET, Scenario as _Scenario, scenarios_for
 from .snapshot import inventory
 
 PROTOCOL = "anaconda-python-purple-v1"
-_TARGET = "shop/calc.py"
-_CALLER = "shop/app.py"
-_QUESTION = "Explain total() in shop/calc.py for `checkout`"
 _QUERIES = {"search": "checkout", "calls": "calls:checkout", "callers": "callers:total"}
 _BUDGETS = (2400, 3050, 5400)
-_IMPORT = "from .calc import total as fee\n"
-_MODULES = "from . import calc as price\nfrom . import calc as alias\ndef checkout(other):\n"
-_LOCAL = "def checkout(other):\n    from .calc import total as fee\n"
-_UNICODE = "    value = fee()\n    label: str = '" + "京都" * 225 + "'\n    return value, label\n"
-
-
-@dataclass(frozen=True)
-class _Scenario:
-    red: str
-    blue: str
-    positive: str
-    negative: str
-    anchor: str = "fee()"
-    question: str = _QUESTION
-    extras: tuple[tuple[str, str], ...] = ()
-    proof: tuple[tuple[str, int], ...] = ()
-
-
-_SCENARIOS = {
-    "alias-switch": _Scenario(
-        "Point the same alias at a different function with the same name.",
-        "Resolve the call to the imported file and keep its import line.",
-        _IMPORT + "def checkout(): return fee()\n",
-        "from .other import total as fee\ndef checkout(): return fee()\n",
-    ),
-    "loop-shadow": _Scenario(
-        "Reuse an imported name as the loop variable of a comprehension.",
-        "Exclude calls to a loop variable from the imported function's callers.",
-        _IMPORT + "def checkout(rows): return [fee() for item in rows]\n",
-        _IMPORT + "def checkout(rows): return [fee() for fee in rows]\n",
-    ),
-    "member-order": _Scenario(
-        "Move a replacement through a second module alias across the call.",
-        "Resolve the original member only before the replacement.",
-        _MODULES + "    value = price.total()\n    alias.total = other\n    return value\n",
-        _MODULES + "    alias.total = other\n    value = price.total()\n    return value\n",
-        anchor="price.total()",
-    ),
-    "comprehension-write": _Scenario(
-        "Write a different attribute or replace the target through a comprehension variable.",
-        "Check both aliases before linking the comprehension body to the original function.",
-        _MODULES + "    return [price.total() for alias.unit in (other,)]\n",
-        _MODULES + "    return [price.total() for alias.total in (other,)]\n",
-        anchor="price.total()",
-    ),
-    "local-rebinding": _Scenario(
-        "Move a local reassignment across the imported call.",
-        "Keep the last active import and discard calls to its replacement.",
-        _LOCAL + "    value = fee()\n    fee = other\n    return value\n",
-        _LOCAL + "    fee = other\n    value = fee()\n    return value\n",
-        proof=((_CALLER, 2),),
-    ),
-    "package-export": _Scenario(
-        "Offer two package exports with the same original function name.",
-        "Require the matching package export alongside the correct caller.",
-        "from shop import fee\ndef checkout(): return fee()\n",
-        "from shop import tax as fee\ndef checkout(): return fee()\n",
-        extras=(("shop/__init__.py", "from .calc import total as fee\nfrom .other import total as tax\n"),),
-        proof=(("shop/__init__.py", 1),),
-    ),
-    "unicode-window": _Scenario(
-        "Put a large UTF-8 literal next to a real call and next to a parameter call.",
-        "Keep the imported call and its result inside the budget without selecting the parameter call.",
-        _IMPORT + "def checkout():\n" + _UNICODE,
-        _IMPORT + "def checkout(fee):\n" + _UNICODE,
-        proof=((_CALLER, 5),),
-    ),
-    "two-callers": _Scenario(
-        "Let optional text in the first caller compete with a second named caller.",
-        "Preserve both valid calls before expanding the optional text.",
-        _IMPORT + "def checkout(): return fee() * 2\n",
-        _IMPORT + "def checkout(fee): return fee() * 2\n",
-        question="Explain total() in shop/calc.py for `invoice` and `checkout`",
-        extras=(("shop/cart.py", _IMPORT + "def invoice():\n    value = fee()\n"
-                 + "    label = '" + "行" * 300 + "'\n    return value, label\n"),),
-        proof=(("shop/cart.py", 1), ("shop/cart.py", 3)),
-    ),
-}
-
-
-def _invoice_text(red, blue, literal):
-    body = f"    amount = fee()\n    title: str = {literal}\n    return amount, title\n"
-    caller = _IMPORT + "def checkout():\n" + body
-    return _Scenario(red, blue, caller, _IMPORT + "def checkout(fee):\n" + body,
-                     proof=((_CALLER, len(caller.splitlines())),))
-
-
-_REGRESSIONS = {
-    "caller-before-file": _Scenario(
-        "Name the caller before the file and hide the package import behind a parameter in the control.",
-        "Keep the definition in the cited file and the reexport used by the real caller.",
-        "from . import price as fee\ndef checkout(): return fee()\n",
-        "from . import price as fee\ndef checkout(fee): return fee()\n",
-        question="Explain total() for `checkout` in shop/calc.py",
-        extras=(("shop/__init__.py", "from .calc import total as price\n"),),
-        proof=(("shop/__init__.py", 1),),
-    ),
-    "manager-entry": _Scenario(
-        "Reuse the imported name as a context manager target and move the call into the body.",
-        "Link the call in the manager input to the import and exclude the call after entry.",
-        _LOCAL + "    with other(fee()) as fee:\n        return fee\n",
-        _LOCAL + "    with other() as fee:\n        return fee()\n",
-        proof=((_CALLER, 2),),
-    ),
-    "markdown-title": _invoice_text(
-        "Put a Markdown heading and a blank line in a large invoice title.",
-        "Preserve the call and return even when the title cannot fit.",
-        "'''# Invoice\n\n" + "京都" * 225 + "\nEnd'''",
-    ),
-    "clipped-result": _invoice_text(
-        "Extend the local text beyond the six-line caller window.",
-        "Keep the call and the short return beyond the text in the preview.",
-        "'''Invoice\n" + "Item " * 280 + "\n" + "More items\n" * 7 + "End'''",
-    ),
-}
-
-
-_MODULE = "from . import calc as bill\n"
-_OTHER_MODULE = "from . import other as bill\n"
-_CHECKOUT = "def checkout(other):\n"
-_MEMBER = _MODULE + _CHECKOUT
-_LOCAL_COPY = _IMPORT + _CHECKOUT
-_CALLBACK = "    return callback()\n"
-_ALIASES = {
-    "copy-local": _Scenario(
-        "Copy the imported function or a parameter into the same local name.",
-        "Keep only the imported target, including the assignment that selected it.",
-        _LOCAL_COPY + "    callback = fee\n" + _CALLBACK,
-        _LOCAL_COPY + "    callback = other\n" + _CALLBACK,
-        anchor="callback()", proof=((_CALLER, 3),),
-    ),
-    "copy-module": _Scenario(
-        "Bind a module-level callback to one of two homonymous exports.",
-        "Resolve the callback in its defining module and retain both binding lines.",
-        _IMPORT + "callback = fee\n" + _CHECKOUT + _CALLBACK,
-        "from .other import total as fee\ncallback = fee\n" + _CHECKOUT + _CALLBACK,
-        anchor="callback()", proof=((_CALLER, 2),),
-    ),
-    "capture-before-write": _Scenario(
-        "Move a module member replacement across the assignment that captures its value.",
-        "Preserve the earlier capture and omit the replacement.",
-        _MEMBER + "    callback = bill.total\n    bill.total = other\n" + _CALLBACK,
-        _MEMBER + "    bill.total = other\n    callback = bill.total\n" + _CALLBACK,
-        anchor="callback()", proof=((_CALLER, 3),),
-    ),
-    "copy-namespace": _Scenario(
-        "Copy a module reference while switching its import to a different file.",
-        "Resolve the member against the imported file and show the namespace assignment.",
-        _MEMBER + "    rates = bill\n    return rates.total()\n",
-        _OTHER_MODULE + _CHECKOUT + "    rates = bill\n    return rates.total()\n",
-        anchor="rates.total()", proof=((_CALLER, 3),),
-    ),
-    "write-through-copy": _Scenario(
-        "Change an unrelated field or replace the target through a second module reference.",
-        "Recognize the shared module identity before selecting a call through the original name.",
-        _MEMBER + "    rates = bill\n    rates.unit = other\n    return bill.total()\n",
-        _MEMBER + "    rates = bill\n    rates.total = other\n    return bill.total()\n",
-        anchor="bill.total()",
-    ),
-    "loop-over-copy": _Scenario(
-        "Reuse a callback name as an iteration variable inside a comprehension.",
-        "Retain the assignment only for the call that uses its value.",
-        _LOCAL_COPY + "    callback = fee\n    return [callback() for item in other]\n",
-        _LOCAL_COPY + "    callback = fee\n    return [callback() for callback in other]\n",
-        anchor="callback()", proof=((_CALLER, 3),),
-    ),
-    "local-import-copy": _Scenario(
-        "Assign an annotated callback from a local import or a parameter.",
-        "Keep the local import and the annotated assignment together with the call.",
-        _LOCAL + "    callback: object = fee\n" + _CALLBACK,
-        _LOCAL + "    callback: object = other\n" + _CALLBACK,
-        anchor="callback()", proof=((_CALLER, 2), (_CALLER, 3)),
-    ),
-    "copy-reexport": _Scenario(
-        "Pass a package export through two assignments or shadow the result with a parameter.",
-        "Include the export, the import and both assignments when the call is proven.",
-        "from . import price\nfee = price\ncallback = fee\ndef checkout():\n" + _CALLBACK,
-        "from . import price\nfee = price\ncallback = fee\ndef checkout(callback):\n" + _CALLBACK,
-        anchor="callback()", extras=(("shop/__init__.py", "from .calc import total as price\n"),),
-        proof=(("shop/__init__.py", 1), (_CALLER, 2), (_CALLER, 3)),
-    ),
-}
-
-
-_SUITES = {"core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES}
-
-
-def _suite(name):
-    if name == "all":
-        scenarios = {}
-        for suite in _SUITES.values():
-            if scenarios.keys() & suite.keys():
-                raise ValueError("Identificador repetido entre conjuntos Purple Team.")
-            scenarios.update(suite)
-        return scenarios
-    if name not in _SUITES:
-        raise ValueError("Conjunto Purple Team desconhecido.")
-    return _SUITES[name]
 
 
 def catalog(suite="core") -> dict:
-    scenarios = _suite(suite)
+    scenarios = scenarios_for(suite)
     return {
         "protocol": PROTOCOL, "prerequisites": ["Git", "Anaconda"],
         "cleanup": "Temporary repositories and profiles are removed after the exercise.",
@@ -228,7 +27,7 @@ def catalog(suite="core") -> dict:
     }
 
 
-def _observe(folder, scenario, source, budgets, counter):
+def _observe(folder, scenario: _Scenario, source, budgets, counter):
     """Run the same read-only probes on each control, without seeing its expected outcome."""
     files = {
         _TARGET: "def total(): return 17\n", "shop/other.py": "def total(): return 99\n",
@@ -252,6 +51,8 @@ def _observe(folder, scenario, source, budgets, counter):
             "selected_lines": selected, "prompt_bytes": view.prompt_bytes, "caller": visible,
             "missing_lines": [(p, n) for p, n in required if visible and not line_selected(selected, p, n)],
         }
+        if scenario.excluded:
+            row["extra_lines"] = [(p, n) for p, n in scenario.excluded if visible and line_selected(selected, p, n)]
         if counter:
             row["prompt_tokens"] = view.prompt_tokens
         previews[str(budget)] = row
@@ -264,6 +65,7 @@ def _observe(folder, scenario, source, budgets, counter):
 
 _SIGNALS = {
     "missed": "missed calls", "false_positives": "false positives", "incomplete_evidence": "incomplete evidence",
+    "extra_evidence": "unnecessary lines",
 }
 
 
@@ -293,7 +95,9 @@ def format_text(report: dict) -> str:
         if limits := comparison.get("limits"):
             lines.append("Allowed growth per budget  " + "  ".join(
                 f"{n} {k.removeprefix('prompt_')}" for k, n in limits.items()))
-    lines.append("Check          TP  FP  FN  TN  Incomplete   Bytes" + ("  Tokens" if "token_method" in report else ""))
+    extra = "  Extra" if any("extra_evidence" in group for group in report["groups"].values()) else ""
+    tokens = "  Tokens" if "token_method" in report else ""
+    lines.append(f"Check          TP  FP  FN  TN  Incomplete{extra}   Bytes{tokens}")
     for name, group in report["groups"].items():
         lines.extend(_text_group(name, group, comparison))
     if report["replay"]:
@@ -305,7 +109,10 @@ def _text_group(name, group, comparison):
     counts = "".join(f"{group[k]:4}" for k in ("tp", "fp", "fn", "tn"))
     row = f"{name:<13}{counts}"
     if "prompt_bytes" in group:
-        row += f"{len(group['incomplete_evidence']):12}{group['prompt_bytes']:8}"
+        row += f"{len(group['incomplete_evidence']):12}"
+        if "extra_evidence" in group:
+            row += f"{len(group['extra_evidence']):7}"
+        row += f"{group['prompt_bytes']:8}"
         if "prompt_tokens" in group:
             row += f"{group['prompt_tokens']:8}"
     yield row
@@ -329,8 +136,8 @@ def _changes(before, after):
         diff = {}
         for signal in _SIGNALS:
             ids = set(current.get(signal, ())) - set(other.get(signal, ()))
-            if signal == "incomplete_evidence":
-                # Losing the entire caller is not a recovery of its missing import.
+            if signal in ("incomplete_evidence", "extra_evidence"):
+                # A missing caller makes its supporting lines impossible to assess.
                 ids.difference_update(other["missed"])
             if ids:
                 diff[signal] = sorted(ids)
@@ -350,13 +157,15 @@ def _measure(folder, scenarios, budgets, counter):
         measured[name] = controls
         manifest[name] = {"question": scenario.question, "proof": scenario.proof,
                           "controls": {k: (v["commit"], v["caller_line"]) for k, v in controls.items()}}
+        if scenario.excluded:
+            manifest[name]["excluded"] = scenario.excluded
     return measured, digest({"queries": _QUERIES, "scenarios": manifest, "target": [_TARGET, 1]})
 
 
 def _score(measured, budgets, count_tokens):
     expected, pairs = {}, {}
     groups = {name: {} for name in _QUERIES}
-    costs, incomplete = {}, {}
+    costs, incomplete, extra = {}, {}, {}
     for budget in budgets:
         name = f"prompt_{budget}"
         groups[name] = {}
@@ -375,8 +184,13 @@ def _score(measured, budgets, count_tokens):
             for budget, preview in observed["previews"].items():
                 group = "prompt_" + budget
                 groups[group][key] = {"caller"} if preview["caller"] else set()
-                if role == "positive" and preview["missing_lines"]:
-                    incomplete[group].add(name)
+                if role == "positive":
+                    if preview["missing_lines"]:
+                        incomplete[group].add(name)
+                    if "extra_lines" in preview:
+                        flagged = extra.setdefault(group, [])
+                        if preview["extra_lines"]:
+                            flagged.append(name)
                 for metric in costs[group]:
                     costs[group][metric] += preview[metric]
     scored = score_controls({"pairs": pairs}, expected, groups)
@@ -384,6 +198,8 @@ def _score(measured, budgets, count_tokens):
     results = {name: {k: row[k] for k in metrics} for name, row in scored.items()}
     for name, totals in costs.items():
         results[name].update(totals, incomplete_evidence=sorted(incomplete[name]))
+        if name in extra:
+            results[name]["extra_evidence"] = sorted(extra[name])
     return results
 
 
@@ -415,6 +231,8 @@ def _evaluate(folder, suite, scenarios, budgets, counter, method):
             "red": scenario.red, "blue": scenario.blue, "question": scenario.question,
             "queries": _QUERIES, "caller_path": _CALLER, "target": [_TARGET, 1], "controls": measured[name],
         }
+        if scenario.excluded:
+            report["evidence"]["excluded_lines"] = [{"path": p, "line": n} for p, n in scenario.excluded]
     return report
 
 
@@ -490,7 +308,7 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
               if n is not None}
     if limits and (baseline is None or any(type(n) is not int or n < 0 for n in limits.values())):
         raise ValueError("--max-byte-growth e --max-token-growth exigem --baseline e limites inteiros não negativos.")
-    scenarios = _suite(suite)
+    scenarios = scenarios_for(suite)
     if scenario is not None:
         if scenario not in scenarios:
             raise ValueError(f"Cenário desconhecido. Consulte purple-team --suite {suite} --list.")
