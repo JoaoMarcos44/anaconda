@@ -1057,3 +1057,25 @@ def test_repeating_a_caller_question_can_add_a_second_proven_caller(tmp_path, mo
     assert set(ask(question)["selected"]) == {"src/calc.py", "src/front.py"}
     assert set(ask(question + " and `invoice`")["selected"]) == set(files)
     assert confirm.call_count == 2
+
+
+@pytest.mark.parametrize("literal", [
+    "'''## Invoice\n{text}\nEnd'''",
+    "'''Invoice\n\n{text}\nEnd'''",
+    "(\n        'shop#invoice'\n        '{text}'\n    )",
+])
+def test_multiline_content_does_not_hide_a_real_call(tmp_path, monkeypatch, literal):
+    content = "京都" * 225
+    label = literal.format(text=content)
+    source = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n"
+              f"    title: str = {label}\n    return amount, title\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": "\ufeff" + source.replace("\n", "\r\n")}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    last = len(source.splitlines())
+    assert ask(question, budget=2400)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, last)
+    assert "amount = fee()" in sent[-1] and "return amount, title" in sent[-1] and content not in sent[-1]
+    assert ask(question, budget=5400)["selected"] == list(files)
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == tuple(range(1, last + 1))
+    assert content in sent[-1]
