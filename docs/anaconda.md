@@ -134,8 +134,11 @@ Em perguntas como ``Explique total() para `checkout` em shop/calc.py`` ou
 ``Explain total() for `checkout` in shop/calc.py``, o nome junto ao caminho
 tem prioridade se estiver definido naquele arquivo. Se apenas `total` estiver
 definida ali, a prévia seleciona seu corpo e procura a chamada em `checkout`.
-A inclusão de outro chamador na conversa exige nova confirmação se alterar
-o contexto selecionado.
+Se a pergunta muda a ordem do caminho e do chamador entre turnos, o
+ANACONDA refaz a seleção. Com os mesmos nomes, arquivo, revisão, configurações
+e evidências, preserva a confirmação e os turnos recentes que cabem no
+orçamento. Se a ordem muda a definição escolhida ou inclui outro chamador,
+o novo contexto exige confirmação e começa sem o histórico anterior.
 
 Dentro de uma função, a busca distingue chamadas feitas antes e depois de
 uma troca de atributo. Se `pricing.total()` aparece antes de
