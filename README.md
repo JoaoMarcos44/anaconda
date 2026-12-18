@@ -131,6 +131,12 @@ Para medir falsos positivos e omissões usando casos positivos e controles negat
 
 Para investigar regressões de contexto, execute o [Purple Team local](docs/purple-team.md). O conjunto padrão tem oito pares. Use `--suite all` para incluir regressões históricas, aliases, retornos, reexportações e mudanças nos nomes importados. Os exemplos são sintéticos e dispensam provedores.
 
+Para conferir [qual função foi chamada antes de uma mudança de nome](docs/purple-scenarios.md#chamadas-antes-do-corpo-de-um-bloco), use o par `header-match`.
+
+```sh
+anaconda-experiment purple-team --suite headers --scenario header-match --format text
+```
+
 - Veja o [custo de cada par](docs/purple-team.md#custo-de-cada-par) com `--breakdown`. Use [`--format compact`](docs/purple-team.md#comparar-orçamentos-em-pouco-espaço) para localizar o orçamento aprovado de menor custo.
 - Use [`--format html`](docs/purple-team.md#ler-o-relatório-sem-rede) para consultar a medição e as linhas selecionadas em uma página local. Com [`--from-report`](docs/purple-team.md#reabrir-uma-medição-salva), consulte um JSON original sem executar a busca.
 - Guarde as posições com [`--keep-evidence`](docs/purple-team.md#investigar-um-par-da-medição-original). Abra um par com `--from-report run.json --inspect alias-switch` sem refazer os testes.

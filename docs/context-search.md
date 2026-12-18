@@ -110,6 +110,13 @@ atribuição com `as`. Por exemplo, depois de um import local de `fee`,
 `with manager(fee()) as fee` ainda chama a função importada. Dentro do bloco,
 o mesmo nome já representa o valor retornado pelo gerenciador.
 
+Em um bloco direto da função, a busca avalia primeiro a condição de um
+`if`, o valor de um `match`, o iterável de um `for` ou as entradas de um
+`with`. Uma mudança no corpo preserva as chamadas anteriores. Já a condição
+de um `while` pode ver uma mudança da iteração anterior. Em uma expressão
+geradora, só o primeiro iterável é avaliado na criação. O restante pode
+executar mais tarde. Veja os [controles de ordem de avaliação](purple-scenarios.md#chamadas-antes-do-corpo-de-um-bloco).
+
 ## Linhas que explicam uma chamada
 
 Ao mostrar o chamador Python, o ANACONDA prioriza a linha da chamada e as

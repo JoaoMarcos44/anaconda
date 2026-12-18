@@ -252,6 +252,15 @@ class _CallScope:
             return self.module.copies.get(name)
         return None
 
+    def enter_body(self, statement):
+        """Apply possible changes once, before any path that could observe a body write."""
+        if self.branches and statement in self.branches.changes:
+            for name in self.branches.enter(statement, self.visible_binding):
+                self.copies.pop(name, None)
+                self.locals.add(name)
+        for target in self.pending_writes.get(statement, ()):
+            self.record_member(target, self.locals)
+
     def visible_binding(self, name, statement):
         if not self.shadowed(name, self.locals, statement):
             return self._binding(name, statement)

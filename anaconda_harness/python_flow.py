@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from .python_aliases import _dotted_name
@@ -46,10 +47,12 @@ def _ordered_targets(function):
 class _IterationScope:
     """Keep iteration variables separate from names hidden by the containing function."""
 
-    def __init__(self, outer, targets):
+    def __init__(self, outer, targets, *, deferred):
+        self.deferred = deferred
         self.variables = {target.id for target in targets if isinstance(target, ast.Name)}
         if isinstance(outer, _IterationScope):
             self.variables.update(outer.variables)
+            self.deferred |= outer.deferred
             outer = outer.outer
         self.outer = outer
 
@@ -60,7 +63,7 @@ class _IterationScope:
 def _comprehension_steps(node, outer):
     """The first iterable runs outside the loop scope. Each target is assigned before filters and the body."""
     targets = _unpacked_targets(g.target for g in node.generators)
-    inner = _IterationScope(outer, targets)
+    inner = _IterationScope(outer, targets, deferred=isinstance(node, ast.GeneratorExp))
     for i, generator in enumerate(node.generators):
         yield generator.iter, inner if i else outer
         yield generator.target, inner
@@ -188,28 +191,58 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, scope=None
     return names
 
 
+def _entry_parts(statement):
+    """Separate expressions evaluated once from any repeatable or alternative paths."""
+    if isinstance(statement, ast.If):
+        return (statement.test,), chain(statement.body, statement.orelse)
+    if isinstance(statement, ast.Match):
+        return (statement.subject,), statement.cases
+    if isinstance(statement, (ast.For, ast.AsyncFor)):
+        return (statement.iter,), chain((statement.target,), statement.body, statement.orelse)
+    if isinstance(statement, (ast.With, ast.AsyncWith)):
+        # Each manager and its optional binding run before the next context expression.
+        return statement.items, statement.body
+    # A while condition can see a write from an earlier iteration.
+    return (), (statement,)
+
+
 def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallScope | None, *, receiver=None):
     """Yield calls with function and comprehension bindings that shadow module names."""
     local = scope.locals if scope else _function_locals(node)
     # A method receiver can still be shadowed by an iteration variable.
     local.discard(receiver)
+    if not scope or not (scope.branches or scope.pending_writes):
+        yield from _walk_calls(node.body, local, scope)
+        return
+    changes = scope.branches.changes if scope.branches else {}
+    for statement in node.body:
+        if statement not in scope.pending_writes and statement not in changes:
+            yield from _walk_calls((statement,), local, scope)
+            continue
+        header, body = _entry_parts(statement)
+        # Only the first iterable of a generator runs immediately. Keep sibling calls
+        # in the current scope, but account for possible writes by an eager consumer.
+        deferred = []
+        yield from _walk_calls(header, local, scope, deferred=deferred)
+        scope.enter_body(statement)
+        yield from deferred
+        yield from _walk_calls(body, local, scope)
+
+
+def _walk_calls(roots, local, scope, *, deferred=None):
     tracked = scope.rebindings if scope else ()
-    pending = [(statement, local) for statement in reversed(node.body)]
-    while pending:
-        current, shadowed = pending.pop()
-        if scope:
-            if scope.assignments and current in scope.assignments:
-                scope.record_assignment(current)
-                continue
-            if scope.branches and current in scope.branches.changes:
-                for name in scope.branches.enter(current, scope.visible_binding):
-                    scope.copies.pop(name, None)
-                    local.add(name)
-            # A loop may revisit an earlier call. Invalidate possible writes for
-            # the whole compound statement, using the bindings at its entry.
-            if scope.pending_writes and current in scope.pending_writes:
-                for target in scope.pending_writes[current]:
-                    scope.record_member(target, shadowed)
+    statements = iter(roots)
+    pending = []
+    while True:
+        if pending:
+            current, shadowed = pending.pop()
+        else:
+            current, shadowed = next(statements, None), local
+            if current is None:
+                return
+        if scope and scope.assignments and current in scope.assignments:
+            scope.record_assignment(current)
+            continue
         if tracked:
             if isinstance(current, ast.Name) and isinstance(current.ctx, (ast.Store, ast.Del)):
                 if current.id in tracked and current.id not in shadowed:
@@ -227,7 +260,10 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
         if not current._fields or isinstance(current, _CALL_LEAVES):
             continue
         if isinstance(current, ast.Call):
-            yield current, shadowed
+            if deferred is not None and isinstance(shadowed, _IterationScope) and shadowed.deferred:
+                deferred.append((current, shadowed))
+            else:
+                yield current, shadowed
         elif scope and isinstance(current, ast.Attribute) and isinstance(current.ctx, (ast.Store, ast.Del)):
             scope.record_member(current, shadowed)
         # Python evaluates the input before binding a target. Use that order for writes

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ._purple_cases import CALLER as CALLER, TARGET as TARGET, Scenario as Scenario
-from ._purple_cases.aliases import _ALIASES, _BRANCHES, _IMPORTS, _LOCALS, _REIMPORTS
+from ._purple_cases.aliases import _ALIASES, _BRANCHES, _HEADERS, _IMPORTS, _LOCALS, _REIMPORTS
 from ._purple_cases.context import _LABELS, _RETURNS, _SPACING
 from ._purple_cases.core import _REGRESSIONS, _SCENARIOS
 from ._purple_cases.exports import _CHAINS, _EXPORTS, _FACADES, _LIFETIME
@@ -18,7 +18,7 @@ _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
     "spacing": _SPACING, "chains": _CHAINS, "imports": _IMPORTS, "returns": _RETURNS,
-    "facades": _FACADES, "reimports": _REIMPORTS, "branches": _BRANCHES,
+    "facades": _FACADES, "reimports": _REIMPORTS, "branches": _BRANCHES, "headers": _HEADERS,
 }
 SUITE_NAMES = (*_SUITES, "all")
 

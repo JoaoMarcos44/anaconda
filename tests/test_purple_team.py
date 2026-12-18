@@ -325,8 +325,10 @@ def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
                   for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime",
-                               "locals", "spacing", "chains", "imports", "returns", "facades", "reimports", "branches")]
+                               "locals", "spacing", "chains", "imports", "returns", "facades", "reimports",
+                               "branches", "headers")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
+        assert list(combined) == [key for suite in suites for key in suite]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
 
@@ -698,4 +700,16 @@ def test_branches_recover_direct_calls_and_exclude_members_with_a_possible_chang
         assert report["comparison"]["changes"][key] == {"recoveries": {
             "missed": ["branch-before", "branch-capture", "branch-import", "branch-reset"],
             "false_positives": ["branch-copy", "branch-iteration", "branch-temp", "branch-write"],
+        }}
+
+
+def test_headers_preserve_calls_before_the_body_and_respect_prior_changes(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-5c9b915.json"
+    report = _run(capsys, "--repeat", str(reference), "--baseline", str(reference), "--strict")
+    assert report["suite"] == "headers" and len(report["scenarios"]) == 7
+    for key, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 7 and not group.get("incomplete_evidence")
+        assert report["comparison"]["changes"][key] == {"recoveries": {
+            "missed": ["header-delete", "header-earlier", "header-import", "header-iterable",
+                       "header-manager", "header-managers", "header-match"],
         }}
