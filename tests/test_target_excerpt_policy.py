@@ -131,7 +131,7 @@ def test_java_general_question_keeps_the_whole_file(tmp_path):
 def test_java_without_jdk_keeps_the_whole_file(tmp_path, monkeypatch):
     path = "src/Conta.java"
     revision = _revision(tmp_path, {path: JAVA})
-    monkeypatch.setattr(conversation, "find_methods", lambda *_: None)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", lambda *_: None)
     _lean_full(_excerpt(revision, path, f"Explique saldo() em `{path}`."), path, JAVA)
 
 

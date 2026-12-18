@@ -108,7 +108,7 @@ def test_cli_suggests_java_method_when_file_exceeds_budget(tmp_path, monkeypatch
 
 def test_named_java_file_remains_usable_without_a_jdk(java_repo, monkeypatch):
     repo, profile = java_repo
-    monkeypatch.setattr(conversation, "find_methods", lambda *_: None)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", lambda *_: None)
     monkeypatch.setattr(conversation.Prompt, "submit", lambda *_args, **_kwargs: ("Java.", None, {}))
     chat = conversation.Conversation()
     scope = conversation.GitScope(repo, "src", profile)
@@ -140,7 +140,7 @@ class Alvo {
         sent.append(prompt)
         return "Java.", None
 
-    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", find_methods)
     monkeypatch.setattr(conversation.codex, "complete", complete)
     monkeypatch.setattr("builtins.input", lambda _: "sim")
     chat = conversation.Conversation()
@@ -178,7 +178,7 @@ class Alvo {
     def unexpected_read(*_):
         pytest.fail("A pergunta seguinte deve reutilizar a fonte já autorizada")
 
-    monkeypatch.setattr(conversation, "read_inventory", unexpected_read)
+    monkeypatch.setattr("anaconda_harness.snapshot.read_inventory", unexpected_read)
     result = chat.ask(follow, settings, scope, confirm=confirm)
     assert len(confirms) == 1
     assert calls == [({path: source}, ("calcular",), repo.resolve())]
@@ -216,7 +216,7 @@ def test_java_full_file_fallback_scope(tmp_path, monkeypatch, question, has_jdk,
             return {file: {names[0]: [(2, 2)]} if file == path else {} for file in files}
         return None
 
-    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", find_methods)
     revision = conversation.GitScope(repo, "src", profile).revision()
     target = conversation._question_target(question)
     context = conversation._build_context(revision, 32_000, target)
@@ -300,7 +300,7 @@ def test_cli_qualified_java_method_rejects_missing_owner_and_file_collision(java
 def test_cli_qualified_java_method_requires_jdk_even_when_file_is_explicit(java_cli, monkeypatch, capsys):
     repo, run, sent = java_cli
     fixture_repository(repo, {OWNER_PATH: OWNER_SOURCE}, "Java owner without JDK")
-    monkeypatch.setattr(conversation, "find_methods", lambda *_: None)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", lambda *_: None)
     assert run("Confira o método `Externa.calcular` em Externa.java.") == 1
     assert "JDK" in capsys.readouterr().err
     assert not sent
@@ -835,7 +835,7 @@ def test_preselected_java_proposal_keeps_exact_scope_and_existing_symbol_checks(
 def test_preselected_java_proposal_requires_jdk_to_verify_other_methods(java_repo, monkeypatch, capsys):
     repo, profile = java_repo
     sent = []
-    monkeypatch.setattr(conversation, "find_methods", lambda *_args: None)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", lambda *_args: None)
     monkeypatch.setattr(conversation.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
     args = ["--repo", str(repo), "--scope", PATH, "--ledger-dir", str(profile), "--authorized",

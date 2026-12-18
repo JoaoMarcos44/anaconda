@@ -91,7 +91,7 @@ def test_mixed_capture_does_not_expand_java_file_limit(tmp_path, monkeypatch):
     oversized = JAVA + "//" + "a" * (MAX_FILE_BYTES - len(JAVA.encode("utf-8"))) + "\n"
     assert MAX_FILE_BYTES < len(oversized.encode("utf-8")) < 96 * 1024
     fixture_repository(repo, {JAVA_PATH: oversized, PYTHON_PATH: PYTHON}, "Mixed capture limit")
-    monkeypatch.setattr(conversation, "find_methods", lambda *_: pytest.fail("Arquivo excessivo não deve ser analisado"))
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", lambda *_: pytest.fail("Arquivo excessivo não deve ser analisado"))
     previews = []
     with pytest.raises(ValueError, match="Arquivo citado ausente"):
         conversation.Conversation().ask(QUESTION, conversation.ChatSettings(budget=200_000),

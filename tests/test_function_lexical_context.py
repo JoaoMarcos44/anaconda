@@ -798,7 +798,7 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
 
     for layer in (slicing, python_bindings, python_closure):
         monkeypatch.setattr(layer, "parse_source", parse_once)
-    monkeypatch.setattr(conversation, "read_inventory", capture)
+    monkeypatch.setattr("anaconda_harness.snapshot.read_inventory", capture)
     monkeypatch.setattr(conversation.codex, "complete", complete)
     chat, settings = Conversation(), ChatSettings(budget=budget)
 

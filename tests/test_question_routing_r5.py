@@ -111,7 +111,7 @@ def _spy_java(monkeypatch):
         calls.append(tuple(names))
         return {path: ({names[0]: [(6, 8)]} if path.endswith("Pedido.java") else {}) for path in files}
 
-    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", find_methods)
     return calls
 
 
@@ -475,7 +475,7 @@ def test_inference_error_falls_back_to_the_previous_route(tmp_path, monkeypatch)
 
 
 def test_inference_time_budget_falls_back_to_the_previous_route(tmp_path, monkeypatch):
-    monkeypatch.setattr(conversation, "_INFERENCE_SECONDS", 0.0)
+    monkeypatch.setattr("anaconda_harness.chat_context._INFERENCE_SECONDS", 0.0)
     revision = _revision(tmp_path, {"loja/pedido.py": PY_REQUEST, "loja/outro.py": PY_OTHER_SAMPLE})
     assert _plan_route(_context(revision, "Pedido.fechar não soma o frete"))
 

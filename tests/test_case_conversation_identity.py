@@ -31,7 +31,7 @@ def case_chat(tmp_path, monkeypatch):
 
     monkeypatch.setattr(conversation.Prompt, "submit", submit)
     reader = Mock(wraps=conversation.read_inventory)
-    monkeypatch.setattr(conversation, "read_inventory", reader)
+    monkeypatch.setattr("anaconda_harness.snapshot.read_inventory", reader)
     session = Session(repo=repo, scope="src", data_dir=profile, use_sources=True)
     confirm = Mock(return_value=True)
     monkeypatch.setattr(session, "confirm_sources", confirm)

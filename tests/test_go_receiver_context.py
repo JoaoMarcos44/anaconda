@@ -132,7 +132,7 @@ def test_go_missing_parser_is_reported_before_confirmation(tmp_path, monkeypatch
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     fixture_repository(repo, {PATH: SOURCE}, "Go missing parser")
     confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
-    monkeypatch.setattr(conversation, "go_excerpt_variants", lambda *_args: ({}, {}))
+    monkeypatch.setattr("anaconda_harness.target_context.go_excerpt_variants", lambda *_args: ({}, {}))
     monkeypatch.setattr(conversation.codex, "complete", send)
     with pytest.raises(ValueError, match="Método Go qualificado não pôde ser comprovado"):
         conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
