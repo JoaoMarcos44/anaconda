@@ -1723,6 +1723,26 @@ def _merged_block(text, paths, path, rows):
     return envelope.replace(text, current, current.render(rows=merged)), tuple(sorted(merged))
 
 
+def _join_companion(text, merged, path, rows, source, role):
+    """Extend a tentative selection in place. Reject a link if its evidence cannot be included."""
+    known = merged.get(path, ())
+    if known is None:
+        return text
+    if not rows or privacy_flags({path: source}):
+        return None
+    rows = cross_file.caller_rows(path, source, rows)
+    if set(rows) <= set(known):
+        return text
+    if path in merged:
+        joined = _merged_block(text, tuple(merged), path, rows)
+        if joined is None:
+            return None
+        text, merged[path] = joined
+        return text
+    merged[path] = tuple(sorted(rows))
+    return text + "\n" + _numbered_source(role, {"path": path, "lines": list(rows.items())})
+
+
 def _with_companions(context, companions, budget):
     """Call sites of a caller named in the question (or of an outer frame) join the context.
 
@@ -1730,23 +1750,20 @@ def _with_companions(context, companions, budget):
     """
     best = context
     for definition, rows, source in companions:
-        path = definition.path
         merged = dict(best.lines_by_path)
-        known = merged.get(path, ())
-        if not rows or known is None or privacy_flags({path: source}):
+        text = best.text
+        if isinstance(rows, question_focus.PackageCall):
+            for path, (proof, package) in rows.exports.items():
+                text = _join_companion(text, merged, path, proof, package, "reexportação")
+                if text is None:
+                    break
+            if text is None:
+                continue
+            rows = rows.rows
+        text = _join_companion(text, merged, definition.path, rows, source,
+                               f"chamador ou símbolo citado: {definition.name}")
+        if text is None or text == best.text:
             continue
-        rows = cross_file.caller_rows(path, source, rows)
-        if set(rows) <= set(known):
-            continue
-        if path in merged:
-            joined = _merged_block(best.text, best.paths, path, rows)
-            if joined is None:
-                continue  # The file is sent in a shape that cannot take more rows.
-            text, merged[path] = joined
-        else:
-            text = best.text + "\n" + _numbered_source(f"chamador ou símbolo citado: {definition.name}",
-                                                       {"path": path, "lines": list(rows.items())})
-            merged[path] = tuple(sorted(rows))
         lines = merged[context.paths[0]] if context.lines else context.lines
         # Keep the unadorned target for comparing follow-ups, and drop callers one at a time if space runs out.
         candidate = SourceContext(context.revision, tuple(merged), text, lines, context,
