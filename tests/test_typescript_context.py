@@ -70,14 +70,14 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
     def unexpected_parser(*args, **kwargs):
         pytest.fail("The parser must run only for one explicit file with one symbol")
 
-    monkeypatch.setattr(conversation, "typescript_excerpt_variants", unexpected_parser)
+    monkeypatch.setattr("anaconda_harness.target_context.typescript_excerpt_variants", unexpected_parser)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, ((path,), ()))
     # R8 fail-soft: the name absent from the searched files routes as a question naming nothing.
     unnamed = conversation._build_context(revision, 1024, ((), ()))
     assert conversation._build_context(revision, 1024, ((), ("render",))).text == unnamed.text
 
-    monkeypatch.setattr(conversation, "typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
+    monkeypatch.setattr("anaconda_harness.target_context.typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
     monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
     full = conversation._build_context(revision, 16_000, target)
     assert full.paths == (path,) and full.lines == ()  # Keep comments when the full-file fallback has nothing to omit.

@@ -131,7 +131,7 @@ def test_withheld_package_cannot_leave_a_partial_call_site(tmp_path, monkeypatch
 
     scope = project(tmp_path, EXPORT, "from shop import price\ndef checkout(): return price()\n")
     original = conversation.privacy_flags
-    monkeypatch.setattr(conversation, "privacy_flags", lambda files: [PACKAGE] if PACKAGE in files else original(files))
+    monkeypatch.setattr("anaconda_harness.privacy.privacy_flags", lambda files: [PACKAGE] if PACKAGE in files else original(files))
     selected = Conversation().preview(QUESTION, ChatSettings(), scope).lines_by_path
     assert set(dict(selected)) == {TARGET}
 

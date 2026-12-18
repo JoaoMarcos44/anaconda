@@ -49,3 +49,17 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | `statement_graph.py` | Control flow, statement origins and the backwards slice |
 
 `typescript_context.py` owns the host side of optional parsing for TypeScript, TSX, Go and Rust. It selects the installed grammar location, enforces the input and time limits, and checks the results. The isolated worker in `_syntax/worker.py` loads a selector only for a requested language. The selectors share byte spans, line numbering and field writer limits in `_syntax/common.py`. Batched requests parse each source once and preserve the order of targets.
+
+## Conversations
+
+`conversation.py` controls the active session. It chooses the route, fits the message history, checks which source rows were confirmed and submits the prompt. Its public settings, scope and context types remain importable from the same module.
+
+| Task | Starting point |
+| --- | --- |
+| Inspect settings, revision identity, source envelopes or byte accounting | `chat_context.py` |
+| Interpret a file, symbol, signature or traceback in a question | `question_target.py` |
+| Select a language-specific target excerpt and fit dependencies | `target_context.py` |
+| Select whole files, cited data or version metadata | `context_files.py` |
+| Infer a target, locate callers or merge supporting lines | `context_callers.py` |
+
+When changing selection, compare the final prompt at several budgets. Include a follow-up question that reuses the same context and one that changes the caller. Source approval applies to specific rows at a specific revision.

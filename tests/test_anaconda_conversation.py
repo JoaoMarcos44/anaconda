@@ -78,7 +78,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
 
 def test_context_reuses_blobs_rechecks_revision_and_excludes_dirty_and_out_of_scope(git_scope, codex, monkeypatch):
     reader = Mock(wraps=conversation.read_inventory)
-    monkeypatch.setattr(conversation, "read_inventory", reader)
+    monkeypatch.setattr("anaconda_harness.snapshot.read_inventory", reader)
     chat, settings = Conversation(), ChatSettings()
     confirm = Mock(return_value=True)
     first = chat.ask("Primeira pergunta?", settings, git_scope, confirm=confirm)

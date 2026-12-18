@@ -55,7 +55,7 @@ def test_budget_eviction_serializes_each_input_message_at_most_once(monkeypatch,
         serialized.append(value)
         return original(value)
 
-    monkeypatch.setattr(conversation, "_json", count)
+    monkeypatch.setattr("anaconda_harness.chat_context._json", count)
     result = chat.ask(question, settings)
     assert submitted == [(expected[1], expected[2], False)]
     assert result["prompt_bytes"] == len(expected[1].encode("utf-8"))
@@ -97,7 +97,7 @@ def test_context_fallback_serializes_each_message_once(tmp_path, monkeypatch, li
         sent.append((prompt.text, prompt.messages, prompt.sources, authorized))
         return "Resposta local.", {"cached_input_tokens": 0}, {}
 
-    monkeypatch.setattr(conversation, "_json", count)
+    monkeypatch.setattr("anaconda_harness.chat_context._json", count)
     monkeypatch.setattr(Prompt, "submit", submit)
     if limit == "below-base":
         with pytest.raises(ValueError, match="orçamento"):

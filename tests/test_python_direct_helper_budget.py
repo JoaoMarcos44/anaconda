@@ -102,7 +102,7 @@ def test_followup_drops_only_the_helper_then_the_module_without_reparsing(contex
     numbered = Mock(wraps=conversation._numbered_source)
     for layer in (slicing, python_bindings, python_closure):
         monkeypatch.setattr(layer, "parse_source", parsed)
-    monkeypatch.setattr(conversation, "_numbered_source", numbered)
+    monkeypatch.setattr("anaconda_harness.chat_context._numbered_source", numbered)
     sent = []
     confirm = Mock(return_value=True)
 
@@ -146,7 +146,7 @@ def test_history_keeps_newest_turn_after_multiple_source_fallbacks(monkeypatch, 
     assert budget < Prompt(system, richer, conversation._messages([], question)).size()
     prompt = Prompt(system, helper, conversation._messages(history, question))
     serialized = Mock(wraps=conversation._json)
-    monkeypatch.setattr(conversation, "_json", serialized)
+    monkeypatch.setattr("anaconda_harness.chat_context._json", serialized)
 
     assert prompt.fit_history(history, budget) == budget
     assert prompt.sources is chosen and prompt.text == expected
@@ -188,7 +188,7 @@ def test_long_python_preview_warns_before_unicode_followup(long_contexts, monkey
     answer = Mock(return_value="sim" if approved else "não")
     for layer in (slicing, python_bindings, python_closure):
         monkeypatch.setattr(layer, "parse_source", parsed)
-    monkeypatch.setattr(conversation, "_numbered_source", numbered)
+    monkeypatch.setattr("anaconda_harness.chat_context._numbered_source", numbered)
     monkeypatch.setattr(conversation.codex, "complete", transport)
     monkeypatch.setattr("builtins.input", answer)
     chat, session = Conversation(), terminal.Session()

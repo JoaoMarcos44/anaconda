@@ -82,7 +82,7 @@ def _spy_python(monkeypatch, rows):
         calls.append(name)
         return rows, rows, rows, rows, []
 
-    monkeypatch.setattr(conversation, "_conversation_source_variants", variants)
+    monkeypatch.setattr("anaconda_harness.target_context._conversation_source_variants", variants)
     return calls
 
 
@@ -116,7 +116,7 @@ def test_typescript_qualified_method_goes_to_the_typescript_slicer(tmp_path, mon
         calls.append((path, name))
         return rows, rows, rows
 
-    monkeypatch.setattr(conversation, "typescript_excerpt_variants", variants)
+    monkeypatch.setattr("anaconda_harness.target_context.typescript_excerpt_variants", variants)
     context = _context(_revision(tmp_path, {TS_PATH: TS_SOURCE}), f"`Painel.render` em `{TS_PATH}` repete?")
     assert calls == [(TS_PATH, "Painel.render")]
     if rows:
@@ -137,7 +137,7 @@ def test_rust_qualified_method_goes_to_the_rust_slicer(tmp_path, monkeypatch, ro
         calls.append(name)
         return rows
 
-    monkeypatch.setattr(conversation, "rust_excerpt", excerpt)
+    monkeypatch.setattr("anaconda_harness.target_context.rust_excerpt", excerpt)
     context = _context(_revision(tmp_path, {RS_PATH: RS_SOURCE}), f"`Agenda::proximo` (`{RS_PATH}`) devolve?")
     assert calls == ["Agenda.proximo"]
     if rows:
@@ -158,7 +158,7 @@ def test_go_receiver_method_beside_the_file_goes_to_the_go_slicer(tmp_path, monk
         calls.append(name)
         return rows, rows
 
-    monkeypatch.setattr(conversation, "go_excerpt_variants", variants)
+    monkeypatch.setattr("anaconda_harness.target_context.go_excerpt_variants", variants)
     context = _context(_revision(tmp_path, {GO_PATH: GO_SOURCE}), f"`Estoque.Reservar` em `{GO_PATH}` falha?")
     assert calls == ["Estoque.Reservar"] and context.lines == (2, 3)
 
@@ -174,7 +174,7 @@ def _spy_java(monkeypatch, spans):
         calls.append(tuple(names))
         return {path: ({names[0]: spans} if spans else {}) for path in files if path.endswith(".java")}
 
-    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", find_methods)
     return calls
 
 
@@ -203,7 +203,7 @@ def test_java_labeled_or_called_missing_method_keeps_the_error(tmp_path, monkeyp
 
 
 def test_go_unproven_method_beside_the_file_sends_the_whole_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(conversation, "go_excerpt_variants", lambda source, name, root: ({}, {}))
+    monkeypatch.setattr("anaconda_harness.target_context.go_excerpt_variants", lambda source, name, root: ({}, {}))
     context = _context(_revision(tmp_path, {GO_PATH: GO_SOURCE}), f"`Estoque.Inexistente` em `{GO_PATH}` falha?")
     assert _is_full(context, GO_PATH, GO_SOURCE)
 
@@ -224,7 +224,7 @@ def test_uncited_java_method_runs_the_parser_once_on_the_only_file_that_can_decl
         calls.append((tuple(files), tuple(names)))
         return {path: ({names[0]: [(1, 3)]} if names[0] in source else {}) for path, source in files.items()}
 
-    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", find_methods)
     files = {JAVA_PATH: JAVA_SOURCE, "src/Outro.java": "class Outro {}\n" + FILLER}
     context = _context(_revision(tmp_path, files), "Por que saldo() arredonda?")
     assert calls == [((JAVA_PATH,), ("saldo",))] and context.lines == (1, 2)  # C4 omits the standalone closing brace.
@@ -237,7 +237,7 @@ def test_uncited_java_method_named_in_several_files_keeps_the_batch_lookup(tmp_p
         calls.append(tuple(files))
         return {path: ({names[0]: [(1, 3)]} if path == JAVA_PATH else {}) for path in files}
 
-    monkeypatch.setattr(conversation, "find_methods", find_methods)
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", find_methods)
     files = {JAVA_PATH: JAVA_SOURCE, "src/Outro.java": "class Outro { int saldo; }\n" + FILLER}
     _context(_revision(tmp_path, files), "Por que saldo() arredonda?")
     assert [sorted(files) for files in calls] == [[JAVA_PATH, "src/Outro.java"], [JAVA_PATH]]

@@ -569,7 +569,7 @@ def test_explicit_path_disambiguates_target_when_looking_up_callers(tmp_path, mo
 def test_explicit_target_alone_does_not_scan_for_callers(session, monkeypatch):
     _, ask, _, _ = session
     scan = Mock(side_effect=AssertionError("no additional symbol was named"))
-    monkeypatch.setattr("anaconda_harness.conversation._read_all", scan)
+    monkeypatch.setattr("anaconda_harness.context_callers._read_all", scan)
     assert ask("Confira total_pedido() em src/a.py")["selected"] == ["src/a.py"]
     scan.assert_not_called()
 

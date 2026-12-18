@@ -313,7 +313,7 @@ def test_cache_reports_final_utf8_prompt_after_budget_eviction_without_reseriali
         return original(value)
 
     monkeypatch.setattr(conversation.Prompt, "submit", submit)
-    monkeypatch.setattr(conversation, "_json", count)
+    monkeypatch.setattr("anaconda_harness.chat_context._json", count)
     session.ask(question, authorized=True)
     capsys.readouterr()
     session.execute("/cache")

@@ -107,7 +107,7 @@ def test_preview_respects_privacy_and_prompt_limit(monkeypatch):
         chat.preview("Pergunta", ChatSettings(budget=400))
     with pytest.raises(ValueError, match="Digite"):
         chat.preview("   ", ChatSettings())
-    monkeypatch.setattr(conversation, "privacy_flags", lambda files: [{"path": "0"}])
+    monkeypatch.setattr("anaconda_harness.privacy.privacy_flags", lambda files: [{"path": "0"}])
     with pytest.raises(ValueError, match="segredo"):
         chat.preview("Texto", ChatSettings())
     assert chat == Conversation()
