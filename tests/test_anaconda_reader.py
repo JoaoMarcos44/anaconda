@@ -17,12 +17,12 @@ from anaconda_harness.policy import set_policy
 
 def test_package_python_sources_fit_the_regular_reader_limit():
     """The reader checks a committed blob's size before it can paginate the file."""
-    package = Path(reader.__file__).resolve().parent
     oversized = {}
-    for path in package.rglob("*.py"):
-        size = path.stat().st_size
-        if size > snapshot.MAX_FILE_BYTES:
-            oversized[path.relative_to(package).as_posix()] = size
+    for root in (Path(reader.__file__).resolve().parent, Path(__file__).resolve().parent):
+        for path in root.rglob("*.py"):
+            size = path.stat().st_size
+            if size > snapshot.MAX_FILE_BYTES:
+                oversized[path.relative_to(root.parent).as_posix()] = size
     assert not oversized, f"Python modules above the {snapshot.MAX_FILE_BYTES}-byte source limit: {oversized}"
 
 
