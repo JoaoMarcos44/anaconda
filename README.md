@@ -134,6 +134,9 @@ anaconda-experiment purple-team --list --format text
 anaconda-experiment purple-team --baseline benchmarks/purple-team-5de9aa7.json --strict
 anaconda-experiment purple-team --scenario two-callers --count-tokens --format text
 anaconda-experiment purple-team --suite regressions --baseline benchmarks/purple-team-04f459c.json --strict
+anaconda-experiment purple-team --suite aliases --baseline benchmarks/purple-team-1c4574c.json --strict
+anaconda-experiment purple-team --suite labels --baseline benchmarks/purple-team-498584c.json --strict
+anaconda-experiment purple-team --suite all --strict --count-tokens --format text
 ```
 
 A versão 1.3 inclui um experimento reproduzível com seis casos de desenvolvimento e dez casos de avaliação. Para consultar todos os modelos inventariados, ver o tamanho da comparação e medir os componentes localmente, use os comandos abaixo.
@@ -157,5 +160,20 @@ A execução com modelos é explícita e registra cada tentativa em um diário l
 .\.venv\Scripts\python.exe -m pip install ".[test]"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
+
+### Lotes locais em Linux
+
+Em um checkout confiável com as dependências já instaladas, o [executor opcional](tools/run_local_tests.py) roda de um a quatro módulos por vez em um único processo de teste. Ele usa `/proc` e a função de subreaper do Linux para recolher os descendentes que perderam o processo pai. A saída do pytest e o progresso vão para stderr. A saída padrão contém o relatório JSON.
+
+```sh
+python tools/run_local_tests.py --batch-size 2 test_sandbox_git.py test_anaconda_snapshot.py
+python tools/run_local_tests.py --installed --batch-size 4 --timeout 900 > batches.json
+```
+
+Sem nomes de arquivos, o executor percorre `tests/test_*.py` em ordem. Use `--installed` com o Python que já contém a wheel para testar fora do checkout. Sem essa opção, ele verifica a origem do pacote na árvore local. A trava impede duas cópias deste executor no mesmo checkout. Uma chamada direta a pytest não participa da trava.
+
+O prazo padrão é de 900 segundos por lote, incluindo os descendentes. Um erro, cancelamento, prazo esgotado, descendente adotado ou novo zumbi observado sob o PID 1 interrompe a sequência e resulta em código 1. No cancelamento ou prazo esgotado, o executor sinaliza somente filhos diretos confirmados pelo sistema, incluindo os que ele próprio adotou. O relatório traz até 16 exemplos por lote com identidade do processo, grupo, sessão e estado de saída, sem os argumentos da linha de comando. Esses dados permitem correlacionar eventos. O pai original de um processo já adotado pode ser desconhecido.
+
+Os picos de memória e tarefas dependem da disponibilidade das métricas do cgroup v2 e incluem outros processos do grupo. A contagem de zumbis sob o PID 1 também pode incluir outros programas. O executor deixa os registros preexistentes e o PID 1 intactos.
 
 Consulte as [mudanças de nomes na API Python](docs/python-names.md) para atualizar scripts que importam módulos internos.
