@@ -1,0 +1,243 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "f76410f8897f561ccca7d0724244e453c1d8824d4f63ad335fe8c0d0ed27b8f4",
+  "scenarios": [
+    "import-self",
+    "import-delete",
+    "import-write",
+    "import-earlier",
+    "import-restore",
+    "import-between",
+    "import-conditional",
+    "import-window"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "import-between",
+        "import-conditional",
+        "import-delete",
+        "import-earlier",
+        "import-self",
+        "import-window"
+      ],
+      "false_positives": [
+        "import-conditional",
+        "import-write"
+      ]
+    },
+    "calls": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "import-between",
+        "import-conditional",
+        "import-delete",
+        "import-earlier",
+        "import-self",
+        "import-window"
+      ],
+      "false_positives": [
+        "import-conditional",
+        "import-write"
+      ]
+    },
+    "callers": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "import-between",
+        "import-conditional",
+        "import-delete",
+        "import-earlier",
+        "import-self",
+        "import-window"
+      ],
+      "false_positives": [
+        "import-conditional",
+        "import-write"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "import-between",
+        "import-conditional",
+        "import-delete",
+        "import-earlier",
+        "import-self",
+        "import-window"
+      ],
+      "false_positives": [
+        "import-conditional",
+        "import-write"
+      ],
+      "prompt_bytes": 30189,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "import-between",
+        "import-conditional",
+        "import-delete",
+        "import-earlier",
+        "import-self",
+        "import-window"
+      ],
+      "false_positives": [
+        "import-conditional",
+        "import-write"
+      ],
+      "prompt_bytes": 30189,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 2,
+      "tn": 6,
+      "fp": 2,
+      "fn": 6,
+      "precision": 0.5,
+      "recall": 0.25,
+      "missed": [
+        "import-between",
+        "import-conditional",
+        "import-delete",
+        "import-earlier",
+        "import-self",
+        "import-window"
+      ],
+      "false_positives": [
+        "import-conditional",
+        "import-write"
+      ],
+      "prompt_bytes": 30189,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "import-between": "anaconda-experiment purple-team --suite imports --scenario import-between --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "import-conditional": "anaconda-experiment purple-team --suite imports --scenario import-conditional --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "import-delete": "anaconda-experiment purple-team --suite imports --scenario import-delete --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "import-earlier": "anaconda-experiment purple-team --suite imports --scenario import-earlier --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "import-self": "anaconda-experiment purple-team --suite imports --scenario import-self --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "import-window": "anaconda-experiment purple-team --suite imports --scenario import-window --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "import-write": "anaconda-experiment purple-team --suite imports --scenario import-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "imports",
+  "pair_costs": {
+    "prompt_2400": {
+      "import-self": {
+        "prompt_bytes": 3664
+      },
+      "import-delete": {
+        "prompt_bytes": 3664
+      },
+      "import-write": {
+        "prompt_bytes": 4102
+      },
+      "import-earlier": {
+        "prompt_bytes": 3664
+      },
+      "import-restore": {
+        "prompt_bytes": 3884
+      },
+      "import-between": {
+        "prompt_bytes": 3664
+      },
+      "import-conditional": {
+        "prompt_bytes": 3883
+      },
+      "import-window": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_3050": {
+      "import-self": {
+        "prompt_bytes": 3664
+      },
+      "import-delete": {
+        "prompt_bytes": 3664
+      },
+      "import-write": {
+        "prompt_bytes": 4102
+      },
+      "import-earlier": {
+        "prompt_bytes": 3664
+      },
+      "import-restore": {
+        "prompt_bytes": 3884
+      },
+      "import-between": {
+        "prompt_bytes": 3664
+      },
+      "import-conditional": {
+        "prompt_bytes": 3883
+      },
+      "import-window": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_5400": {
+      "import-self": {
+        "prompt_bytes": 3664
+      },
+      "import-delete": {
+        "prompt_bytes": 3664
+      },
+      "import-write": {
+        "prompt_bytes": 4102
+      },
+      "import-earlier": {
+        "prompt_bytes": 3664
+      },
+      "import-restore": {
+        "prompt_bytes": 3884
+      },
+      "import-between": {
+        "prompt_bytes": 3664
+      },
+      "import-conditional": {
+        "prompt_bytes": 3883
+      },
+      "import-window": {
+        "prompt_bytes": 3664
+      }
+    }
+  },
+  "report_sha256": "abb777104d5b77dfa64b9c73f32648c38f745ca9de5ca432c25da9f41486ebe3"
+}

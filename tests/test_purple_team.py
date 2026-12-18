@@ -324,7 +324,8 @@ def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
 def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
-                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime", "locals", "spacing", "chains")]
+                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime",
+                               "locals", "spacing", "chains", "imports")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -631,3 +632,19 @@ def test_chain_suite_keeps_the_shared_value_and_rejects_an_overwritten_member(ca
     export = _run(capsys, *args, "--scenario", "chain-export")
     for preview in export["evidence"]["controls"]["positive"]["previews"].values():
         assert preview["selected_lines"]["shop/__init__.py"] == [1, 2]
+
+
+def test_import_suite_keeps_a_saved_value_and_uses_the_active_import(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-65c2652.json"
+    args = ["--suite", "imports", "--strict", "--breakdown"]
+    report = _run(capsys, *args, "--baseline", str(reference))
+    for name, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 8
+        assert report["comparison"]["changes"][name] == {"recoveries": {
+            "missed": ["import-between", "import-conditional", "import-delete", "import-earlier",
+                       "import-self", "import-window"],
+            "false_positives": ["import-conditional", "import-write"],
+        }}
+    restored = _run(capsys, *args, "--scenario", "import-restore")
+    for preview in restored["evidence"]["controls"]["positive"]["previews"].values():
+        assert {1, 5, 6} <= set(preview["selected_lines"]["shop/app.py"])

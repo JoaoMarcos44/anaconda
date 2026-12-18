@@ -496,3 +496,38 @@ def test_chained_assignment_counts_lines_once_across_every_name(tmp_path, steps,
 def test_chained_assignment_tracks_each_binding_and_shared_member_writes(tmp_path, body, expected):
     source = "from . import calculo as calc\ndef fechar_caixa(replace):\n    " + body + "\n"
     assert _observe(tmp_path, source) is expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("from . import calculo as unit\nunit: object = unit.total\nreturn unit()", True),
+    ("from . import calculo as unit\nunit = saved = unit.total\ndel unit\nreturn saved()", True),
+    ("from . import calculo as unit\nunit = unit.total\nunit = replace\nreturn unit()", False),
+    ("from . import calculo as unit\nunit = unit.total\nif replace: unit = replace\nreturn unit()", False),
+    ("from . import outro as unit\nunit = rates\nunit.total = replace\nreturn rates.total()", False),
+    ("from . import outro as unit\nunit = rates\nif replace: unit.total = replace\nreturn rates.total()", False),
+    ("from . import outro as unit\nunit.total = replace\nunit = rates\nreturn unit.total()", True),
+    ("from . import calculo as unit\nunit.total = replace\nunit = rates\nreturn unit.total()", False),
+    ("from . import calculo as unit\nunit = backup\nfrom . import calculo as unit\nreturn unit.total()", True),
+    ("from . import outro as unit\nunit = rates\nsaved = unit.total\nfrom . import outro as unit\nreturn saved()", True),
+    ("from . import calculo as unit\nunit = unit.total\nfrom . import outro as unit\nreturn unit()", False),
+    ("unit = unit.total\nreturn unit()\nfrom . import calculo as unit", False),
+])
+def test_reused_local_import_follows_the_value_at_each_store(tmp_path, body, expected):
+    source = ("from . import calculo as rates, outro as backup\ndef fechar_caixa(replace):\n    "
+              + body.replace("\n", "\n    ") + "\n")
+    assert _observe(tmp_path, source) is expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("if flag: unit.total = change\nfrom . import calculo as unit\nreturn unit.total()", True),
+    ("unit = backup\nif flag: unit.total = change\nunit = rates\nreturn unit.total()", True),
+    ("unit = rates\nunit = backup\nif flag: unit.total = change\nreturn rates.total()", True),
+    ("amount = rates.total()\nif flag: rates.total = change\nreturn amount", True),
+    ("unit = rates\nif flag: unit.total = change\nunit = backup\nreturn rates.total()", False),
+    ("unit = backup\nif flag: unit.total = change\nunit = rates\nif flag: unit.total = change\nreturn rates.total()", False),
+    ("for index in (0, 1):\n    if index: return rates.total()\n    rates.total = change", False),
+])
+def test_conditional_member_uses_the_name_at_the_enclosing_statement(tmp_path, body, expected):
+    source = ("from . import calculo as rates, outro as backup\ndef fechar_caixa(flag, unit, change):\n    "
+              + body.replace("\n", "\n    ") + "\n")
+    assert _observe(tmp_path, source) is expected

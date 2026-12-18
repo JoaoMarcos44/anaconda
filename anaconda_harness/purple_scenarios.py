@@ -465,10 +465,73 @@ _CHAINS = {
 }
 
 
+def _reuse_import(red, blue, body, lines, anchor="fee()"):
+    """Switch the provider while keeping the same local statements and call site."""
+    def source(primary, secondary):
+        statements = body.format(primary=primary, secondary=secondary)
+        return "def checkout():\n    " + statements.replace("\n", "\n    ") + "\n"
+
+    return Scenario(red, blue, source("calc", "other"), source("other", "calc"), anchor=anchor,
+                    proof=tuple((CALLER, line) for line in lines))
+
+
+_IMPORTS = {
+    "import-self": _reuse_import(
+        "Replace a local module name with one of its functions.",
+        "Resolve the member against the import before replacing the name.",
+        "from . import {primary} as fee\nfee = fee.total\nreturn fee()", (2, 3),
+    ),
+    "import-delete": _reuse_import(
+        "Save a member under two names and delete the imported name.",
+        "Retain the function captured by the remaining name.",
+        "from . import {primary} as unit\nunit = fee = unit.total\ndel unit\nreturn fee()", (2, 3),
+    ),
+    "import-write": _reuse_import(
+        "Replace the imported module before assigning one of its members.",
+        "Apply the write to the current module and check the call through another name.",
+        "from . import calc, other\nfrom . import {primary} as unit\nunit = {secondary}\n"
+        "unit.total = other.total\nreturn calc.total()", (2,), "calc.total()",
+    ),
+    "import-earlier": _reuse_import(
+        "Change a member before reusing the imported name for another module.",
+        "Keep the earlier write on its original module only.",
+        "from . import calc, other\nfrom . import {secondary} as unit\nunit.total = other.total\n"
+        "unit = calc\nreturn unit.total()", (2, 5), "unit.total()",
+    ),
+    "import-restore": _reuse_import(
+        "Import the original module again after temporarily binding another one.",
+        "Use the most recent import and drop the intervening copy.",
+        "from . import {primary} as unit\nfrom . import {secondary} as temp\nunit = temp\n"
+        "from . import {primary} as unit\nreturn unit.total()", (5,), "unit.total()",
+    ),
+    "import-between": _reuse_import(
+        "Capture a function between two imports of a different module.",
+        "Keep the intervening value in the saved function after the second import.",
+        "from . import {secondary} as unit\nfrom . import {primary} as source\nunit = source\n"
+        "fee = unit.total\nfrom . import {secondary} as unit\nreturn fee()", (3, 4, 5),
+    ),
+    "import-conditional": _reuse_import(
+        "Assign a module member in a conditional after changing the local import.",
+        "Check which module the name denotes when the conditional starts.",
+        "from . import calc, other\nfrom . import {primary} as unit\nunit = {secondary}\n"
+        "if other: unit.total = other.total\nreturn calc.total()", (2,), "calc.total()",
+    ),
+    "import-window": Scenario(
+        "Move a conditional write across the capture of a local import's member.",
+        "Keep an earlier capture and reject a capture after a possible change.",
+        "def checkout():\n    from . import calc as unit, other\n    fee = unit.total\n"
+        "    if other: unit.total = other.total\n    return fee()\n",
+        "def checkout():\n    from . import calc as unit, other\n    if other: unit.total = other.total\n"
+        "    fee = unit.total\n    return fee()\n",
+        proof=((CALLER, 2), (CALLER, 3)),
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
-    "spacing": _SPACING, "chains": _CHAINS,
+    "spacing": _SPACING, "chains": _CHAINS, "imports": _IMPORTS,
 }
 SUITE_NAMES = (*_SUITES, "all")
 
