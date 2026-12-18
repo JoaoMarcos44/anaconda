@@ -9,7 +9,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`aliases`](#cópias-de-funções-e-módulos) | 8 | Atribuições diretas e cópias de módulos |
 | [`labels`](#linhas-necessárias-e-dispensáveis) | 5 | Valores usados, solicitados ou dispensáveis |
 | [`exports`](#nomes-publicados-pelo-pacote) | 4 | Atribuições no inicializador do pacote |
-| `all` | 29 | União dos conjuntos anteriores |
+| [`lifetime`](#nomes-temporários) | 6 | Cópias e escritas antes da troca de um nome |
+| `all` | 35 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -111,6 +112,26 @@ anaconda-experiment purple-team --suite exports --scenario export-namespace --fo
 ```
 
 Na [referência de 84dbee7](../benchmarks/purple-team-84dbee7.json), as três buscas e as prévias omitiram os quatro casos positivos. A correção recuperou os quatro e manteve os quatro negativos de fora. Nos oito prompts, a contagem local por `cl100k_base` passou de 4.752 para 5.134 tokens em cada orçamento padrão.
+
+## Nomes temporários
+
+Um pacote pode publicar uma função e apagar o nome que usou para importá-la. O valor publicado continua disponível. Se um nome temporário foi usado para substituir uma função no módulo, apagar o nome também preserva essa alteração.
+
+```python
+from .calc import total as temporary
+
+price = temporary
+del temporary
+```
+
+A suíte `lifetime` verifica os dois efeitos e também cobre uma importação posterior no chamador. A análise segue a ordem das instruções diretas no nível do módulo. Para uma cópia condicional, o harness pode descartar uma relação incerta. O suporte não abrange todos os efeitos possíveis de código dinâmico.
+
+```sh
+anaconda-experiment purple-team --suite lifetime --baseline benchmarks/purple-team-2e0db54.json --breakdown --strict --format text
+anaconda-experiment purple-team --suite lifetime --scenario later-client-import
+```
+
+A [referência de 2e0db54](../benchmarks/purple-team-2e0db54.json) registra quatro omissões e duas inclusões indevidas nos seis pares. Após a correção as três buscas e as prévias acertaram os seis positivos e os seis negativos nos orçamentos padrão. Com `cl100k_base`, as quatro recuperações acrescentaram 356 tokens e a retirada dos dois falsos positivos economizou 186. Os 12 prompts passaram de 7.500 para 7.670 tokens em cada orçamento.
 
 ## Linhas necessárias e dispensáveis
 

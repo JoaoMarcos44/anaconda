@@ -4,12 +4,14 @@ from __future__ import annotations
 import ast
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass, field
-from functools import cached_property
+from dataclasses import dataclass
 from itertools import chain
 
 from .architecture import _lookup_module, _module, _relative_base
-from .python_bindings import _scope_binding_counts
+from .python_aliases import (
+    _MAX_ALIAS_LINES, _Bindings, _Copy, _Import, _ModuleStep, _assignments, _copy_name, _copy_value,
+    _dotted_name, _first_write, _written_members,
+)
 
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda)
@@ -106,18 +108,6 @@ def _named_binding(node: ast.AST) -> str | None:
     return None
 
 
-def _dotted_name(node: ast.AST) -> str:
-    """The written chain of names, never a guess about the result of a call or subscript."""
-    parts = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    if not isinstance(node, ast.Name):
-        return ""
-    parts.append(node.id)
-    return ".".join(reversed(parts))
-
-
 def _imported_module(name, targets, *, relative=False):
     """A static import needs a unique module and no conflicting package along the way."""
     path, _ = _lookup_module(targets, name, relative=relative)
@@ -133,11 +123,6 @@ def _imported_module(name, targets, *, relative=False):
             if filename != "__init__.py" or not path.startswith(package + "/"):
                 return None
     return path
-
-
-def _first_write(positions, key, location):
-    if key not in positions or location < positions[key]:
-        positions[key] = location
 
 
 def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_writes=None, tracked=()) -> set[str]:
@@ -234,133 +219,33 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _CallSc
         pending.extend(reversed(children))
 
 
-# A prompt must be able to show every step that justifies a copied binding.
-_MAX_ALIAS_LINES = 16
-
-
-@dataclass(frozen=True)
-class _Copy:
-    binding: tuple[str, str, str]
-    origin: _Import | None
-    rows: tuple[int, ...] = ()
-    member_at: ast.AST | None = None
-
-
-def _assignments(block, *bindings):
-    """Consider only direct, uniquely bound names with a simple name or member as the source."""
-    candidates = {}
-    earlier = set()
-    for node in block.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-        elif isinstance(node, ast.AnnAssign):
-            target = node.target
-        else:
-            continue
-        if not isinstance(target, ast.Name) or not isinstance(node.value, (ast.Name, ast.Attribute)):
-            continue
-        # Most assignments copy ordinary values. Avoid a second scope walk for those functions.
-        name = _dotted_name(node.value)
-        parent = name.rpartition(".")[0]
-        if name and (name in earlier or parent in earlier or any(name in b or parent in b for b in bindings)):
-            candidates[node] = target.id
-            earlier.add(target.id)
-    if not candidates:
-        return {}
-    counts, external = _scope_binding_counts(block.body, [])
-    if counts["*"]:
-        return {}
-    for node in block.body:
-        if isinstance(node, ast.Nonlocal):
-            external.update(node.names)
-    return {node: name for node, name in candidates.items() if counts[name] == 1 and name not in external}
-
-
-def _copy_value(statement, lookup):
-    """A namespace stays live. Copying a member instead captures its value at the assignment."""
-    name = _dotted_name(statement.value)
-    source = lookup(name)
-    if source is None and "." in name:
-        prefix, _, member = name.rpartition(".")
-        owner = lookup(prefix)
-        if owner and owner.binding[0] == "module":
-            source = _Copy(("definition", owner.binding[1], member), owner.origin, owner.rows, statement)
-    if source is None or len(source.rows) + statement.end_lineno - statement.lineno + 1 > _MAX_ALIAS_LINES:
-        return None
-    rows = (*source.rows, *range(statement.lineno, statement.end_lineno + 1))
-    return _Copy(source.binding, source.origin, rows, source.member_at)
-
-
-@dataclass
-class _Bindings:
-    names: dict[str, tuple[str, str, str]]
-    writes: dict[str, tuple[int, int]]
-    imports: dict[str, list[_Import]]
-    copies: dict[str, _Copy] = field(default_factory=dict)
-
-    def _binding(self, name):
-        if alias := self.copies.get(name):
-            return alias.binding
-        return self.names.get(name)
-
-    @cached_property
-    def changed(self):
-        return _written_members(self.writes, self._binding)
-
-    def collect_copies(self, tree):
-        assignments = _assignments(tree, self.names)
-        if not assignments:
-            return
-        # Module code runs in order. A later declaration cannot back an earlier copy.
-        available = {}
-
-        def lookup(name):
-            prefix = name
-            while "." in prefix:
-                first = self.writes.get(prefix)
-                if first and first < (statement.lineno, statement.col_offset):
-                    return None
-                prefix = prefix.rpartition(".")[0]
-            return available.get(name)
-
-        for statement in tree.body:
-            if isinstance(statement, _FUNCTION):
-                if binding := self.names.get(statement.name):
-                    available[statement.name] = _Copy(binding, None)
-            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
-                for part in statement.names:
-                    name = part.asname or part.name
-                    if binding := self.names.get(name):
-                        available[name] = _Copy(binding, _Import(binding, statement, part, False))
-            elif statement in assignments:
-                if value := _copy_value(statement, lookup):
-                    name = assignments[statement]
-                    self.copies[name] = available[name] = value
-
-        # Include writes through other copies of the same module before checking captures.
-        for name, value in list(self.copies.items()):
-            if value.binding[0] != "definition" or not value.origin:
-                continue
-            capture = value.member_at or value.origin.statement
-            first = self.changed.get(value.binding[1:])
-            if first and first < (capture.lineno, capture.col_offset):
-                del self.copies[name]
-
-
 def _module_bindings(path, tree, definitions, targets):
     """Resolve simple, unique module bindings; invalid or competing bindings stay unknown."""
     bindings = {}
     packages = defaultdict(list)
+    steps = defaultdict(_ModuleStep)
+    # A name can carry a module or function only after a definition, import or copy.
+    tracked = set()
+    sources = {}
     writes = {}
     module = _module(path)
     wildcard = False
 
-    def add(name, value):
+    def add(name, value, part=None):
+        if part is not None:
+            sources[part] = value
+        if value:
+            tracked.add(name)
         # Repeated imports can name the same external object. Never coalesce
         # definitions in this file, conflicting imports or unresolved bindings.
         if name in bindings and (not value or value[1] == path or bindings[name] != value):
             value = None
         bindings[name] = value
+
+    def shadow(name):
+        if name in tracked:
+            steps[statement].rebound.add(name)
+        add(name, None)
 
     for statement in tree.body:
         # Function writes are handled by _function_locals and _function_calls. Folding them
@@ -370,14 +255,16 @@ def _module_bindings(path, tree, definitions, targets):
         if isinstance(statement, _FUNCTION):
             add(statement.name, ("definition", path, statement.name))
         elif isinstance(statement, ast.ClassDef):
-            add(statement.name, None)
+            shadow(statement.name)
         elif isinstance(statement, ast.Import):
             for alias in statement.names:
                 if not alias.asname:
-                    packages[alias.name.partition(".")[0]].append(alias.name)
+                    root = alias.name.partition(".")[0]
+                    tracked.add(root)
+                    packages[root].append(alias)
                 else:
                     dest = _imported_module(alias.name, targets)
-                    add(alias.asname, ("module", dest, "") if dest else None)
+                    add(alias.asname, ("module", dest, "") if dest else None, alias)
         elif isinstance(statement, ast.ImportFrom):
             base = _relative_base(path, module, statement)
             relative = bool(statement.level)
@@ -396,54 +283,50 @@ def _module_bindings(path, tree, definitions, targets):
                     child = _imported_module(base + "." + alias.name, targets, relative=relative)
                     if child:
                         options.append(("module", child, ""))
-                add(bound, options[0] if len(options) == 1 else None)
+                add(bound, options[0] if len(options) == 1 else None, alias)
         else:
             for item in _nodes_without_nested_scope(statement, module_bindings=True):
+                if tracked and isinstance(item, (ast.Assign, ast.AnnAssign)) and (target := _copy_name(item)):
+                    source = _dotted_name(item.value)
+                    if source.partition(".")[0] in tracked:
+                        tracked.add(target)
+                        if item is not statement:
+                            steps[statement].branches.append((target, source))
                 if binding := _named_binding(item):
-                    add(binding, None)
+                    shadow(binding)
                 elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
-                    add(item.id, None)
+                    shadow(item.id)
                 elif isinstance(item, ast.Attribute) and isinstance(item.ctx, (ast.Store, ast.Del)):
-                    _first_write(writes, _dotted_name(item), (item.lineno, item.col_offset))
+                    member, position = _dotted_name(item), (item.lineno, item.col_offset)
+                    _first_write(writes, member, position)
+                    if member.partition(".")[0] in tracked:
+                        _first_write(steps[statement].writes, member, position)
                 elif isinstance(item, (ast.Import, ast.ImportFrom)):
                     for alias in item.names:
                         if alias.name == "*":
                             wildcard = True
                         else:
-                            add(alias.asname or alias.name.split(".")[0], None)
+                            shadow(alias.asname or alias.name.split(".")[0])
                 elif isinstance(item, (*_FUNCTION, ast.ClassDef)):
-                    add(item.name, None)
+                    shadow(item.name)
     if wildcard:
         return _Bindings({}, writes, _import_origins(tree, {}))
     # Imports of sibling modules can share a package. Any other binding of
     # that root makes the entire chain uncertain.
-    for root, modules in packages.items():
-        if root in bindings:
+    for root, parts in packages.items():
+        competing = root in bindings
+        if competing:
             del bindings[root]
-            continue
-        for name in modules:
-            dest = _imported_module(name, targets)
-            if dest:
-                add(name, ("module", dest, ""))
+        for part in parts:
+            dest = _imported_module(part.name, targets)
+            sources[part] = ("module", dest, "") if dest else None
+            if dest and not competing:
+                add(part.name, sources[part])
     unique = {name: value for name, value in bindings.items() if value is not None}
     result = _Bindings(unique, writes, _import_origins(tree, unique))
-    if isinstance(tree, ast.Module):
-        result.collect_copies(tree)
+    if isinstance(tree, ast.Module) and steps:
+        result.collect_copies(tree, steps, sources)
     return result
-
-
-@dataclass(frozen=True)
-class _Import:
-    binding: tuple[str, str, str] | None
-    statement: ast.Import | ast.ImportFrom
-    alias: ast.alias
-    local: bool
-
-    def at(self, call):
-        node = self.statement
-        if self.local and call is not None and (node.end_lineno, node.end_col_offset) > (call.lineno, call.col_offset):
-            return None
-        return self.binding
 
 
 def _import_origins(block, names):
@@ -462,24 +345,6 @@ def _import_origins(block, names):
     return imports
 
 
-def _written_members(writes, resolve, shadowed=()):
-    """Key an attribute write by its imported file and member, independent of alias spelling."""
-    modified = {}
-    for name, location in writes.items():
-        if "." not in name or name.partition(".")[0] in shadowed:
-            continue
-        prefix = name.rpartition(".")[0]
-        while prefix:
-            binding = resolve(prefix)
-            if binding:
-                _, path, owner = binding
-                member = name[len(prefix) + 1:]
-                _first_write(modified, (path, f"{owner}.{member}" if owner else member), location)
-                break
-            prefix = prefix.rpartition(".")[0]
-    return modified
-
-
 class _CallScope:
     """Resolve calls against the same imports and member changes for search and prompt selection."""
 
@@ -488,6 +353,7 @@ class _CallScope:
         self.exports = index.exports
         self.copies = {}
         has_import = False
+        assignments = []
         self.rebindings = set()
         for statement in function.body:
             if isinstance(statement, ast.Global):
@@ -496,8 +362,11 @@ class _CallScope:
                                        if n in module.names or n in module.imports or n in module.copies)
             elif isinstance(statement, (ast.Import, ast.ImportFrom)):
                 has_import = True
+            elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                assignments.append(statement)
         self.imports = index.bindings(path, function).imports if has_import else {}
-        self.assignments = _assignments(function, module.names, module.copies, self.imports)
+        self.assignments = (_assignments(function, assignments, module.names, module.copies, self.imports)
+                            if assignments else {})
         self.rebindings.update(self.imports)
         writes = {}
         self.locals = _function_locals(function, import_writes=writes, tracked=self.rebindings)

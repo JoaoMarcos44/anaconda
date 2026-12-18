@@ -82,7 +82,9 @@ The reader test checks the size of each shipped Python module, including subpack
 
 ## Python calls and their evidence
 
-`retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit package export and simple assignments to a unique name. Copying a module preserves its identity. Capturing a member preserves its value at that statement. A later member write affects a call through the module, while an earlier capture remains valid.
+`retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit package export and simple assignments to a unique name.
+
+`python_aliases.py` tracks the values visible during module initialization and records the import and source lines behind each copy. The `lifetime` suite covers names that are deleted or rebound after use. Copying a module preserves its identity. Capturing a member preserves its value at that statement. A later member write affects a call through the module, while an earlier capture remains valid.
 
 `caller_evidence.py` collects the lines that justify the link, including assignments and import statements. For changes to binding rules, check both search directions and the actual lines in a budgeted preview. The `aliases` suite includes negative controls for shadowing, iteration variables and changed members. The `exports` suite holds the caller fixed and varies the package initializer. Assignments in the initializer and the caller share the same limit of 16 lines per chain.
 

@@ -1,0 +1,254 @@
+"""Keep Python import and assignment evidence at the point where a name was copied."""
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+
+from .python_bindings import _scope_binding_counts
+
+
+def _dotted_name(node: ast.AST) -> str:
+    """The written chain of names, never a guess about the result of a call or subscript."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return ""
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _first_write(positions, key, location):
+    if key not in positions or location < positions[key]:
+        positions[key] = location
+
+
+@dataclass(frozen=True)
+class _Import:
+    binding: tuple[str, str, str] | None
+    statement: ast.Import | ast.ImportFrom
+    alias: ast.alias
+    local: bool
+
+    def at(self, call):
+        node = self.statement
+        if self.local and call is not None and (node.end_lineno, node.end_col_offset) > (call.lineno, call.col_offset):
+            return None
+        return self.binding
+
+
+# A prompt must be able to show every step that justifies a copied binding.
+_MAX_ALIAS_LINES = 16
+
+
+@dataclass(frozen=True)
+class _Copy:
+    binding: tuple[str, str, str]
+    origin: _Import | None
+    rows: tuple[int, ...] = ()
+    member_at: ast.AST | None = None
+
+
+def _copy_name(node):
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+    elif isinstance(node, ast.AnnAssign):
+        target = node.target
+    else:
+        return None
+    if isinstance(target, ast.Name) and isinstance(node.value, (ast.Name, ast.Attribute)):
+        return target.id
+    return None
+
+
+def _assignments(block, statements, *bindings):
+    """Consider only direct, uniquely bound names with a simple name or member as the source."""
+    candidates = {}
+    earlier = set()
+    for node in statements:
+        target = _copy_name(node)
+        if not target:
+            continue
+        # Most assignments copy ordinary values. Avoid a second scope walk for those functions.
+        name = _dotted_name(node.value)
+        parent = name.rpartition(".")[0]
+        if name and (name in earlier or parent in earlier or any(name in b or parent in b for b in bindings)):
+            candidates[node] = target
+            earlier.add(target)
+    if not candidates:
+        return {}
+    counts, external = _scope_binding_counts(block.body, [])
+    if counts["*"]:
+        return {}
+    for node in block.body:
+        if isinstance(node, ast.Nonlocal):
+            external.update(node.names)
+    return {node: name for node, name in candidates.items() if counts[name] == 1 and name not in external}
+
+
+def _copy_value(statement, lookup):
+    """A namespace stays live. Copying a member instead captures its value at the assignment."""
+    name = _dotted_name(statement.value)
+    source = lookup(name)
+    if source is None and "." in name:
+        prefix, _, member = name.rpartition(".")
+        owner = lookup(prefix)
+        if owner and owner.binding[0] == "module":
+            source = _Copy(("definition", owner.binding[1], member), owner.origin, owner.rows, statement)
+    if source is None or len(source.rows) + statement.end_lineno - statement.lineno + 1 > _MAX_ALIAS_LINES:
+        return None
+    rows = (*source.rows, *range(statement.lineno, statement.end_lineno + 1))
+    return _Copy(source.binding, source.origin, rows, source.member_at)
+
+
+def _written_members(writes, resolve, shadowed=()):
+    """Key an attribute write by its imported file and member, independent of alias spelling."""
+    modified = {}
+    for name, location in writes.items():
+        if "." not in name or name.partition(".")[0] in shadowed:
+            continue
+        prefix = name.rpartition(".")[0]
+        while prefix:
+            binding = resolve(prefix)
+            if binding:
+                _, path, owner = binding
+                member = name[len(prefix) + 1:]
+                _first_write(modified, (path, f"{owner}.{member}" if owner else member), location)
+                break
+            prefix = prefix.rpartition(".")[0]
+    return modified
+
+
+@dataclass
+class _ModuleStep:
+    """Effects of one top-level statement, including nested control flow."""
+    rebound: set[str] = field(default_factory=set)
+    writes: dict[str, tuple[int, int]] = field(default_factory=dict)
+    branches: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass
+class _Bindings:
+    names: dict[str, tuple[str, str, str]]
+    writes: dict[str, tuple[int, int]]
+    imports: dict[str, list[_Import]]
+    copies: dict[str, _Copy] = field(default_factory=dict)
+    changed: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
+
+    def _binding(self, name):
+        if alias := self.copies.get(name):
+            return alias.binding
+        return self.names.get(name)
+
+    def collect_copies(self, tree, steps, sources):
+        """Only export stable names. A temporary name can still supply a value or modify a module."""
+        assignments = {node: name for node in steps if (name := _copy_name(node))}
+        if not assignments and not self.writes:
+            return
+        state = _ModuleState(self)
+        for statement in tree.body:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                state.forget(statement.name)
+                if binding := self.names.get(statement.name):
+                    state.active[statement.name] = _Copy(binding, None)
+            elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+                for part in statement.names:
+                    state.import_name(statement, part, sources.get(part))
+            elif step := steps.get(statement):
+                state.apply(statement, step, assignments.get(statement))
+
+        candidates = [name for name in assignments.values() if name in state.active]
+        if candidates:
+            counts, external = _scope_binding_counts(tree.body, [])
+            for name in candidates:
+                if counts[name] == 1 and name not in external:
+                    self.copies[name] = state.active[name]
+
+
+class _ModuleState:
+    """Names visible while evaluating the module body, before its final bindings are known."""
+
+    def __init__(self, module):
+        self.module = module
+        self.active = {}
+        self.dotted = {}
+        # A conditional binding cannot prove a call, but can still carry a member write.
+        self.possible = {}
+
+    def forget(self, name):
+        self.active.pop(name, None)
+        self.possible.pop(name, None)
+        for path in self.dotted.pop(name, ()):
+            self.active.pop(path, None)
+
+    def import_name(self, statement, part, binding):
+        name = part.asname or part.name
+        if "." in name:
+            # An unaliased dotted import replaces a competing root but retains its siblings.
+            root = name.partition(".")[0]
+            if root not in self.module.names:
+                self.active.pop(root, None)
+            self.possible.pop(root, None)
+            self.dotted.setdefault(root, set()).add(name)
+        elif part.asname or isinstance(statement, ast.ImportFrom):
+            self.forget(name)
+        self.active.pop(name, None)
+        self.possible.pop(name, None)
+        if binding and (binding[0] != "definition" or binding[1:] not in self.module.changed):
+            self.active[name] = _Copy(binding, _Import(binding, statement, part, False))
+
+    def _lookup(self, name, statement):
+        prefix = name
+        while "." in prefix:
+            first = self.module.writes.get(prefix)
+            if first and first < (statement.lineno, statement.col_offset):
+                return None
+            prefix = prefix.rpartition(".")[0]
+        return self.active.get(name)
+
+    def _binding(self, name):
+        alias = self.active.get(name)
+        return alias.binding if alias else None
+
+    def _remember_module(self, target, source):
+        paths = self.possible.get(source, frozenset())
+        binding = self._binding(source)
+        if binding and binding[0] == "module":
+            paths = paths | {binding[1]}
+        if paths:
+            self.possible[target] = self.possible.get(target, frozenset()) | paths
+
+    def _record_writes(self, writes):
+        changed = self.module.changed
+        for key, position in _written_members(writes, self._binding).items():
+            _first_write(changed, key, position)
+        for name, position in writes.items():
+            root, _, member = name.partition(".")
+            for path in self.possible.get(root, ()):
+                _first_write(changed, (path, member), position)
+
+    def apply(self, statement, step, target):
+        conditional = isinstance(statement, (ast.If, ast.Match, ast.For, ast.AsyncFor, ast.While,
+                                             ast.Try, ast.TryStar, ast.With, ast.AsyncWith))
+        if conditional and self.module.writes:
+            for name in step.rebound:
+                self._remember_module(name, name)
+            for name, source in step.branches:
+                self._remember_module(name, source)
+        if step.writes:
+            self._record_writes(step.writes)
+        # Evaluate the right side before invalidating a spelling on the left.
+        value = possible = None
+        if target:
+            value = _copy_value(statement, lambda name: self._lookup(name, statement))
+            possible = self.possible.get(_dotted_name(statement.value))
+        for name in step.rebound:
+            paths = self.possible.get(name) if conditional else None
+            self.forget(name)
+            if paths:
+                self.possible[name] = paths
+        if value and (value.member_at is not statement or value.binding[1:] not in self.module.changed):
+            self.active[target] = value
+        elif possible:
+            self.possible[target] = possible
