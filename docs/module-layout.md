@@ -63,3 +63,19 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Infer a target, locate callers or merge supporting lines | `context_callers.py` |
 
 When changing selection, compare the final prompt at several budgets. Include a follow-up question that reuses the same context and one that changes the caller. Source approval applies to specific rows at a specific revision.
+
+## Shell and interactive console
+
+`cli_arguments.py` builds the argument parser, handles shell path conversions and translates aliases. Canonical spellings, parameter translations and command descriptions remain in `commands.py`. Use `cli.py` to follow a one-shot invocation into a service.
+
+`terminal.Session` owns session state, including the current repository, history, approval flow and navigation. Its command handlers operate on that same session.
+
+| Task | Starting point |
+| --- | --- |
+| Dispatch one command, change options or restore a checkpoint | `terminal_dispatch.py` |
+| Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
+| Load saved reports, history or decisions | `terminal_history.py` |
+| Render a plan, report, source listing or search result | `terminal_reports.py` |
+| Format shared labels, help, completion and diagnostics | `terminal_views.py` |
+
+The reader test checks the size of each shipped Python module, including subpackages, against the regular source limit. This is a file-size check. Source type, scope and privacy decisions still apply independently. The Java parser is a single-file Java 17 source program with separate packaging requirements.
