@@ -133,6 +133,31 @@ por resultado no JSON e duas na tela. Se o nome inteiro ocupar a página,
 use `/search calls:close_order` para ver apenas os destinos. Esse filtro
 distingue maiúsculas e minúsculas, conforme os nomes do Python.
 
+Para consumir apenas as localizações em um script, use a ação `--search`
+com `--format compact` no escopo que você está autorizado a ler.
+
+```sh
+anaconda --repo . --scope src --authorized --search checkout --format compact
+anaconda --repo . --scope src --authorized --search calls:checkout --format compact
+anaconda --repo . --scope src --authorized --search callers:total --format compact
+```
+
+O formato `anaconda-search-locations-v1` escreve uma única linha de JSON. Para
+cada item de `results`, `at` contém o índice em `paths` (começa em zero) e o
+número da linha no arquivo (começa em um). Em uma busca de texto ou
+`calls:`, `callers` indica as origens das chamadas da definição encontrada.
+Em `callers:`, `calls` indica os destinos da linha encontrada. Essas listas
+usam os mesmos pares e são omitidas quando vazias. `exact_match` e
+`called_by_match` só aparecem quando verdadeiros.
+
+Por exemplo, com `paths` igual a `["src/price.py","src/store.py"]`, o resultado
+`{"at":[0,1],"callers":[[1,3]]}` indica a definição em `src/price.py:1` e a
+chamada em `src/store.py:3`. A busca usa o commit indicado por `commit` e a
+mesma política local. Confira `coverage` e `limits` para interpretar omissões.
+O JSON compacto inclui os caminhos visíveis e dispensa trechos de código.
+Para ler os trechos, a pontuação, os IDs de blobs e as limitações da
+análise estática, peça `--format json`. A ordem dos resultados é a mesma.
+
 A busca de chamadas Python segue uma reexportação explícita de função em
 `__init__.py` ou em outro módulo. Por exemplo, se `shop/api.py` contém
 `from .calc import total as price`, uma chamada a `api.price()` depois de
