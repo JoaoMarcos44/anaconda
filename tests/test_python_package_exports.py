@@ -144,3 +144,16 @@ def test_reexport_evidence_is_only_for_calls_in_the_prompt(tmp_path):
     selected = dict(preview.lines_by_path)
     assert selected[CALLER] == (2, 3, 5)
     assert PACKAGE not in selected
+
+
+@pytest.mark.parametrize("question", [
+    "Explain total() for `checkout` in shop/calc.py 🍏",
+    "Confira total() para `checkout` no arquivo `shop/calc.py`.",
+])
+def test_quoted_caller_before_the_path_keeps_the_explicit_definition_and_import(tmp_path, question):
+    scope = project(tmp_path, "from .calc import total as preço\n",
+                    "from . import preço\ndef checkout(): return preço()\n")
+    first = Conversation().preview(QUESTION, ChatSettings(), scope)
+    last = Conversation().preview(question, ChatSettings(), scope)
+    assert set(dict(first.lines_by_path)) == {TARGET, PACKAGE, CALLER}
+    assert last.lines_by_path == first.lines_by_path
