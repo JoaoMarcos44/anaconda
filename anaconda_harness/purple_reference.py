@@ -7,16 +7,17 @@ from . import purple_costs
 from .integrity import digest
 from .local_tools import _read_json
 from .paired_controls import classification
-from .purple_scenarios import SIGNALS
+from .purple_scenarios import SIGNALS, select_scenarios
 
 PROTOCOL = "anaconda-python-purple-v1"
 QUERIES = {"search": "checkout", "calls": "calls:checkout", "callers": "callers:total"}
 
 
-def read(path, expected=None):
+def read(path, expected=None, *, candidate=False):
+    flag, source = ("--report-sha256", "--from-report") if candidate else ("--baseline-sha256", "--baseline")
     if expected is not None and (path is None or not isinstance(expected, str)
                                  or not re.fullmatch("[a-fA-F0-9]{64}", expected)):
-        raise ValueError("--baseline-sha256 exige --baseline e 64 dígitos hexadecimais.")
+        raise ValueError(f"{flag} exige {source} e 64 dígitos hexadecimais.")
     if path is None:
         return None
     try:
@@ -27,11 +28,39 @@ def read(path, expected=None):
         if stamp != digest(saved):
             raise ValueError
     except (KeyError, ValueError, RecursionError, OverflowError):
-        raise ValueError("Relatório de referência inválido ou alterado.") from None
+        raise ValueError(f"Relatório de {source} inválido ou alterado.") from None
     if expected is not None and expected.lower() != stamp:
-        raise ValueError("O report_sha256 da referência diverge de --baseline-sha256.")
+        raise ValueError(f"O report_sha256 de {source} diverge de {flag}.")
     saved["report_sha256"] = stamp
     return saved
+
+
+def settings(report, breakdown):
+    """A stored candidate must be an original measurement with known catalog IDs and options."""
+    if "comparison" in report:
+        raise ValueError("--from-report exige uma medição original gerada sem --baseline.")
+    suite = report.get("suite", "core")
+    names, budgets = report.get("scenarios"), report.get("budgets")
+    method = report.get("token_method")
+    if (not isinstance(suite, str) or not isinstance(names, list) or not isinstance(budgets, list)
+            or not 1 <= len(budgets) <= 8 or any(type(n) is not int or not 0 < n < 2**63 for n in budgets)
+            or budgets != sorted(set(budgets)) or method not in (None, "bytes/4", "tiktoken:cl100k_base")):
+        raise ValueError("Configuração inválida no relatório salvo.")
+    scenarios = select_scenarios(suite, names)
+    fields = {"protocol", "mode", "synthetic", "model_calls", "inputs_sha256", "scenarios", "budgets",
+              "groups", "budget_changes", "status", "replay", "report_sha256"}
+    if suite != "core":
+        fields.add("suite")
+    if method is not None:
+        fields.update(("token_method", "tokens_estimated"))
+    if "pair_costs" in report:
+        fields.add("pair_costs")
+    if len(scenarios) == 1:
+        fields.add("evidence")
+    if report.keys() != fields:
+        raise ValueError("Campos incompatíveis no relatório salvo.")
+    validate(report, suite, scenarios, budgets, method, breakdown)
+    return suite, scenarios, budgets, method
 
 
 def _check_group(row, scenarios, budget, count_tokens, exclusions):
