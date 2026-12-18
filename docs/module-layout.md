@@ -91,3 +91,19 @@ The reader test checks the size of each shipped Python module, including subpack
 `purple_scenarios.py` holds synthetic Python text, stable IDs, expected supporting lines and explicit exclusions. Add a pair to the catalog once. Both the CLI and the combined suite use that registry. Keep the question and call site comparable across the two controls.
 
 `experiment_purple.py` creates temporary repositories, measures search and preview, scores the pairs and compares reports. Scenario text is inspected as source. It is never executed. Check new pairs against a known revision before changing the selection logic. Run the existing suites separately to confirm that their input digests and results still match.
+
+## Focused regression tests
+
+`tests/_lens_cases/` holds static controls for the lens tests. The four lens test files keep their test names and parameter IDs. The prefilter equivalence check still exercises the combined case sets. Shared Git sessions, Java repositories and pytest receipts are in `session_support.py`, `java_support.py` and `benchmark_support.py` under `tests/`.
+
+When replaying a test by its old filesystem path, use the same function name and parameter suffix in the corresponding file below. Historical receipts keep the path from the version they measured.
+
+| Original file under `tests/` | Cases moved | Current file under `tests/` |
+| --- | --- | --- |
+| `test_session_evidence.py` | Caller windows, comments, label budgets and adjacent statements | `test_caller_windows.py` |
+| `test_function_lexical_context.py` | External names, nested scopes and comprehensions | `test_python_lexical_scopes.py` |
+| `test_java_context.py` | Method proposals, quoted targets and name resolution | `test_java_method_routing.py` |
+| `test_benchmark_suite_comparison.py` | Assertion sites and strict failure comparisons | `test_benchmark_assertion_evidence.py` |
+| `test_benchmark_suite_comparison.py` | Pytest outcomes, parameters and subtests | `test_benchmark_pytest_outcomes.py` |
+
+Use `python -m pytest --collect-only -q -k function_name` to locate a case in a checkout. To compare test outcomes across revisions, account for moved paths explicitly. A matching test count alone cannot establish that two runs exercised the same cases.
