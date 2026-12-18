@@ -9,13 +9,17 @@ from anaconda_harness import experiment
 from anaconda_harness.conversation import Prompt
 
 
-def _run(capsys, *args, code=0):
+def _output(capsys, *args, code=0):
     with patch.object(Prompt, "submit", side_effect=AssertionError("provider")), \
          patch("socket.socket", side_effect=AssertionError("network")):
         assert experiment.main(["purple-team", *args]) == code
     out, err = capsys.readouterr()
     assert not err
-    return json.loads(out)
+    return out
+
+
+def _run(capsys, *args, code=0):
+    return json.loads(_output(capsys, *args, code=code))
 
 
 def test_catalog_does_not_need_git_and_describes_both_roles(capsys):
@@ -210,3 +214,34 @@ def test_regression_replay_keeps_the_suite_and_budgets(capsys):
     report = _run(capsys, *options, "--strict", code=3)
     assert report["budget_changes"][0]["recoveries"]["missed"] == ["manager-entry"]
     assert _run(capsys, *report["replay"]["manager-entry"].split()[2:]) == report
+
+
+def test_text_summary_shows_failure_cost_method_and_a_full_json_replay(capsys, monkeypatch):
+    from anaconda_harness import experiment_tokens
+
+    def estimate():
+        return lambda text: -(-len(text.encode()) // 4), "bytes/4"
+
+    monkeypatch.setattr(experiment_tokens, "token_counter", estimate)
+    args = ["--suite", "regressions", "--scenario", "manager-entry", "--count-tokens", "--budget-bytes", "1960"]
+    text = _output(capsys, *args, "--format", "text", "--strict", code=3)
+    assert "failed" in text and "Estimated tokens" in text and "bytes/4" in text
+    assert "missed calls" in text and "shop/app.py:3" in text and "shop/app.py:4" in text
+    command = text.splitlines()[-1].split()
+    assert command[:2] == ["anaconda-experiment", "purple-team"]
+    replay = _run(capsys, *command[2:])
+    assert replay["groups"]["prompt_1960"]["missed"] == ["manager-entry"]
+    assert str(replay["groups"]["prompt_1960"]["prompt_tokens"]) in text
+    assert "evidence" in replay and "selected_lines" not in text
+
+
+def test_text_catalog_and_comparison_show_the_paired_challenge_and_its_recovery(capsys):
+    args = ["--suite", "regressions", "--format", "text"]
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        catalog = _output(capsys, *args, "--list")
+    assert all(label in catalog for label in ("Red", "Blue", "clipped-result", "Git"))
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-04f459c.json"
+    text = _output(capsys, *args, "--baseline", str(reference), "--strict")
+    assert "passed" in text and "0 model calls" in text
+    assert any("Fixed incomplete evidence" in line and "clipped-result" in line for line in text.splitlines())
+    assert "bytes" in text and "tokens" not in text.lower()

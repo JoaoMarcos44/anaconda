@@ -187,7 +187,59 @@ def _observe(folder, scenario, source, budgets, counter):
     }
 
 
-_SIGNALS = ("missed", "false_positives", "incomplete_evidence")
+_SIGNALS = {
+    "missed": "missed calls", "false_positives": "false positives", "incomplete_evidence": "incomplete evidence",
+}
+
+
+def format_text(report: dict) -> str:
+    """Summarize a catalog or a completed run without changing its evidence or hash."""
+    scenarios = report["scenarios"]
+    if "groups" not in report:
+        lines = [f"Requires {', '.join(report['prerequisites'])}. {report['cleanup']}"]
+        for name, case in scenarios.items():
+            lines.extend([name, "  Red   " + case["red"], "  Blue  " + case["blue"]])
+        return "\n".join(lines)
+
+    selection = scenarios[0] if len(scenarios) == 1 else f"{len(scenarios)} pairs"
+    lines = [f"Purple Team | {report.get('suite', 'core')} | {selection} | {report['status']} | "
+             f"{report['model_calls']} model calls"]
+    if "evidence" in report:
+        evidence = report["evidence"]
+        lines.extend(["Red   " + evidence["red"], "Blue  " + evidence["blue"]])
+        for role, case in evidence["controls"].items():
+            lines.append(f"{role}  {evidence['caller_path']}:{case['caller_line']}  {case['call']}")
+    if "token_method" in report:
+        label = "Estimated tokens" if report["tokens_estimated"] else "Token count"
+        lines.append(f"{label}  {report['token_method']}")
+    comparison = report.get("comparison", {})
+    if comparison:
+        lines.append("Baseline  " + comparison["baseline_sha256"][:12])
+    lines.append("Check          TP  FP  FN  TN  Incomplete   Bytes" + ("  Tokens" if "token_method" in report else ""))
+    for name, group in report["groups"].items():
+        lines.extend(_text_group(name, group, comparison))
+    if report["replay"]:
+        lines.extend(["Replay with full evidence", *report["replay"].values()])
+    return "\n".join(lines)
+
+
+def _text_group(name, group, comparison):
+    counts = "".join(f"{group[k]:4}" for k in ("tp", "fp", "fn", "tn"))
+    row = f"{name:<13}{counts}"
+    if "prompt_bytes" in group:
+        row += f"{len(group['incomplete_evidence']):12}{group['prompt_bytes']:8}"
+        if "prompt_tokens" in group:
+            row += f"{group['prompt_tokens']:8}"
+    yield row
+    for key, label in _SIGNALS.items():
+        if group.get(key):
+            yield f"  {label}  {', '.join(group[key])}"
+    for change, signals in comparison.get("changes", {}).get(name, {}).items():
+        action = "Fixed" if change == "recoveries" else "New"
+        for key, ids in signals.items():
+            yield f"  {action} {_SIGNALS[key]}  {', '.join(ids)}"
+    if delta := comparison.get("cost_delta", {}).get(name):
+        yield "  change  " + "  ".join(f"{n:+} {k.removeprefix('prompt_')}" for k, n in delta.items())
 
 
 def _changes(before, after):

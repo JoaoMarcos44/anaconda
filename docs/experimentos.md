@@ -165,6 +165,14 @@ O último comando usa a [referência sem contagem de tokens](../benchmarks/purpl
 
 ### Como ler e repetir um resultado
 
+Para localizar a falha no terminal, use `--format text`. O resumo inclui os identificadores com falha e um comando por cenário para abrir a evidência completa em JSON. No exemplo abaixo, a chamada só cabe no orçamento maior.
+
+```sh
+anaconda-experiment purple-team --suite regressions --scenario manager-entry --budget-bytes 1960 --budget-bytes 3200 --count-tokens --format text
+```
+
+Leia as colunas `TP` e `TN` como positivos e negativos corretos, `FP` como inclusões indevidas e `FN` como omissões. `Incomplete` conta chamadas positivas que aparecem sem alguma linha necessária. Os custos somam os prompts dos dois controles de cada par no grupo. Com `--baseline`, `Fixed` indica falhas corrigidas, `New` indica regressões e `change` mostra a variação do custo. Use o formato padrão JSON para salvar referências.
+
 Cada par tem uma ligação real com a função alvo e um controle negativo. A pergunta, a definição e a busca são fixas no par. `search`, `calls` e `callers` conferem as relações. Cada grupo `prompt_N` mede a prévia final no limite de N bytes UTF-8. Os orçamentos padrão são 2.400, 3.050 e 5.400 bytes. É possível passar de um a oito valores distintos, avaliados em ordem crescente.
 
 - Em `missed`, a relação ou a linha esperada faltou. Em `false_positives`, o controle negativo apareceu como se chamasse o alvo.
@@ -172,7 +180,7 @@ Cada par tem uma ligação real com a função alvo e um controle negativo. A pe
 - `budget_changes` mostra as perdas e recuperações entre orçamentos consecutivos. Se um limite maior perde uma chamada, observe as linhas opcionais que entraram no lugar dela.
 - `replay` oferece um comando por cenário com falha. Ao usar `--scenario`, confira `evidence.controls.positive` e `negative`. Cada controle mostra o commit, a chamada, os destinos da busca, as linhas necessárias e a seleção por orçamento. Em `selected_lines`, um arquivo com valor `null` entrou inteiro.
 
-Use `--strict` para obter código de saída 3 quando um controle falhar. O JSON continua disponível. Uma entrada inválida ou uma medição inconclusiva, como um orçamento que nem comporta a definição, termina sem pontuação. O comando de listagem dispensa a criação de repositórios.
+Use `--strict` para obter código de saída 3 quando um controle falhar. O relatório continua disponível no formato escolhido. Uma entrada inválida ou uma medição inconclusiva, como um orçamento que nem comporta a definição, termina sem pontuação. O comando de listagem dispensa a criação de repositórios.
 
 ### Comparar versões
 

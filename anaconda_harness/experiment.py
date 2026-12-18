@@ -444,6 +444,7 @@ def main(argv=None):
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
     p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
     p.add_argument("--suite", choices=("core", "regressions"), default="core", help="conjunto de cenários")
+    p.add_argument("--format", choices=("json", "text"), default="json", help="JSON completo ou resumo de texto")
     pick = p.add_mutually_exclusive_group()
     pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
     pick.add_argument("--scenario", metavar="ID", help="repetir um cenário e mostrar evidências por orçamento")
@@ -467,12 +468,13 @@ def main(argv=None):
         elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "purple-team":
-            from .experiment_purple import catalog as purple_catalog, run as purple_run
+            from . import experiment_purple
 
             if args.list:
-                value = purple_catalog(args.suite)
+                value = experiment_purple.catalog(args.suite)
             else:
-                value = purple_run(args.scenario, args.budget_bytes, args.count_tokens, args.baseline, suite=args.suite)
+                value = experiment_purple.run(args.scenario, args.budget_bytes, args.count_tokens, args.baseline,
+                                              suite=args.suite)
         elif args.operation == "context-check":
             from .experiment_calls import check_callers, list_pairs
 
@@ -506,7 +508,10 @@ def main(argv=None):
             if args.operation == "run":
                 with tempfile.TemporaryDirectory(prefix="anaconda-experiment-") as tmp:
                     value = run(value, Path(tmp), args.output, args.max_calls)
-        print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
+        if args.operation == "purple-team" and args.format == "text":
+            print(experiment_purple.format_text(value))
+        else:
+            print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
         if args.operation == "purple-team" and args.strict and value.get("status") == "failed":
             return 3
         return int(args.operation == "run" and value["state"].startswith("stopped_"))
