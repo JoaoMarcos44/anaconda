@@ -12,7 +12,9 @@ from pathlib import PurePosixPath
 
 from . import envelope
 from .architecture import _aliases, _module
-from .python_calls import _CallScope, _ImportIndex, _dotted_name, _function_calls
+from .python_aliases import _dotted_name
+from .python_calls import _CallScope, _ImportIndex
+from .python_flow import _function_calls
 from .question_mentions import mentioned_locals
 from .slicing import _first_parameter, _scope_binding_counts, parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized, caller_rows

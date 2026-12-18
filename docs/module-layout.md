@@ -90,6 +90,8 @@ The reader test checks the size of each shipped Python module, including subpack
 
 `retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit reexport and simple assignments to one or more names.
 
+`python_flow.py` walks one lexical scope. It orders assignments, calls and loop targets and keeps iteration variables separate from the enclosing function. The walk reports changes to `_CallScope` in `python_calls.py`, which resolves names at their point of use and keeps the module index. Both consumers share these steps.
+
 For a single Python function name, hybrid search processes that function before spending the relation limit on partial matches. Whole lexical hits keep priority. Destinations reached from the named function follow, with those origins first within each destination. Check both the bounded JSON output in `retrieval.py` and the two origins shown in the console by `terminal_reports.py` and `terminal_dispatch.py`.
 
 For `--search --format compact`, `search_locations` in `retrieval.py` receives only the filtered search result. Keep links directional and preserve the search order, commit identity, scope, coverage counts and limits. A path index starts at zero. A source line starts at one. Expanding every coordinate in the compact response should give the same locations as the standard JSON.
@@ -113,7 +115,12 @@ The `branches` suite checks changes to those imports and to direct copies in com
 | Task | Starting point |
 | --- | --- |
 | Declare command options, enforce a single source and choose an output format | `purple_cli.py` |
-| Define a pair, its stable ID, expected lines and exclusions | `purple_scenarios.py` |
+| Register a suite, preserve catalog order and select IDs | `purple_scenarios.py` |
+| Set a pair’s expected lines and exclusions | `_purple_cases/__init__.py` |
+| Cover basic calls and known regressions | `_purple_cases/core.py` |
+| Exercise local imports, copies and changes of binding | `_purple_cases/aliases.py` |
+| Check module initialization, chained copies and reexports | `_purple_cases/exports.py` |
+| Specify which caller lines belong in the prompt | `_purple_cases/context.py` |
 | Measure search and previews in temporary repositories | `experiment_purple.py` |
 | Keep measured positions and costs, reconstruct fixture files and check source ranges | `purple_evidence.py` |
 | Calculate precision, recall and paired errors | `paired_controls.py` |
