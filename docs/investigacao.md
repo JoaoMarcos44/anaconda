@@ -41,6 +41,10 @@ A captura lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. Resul
 
 ### Buscar no commit
 
+For direct Python calls, use `anaconda search calls:checkout --repo . --scope src` to list the definitions that `checkout` calls. Use `/search callers:total` to see the lines that call `total`, including calls through resolved aliases. The same queries work with `--search` for JSON. Quote wildcard selectors in the shell, for example `anaconda search "calls:checkout_*" --repo . --scope src`.
+
+Names are case-sensitive. An exact name selects all unambiguous module-level definitions with that name in the batch. Check the paths if more than one file defines it. For incoming calls, `unresolved_calls` counts uncertain calls across the batch and `unrelated_calls` counts calls resolved to other functions. The same source line and destination count once. A missing link cannot establish that a function never runs. The result still has a 20-line limit and reports omitted links.
+
 Use `anaconda buscar "calcular_total" --repo . --scope src` no shell ou `/buscar calcular_total` no console. Para obter JSON com o OID e as linhas do commit, execute `anaconda --repo . --scope src --authorized --search calcular_total`.
 
 A busca combina palavras na linha e no caminho com definições chamadas por uma função Python encontrada. Ela segue chamadas diretas no mesmo módulo e imports locais com uma resolução única. O resultado informa os sinais usados na pontuação e as linhas das chamadas. A busca devolve até 20 resultados no lote de até 32 arquivos. `coverage` distingue arquivos elegíveis, lidos e pesquisados, além das omissões por privacidade e limites da captura.

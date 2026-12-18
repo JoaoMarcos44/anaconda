@@ -6,6 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cached_property
+import keyword
 import re
 import unicodedata
 
@@ -448,34 +449,8 @@ def _parsed_python(files, scope):
     return functions, definitions, bindings, targets, counts
 
 
-def search_index(index: snapshot.Inventory, query: str) -> dict:
-    """Search an already-authorized HEAD inventory without executing source code.
-
-    The caller is responsible for authorization and policy filtering when creating
-    the inventory. Files with sensitive paths or privacy flags are withheld.
-    """
-    if (not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS
-            or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)):
-        raise ValueError("Consulta inválida ou longa demais.")
-    terms = _tokens(query)
-    if not terms or len(terms) > MAX_QUERY_TERMS:
-        raise ValueError("Consulta sem termos válidos ou com termos demais.")
-
-    sized_paths = [path for path in index.entries if len(path) <= MAX_PATH_CHARS]
-    path_limit = len(index.entries) - len(sized_paths)
-    paths = sorted(path for path in sized_paths if _safe_path(path))
-    privacy_path = len(sized_paths) - len(paths)
-    batch = snapshot.read_inventory(index, paths)
-    files = {}
-    withheld = 0
-    for path, text in sorted(batch.files.items()):
-        if privacy_flags({path: text}):
-            withheld += 1
-        else:
-            files[path] = text
-
-    functions, definitions, bindings, targets, parse_counts = _parsed_python(files, index.scope)
-    lines_by_path = {path: physical_lines(text) for path, text in files.items()}
+def _text_candidates(lines_by_path, functions, terms):
+    """Seed the ordinary hybrid search with lexical hits, excluding hits inside nested scopes."""
     candidates = {}
     seed_lines = defaultdict(list)
     for path, lines in lines_by_path.items():
@@ -512,8 +487,75 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             nested_position = bisect_right(nested_starts, number) - 1
             if nested_position < 0 or number > spans[nested_position][1]:
                 seeded.add((path, function.lineno, function.name))
+    return candidates, seeded
 
-    unresolved = 0
+
+def _selector(query: str) -> tuple[str | None, str, bool]:
+    """Recognize explicit call queries while leaving ordinary text searches intact."""
+    token, colon, expression = query.strip().partition(":")
+    direction = token.casefold()
+    if not colon or direction not in {"calls", "callers"}:
+        return None, query, False
+    expression = expression.strip()
+    prefix = expression.endswith("*")
+    name = expression[:-1] if prefix else expression.removesuffix("()")
+    if not name.isidentifier() or (not prefix and keyword.iskeyword(name)):
+        raise ValueError("Use a Python function name or a prefix followed by *.")
+    return direction, unicodedata.normalize("NFKC", name), prefix
+
+
+def _call_span(line: str, hit: tuple[int, int] | None) -> tuple[int, int] | None:
+    """AST columns count UTF-8 bytes. Only convert for a visible, truncated call site."""
+    if not hit or len(line) <= MAX_SNIPPET_CHARS:
+        return None
+    start, end = hit
+    # parse_source strips the BOM on the first line. physical_lines retains it for display.
+    prefix = int(line.startswith("\ufeff"))
+    raw = line[prefix:].encode("utf-8")
+    return prefix + len(raw[:start].decode("utf-8")), prefix + len(raw[:end].decode("utf-8"))
+
+
+def search_index(index: snapshot.Inventory, query: str) -> dict:
+    """Search an already-authorized HEAD inventory without executing source code.
+
+    The caller is responsible for authorization and policy filtering when creating
+    the inventory. Files with sensitive paths or privacy flags are withheld.
+    """
+    if (not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS
+            or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)):
+        raise ValueError("Consulta inválida ou longa demais.")
+    direction, query, prefix = _selector(query)
+    terms = _tokens(query)
+    if (not direction and not terms) or len(terms) > MAX_QUERY_TERMS:
+        raise ValueError("Consulta sem termos válidos ou com termos demais.")
+
+    sized_paths = [path for path in index.entries if len(path) <= MAX_PATH_CHARS]
+    path_limit = len(index.entries) - len(sized_paths)
+    paths = sorted(path for path in sized_paths if _safe_path(path))
+    privacy_path = len(sized_paths) - len(paths)
+    batch = snapshot.read_inventory(index, paths)
+    files = {}
+    withheld = 0
+    for path, text in sorted(batch.files.items()):
+        if privacy_flags({path: text}):
+            withheld += 1
+        else:
+            files[path] = text
+
+    functions, definitions, bindings, targets, parse_counts = _parsed_python(files, index.scope)
+    lines_by_path = {path: physical_lines(text) for path, text in files.items()}
+    incoming = direction == "callers"
+    if direction:
+        # The opposite end of a relation need not spell the query, especially for aliases.
+        stable = {(p, n) for p, n in definitions if bindings[p].names.get(n) == ("definition", p, n)}
+        matched = {(p, n) for p, n in stable if (n.startswith(query) if prefix else n == query)}
+        sources = stable if incoming and matched else matched
+        seeded = {(p, definitions[p, n].lineno, n) for p, n in sources}
+        candidates = {}
+    else:
+        candidates, seeded = _text_candidates(lines_by_path, functions, terms)
+
+    unresolved = unrelated = 0
     examined_calls = 0
     relation_count = 0
     relations_limited = False
@@ -550,8 +592,15 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             if definition is None:
                 unresolved += 1
                 continue
+            if incoming and target not in matched:
+                unrelated += 1
+                continue
             dest = (target[0], definition.lineno)
-            row = candidates.setdefault(dest, {"lexical": 0, "relations": set()})
+            key = (source, item.lineno) if incoming else dest
+            row = candidates.setdefault(key, {"lexical": 0, "relations": set()})
+            if incoming and "span" not in row:
+                end = item.func.end_col_offset if item.func.end_lineno == item.lineno else item.col_offset
+                row["span"] = item.col_offset, end
             relation = (source, item.lineno, *dest)
             if relation not in row["relations"]:
                 row["relations"].add(relation)
@@ -575,7 +624,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         value = candidates[path, line]
         relations = sorted(value["relations"])[:MAX_RELATIONS_PER_RESULT]
         source_line = lines_by_path[path][line - 1]
-        offset = _snippet_offset(source_line, terms, exact)
+        offset = _snippet_offset(source_line, terms, exact or _call_span(source_line, value.get("span")))
         returned.append({
             "path": path, "oid": index.entries[path].oid, "start_line": line, "end_line": line,
             "snippet": _safe_line(source_line[offset:offset + MAX_SNIPPET_CHARS]),
@@ -603,8 +652,11 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         "returned_results": len(returned), "omitted_results": max(0, len(ranked) - MAX_RESULTS),
         "skipped": dict(sorted(batch.skipped.items())),
     }
+    if direction:
+        coverage.update(matched_functions=len(matched), unrelated_calls=unrelated)
     return {
         "mode": "offline_hybrid_search", "commit": index.commit,
+        **({"direction": direction} if direction else {}),
         "scope": index.scope if _safe_path(index.scope) else "[caminho oculto]",
         "results": returned, "coverage": coverage,
         "limits": {"query_chars": MAX_QUERY_CHARS, "query_terms": MAX_QUERY_TERMS,
