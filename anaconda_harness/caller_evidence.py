@@ -1,0 +1,382 @@
+"""Resolve caller targets and retain the source lines that support a call."""
+from __future__ import annotations
+
+import ast
+import io
+import re
+import tokenize
+from dataclasses import dataclass
+from functools import cached_property
+from itertools import chain
+from pathlib import PurePosixPath
+
+from . import envelope
+from .architecture import _aliases, _module
+from .retrieval import _CallScope, _ImportIndex, _dotted_name, _function_calls
+from .slicing import _first_parameter, _scope_binding_counts, parse_source
+from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized
+
+
+class PythonTargets:
+    """Module names and their definitions from the same authorized lookup as the caller."""
+
+    def __init__(self, files, found, scope):
+        self.files = files
+        self.modules = {}
+        self.definitions = set()
+        self.owners = {}
+        for path in files:
+            if path.casefold().endswith(".py"):
+                for name in _aliases(_module(path), scope):
+                    self.modules.setdefault(name, set()).add(path)
+        for item in found:
+            if item.path.casefold().endswith(".py"):
+                self.definitions.add((item.path, item.owner or item.name))
+                self.owners.setdefault(item.leaf, set()).add((item.path, item.owner))
+
+    @cached_property
+    def imports(self):
+        packages = {}
+        for path, source in self.files.items():
+            if path.endswith("/__init__.py"):
+                try:
+                    packages[path] = parse_source(source)
+                except _PARSE_ERRORS:
+                    continue
+        return _ImportIndex(self.modules, self.definitions, packages.items())
+
+    def has_binding(self, path, owner, leaf):
+        """Check that the selected declaration still owns its name in the module."""
+        if (path, owner) not in self.owners.get(leaf, ()):
+            return False
+        tree = parse_source(self.files[path])
+        classes = []
+        bindings, _ = _scope_binding_counts(tree.body, classes)
+        if bindings["*"] or bindings[owner or leaf] != 1:
+            return False
+        if not owner:
+            return True
+        cls = next(node for node in classes if node.name == owner)
+        members, _ = _scope_binding_counts(cls.body, [])
+        return members[leaf] == 1 and not bindings[f"{owner}.{leaf}"]
+
+
+def _method_receiver(function):
+    """The first positional argument identifies the instance or class unless rebound."""
+    name = _first_parameter(function)
+    if not name:
+        return None
+    for decorator in function.decorator_list:
+        if ((isinstance(decorator, ast.Name) and decorator.id == "staticmethod")
+                or (isinstance(decorator, ast.Attribute) and decorator.attr == "staticmethod")):
+            return None
+    bindings, _ = _scope_binding_counts(function.body, [])
+    return None if bindings[name] else name
+
+
+def _method_call_binding(func, path, owner, leaf, target_path):
+    """A receiver name and the import it needs, or None when it is unrelated."""
+    if not isinstance(func, ast.Attribute) or func.attr != leaf:
+        return None
+    receiver = func.value.func if isinstance(func.value, ast.Call) else func.value
+    if isinstance(receiver, ast.Name):
+        return receiver.id, ("definition", target_path, owner), path == target_path and receiver.id == owner
+    if isinstance(receiver, ast.Attribute) and receiver.attr == owner and (name := _dotted_name(receiver.value)):
+        return name, ("module", target_path, ""), False
+    return None
+
+
+def _import_lines(origin):
+    # Keep the header, the binding used here and a standalone closing parenthesis.
+    # Unrelated names can crowd out the caller.
+    node, alias = origin.statement, origin.alias
+    numbers = {node.lineno, *range(node.lineno + 1, node.names[0].lineno),
+               *range(alias.lineno, alias.end_lineno + 1)}
+    if node.end_lineno > node.names[-1].end_lineno:
+        numbers.add(node.end_lineno)
+    return numbers
+
+
+def _python_caller(source, caller):
+    try:
+        tree = parse_source(source)
+    except _PARSE_ERRORS:
+        return None, None
+    function = next((node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.name == caller.leaf and node.end_lineno == caller.last), None)
+    return tree, function
+
+
+def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targets):
+    """Inspect only the named function's own calls, using the same shadowing rules as search."""
+    python_target = targets and target_path and target_path.casefold().endswith(".py")
+    candidates = targets.owners.get(leaf, ()) if python_target else ()
+    if python_target and not owner and (target_path, "") not in candidates:
+        # A plain name prefers the module function. A whole-file fallback
+        # can still identify a method if only one class defines that name.
+        owners = [name for path, name in candidates if path == target_path]
+        if len(owners) != 1:
+            return [], set(), {}
+        owner, = owners
+    if python_target and not targets.has_binding(target_path, owner, leaf):
+        return [], set(), {}
+    parameter = None
+    if owner and caller.path == target_path and caller.owner == owner:
+        parameter = _method_receiver(function)
+    scope = None
+    if python_target:
+        module = targets.imports.bindings(caller.path, tree)
+        scope = _CallScope(module, caller.path, function, targets.imports)
+    # A unique free function may appear as a bare call in a file with no competing binding.
+    allow_bare = False
+    if scope and not owner and caller.path != target_path and not scope.origin(leaf):
+        bindings, _ = _scope_binding_counts(tree.body, [])
+        allow_bare = not (bindings[leaf] or bindings["*"]) and not any(
+            path != target_path and name == leaf for path, name in targets.definitions)
+    calls, evidence, exports = [], set(), {}
+    target_member = f"{owner}.{leaf}" if owner else leaf
+    for call, shadowed in _function_calls(function, scope, receiver=parameter):
+        func = call.func
+        # Only collect import evidence for a call that can enter the prompt.
+        if len(lines[call.lineno - 1]) > _MAX_LINE or len(lines[func.end_lineno - 1]) > _MAX_LINE:
+            continue
+        if scope is None:
+            if (isinstance(func, ast.Name) and func.id == leaf and func.id not in shadowed
+                    or isinstance(func, ast.Attribute) and func.attr == leaf):
+                calls.append(call)
+            continue
+        if not owner:
+            site = scope.function_target(call, shadowed)
+            exported = targets.imports.exports.get(site)
+            bare = allow_bare and isinstance(func, ast.Name) and func.id == leaf and leaf not in shadowed
+            if (exported.target if exported else site) != (target_path, leaf) and not bare:
+                continue
+            name = func.id if isinstance(func, ast.Name) else _dotted_name(func.value)
+            origin = scope.origin(name, call)
+            if origin and (exported or isinstance(func, ast.Attribute) or name != leaf):
+                evidence.update(_import_lines(origin))
+            if exported:
+                exports.setdefault(site[0], set()).update(_import_lines(exported.origin))
+            calls.append(call)
+            continue
+        if (parameter and isinstance(func, ast.Attribute) and func.attr == leaf
+                and isinstance(func.value, ast.Name) and func.value.id == parameter):
+            if not scope.shadowed(f"{parameter}.{leaf}", shadowed) and not scope.overwritten(target_path, target_member):
+                calls.append(call)
+            continue
+        resolution = _method_call_binding(func, caller.path, owner, leaf, target_path)
+        if resolution is None:
+            continue
+        name, expected, same_module = resolution
+        origin = scope.origin(name, call)
+        if not origin and not same_module:
+            continue
+        member = target_member if expected[0] == "module" else leaf
+        captured = owner if origin and expected[0] == "definition" else ""
+        if (scope.overwritten(target_path, target_member, captured=captured)
+                or scope.shadowed(f"{name}.{member}", shadowed)):
+            continue
+        if origin:
+            if scope.resolve(name, call) != expected:
+                continue
+            evidence.update(_import_lines(origin))
+        calls.append(call)
+    return calls, evidence, exports
+
+
+def _python_call_window(call, lines, last, after):
+    """Keep the usual window for short calls. Long ones must still show the callee."""
+    window = range(call.lineno, min(last, call.lineno + after) + 1)
+    if call.end_lineno in window:
+        return window
+    # In a chain the method can occur far from both ends of the expression.
+    base = call.func.value if isinstance(call.func, ast.Attribute) else call.func
+    anchors = (call.func.end_lineno, call.lineno, base.lineno)
+
+    def cost(numbers):
+        # The header is constant. Line numbers, gaps and the escape legend can change.
+        pairs = ((n, lines[n - 1]) for n in numbers if lines[n - 1].strip())
+        return len(envelope.framed(envelope.block("", "", pairs)).encode("utf-8"))
+
+    budget = cost(window)
+    rows = set()
+    for n in chain(anchors, (call.end_lineno, call.end_lineno - 1), window):
+        if len(rows) == len(window):
+            break
+        if n in rows or not lines[n - 1].strip() or len(lines[n - 1]) > _MAX_LINE:
+            continue
+        if n in anchors or cost(rows | {n}) <= budget:
+            rows.add(n)
+    return rows
+
+
+def _has_python_comment(lines):
+    """A Markdown heading or URL fragment inside a string is part of the literal."""
+    if not any("#" in line for line in lines):
+        return False
+    text = "\n".join(lines)
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+        return any(token.type == tokenize.COMMENT for token in tokens)
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
+        return True
+
+
+def _assigned_name(node):
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+    elif isinstance(node, ast.AnnAssign) and isinstance(node.annotation, ast.Name):
+        target = node.target
+    else:
+        return None
+    return target if isinstance(target, ast.Name) else None
+
+
+def _literal_assignments(function, rows, lines):
+    """Inspect the entire statement even when the caller window ends inside it."""
+    for position, node in enumerate(function.body):
+        if node.lineno not in rows:
+            continue
+        target = _assigned_name(node)
+        if target is None:
+            continue
+        value = node.value
+        if not isinstance(value, ast.Constant) or not isinstance(value.value, (str, bytes)):
+            continue
+        # AST columns count UTF-8 bytes. Leave shared lines and possible inline notes intact.
+        numbers = range(node.lineno, node.end_lineno + 1)
+        if (rows[node.lineno].encode("utf-8")[:node.col_offset].strip()
+                or lines[node.end_lineno - 1].encode("utf-8")[node.end_col_offset:].strip()
+                or len(numbers) > 1 and _has_python_comment(lines[node.lineno - 1:node.end_lineno])):
+            continue
+        size = value.end_col_offset - value.col_offset
+        size += sum(len(lines[n - 1].encode("utf-8")) + 1 for n in range(value.lineno, value.end_lineno))
+        yield target, numbers, size, position
+
+
+def _result_after_literal(body, position, calls, lines):
+    """Recognize a direct call assignment, a literal, then a one-line return using the call result."""
+    if position == 0 or position + 1 >= len(body):
+        return None
+    before, literal, after = body[position - 1:position + 2]
+    assigned, replaced = _assigned_name(before), _assigned_name(literal)
+    if (assigned is None or replaced is None or assigned.id == replaced.id or before.value not in calls
+            or not isinstance(after, ast.Return) or after.lineno != after.end_lineno
+            or after.lineno != literal.end_lineno + 1):
+        return None
+    line = lines[after.lineno - 1].encode("utf-8")
+    if line[:after.col_offset].strip() or line[after.end_col_offset:].strip():
+        return None
+    # Only a directly returned name counts. A local inside a comprehension can have the same spelling.
+    values = after.value.elts if isinstance(after.value, ast.Tuple) else (after.value,)
+    if any(isinstance(n, ast.Name) and n.id == assigned.id for n in values):
+        return after.lineno
+    return None
+
+
+def _caller_literals(function, rows, lines, calls):
+    """Prioritize a call over a neighboring string that outweighs the rest of the caller's code."""
+    candidates = list(_literal_assignments(function, rows, lines))
+    if not candidates:
+        return rows, frozenset()
+    covered = {n for _, numbers, _, _ in candidates for n in numbers}
+    code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered and text.strip())
+    large = {target: (numbers, position) for target, numbers, size, position in candidates if size > code_bytes}
+    if not large:
+        return rows, frozenset()
+
+    # Preserve visible state changes and code that can inspect its own locals.
+    references, external = set(), set()
+    for item in ast.walk(function):
+        if isinstance(item, ast.Name) and item not in large:
+            references.add(item.id)
+        elif isinstance(item, (ast.Global, ast.Nonlocal)):
+            external.update(item.names)
+    if references & {"locals", "vars", "eval", "exec", "dir"}:
+        return rows, frozenset()
+    unused, optional = set(), set()
+    call_sites = set(calls)
+    for target, (numbers, position) in large.items():
+        if target.id in external:
+            continue
+        if len(numbers) > 1:
+            visible = [n for n in numbers if n in rows]
+            result = _result_after_literal(function.body, position, call_sites, lines)
+            if result and result not in rows:
+                text = lines[result - 1]
+                replaced = sum(len(rows[n].encode("utf-8")) for n in visible)
+                if len(text.encode("utf-8")) <= min(code_bytes, replaced, _MAX_LINE):
+                    # The replacement must never displace a call when the prompt barely fits.
+                    rows[result] = text
+                    optional.add(result)
+                    unused.update(visible)
+                    continue
+            if len(visible) < len(numbers):
+                # A partial literal cannot be restored without exceeding the line window.
+                unused.update(visible)
+                continue
+        # Multi-line text stays visible whenever it fits. Drop its entire span as one fallback.
+        if len(numbers) > 1 or target.id in references:
+            optional.update(numbers)
+        else:
+            unused.update(numbers)
+    return {n: rows[n] for n in sorted(rows) if n not in unused}, frozenset(optional)
+
+
+@dataclass(frozen=True)
+class CallSite:
+    """The caller, its import evidence and rows that may be dropped together."""
+    rows: dict[int, str]
+    exports: dict[str, tuple[dict[int, str], str]]
+    optional: frozenset[int]
+
+    def required_rows(self):
+        if not self.optional:
+            return self.rows
+        return {n: text for n, text in self.rows.items() if n not in self.optional}
+
+
+def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None):
+    """Signature plus at most 1 + `after` body lines per call, with import evidence for Python aliases."""
+    owner, _, callee_leaf = callee.replace("::", ".").rpartition(".")
+    source = _normalized(source)
+    lines = source.split("\n")
+    wanted = set(range(caller.first, caller.signature_end + 1))
+    exports = {}
+    function = None
+    if caller.path.casefold().endswith(".py"):
+        tree, function = _python_caller(source, caller)
+        if function is None:
+            return {}
+        calls, imports, exports = _python_calls(tree, function, lines, caller, owner, callee_leaf, target_path, targets)
+        wanted.update(imports)
+        for call in calls:
+            wanted.update(_python_call_window(call, lines, caller.last, after))
+    else:
+        masked = _masked(PurePosixPath(caller.path).suffix.casefold(), source)
+        if masked is None or caller.body_columns is None:
+            return {}
+        pattern = re.compile(rf"(?<![\w$]){re.escape(callee_leaf)}[ \t]*(?:<[^()<>]*>[ \t]*)?!?\(")
+        left, right = caller.body_columns
+        calls = [n for n in range(caller.signature_end, caller.last + 1)
+                 if len(lines[n - 1]) <= _MAX_LINE and pattern.search(
+                     masked[n - 1], left + 1 if n == caller.signature_end else 0,
+                     right if n == caller.last else len(lines[n - 1]))]
+        for n in calls:
+            wanted.update(range(n, min(caller.last, n + after) + 1))
+    if not calls:
+        return {}
+    rows = {n: lines[n - 1] for n in sorted(wanted)}
+    optional = frozenset()
+    if function is not None:
+        rows, optional = _caller_literals(function, rows, lines, calls)
+    # Blank lines participate in a complete literal span. Keep them when restoring it.
+    rows = {n: text for n, text in rows.items() if text.strip() or n in optional}
+    if not exports and not optional:
+        return rows
+    links = {}
+    for path, numbers in exports.items():
+        text = targets.files[path]
+        original = _normalized(text).split("\n")
+        links[path] = ({n: original[n - 1] for n in sorted(numbers) if original[n - 1].strip()}, text)
+    return CallSite(rows, links, optional)

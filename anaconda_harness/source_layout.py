@@ -1,0 +1,444 @@
+"""Parse, mask and compact committed source by language, preserving line numbers."""
+from __future__ import annotations
+
+import ast
+import io
+import re
+import tokenize
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import PurePosixPath
+
+_PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, OverflowError)
+
+_GO_PACKAGE = re.compile(r"^[ \t]*package[ \t]+(\w+)", re.MULTILINE)
+
+# Limit per-line scans of repository text in layout, definition and caller analysis.
+_MAX_LINE = 2000
+_MAX_STATEMENT_LINES = 50
+
+_LANGUAGES = {".py": "python", ".ts": "script", ".tsx": "script", ".rs": "script", ".go": "script", ".java": "java"}
+
+# Line numbers show the gaps, so omit lines that carry only structure.
+_STRUCTURE = re.compile(r"^[\s{}()\[\];,]*$")
+_JAVA_IMPORT = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*;\s*$")
+_GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
+_RUST_RAW = re.compile(r'b?r(#*)"')
+_CHAR = re.compile(r"'(?:\\[^']*|[^\\'\n])'")
+_IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
+_C_LIKE = {".java", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs"}
+
+
+@dataclass(frozen=True)
+class _Layout:
+    protected: frozenset[int]
+    comments: frozenset[int]
+    imports: tuple[tuple[tuple[int, ...], frozenset[str] | None], ...]
+
+
+def _normalized(source):
+    return source.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _python_layout(source):
+    """Lines inside multi-line strings are protected; tokenizer and parser must both accept the file."""
+    text = _normalized(source).removeprefix("\ufeff")
+    try:
+        tree = ast.parse(text)
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
+        return None
+    starts = {getattr(tokenize, kind, None) for kind in ("FSTRING_START", "TSTRING_START")} - {None}
+    ends = {getattr(tokenize, kind, None) for kind in ("FSTRING_END", "TSTRING_END")} - {None}
+    protected, comments, code, opened = set(), set(), set(), []
+    skip = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
+    for token in tokens:
+        if token.type == tokenize.COMMENT:
+            comments.add(token.start[0])
+            continue
+        if token.type in skip:
+            continue
+        code.update(range(token.start[0], token.end[0] + 1))
+        protected.update(range(token.start[0] + 1, token.end[0] + 1))
+        if token.type in starts:
+            opened.append(token.start[0])
+        elif token.type in ends and opened:
+            protected.update(range(opened.pop() + 1, token.end[0] + 1))
+    imports = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = {alias.asname or (alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0])
+                     for alias in node.names}
+            imports.append((tuple(range(node.lineno, node.end_lineno + 1)), None if "*" in names else frozenset(names)))
+    return _Layout(frozenset(protected), frozenset(comments - code), tuple(imports))
+
+
+def _skip_literal(line, index, state):
+    """Advance inside a literal; returns (index, state) with state None once it closes on this line."""
+    delimiter, escapes = state
+    while index < len(line):
+        if escapes and line[index] == "\\":
+            index += 2
+        elif line.startswith(delimiter, index):
+            return index + len(delimiter), None
+        else:
+            index += 1
+    return index, state
+
+
+def _open_literal(line, index, suffix):
+    if suffix == ".java" and line.startswith('"""', index):
+        return index + 3, ('"""', True)
+    raw = _RUST_RAW.match(line, index) if suffix == ".rs" else None
+    if raw and (index == 0 or not (line[index - 1].isalnum() or line[index - 1] == "_")):
+        return raw.end(), ('"' + raw.group(1), False)
+    char = line[index]
+    if char == '"' or char == "`" and suffix != ".rs" or char == "'" and suffix in (".ts", ".tsx", ".js", ".jsx"):
+        return index + 1, (char, not (char == "`" and suffix == ".go"))
+    if char == "'":
+        quoted = _CHAR.match(line, index)
+        return (quoted.end() if quoted else index + 1), None
+    return index + 1, None
+
+
+def _c_like_lines(source, suffix):
+    """(protected, comment-only) line numbers; None when a literal or block comment never closes."""
+    state, protected, comments = None, set(), set()
+    for number, line in enumerate(_normalized(source).split("\n"), 1):
+        if state is not None and state != "block":
+            protected.add(number)
+        code, comment, index = False, state == "block", 0
+        while index < len(line):
+            if state == "block":
+                end = line.find("*/", index)
+                index, state = (len(line), state) if end < 0 else (end + 2, None)
+            elif state is not None:
+                index, state = _skip_literal(line, index, state)
+            elif line[index].isspace():
+                index += 1
+            elif line.startswith("//", index):
+                comment = True
+                break
+            elif line.startswith("/*", index):
+                comment, state, index = True, "block", index + 2
+            else:
+                code = True
+                index, state = _open_literal(line, index, suffix)
+        if state is not None and state != "block" and state[0] in ("'", '"') and suffix != ".rs":
+            state = None
+        if comment and not code:
+            comments.add(number)
+    return None if state is not None else (protected, comments)
+
+
+def _ts_names(clause):
+    names = set()
+    inner = re.search(r"\{([^}]*)\}", clause)
+    outer = re.sub(r"\{[^}]*\}", "", clause)
+    for part in (inner.group(1).split(",") if inner else []) + outer.split(","):
+        part = re.sub(r"^\s*(?:type\s+)?(?:\*\s+as\s+)?", "", part).strip()
+        name = part.split(" as ")[-1].strip()
+        if name and not _IDENTIFIER.match(name):
+            return None
+        if name:
+            names.add(name)
+    return frozenset(names) or None
+
+
+def _rust_names(path):
+    if "*" in path:
+        return None
+    head, brace, group = path.partition("{")
+    items = group.rstrip().removesuffix("}").split(",") if brace else [path]
+    if brace and ("{" in group or not group.rstrip().endswith("}")):
+        return None
+    names = set()
+    for item in filter(None, (item.strip() for item in items)):
+        alias = item.split(" as ")[-1].strip()
+        name = alias if " as " in item else alias.split("::")[-1]
+        names.add(head.rstrip(":").split("::")[-1] if name == "self" else name)
+    return frozenset(names) or None
+
+
+def _go_name(alias, path):
+    if alias in ("_", "."):
+        return None
+    if alias:
+        return frozenset({alias})
+    segments = path.split("/")
+    last = segments[-1] if not re.fullmatch(r"v\d+", segments[-1]) or len(segments) == 1 else segments[-2]
+    return frozenset({last.replace("-", "_")})
+
+
+def _squeezed(text):
+    """One space for each whitespace run: boolean matches on it cannot backtrack over long runs."""
+    return " ".join(text.split())
+
+
+def ts_import(statement):
+    """(clause, module) of `import CLAUSE from "module"`, parsed by hand; None for anything else."""
+    text = _squeezed(statement)
+    if text.endswith(";"):
+        text = text[:-1].rstrip()
+    if not text.startswith("import ") or len(text) < 2 or text[-1] not in "'\"":
+        return None
+    opening = text.rfind(text[-1], 0, len(text) - 1)
+    module = text[opening + 1:-1]
+    head = text[:opening].rstrip()
+    if opening < 0 or "'" in module or '"' in module or not head.endswith(" from"):
+        return None
+    clause = head[len("import "):-len(" from")].strip()
+    clause = clause[len("type "):].strip() if clause.startswith("type ") else clause
+    return (clause, module) if clause and not any(char in clause for char in ";'\"") else None
+
+
+def rust_use(statement):
+    """The path of `[pub[(..)]] use PATH;`, parsed by hand; None for anything else."""
+    text = _squeezed(statement)
+    if not text.endswith(";"):
+        return None
+    text = text[:-1].rstrip()
+    if text.startswith("pub"):
+        rest = text[3:]
+        if rest.startswith("("):
+            close = rest.find(")")
+            if close < 0:
+                return None
+            rest = rest[close + 1:]
+        if not rest.startswith(" "):
+            return None
+        text = rest.lstrip()
+    if not text.startswith("use "):
+        return None
+    path = text[4:].strip()
+    return path if path and ";" not in path else None
+
+
+def statements(source, starts, ends):
+    """Statements beginning on a line that starts with one of `starts`, joined until a line ends with `ends`.
+
+    Each statement spans at most _MAX_STATEMENT_LINES lines; longer lines are skipped, so the scan is linear.
+    """
+    lines = _normalized(source).split("\n")
+    for number, line in enumerate(lines):
+        stripped = line.lstrip()
+        if len(line) > _MAX_LINE or not stripped.startswith(starts):
+            continue
+        parts = []
+        for following in lines[number:number + _MAX_STATEMENT_LINES]:
+            if len(following) > _MAX_LINE:
+                break
+            parts.append(following)
+            if following.rstrip().endswith(ends):
+                yield " ".join(parts)
+                break
+
+
+def _c_like_imports(lines, suffix, skipped):
+    imports, block = [], None
+    for number, line in enumerate(lines, 1):
+        if number in skipped or len(line) > _MAX_LINE:
+            continue
+        if suffix == ".go":
+            if block is not None:
+                if line.strip() == ")":
+                    names = [names for _, names in block[1]]
+                    union = None if None in names else frozenset().union(*names)
+                    imports.append(((block[0],), union))
+                    imports.extend(block[1])
+                    block = None
+                    continue
+                entry = _GO_IMPORT.match(_squeezed(line.split("//")[0]))
+                if entry:
+                    block[1].append(((number,), _go_name(entry.group(1), entry.group(2))))
+                continue
+            if _squeezed(line) in ("import (", "import("):
+                block = (number, [])
+            elif line.lstrip().startswith("import"):
+                single = _GO_IMPORT.match(_squeezed(line))
+                if single:
+                    imports.append(((number,), _go_name(single.group(1), single.group(2))))
+        elif suffix == ".java":
+            found = _JAVA_IMPORT.match(_squeezed(line))
+            if found:
+                imports.append(((number,), None if found.group(2) else frozenset({found.group(1).split(".")[-1]})))
+        elif suffix == ".rs":
+            found = rust_use(line)
+            if found:
+                imports.append(((number,), _rust_names(found)))
+        else:
+            found = ts_import(line)
+            if found:
+                imports.append(((number,), _ts_names(found[0])))
+    return imports
+
+
+def _c_like_layout(source, suffix):
+    found = _c_like_lines(source, suffix)
+    if found is None:
+        return None
+    protected, comments = found
+    lines = _normalized(source).split("\n")
+    imports = _c_like_imports(lines, suffix, protected | comments)
+    return _Layout(frozenset(protected), frozenset(comments), tuple(imports))
+
+
+@lru_cache(maxsize=16)
+def _layout(suffix, source):
+    if suffix == ".py":
+        return _python_layout(source)
+    return _c_like_layout(source, suffix) if suffix in _C_LIKE else None
+
+
+def caller_rows(path, source, rows):
+    """Omit standalone comments from call sites, keeping literal text, imports and closing delimiters."""
+    layout = _layout(PurePosixPath(path).suffix.casefold(), source)
+    if layout is None:
+        return rows
+    comments = layout.comments - layout.protected
+    return {n: text for n, text in rows.items() if n not in comments}
+
+
+def _kept_comments(rows, comments, code):
+    """A comment stays right above a sent line or indented between sent lines of one contiguous run."""
+    before, seen = set(), False
+    for number in sorted(rows):
+        seen = seen and number - 1 in rows
+        if number in comments and seen:
+            before.add(number)
+        seen = seen or number in code
+    kept, below, after = set(), False, False
+    for number in sorted(rows, reverse=True):
+        if number + 1 not in rows:
+            below, after = False, False
+        if number in code:
+            below, after = True, True
+        elif number in comments:
+            if below or after and number in before and rows[number][:1].isspace():
+                kept.add(number)
+        else:
+            below = False
+    return kept
+
+
+def lean_rows(path, source, rows, *, keep_comments=False):
+    """Drop blank and punctuation-only lines, imports whose names no other sent line uses and loose comments.
+
+    `keep_comments` (whole-file fallback) keeps every comment line: they may explain units or intent.
+
+    Lines inside multi-line literals always stay; an unknown or unparsable layout keeps the rows unchanged,
+    and a block is never emptied.
+    """
+    rows = dict(rows)
+    layout = _layout(PurePosixPath(path).suffix.casefold(), source) if rows else None
+    if layout is None:
+        return rows
+    structure = {n for n, text in rows.items() if n not in layout.protected and _STRUCTURE.match(text)}
+    comments = (layout.comments - layout.protected) & rows.keys()
+    imported = {n for lines, _ in layout.imports for n in lines}
+    code = rows.keys() - structure - comments
+    used = set(re.findall(r"[\w$]+", "\n".join(rows[n] for n in sorted(code - imported))))
+    dropped = set()
+    for lines, names in layout.imports:
+        if names is not None and not names & used:
+            dropped.update(lines)
+    code -= dropped
+    kept = code | (comments if keep_comments else _kept_comments(rows, comments, code))
+    return {n: rows[n] for n in sorted(kept)} if kept else rows
+
+
+_PACKAGE = re.compile(r"^\s*package\s+[\w.]+\s*;?\s*$")
+_RENAMED = re.compile(r"\bas\b")
+
+
+def dependency_rows(path, source, rows, requested):
+    """A dependency block keeps its definitions, not its own imports or `package` line (the second hop).
+
+    Kept: an import of a requested name (a re-export is its definition), renamed imports, imports without names
+    (side effects, wildcards), `__future__` imports; a block that would be left empty keeps every row.
+    """
+    rows = dict(rows)
+    suffix = PurePosixPath(path).suffix.casefold()
+    layout = _layout(suffix, source) if rows else None
+    if layout is None:
+        return rows
+    lines = _normalized(source).split("\n")
+    dropped = set()
+    for numbers, names in layout.imports:
+        text = " ".join(lines[n - 1] for n in numbers if n <= len(lines))
+        if not names or names & requested or "__future__" in text or suffix == ".go" and _GO_RENAMED.match(text):
+            continue
+        if suffix != ".go" and _RENAMED.search(text):
+            continue
+        dropped.update(numbers)
+    for numbers, _ in layout.imports if suffix == ".go" else ():
+        header = numbers[0]
+        if header not in dropped or _squeezed(lines[header - 1]) not in ("import (", "import("):
+            continue
+        closing = next((n for n in range(header + 1, len(lines) + 1) if lines[n - 1].strip() == ")"), None)
+        inner = set(range(header + 1, closing or header + 1))
+        if closing is None or any(n in rows and n not in dropped for n in inner):
+            dropped.discard(header)  # A kept entry keeps its `import (` ... `)` frame.
+        else:
+            dropped.add(closing)
+    if suffix in (".java", ".go"):
+        dropped.update(n for n in rows if n not in layout.protected and _PACKAGE.match(rows[n]))
+    kept = {n: text for n, text in rows.items() if n not in dropped}
+    return kept if kept else rows
+
+
+# The keyword itself is never the alias: `import "os"` must not read as `import` renaming "os".
+_GO_RENAMED = re.compile(r'^\s*(?:import\s+)?(?!import\b)[\w.]+\s+"')
+
+
+def _python_masked(source):
+    lines = _normalized(source).split("\n")
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO("\n".join(lines)).readline))
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
+        return None
+    blank = {tokenize.STRING, tokenize.COMMENT} | {getattr(tokenize, kind) for kind in
+                                                   ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, kind)}
+    chars = [list(line) for line in lines]
+    for token in tokens:
+        if token.type not in blank:
+            continue
+        (first, start), (last, end) = token.start, token.end
+        for row in range(first, min(last, len(chars)) + 1):
+            line = chars[row - 1]
+            for column in range(start if row == first else 0, min(end if row == last else len(line), len(line))):
+                line[column] = " "
+    return ["".join(line) for line in chars]
+
+
+def _c_like_masked(source, suffix):
+    """Lines with literals and comments blanked; None when a literal or block comment never closes."""
+    state, masked = None, []
+    for line in _normalized(source).split("\n"):
+        chars, index = list(line), 0
+        while index < len(line):
+            start = index
+            if state == "block":
+                end = line.find("*/", index)
+                index, state = (len(line), state) if end < 0 else (end + 2, None)
+            elif state is not None:
+                index, state = _skip_literal(line, index, state)
+            elif line.startswith("//", index):
+                index = len(line)
+            elif line.startswith("/*", index):
+                index, state = index + 2, "block"
+            else:
+                index, state = _open_literal(line, index, suffix)
+                if state is None and index - start == 1:
+                    continue
+            chars[start:index] = " " * (index - start)
+        if state is not None and state != "block" and state[0] in ("'", '"') and suffix != ".rs":
+            state = None
+        masked.append("".join(chars))
+    return None if state is not None else masked
+
+
+def _masked(suffix, source):
+    if suffix == ".py":
+        return _python_masked(source)
+    return _c_like_masked(source, suffix) if suffix in _C_LIKE else None
