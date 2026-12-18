@@ -171,3 +171,42 @@ def test_published_reference_identifies_real_omissions_and_wrong_destinations(ca
         "local-rebinding", "member-order", "package-export", "two-callers", "unicode-window",
     ]
     assert all("regressions" not in group for group in changes.values())
+
+
+def test_regression_suite_reproduces_four_historical_misses_and_one_partial_result(capsys):
+    options = ["--suite", "regressions"]
+    with patch("subprocess.Popen", side_effect=AssertionError("process")):
+        catalog = _run(capsys, *options, "--list")
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-04f459c.json"
+    report = _run(capsys, *options, "--baseline", str(reference), "--strict")
+    assert report["suite"] == "regressions" and report["scenarios"] == list(catalog["scenarios"])
+    assert all(row["tp"] == row["tn"] == 4 for row in report["groups"].values())
+    changes = report["comparison"]["changes"]
+    assert changes["calls"]["recoveries"]["missed"] == ["manager-entry"]
+    assert changes["prompt_2400"]["recoveries"]["missed"] == sorted(report["scenarios"])
+    assert changes["prompt_5400"]["recoveries"]["incomplete_evidence"] == ["clipped-result"]
+    assert experiment.main(["purple-team", "--baseline", str(reference)]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "incompatível" in err
+
+
+def test_clipped_result_checks_the_return_outside_the_normal_window(capsys):
+    report = _run(capsys, "--suite", "regressions", "--scenario", "clipped-result", "--strict")
+    controls = report["evidence"]["controls"]
+    positive = controls["positive"]
+    last = positive["required_lines"][-1]
+    assert last["text"].strip() == "return amount, title" and last["line"] > positive["caller_line"] + 6
+    for budget, preview in positive["previews"].items():
+        lines = preview["selected_lines"]["shop/app.py"]
+        if budget == "2400":
+            assert lines and not any(positive["caller_line"] < n < last["line"] for n in lines)
+        assert lines is None or (positive["caller_line"] in lines and last["line"] in lines)
+        assert not controls["negative"]["previews"][budget]["caller"]
+
+
+def test_regression_replay_keeps_the_suite_and_budgets(capsys):
+    options = ["--suite", "regressions", "--scenario", "manager-entry", "--count-tokens",
+               "--budget-bytes", "1960", "--budget-bytes", "3200"]
+    report = _run(capsys, *options, "--strict", code=3)
+    assert report["budget_changes"][0]["recoveries"]["missed"] == ["manager-entry"]
+    assert _run(capsys, *report["replay"]["manager-entry"].split()[2:]) == report

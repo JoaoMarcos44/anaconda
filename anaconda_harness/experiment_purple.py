@@ -99,11 +99,57 @@ _SCENARIOS = {
 }
 
 
-def catalog() -> dict:
+def _invoice_text(red, blue, literal):
+    body = f"    amount = fee()\n    title: str = {literal}\n    return amount, title\n"
+    caller = _IMPORT + "def checkout():\n" + body
+    return _Scenario(red, blue, caller, _IMPORT + "def checkout(fee):\n" + body,
+                     proof=((_CALLER, len(caller.splitlines())),))
+
+
+_REGRESSIONS = {
+    "caller-before-file": _Scenario(
+        "Name the caller before the file and hide the package import behind a parameter in the control.",
+        "Keep the definition in the cited file and the reexport used by the real caller.",
+        "from . import price as fee\ndef checkout(): return fee()\n",
+        "from . import price as fee\ndef checkout(fee): return fee()\n",
+        question="Explain total() for `checkout` in shop/calc.py",
+        extras=(("shop/__init__.py", "from .calc import total as price\n"),),
+        proof=(("shop/__init__.py", 1),),
+    ),
+    "manager-entry": _Scenario(
+        "Reuse the imported name as a context manager target and move the call into the body.",
+        "Link the call in the manager input to the import and exclude the call after entry.",
+        _LOCAL + "    with other(fee()) as fee:\n        return fee\n",
+        _LOCAL + "    with other() as fee:\n        return fee()\n",
+        proof=((_CALLER, 2),),
+    ),
+    "markdown-title": _invoice_text(
+        "Put a Markdown heading and a blank line in a large invoice title.",
+        "Preserve the call and return even when the title cannot fit.",
+        "'''# Invoice\n\n" + "京都" * 225 + "\nEnd'''",
+    ),
+    "clipped-result": _invoice_text(
+        "Extend the local text beyond the six-line caller window.",
+        "Keep the call and the short return beyond the text in the preview.",
+        "'''Invoice\n" + "Item " * 280 + "\n" + "More items\n" * 7 + "End'''",
+    ),
+}
+
+
+def _suite(name):
+    if name == "core":
+        return _SCENARIOS
+    if name == "regressions":
+        return _REGRESSIONS
+    raise ValueError("Conjunto Purple Team desconhecido.")
+
+
+def catalog(suite="core") -> dict:
+    scenarios = _suite(suite)
     return {
         "protocol": PROTOCOL, "prerequisites": ["Git", "Anaconda"],
         "cleanup": "Temporary repositories and profiles are removed after the exercise.",
-        "scenarios": {k: {"red": v.red, "blue": v.blue} for k, v in _SCENARIOS.items()},
+        "scenarios": {k: {"red": v.red, "blue": v.blue} for k, v in scenarios.items()},
     }
 
 
@@ -209,7 +255,7 @@ def _score(measured, budgets, count_tokens):
     return results
 
 
-def _evaluate(folder, scenarios, budgets, counter, method):
+def _evaluate(folder, suite, scenarios, budgets, counter, method):
     measured, fingerprint = _measure(folder, scenarios, budgets, counter)
     results = _score(measured, budgets, counter is not None)
     changes = []
@@ -218,14 +264,17 @@ def _evaluate(folder, scenarios, budgets, counter, method):
         if diff:
             changes.append({"from_bytes": a, "to_bytes": b, **diff})
     failing = {k for group in results.values() for field in _SIGNALS for k in group.get(field, ())}
+    command = "anaconda-experiment purple-team" + (f" --suite {suite}" if suite != "core" else "")
     options = "".join(f" --budget-bytes {n}" for n in budgets) + (" --count-tokens" if counter else "")
     report = {
         "protocol": PROTOCOL, "mode": "offline_context", "synthetic": True, "model_calls": 0,
         "inputs_sha256": fingerprint,
         "scenarios": list(scenarios), "budgets": budgets, "groups": results, "budget_changes": changes,
         "status": "failed" if failing else "passed",
-        "replay": {k: f"anaconda-experiment purple-team --scenario {k}{options}" for k in sorted(failing)},
+        "replay": {k: f"{command} --scenario {k}{options}" for k in sorted(failing)},
     }
+    if suite != "core":
+        report["suite"] = suite
     if counter:
         report.update(token_method=method, tokens_estimated=method == "bytes/4")
     if len(scenarios) == 1:
@@ -253,7 +302,7 @@ def _reference(path):
 
 
 def _compare(saved, report):
-    fixed = ("protocol", "mode", "inputs_sha256", "scenarios", "budgets", "token_method", "tokens_estimated")
+    fixed = ("protocol", "mode", "suite", "inputs_sha256", "scenarios", "budgets", "token_method", "tokens_estimated")
     groups = saved.get("groups")
     if (any(saved.get(k) != report.get(k) for k in fixed) or not isinstance(groups, dict)
             or groups.keys() != report["groups"].keys()):
@@ -279,10 +328,12 @@ def _compare(saved, report):
     return {"baseline_sha256": saved["report_sha256"], "changes": changes, "cost_delta": delta}
 
 
-def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None):
-    if scenario is not None and scenario not in _SCENARIOS:
-        raise ValueError("Cenário desconhecido. Consulte purple-team --list.")
-    scenarios = _SCENARIOS if scenario is None else {scenario: _SCENARIOS[scenario]}
+def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None = None, *, suite="core"):
+    scenarios = _suite(suite)
+    if scenario is not None:
+        if scenario not in scenarios:
+            raise ValueError(f"Cenário desconhecido. Consulte purple-team --suite {suite} --list.")
+        scenarios = {scenario: scenarios[scenario]}
     budgets = sorted(_BUDGETS if budgets is None else budgets)
     if not 1 <= len(budgets) <= 8 or len(set(budgets)) != len(budgets):
         raise ValueError("Use de um a oito orçamentos distintos.")
@@ -293,7 +344,7 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
 
         counter, method = token_counter()
     with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
-        report = _evaluate(Path(tmp), scenarios, budgets, counter, method)
+        report = _evaluate(Path(tmp), suite, scenarios, budgets, counter, method)
     if previous is not None:
         report["comparison"] = _compare(previous, report)
     report["report_sha256"] = digest(report)

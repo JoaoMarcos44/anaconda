@@ -122,7 +122,7 @@ anaconda-experiment context-check --suite order --pair reassignment --count-toke
 
 ## Purple Team para investigar a seleção de contexto
 
-Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas enviadas ao modelo. Os [oito cenários](../anaconda_harness/experiment_purple.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças.
+Use `anaconda-experiment purple-team` para testar se mudanças pequenas no código alteram a busca ou as linhas que entrariam no prompt. Os [cenários](../anaconda_harness/experiment_purple.py) seguem a organização de [testes do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) com ID estável, pré-requisitos, variações reproduzíveis, observação e limpeza. Aqui o lado vermelho altera exemplos sintéticos de Python. O lado azul mede a resposta do harness e aponta as diferenças. A opção padrão `--suite core` mantém os oito pares originais e suas referências.
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -143,6 +143,25 @@ anaconda-experiment purple-team --scenario local-rebinding --budget-bytes 1960 -
 | `package-export` | Dois nomes reexportados pelo pacote | Linha do import do pacote e do chamador |
 | `unicode-window` | Texto UTF-8 grande junto à chamada | Chamada e uso do resultado cabem juntos |
 | `two-callers` | Texto opcional disputa espaço com o segundo chamador | Presença das duas chamadas quando válidas |
+
+### Repetir regressões históricas
+
+Use `--suite regressions` para quatro casos que falhavam na revisão `04f459c`. Cada caso acompanha um controle em que o nome local se refere a outra função.
+
+| ID | Variação do lado vermelho | Sinal verificado pelo lado azul |
+| --- | --- | --- |
+| `caller-before-file` | A pergunta cita o chamador antes do caminho | Definição, reexportação do pacote e chamada correta |
+| `manager-entry` | O alvo de `with ... as` repete o nome do import | A chamada na entrada usa o import e a do corpo usa a variável local |
+| `markdown-title` | Título com cabeçalho Markdown e linha em branco dentro de uma string | A chamada e seu retorno continuam visíveis com pouco espaço |
+| `clipped-result` | String ultrapassa as seis linhas da janela do chamador | O retorno curto após a string entra junto com a chamada |
+
+```sh
+anaconda-experiment purple-team --suite regressions --list
+anaconda-experiment purple-team --suite regressions --scenario clipped-result --count-tokens
+anaconda-experiment purple-team --suite regressions --baseline benchmarks/purple-team-04f459c.json --strict
+```
+
+O último comando usa a [referência sem contagem de tokens](../benchmarks/purple-team-04f459c.json) na raiz do checkout. O mesmo medidor foi aplicado à busca e à prévia de `04f459c` e `6a41ebd`. Com 3.050 bytes por prompt, as quatro chamadas que faltavam voltaram e os quatro controles negativos permaneceram corretos. Na rodada com contagem local por `cl100k_base`, o total dos oito prompts subiu de 4.752 para 5.078 tokens. Com 5.400 bytes, a prévia recuperou duas chamadas e uma linha de retorno ausente. O total caiu de 5.677 para 5.547 tokens. Esses resultados descrevem apenas os quatro pares.
 
 ### Como ler e repetir um resultado
 
