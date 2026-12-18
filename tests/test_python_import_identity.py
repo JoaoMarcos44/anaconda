@@ -428,3 +428,37 @@ def test_unreportable_copy_still_invalidates_a_member_at_the_write(tmp_path, pla
     view = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
                                   GitScope(repo, ".", tmp_path / "profile"))
     assert (client in dict(view.lines_by_path)) is expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("temp = calc.total\none = temp()\ntemp = other.total\nreturn one, temp()", {4}),
+    ("temp = other.total\none = temp()\ntemp = calc.total\nreturn one, temp()", {6}),
+    ("temp = calc.total\none = temp()\ntemp = callback\nreturn one, temp()", {4}),
+    ("temp = calc.total\ntemp = temp()\nreturn callback(temp)", {4}),
+    ("temp = calc.total\ndel temp\nreturn temp()", set()),
+    ("temp = calc.total\nif callback: temp = callback\nreturn temp()", set()),
+    ("temp = calc\ntemp.total = callback\ntemp = None\nreturn calc.total()", set()),
+    ("temp = other\ntemp.total = callback\ntemp = calc\nreturn temp.total()", {6}),
+    ("temp = calc\nfirst = temp.total()\ntemp = other\ntemp.total = callback\nreturn calc.total()", {4, 7}),
+    ("temp = calc.total\nitems = [temp() for temp in rows]\nresult = temp()\ndel temp\nreturn result", {5}),
+])
+def test_local_copy_resolves_at_each_use_not_at_the_end_of_the_function(tmp_path, body, expected):
+    repo = tmp_path / "repo"
+    source = ("from . import calc, other\ndef checkout(callback, rows):\n    "
+              + body.replace("\n", "\n    ") + "\n")
+    target, client = "shop/calc.py", "shop/cart.py"
+    fixture_repository(repo, {
+        target: "def total(): return 1\n", "shop/other.py": "def total(): return 2\n", client: source,
+    }, "Reused local aliases [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        found = search_index(index, query)
+        lines = {edge["source_line"] for row in found["results"] for edge in row["relations"]
+                 if edge["source_path"] == client and edge["target_path"] == target}
+        assert lines == expected
+    preview = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                     GitScope(repo, ".", tmp_path / "profile"))
+    selected = dict(preview.lines_by_path)
+    assert (client in selected) is bool(expected)
+    if expected:
+        assert {1, *expected} <= set(selected[client])

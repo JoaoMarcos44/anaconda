@@ -324,7 +324,7 @@ def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
 def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
-                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime")]
+                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime", "locals")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -576,3 +576,18 @@ def test_text_replay_shows_the_first_caller_that_fits_each_budget(capsys):
     assert "shop/cart.py:1-3,5" in second and "shop/app.py:1-2" not in second
     assert "shop/cart.py:1-3,5" in full and "shop/app.py:1-2" in full
     assert "shop/calc.py (full)" in text
+
+
+def test_locals_suite_resolves_the_value_before_and_after_each_rebinding(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-6cd5721.json"
+    options = ["--suite", "locals", "--breakdown", "--strict"]
+    report = _run(capsys, *options, "--baseline", str(reference))
+    for name, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 6
+        assert report["comparison"]["changes"][name] == {"recoveries": {
+            "missed": ["last-local", "rename-local", "result-local", "saved-local"],
+            "false_positives": ["redirected-write", "released-write"],
+        }}
+    example = _run(capsys, *options, "--scenario", "last-local")
+    for view in example["evidence"]["controls"]["positive"]["previews"].values():
+        assert view["selected_lines"]["shop/app.py"] == [1, 2, 4, 5]

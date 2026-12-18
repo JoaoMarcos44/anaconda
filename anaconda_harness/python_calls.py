@@ -390,7 +390,9 @@ class _CallScope:
             return self.module.copies.get(name)
         return None
 
-    def record_assignment(self, statement):
+    def record_assignment(self, target):
+        statement = self.assignments[target]
+
         def lookup(name):
             if self.shadowed(name, self.locals):
                 return None
@@ -401,12 +403,12 @@ class _CallScope:
                 return _Copy(binding, self.origin(name, statement))
             return None
 
-        value = _copy_value(statement, lookup)
-        if not value:
+        name = target.id
+        value = _copy_value(statement, lookup) if statement else None
+        if not value or (value.member_at is statement and self.overwritten(*value.binding[1:])):
+            self.copies.pop(name, None)
+            self.locals.add(name)
             return
-        if value.member_at is statement and self.overwritten(*value.binding[1:]):
-            return
-        name = self.assignments[statement]
         self.copies[name] = value
         self.locals.discard(name)
         if pending := self.pending_writes.get(name):
@@ -417,11 +419,14 @@ class _CallScope:
             _first_write(self.changed, key, location)
 
     def record_member(self, target, shadowed):
-        # Record ordered writes once, both by spelling and by the imported object's identity.
         member = _dotted_name(target)
-        if not member or member in self.locals or member.partition(".")[0] in shadowed:
+        root = member.partition(".")[0]
+        if not member or member in self.locals or root in shadowed:
             return
-        self.locals.add(member)
+        # A copied name can refer to a different module at the next statement.
+        # Track the change by object identity across later uses of the same spelling.
+        if root not in self.copies:
+            self.locals.add(member)
         self._record_writes({member: (target.lineno, target.col_offset)})
 
     def origin(self, name, call=None):
