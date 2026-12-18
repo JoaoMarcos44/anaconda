@@ -1,0 +1,174 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "7f37f3a89b82d969885a30d749af44e24053cbb9a41863f9a5257556b0eb48b1",
+  "scenarios": [
+    "comment-gap",
+    "blank-gap",
+    "comment-weight",
+    "spaced-label",
+    "inline-label"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 19941,
+      "incomplete_evidence": [
+        "blank-gap",
+        "comment-gap",
+        "spaced-label"
+      ],
+      "extra_evidence": [
+        "comment-weight",
+        "spaced-label"
+      ]
+    },
+    "prompt_3050": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 19941,
+      "incomplete_evidence": [
+        "blank-gap",
+        "comment-gap",
+        "spaced-label"
+      ],
+      "extra_evidence": [
+        "comment-weight",
+        "spaced-label"
+      ]
+    },
+    "prompt_5400": {
+      "tp": 5,
+      "tn": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "missed": [],
+      "false_positives": [],
+      "prompt_bytes": 19941,
+      "incomplete_evidence": [
+        "blank-gap",
+        "comment-gap",
+        "spaced-label"
+      ],
+      "extra_evidence": [
+        "comment-weight",
+        "spaced-label"
+      ]
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "blank-gap": "anaconda-experiment purple-team --suite spacing --scenario blank-gap --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "comment-gap": "anaconda-experiment purple-team --suite spacing --scenario comment-gap --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "comment-weight": "anaconda-experiment purple-team --suite spacing --scenario comment-weight --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "spaced-label": "anaconda-experiment purple-team --suite spacing --scenario spaced-label --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "spacing",
+  "pair_costs": {
+    "prompt_2400": {
+      "comment-gap": {
+        "prompt_bytes": 3875
+      },
+      "blank-gap": {
+        "prompt_bytes": 3875
+      },
+      "comment-weight": {
+        "prompt_bytes": 4061
+      },
+      "spaced-label": {
+        "prompt_bytes": 4037
+      },
+      "inline-label": {
+        "prompt_bytes": 4093
+      }
+    },
+    "prompt_3050": {
+      "comment-gap": {
+        "prompt_bytes": 3875
+      },
+      "blank-gap": {
+        "prompt_bytes": 3875
+      },
+      "comment-weight": {
+        "prompt_bytes": 4061
+      },
+      "spaced-label": {
+        "prompt_bytes": 4037
+      },
+      "inline-label": {
+        "prompt_bytes": 4093
+      }
+    },
+    "prompt_5400": {
+      "comment-gap": {
+        "prompt_bytes": 3875
+      },
+      "blank-gap": {
+        "prompt_bytes": 3875
+      },
+      "comment-weight": {
+        "prompt_bytes": 4061
+      },
+      "spaced-label": {
+        "prompt_bytes": 4037
+      },
+      "inline-label": {
+        "prompt_bytes": 4093
+      }
+    }
+  },
+  "report_sha256": "f8bc40bba7e065a1e925afac79d3a6c05a064e00656e042402827a15fee9bf47"
+}

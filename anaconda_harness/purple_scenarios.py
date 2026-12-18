@@ -378,9 +378,51 @@ _LOCALS = {
 }
 
 
+def _spaced(red, blue, between, *, keep=()):
+    source = ("def checkout():\n    amount = fee()\n" + between + "    return amount\n")
+    result = len(source.splitlines()) + 1
+    return Scenario(
+        red, blue, _IMPORT + source, "from .other import total as fee\n" + source,
+        proof=tuple((CALLER, n) for n in (*keep, result)),
+        excluded=tuple((CALLER, n) for n in range(4, result) if n not in keep),
+    )
+
+
+_COMMENT = "    # " + "explain the price " * 14 + "\n"
+_LABEL = "    banner = '" + "春の市" * 16 + "'\n"
+_SPACING = {
+    "comment-gap": _spaced(
+        "Separate a calculated amount from its return by a block of standalone comments.",
+        "Select the return with the call and keep the comment block out of the preview.",
+        "    # quarterly total\n" * 8,
+    ),
+    "blank-gap": _spaced(
+        "Put a long run of blank lines before the return.",
+        "Use the next statement to recover the returned amount without intervening whitespace.",
+        "\n" * 12,
+    ),
+    "comment-weight": _spaced(
+        "Insert a large comment beside an unused receipt banner.",
+        "Measure the banner against visible code so the comment cannot make it look inexpensive.",
+        _COMMENT + _LABEL,
+    ),
+    "spaced-label": _spaced(
+        "Leave a gap after an unused banner and before the returned result.",
+        "Exclude the banner and recover the result across the gap.",
+        _LABEL + "    # currency conversion\n" * 8,
+    ),
+    "inline-label": _spaced(
+        "Add an inline note to the banner assignment after a standalone comment.",
+        "Preserve the annotated statement in full.",
+        _COMMENT + _LABEL.rstrip() + "  # units printed on the receipt\n", keep=(5,),
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
+    "spacing": _SPACING,
 }
 SUITE_NAMES = (*_SUITES, "all")
 

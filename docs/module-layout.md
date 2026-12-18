@@ -38,6 +38,8 @@ python -m pytest -q tests/test_lenses_recall_7b.py tests/test_lenses_cycle8_help
 
 `question_focus` and `cross_file` keep the existing entry points. Layout operations work with text in memory. Inventory access and the per-question dependency cache stay in `cross_file`. The layout, caller and definition passes share the same per-line scan bound.
 
+For Python callers, standalone comments are excluded before measuring neighboring strings. The caller window can use a spare line for a short return of the assigned result, including a name in a tuple. Only a direct assignment and return in the function body qualify, with at most one intervening string assignment to a different name. A new return outside the original window is optional so it cannot evict the call. Check both the visible rows and the fallback at one byte below the full prompt size.
+
 ## Slices and language parsers
 
 Use `slicing.py` for named Python excerpts, statement slices and committed slices. The Python passes have separate responsibilities.

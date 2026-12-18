@@ -15,7 +15,7 @@ from .architecture import _aliases, _module
 from .python_calls import _CallScope, _ImportIndex, _dotted_name, _function_calls
 from .question_mentions import mentioned_locals
 from .slicing import _first_parameter, _scope_binding_counts, parse_source
-from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized
+from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized, caller_rows
 
 
 class PythonTargets:
@@ -254,17 +254,22 @@ def _assigned_name(node):
     return target if isinstance(target, ast.Name) else None
 
 
+def _literal_target(node):
+    target = _assigned_name(node)
+    if target is not None and isinstance(node.value, ast.Constant) and isinstance(node.value.value, (str, bytes)):
+        return target
+    return None
+
+
 def _literal_assignments(function, rows, lines):
     """Inspect the entire statement even when the caller window ends inside it."""
     for position, node in enumerate(function.body):
         if node.lineno not in rows:
             continue
-        target = _assigned_name(node)
+        target = _literal_target(node)
         if target is None:
             continue
         value = node.value
-        if not isinstance(value, ast.Constant) or not isinstance(value.value, (str, bytes)):
-            continue
         # AST columns count UTF-8 bytes. Leave shared lines and possible inline notes intact.
         numbers = range(node.lineno, node.end_lineno + 1)
         if (rows[node.lineno].encode("utf-8")[:node.col_offset].strip()
@@ -276,15 +281,13 @@ def _literal_assignments(function, rows, lines):
         yield target, numbers, size, position
 
 
-def _result_after_literal(body, position, calls, lines):
-    """Recognize a direct call assignment, a literal, then a one-line return using the call result."""
-    if position == 0 or position + 1 >= len(body):
+def _direct_result(before, after, calls, lines, replaced=None):
+    """Only a direct call assignment and a one-line return, optionally separated by a string."""
+    assigned = _assigned_name(before)
+    if (assigned is None or before.value not in calls
+            or not isinstance(after, ast.Return) or after.lineno != after.end_lineno):
         return None
-    before, literal, after = body[position - 1:position + 2]
-    assigned, replaced = _assigned_name(before), _assigned_name(literal)
-    if (assigned is None or replaced is None or assigned.id == replaced.id or before.value not in calls
-            or not isinstance(after, ast.Return) or after.lineno != after.end_lineno
-            or after.lineno != literal.end_lineno + 1):
+    if replaced is not None and replaced.id == assigned.id:
         return None
     line = lines[after.lineno - 1].encode("utf-8")
     if line[:after.col_offset].strip() or line[after.end_col_offset:].strip():
@@ -296,20 +299,51 @@ def _result_after_literal(body, position, calls, lines):
     return None
 
 
-def _caller_literals(function, rows, lines, calls, question):
+def _spaced_results(body, rows, lines, calls, after, code_bytes):
+    """Use a vacant window slot for the next result across blank lines or standalone comments."""
+    added = set()
+    for index, result in enumerate(body):
+        if not index or not isinstance(result, ast.Return) or result.lineno in rows:
+            continue
+        before = body[index - 1]
+        replaced = _literal_target(before)
+        if replaced is not None:
+            if index < 2 or after < 2 or before.lineno != before.end_lineno:
+                continue
+            before = body[index - 2]
+        # Multi-line statements have their own window rules.
+        if after < 1 or before.lineno not in rows or before.lineno != before.end_lineno:
+            continue
+        number = _direct_result(before, result, calls, lines, replaced)
+        if number and len(lines[number - 1].encode("utf-8")) <= min(code_bytes, _MAX_LINE):
+            rows[number] = lines[number - 1]
+            added.add(number)
+    return added
+
+
+def _result_after_literal(body, position, calls, lines):
+    if position == 0 or position + 1 >= len(body):
+        return None
+    before, literal, after = body[position - 1:position + 2]
+    if after.lineno == literal.end_lineno + 1:
+        return _direct_result(before, after, calls, lines, _assigned_name(literal))
+    return None
+
+
+def _caller_literals(function, rows, lines, calls, question, after):
     """Keep the call and its result when neighboring strings outweigh the rest of the visible code."""
     candidates = list(_literal_assignments(function, rows, lines))
-    if not candidates:
-        return rows, frozenset()
     covered = {n for _, numbers, _, _ in candidates for n in numbers}
     code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered and text.strip())
+    call_sites = set(calls)
+    optional = _spaced_results(function.body, rows, lines, call_sites, after, code_bytes)
     # Several short labels can crowd out the entire caller. An already oversized
     # literal must not cause us to drop an ordinary short label beside it.
     small_bytes = sum(size for _, numbers, size, _ in candidates if len(numbers) == 1 and size <= code_bytes)
     large = {target: (numbers, position) for target, numbers, size, position in candidates
              if size > code_bytes or (len(numbers) == 1 and small_bytes > code_bytes)}
     if not large:
-        return rows, frozenset()
+        return rows, frozenset(optional)
 
     # Preserve visible state changes and code that can inspect its own locals.
     references, external = set(), set()
@@ -319,11 +353,10 @@ def _caller_literals(function, rows, lines, calls, question):
         elif isinstance(item, (ast.Global, ast.Nonlocal)):
             external.update(item.names)
     if references & {"locals", "vars", "eval", "exec", "dir"}:
-        return rows, frozenset()
+        return rows, frozenset(optional)
     if question:
         references.update(mentioned_locals(question, function.name))
-    unused, optional = set(), set()
-    call_sites = set(calls)
+    unused = set()
     for target, (numbers, position) in large.items():
         if target.id in external:
             continue
@@ -348,7 +381,7 @@ def _caller_literals(function, rows, lines, calls, question):
             optional.update(numbers)
         else:
             unused.update(numbers)
-    return {n: rows[n] for n in sorted(rows) if n not in unused}, frozenset(optional)
+    return {n: rows[n] for n in rows if n not in unused}, frozenset(optional)
 
 
 @dataclass(frozen=True)
@@ -397,9 +430,12 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     rows = {n: lines[n - 1] for n in sorted(wanted)}
     optional = frozenset()
     if function is not None:
-        rows, optional = _caller_literals(function, rows, lines, calls, question)
+        # A standalone comment will not be sent. Do not let it inflate the allowance for literals.
+        if any(text.lstrip().startswith("#") for text in rows.values()):
+            rows = caller_rows(caller.path, source, rows)
+        rows, optional = _caller_literals(function, rows, lines, calls, question, after)
     # Blank lines participate in a complete literal span. Keep them when restoring it.
-    rows = {n: text for n, text in rows.items() if text.strip() or n in optional}
+    rows = {n: rows[n] for n in sorted(rows) if rows[n].strip() or n in optional}
     if not exports and not optional:
         return rows
     links = {}
