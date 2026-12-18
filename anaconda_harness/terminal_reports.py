@@ -446,8 +446,9 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
 
 
 def _by_path(hits) -> list:
-    """Show whole names first, retaining natural path and line order in each group."""
-    return sorted(hits, key=lambda hit: (not hit.get("exact_match"), report_ui.natural(hit["path"]),
+    """Show whole names and their callees before fragments, retaining natural order in each group."""
+    return sorted(hits, key=lambda hit: (not hit.get("exact_match"), not hit.get("called_by_match"),
+                                         report_ui.natural(hit["path"]),
                                          hit["start_line"] if isinstance(hit.get("start_line"), int) else 0))
 
 

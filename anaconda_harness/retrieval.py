@@ -162,6 +162,25 @@ def _text_candidates(lines_by_path, functions, terms):
     return candidates, seeded
 
 
+def _named_callers(query, seeded, bindings):
+    """Only a single function name can prioritize destinations in an ordinary text search."""
+    name = query.strip().removesuffix("()")
+    if not name.isidentifier():
+        return set()
+    wanted = unicodedata.normalize("NFKC", name).casefold()
+    return {
+        (path, line, fn) for path, line, fn in seeded
+        if fn.casefold() == wanted and bindings[path].names.get(fn) == ("definition", path, fn)
+    }
+
+
+def _ordered(items, preferred):
+    """Retain path and line order within each group before any display or work limit."""
+    if not preferred:
+        return sorted(items)
+    return sorted(items, key=lambda item: (item not in preferred, item))
+
+
 def _selector(query: str) -> tuple[str | None, str, bool]:
     """Recognize explicit call queries while leaving ordinary text searches intact."""
     token, colon, expression = query.strip().partition(":")
@@ -227,12 +246,13 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
     else:
         candidates, seeded = _text_candidates(lines_by_path, functions, terms)
 
+    named = _named_callers(query, seeded, bindings) if not direction else set()
     unresolved = unrelated = 0
     examined_calls = 0
     relation_count = 0
     relations_limited = False
     unexamined_functions = 0
-    for source, lineno, name in sorted(seeded):
+    for source, lineno, name in _ordered(seeded, named):
         if relation_count >= MAX_RELATIONS:
             unexamined_functions += 1
             relations_limited = True
@@ -240,6 +260,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         node = definitions.get((source, name))
         if node is None or node.lineno != lineno:
             continue
+        priority = (source, lineno, name) in named
         scope = _CallScope(bindings[source], source, node, imports)
         for item, local in _function_calls(node, scope):
             if relation_count >= MAX_RELATIONS:
@@ -265,6 +286,8 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             relation = (source, item.lineno, *dest)
             if relation not in row["relations"]:
                 row["relations"].add(relation)
+                if priority:
+                    row.setdefault("named", set()).add(relation)
                 relation_count += 1
 
     words = _IDENTIFIER.findall(query)
@@ -276,14 +299,17 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             matches = _IDENTIFIER.finditer(lines_by_path[path][line - 1])
             exact = next((m.span() for m in matches if m.group().casefold() == whole), None)
         score = value["lexical"] + (2 if value["relations"] else 0)
-        ranked.append((exact is None, -score, path, line, exact))
+        # Whole lexical hits still lead. A direct call from the requested function
+        # is stronger evidence than a partial name such as checkout_preview.
+        tier = 0 if exact else 1 if value.get("named") else 2
+        ranked.append((tier, -score, path, line, exact))
 
     # Path and line uniquely identify a candidate. Materialize only the visible snippets.
     ranked.sort()
     returned = []
-    for _, negative_score, path, line, exact in ranked[:MAX_RESULTS]:
+    for tier, negative_score, path, line, exact in ranked[:MAX_RESULTS]:
         value = candidates[path, line]
-        relations = sorted(value["relations"])[:MAX_RELATIONS_PER_RESULT]
+        relations = _ordered(value["relations"], value.get("named"))[:MAX_RELATIONS_PER_RESULT]
         source_line = lines_by_path[path][line - 1]
         offset = _snippet_offset(source_line, terms, exact or _call_span(source_line, value.get("span")))
         returned.append({
@@ -292,6 +318,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             "snippet_start_column": offset + 1,
             "snippet_truncated": len(source_line) > MAX_SNIPPET_CHARS,
             "exact_match": exact is not None,
+            **({"called_by_match": True} if tier == 1 else {}),
             "score": -negative_score,
             "signals": {"lexical": value["lexical"], "structural": len(value["relations"])},
             "relations": [{"kind": "calls", "source_path": src, "source_line": src_line,
