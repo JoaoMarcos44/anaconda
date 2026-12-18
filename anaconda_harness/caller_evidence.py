@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 
 from . import envelope
 from .architecture import _aliases, _module
-from .retrieval import _CallScope, _ImportIndex, _dotted_name, _function_calls
+from .python_calls import _CallScope, _ImportIndex, _dotted_name, _function_calls
 from .slicing import _first_parameter, _scope_binding_counts, parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized
 
@@ -148,12 +148,16 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
         if not owner:
             site = scope.function_target(call, shadowed)
             exported = targets.imports.exports.get(site)
-            bare = allow_bare and isinstance(func, ast.Name) and func.id == leaf and leaf not in shadowed
+            bare = (allow_bare and isinstance(func, ast.Name) and func.id == leaf
+                    and leaf not in shadowed and not scope.copied(leaf))
             if (exported.target if exported else site) != (target_path, leaf) and not bare:
                 continue
             name = func.id if isinstance(func, ast.Name) else _dotted_name(func.value)
             origin = scope.origin(name, call)
-            if origin and (exported or isinstance(func, ast.Attribute) or name != leaf):
+            alias = scope.copied(name)
+            if alias:
+                evidence.update(alias.rows)
+            if origin and (alias or exported or isinstance(func, ast.Attribute) or name != leaf):
                 evidence.update(_import_lines(origin))
             if exported:
                 exports.setdefault(site[0], set()).update(_import_lines(exported.origin))
@@ -180,6 +184,8 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
             if scope.resolve(name, call) != expected:
                 continue
             evidence.update(_import_lines(origin))
+            if alias := scope.copied(name):
+                evidence.update(alias.rows)
         calls.append(call)
     return calls, evidence, exports
 

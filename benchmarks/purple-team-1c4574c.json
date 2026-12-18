@@ -1,0 +1,164 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "884e992caa4c43c563cf708ff10f2df578a694cfc508c8d492b7656ef4dc8ba4",
+  "scenarios": [
+    "copy-local",
+    "copy-module",
+    "capture-before-write",
+    "copy-namespace",
+    "write-through-copy",
+    "loop-over-copy",
+    "local-import-copy",
+    "copy-reexport"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 1,
+      "tn": 7,
+      "fp": 1,
+      "fn": 7,
+      "precision": 0.5,
+      "recall": 0.125,
+      "missed": [
+        "capture-before-write",
+        "copy-local",
+        "copy-module",
+        "copy-namespace",
+        "copy-reexport",
+        "local-import-copy",
+        "loop-over-copy"
+      ],
+      "false_positives": [
+        "write-through-copy"
+      ]
+    },
+    "calls": {
+      "tp": 1,
+      "tn": 7,
+      "fp": 1,
+      "fn": 7,
+      "precision": 0.5,
+      "recall": 0.125,
+      "missed": [
+        "capture-before-write",
+        "copy-local",
+        "copy-module",
+        "copy-namespace",
+        "copy-reexport",
+        "local-import-copy",
+        "loop-over-copy"
+      ],
+      "false_positives": [
+        "write-through-copy"
+      ]
+    },
+    "callers": {
+      "tp": 1,
+      "tn": 7,
+      "fp": 1,
+      "fn": 7,
+      "precision": 0.5,
+      "recall": 0.125,
+      "missed": [
+        "capture-before-write",
+        "copy-local",
+        "copy-module",
+        "copy-namespace",
+        "copy-reexport",
+        "local-import-copy",
+        "loop-over-copy"
+      ],
+      "false_positives": [
+        "write-through-copy"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 1,
+      "tn": 7,
+      "fp": 1,
+      "fn": 7,
+      "precision": 0.5,
+      "recall": 0.125,
+      "missed": [
+        "capture-before-write",
+        "copy-local",
+        "copy-module",
+        "copy-namespace",
+        "copy-reexport",
+        "local-import-copy",
+        "loop-over-copy"
+      ],
+      "false_positives": [
+        "write-through-copy"
+      ],
+      "prompt_bytes": 29754,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 1,
+      "tn": 7,
+      "fp": 1,
+      "fn": 7,
+      "precision": 0.5,
+      "recall": 0.125,
+      "missed": [
+        "capture-before-write",
+        "copy-local",
+        "copy-module",
+        "copy-namespace",
+        "copy-reexport",
+        "local-import-copy",
+        "loop-over-copy"
+      ],
+      "false_positives": [
+        "write-through-copy"
+      ],
+      "prompt_bytes": 29754,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 1,
+      "tn": 7,
+      "fp": 1,
+      "fn": 7,
+      "precision": 0.5,
+      "recall": 0.125,
+      "missed": [
+        "capture-before-write",
+        "copy-local",
+        "copy-module",
+        "copy-namespace",
+        "copy-reexport",
+        "local-import-copy",
+        "loop-over-copy"
+      ],
+      "false_positives": [
+        "write-through-copy"
+      ],
+      "prompt_bytes": 29754,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "capture-before-write": "anaconda-experiment purple-team --suite aliases --scenario capture-before-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "copy-local": "anaconda-experiment purple-team --suite aliases --scenario copy-local --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "copy-module": "anaconda-experiment purple-team --suite aliases --scenario copy-module --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "copy-namespace": "anaconda-experiment purple-team --suite aliases --scenario copy-namespace --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "copy-reexport": "anaconda-experiment purple-team --suite aliases --scenario copy-reexport --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "local-import-copy": "anaconda-experiment purple-team --suite aliases --scenario local-import-copy --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "loop-over-copy": "anaconda-experiment purple-team --suite aliases --scenario loop-over-copy --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "write-through-copy": "anaconda-experiment purple-team --suite aliases --scenario write-through-copy --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400"
+  },
+  "suite": "aliases",
+  "report_sha256": "42a380271b5c5fa6b74bc6ceb020b9b66d1f7a983843c0a5fa84cb57404a9902"
+}

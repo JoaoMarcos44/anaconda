@@ -136,9 +136,78 @@ _REGRESSIONS = {
 }
 
 
+_MODULE = "from . import calc as bill\n"
+_OTHER_MODULE = "from . import other as bill\n"
+_CHECKOUT = "def checkout(other):\n"
+_MEMBER = _MODULE + _CHECKOUT
+_LOCAL_COPY = _IMPORT + _CHECKOUT
+_CALLBACK = "    return callback()\n"
+_ALIASES = {
+    "copy-local": _Scenario(
+        "Copy the imported function or a parameter into the same local name.",
+        "Keep only the imported target, including the assignment that selected it.",
+        _LOCAL_COPY + "    callback = fee\n" + _CALLBACK,
+        _LOCAL_COPY + "    callback = other\n" + _CALLBACK,
+        anchor="callback()", proof=((_CALLER, 3),),
+    ),
+    "copy-module": _Scenario(
+        "Bind a module-level callback to one of two homonymous exports.",
+        "Resolve the callback in its defining module and retain both binding lines.",
+        _IMPORT + "callback = fee\n" + _CHECKOUT + _CALLBACK,
+        "from .other import total as fee\ncallback = fee\n" + _CHECKOUT + _CALLBACK,
+        anchor="callback()", proof=((_CALLER, 2),),
+    ),
+    "capture-before-write": _Scenario(
+        "Move a module member replacement across the assignment that captures its value.",
+        "Preserve the earlier capture and omit the replacement.",
+        _MEMBER + "    callback = bill.total\n    bill.total = other\n" + _CALLBACK,
+        _MEMBER + "    bill.total = other\n    callback = bill.total\n" + _CALLBACK,
+        anchor="callback()", proof=((_CALLER, 3),),
+    ),
+    "copy-namespace": _Scenario(
+        "Copy a module reference while switching its import to a different file.",
+        "Resolve the member against the imported file and show the namespace assignment.",
+        _MEMBER + "    rates = bill\n    return rates.total()\n",
+        _OTHER_MODULE + _CHECKOUT + "    rates = bill\n    return rates.total()\n",
+        anchor="rates.total()", proof=((_CALLER, 3),),
+    ),
+    "write-through-copy": _Scenario(
+        "Change an unrelated field or replace the target through a second module reference.",
+        "Recognize the shared module identity before selecting a call through the original name.",
+        _MEMBER + "    rates = bill\n    rates.unit = other\n    return bill.total()\n",
+        _MEMBER + "    rates = bill\n    rates.total = other\n    return bill.total()\n",
+        anchor="bill.total()",
+    ),
+    "loop-over-copy": _Scenario(
+        "Reuse a callback name as an iteration variable inside a comprehension.",
+        "Retain the assignment only for the call that uses its value.",
+        _LOCAL_COPY + "    callback = fee\n    return [callback() for item in other]\n",
+        _LOCAL_COPY + "    callback = fee\n    return [callback() for callback in other]\n",
+        anchor="callback()", proof=((_CALLER, 3),),
+    ),
+    "local-import-copy": _Scenario(
+        "Assign an annotated callback from a local import or a parameter.",
+        "Keep the local import and the annotated assignment together with the call.",
+        _LOCAL + "    callback: object = fee\n" + _CALLBACK,
+        _LOCAL + "    callback: object = other\n" + _CALLBACK,
+        anchor="callback()", proof=((_CALLER, 2), (_CALLER, 3)),
+    ),
+    "copy-reexport": _Scenario(
+        "Pass a package export through two assignments or shadow the result with a parameter.",
+        "Include the export, the import and both assignments when the call is proven.",
+        "from . import price\nfee = price\ncallback = fee\ndef checkout():\n" + _CALLBACK,
+        "from . import price\nfee = price\ncallback = fee\ndef checkout(callback):\n" + _CALLBACK,
+        anchor="callback()", extras=(("shop/__init__.py", "from .calc import total as price\n"),),
+        proof=(("shop/__init__.py", 1), (_CALLER, 2), (_CALLER, 3)),
+    ),
+}
+
+
 def _suite(name):
     if name == "core":
         return _SCENARIOS
+    if name == "aliases":
+        return _ALIASES
     if name == "regressions":
         return _REGRESSIONS
     raise ValueError("Conjunto Purple Team desconhecido.")

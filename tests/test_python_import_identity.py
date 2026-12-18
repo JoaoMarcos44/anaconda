@@ -321,3 +321,55 @@ def test_context_manager_binds_its_target_after_the_input(tmp_path, statement, e
     view = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
                                   GitScope(repo, ".", tmp_path / "profile"))
     assert ("shop/cart.py" in dict(view.lines_by_path)) is expected
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("import shop.calc\nrates = shop.calc\nshop.calc = None\n"
+     "def checkout(): return rates.total()\n", True),
+    ("import shop.calc\nshop.calc = None\nrates = shop.calc\n"
+     "def checkout(): return rates.total()\n", False),
+    ("import shop.calc\nshop.calc = None\ncallback = shop.calc.total\n"
+     "def checkout(): return callback()\n", False),
+    ("from . import calc\ndef checkout(other):\n    rates = calc\n"
+     "    if other: rates.total = other\n    return calc.total()\n", False),
+    ("from . import calc\ndef checkout(other):\n    rates = calc\n"
+     "    if other: del rates.unit\n    return calc.total()\n", True),
+    ("from . import calc\ndef checkout(other):\n    rates = calc\n"
+     "    if other: del rates.total\n    callback = calc.total\n    return callback()\n", False),
+    ("from .calc import total\ncallback = total\ndef checkout(other):\n    global callback\n"
+     "    result = callback()\n    callback = other\n    return result\n", True),
+    ("from .calc import total\ncallback = total\ndef checkout(other):\n    global callback\n"
+     "    callback = other\n    return callback()\n", False),
+    ("from .other import subtotal\ndef checkout():\n    total = subtotal\n    return total()\n", False),
+])
+def test_copied_binding_lifetime_in_search_and_context(tmp_path, source, expected):
+    repo = tmp_path / "repo"
+    target = "shop/calc.py"
+    fixture_repository(repo, {target: "def total(): return 17\n", "shop/other.py": "def subtotal(): return 42\n",
+                              "shop/cart.py": source}, "Copied binding lifetime [skip ci]")
+    index = inventory(repo, ".")
+    for query in ("checkout", "calls:checkout", "callers:total"):
+        result = search_index(index, query)
+        sites = [edge["target_path"] for row in result["results"] for edge in row["relations"]]
+        assert (target in sites) is expected
+    preview = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                     GitScope(repo, ".", tmp_path / "profile"))
+    assert ("shop/cart.py" in dict(preview.lines_by_path)) is expected
+
+
+@pytest.mark.parametrize("steps, resolved", [(16, True), (17, False)])
+def test_alias_proof_is_complete_or_unresolved(tmp_path, steps, resolved):
+    repo = tmp_path / "repo"
+    chain = "".join(f"    fee{i + 1} = fee{i}\n" for i in range(steps))
+    source = f"from .calc import total as fee0\ndef checkout():\n{chain}    return fee{steps}()\n"
+    fixture_repository(repo, {"shop/calc.py": "def total(): return 17\n", "shop/cart.py": source},
+                       "Bounded assignment proof [skip ci]")
+    result = search_index(inventory(repo, "."), "callers:total")
+    assert bool(result["results"]) is resolved
+    preview = Conversation().preview("Explain total() in shop/calc.py for `checkout`", ChatSettings(),
+                                     GitScope(repo, ".", tmp_path / "profile"))
+    selected = dict(preview.lines_by_path)
+    if resolved:
+        assert set(selected["shop/cart.py"]) == set(range(1, steps + 4))
+    else:
+        assert "shop/cart.py" not in selected
