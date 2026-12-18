@@ -936,6 +936,31 @@ class Session:
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
 
+    def chat_source(self) -> GitScope | None:
+        if self.use_sources:
+            return GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config)
+        return None
+
+    def preview_prompt(self, question: str) -> None:
+        preview = self.chat.preview(question, self.chat_settings(), self.chat_source())
+        required = preview.prompt_bytes - preview.source_bytes - preview.history_bytes
+        blocks = [
+            Title("Prévia local do prompt"),
+            Field("Total", f"{preview.prompt_bytes} de {self.budget} bytes UTF-8"),
+            Field("Instruções e pergunta", f"{required} bytes UTF-8"),
+            Field("Fontes Git", f"{preview.source_bytes} bytes UTF-8"),
+            Field("Histórico", f"{preview.history_bytes} bytes UTF-8 · "
+                  f"{preview.turns} de {len(self.chat.history)} turnos"),
+        ]
+        if preview.commit:
+            blocks.append(Field("Commit", preview.commit))
+            for path, lines in preview.lines_by_path:
+                where = "arquivo inteiro" if lines is None else "linhas " + _ranges(lines)
+                blocks.append(Item(f"{_path_label(path)} ({where})"))
+        if preview.turns:
+            blocks.append(Line("Use /limpar manter 0 para retirar os turnos anteriores.", "muted"))
+        emit(*blocks, Note("Nada foi enviado.", "info"))
+
     def confirm_sources(self, context: SourceContext | None) -> bool:
         if _rich():
             emit(Field("Destino da conversa", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)))
@@ -962,7 +987,8 @@ class Session:
             print(f"Imports omitidos por estarem nas dependências, enviados se uma dependência sair, "
                   f"em {_path_label(path)}: " + ", ".join(map(str, lines)))
         if context.may_reduce:
-            subset = "parte destas linhas" if excerpts else "parte do arquivo"
+            subset = "parte destas linhas" if excerpts else (
+                "alguns destes arquivos" if len(context.paths) > 1 else "parte do arquivo")
             print(f"O limite de tamanho pode reduzir o envio a {subset}.")
         return _ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
             "enviar", "sim"}
@@ -984,7 +1010,8 @@ class Session:
             blocks.append(Note(f"Imports omitidos por estarem nas dependências, enviados se uma dependência sair, "
                                f"em {_path_label(path)}: " + ", ".join(map(str, lines)), "info"))
         if context.may_reduce:
-            subset = "parte destas linhas" if excerpts else "parte do arquivo"
+            subset = "parte destas linhas" if excerpts else (
+                "alguns destes arquivos" if len(context.paths) > 1 else "parte do arquivo")
             blocks.append(Note(f"O limite de tamanho pode reduzir o envio a {subset}.", "warn"))
         blocks.append(Line("Vale para as próximas perguntas desta conversa; /contexto off para parar.", "muted"))
         emit(*blocks)
@@ -992,7 +1019,7 @@ class Session:
     def ask(self, question: str, *, authorized: bool = False):
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
             raise ValueError(_CLIENT_MISSING)
-        source = GitScope(self.repo, self.scope, self.data_dir, self.slice_line, self.include_config) if self.use_sources else None
+        source = self.chat_source()
         confirm = (lambda _: True) if authorized else self.confirm_sources
         confirmed = []
         with _working(f"Consultando {DESTINATIONS.get(self.provider, self.provider)}") as waiting:
@@ -1141,7 +1168,6 @@ class Session:
     def read_page(self, path: str, previous=None):
         requested_line = None
         if previous:
-            self.page = None
             start = previous["next_line"]
         else:
             path, requested_line = _read_reference(path)
@@ -1151,11 +1177,11 @@ class Session:
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config,
                              tabs=_TAB)
         if previous and previous["commit"] != result["commit"]:
+            self.page = None
             emit(Note("O commit mudou. Use /ler CAMINHO para recomeçar a leitura.", "warn"))
             return
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
-        self.page = None
         rich = _rich()
         if rich:
             emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {result['total_lines']} linhas"))
@@ -1163,6 +1189,7 @@ class Session:
             emit(Line(""), Spans((("accent", _path_label(result["path"])),
                                   ("muted", f"  ·  {result['commit'][:12]}  ·  {result['total_lines']} linhas"))))
         if result["withheld"]:
+            self.page = None
             emit(Note("Arquivo ocultado pela verificação de privacidade.", "warn"))
             _fields(result["flags"])
             return
@@ -1170,8 +1197,11 @@ class Session:
             theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start), mark=requested_line))
         else:
             emit(*(_numbered(line, content) for line, content in enumerate(result["lines"], start)))
-        if result["next_line"] is not None:
-            self.page = result
+        # Advance only after a successful read and display. Ctrl+C or a Git timeout can be retried.
+        if result["next_line"] is None:
+            self.page = None
+        else:
+            self.page = {key: result[key] for key in ("commit", "path", "next_line")}
             next_line = result["next_line"]
             if self.one_shot:
                 # A copyable literal for ordinary paths in Bash, PowerShell and cmd.
@@ -1635,15 +1665,22 @@ class Session:
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         param, _ = COMMANDS[command]
+        if command == "/orcamento" and value:
+            action, *rest = value.split(maxsplit=1)
+            if action.casefold() == "prever":
+                if not rest:
+                    raise ValueError("Use /orcamento prever TEXTO.")
+                self.preview_prompt(rest[0])
+                return
         if command == "/limpar" and value:
             if self.one_shot:
                 raise ValueError("Use /limpar manter N dentro da sessão interativa.")
-            match = re.fullmatch(r"manter\s+([1-9][0-9]*)", value.strip(), re.I)
+            match = re.fullmatch(r"manter\s+(0|[1-9][0-9]*)", value.strip(), re.I)
             if not match or len(match[1]) > len(str(MAX_PAIRS)) or int(match[1]) > MAX_PAIRS:
-                raise ValueError(f"Use /limpar manter N com N de 1 a {MAX_PAIRS}.")
+                raise ValueError(f"Use /limpar manter N com N de 0 a {MAX_PAIRS}.")
             history = self.chat.history
             before = len(history)
-            del history[:-int(match[1])]
+            del history[:max(0, before - int(match[1]))]
             emit(Note(f"Turnos mantidos: {len(history)} de {before}. Contexto preservado.", "ok"))
             return
         if command == "/checkpoint":

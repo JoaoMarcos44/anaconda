@@ -15,6 +15,7 @@ from . import claude_code, codex
 from ._version import package_version as package_version
 from .bounded_io import read_limited, regular_input as regular_input
 from .calibration import score_calibration
+from .paired_controls import score_controls
 from .review import provider_capabilities, unique_object
 from .snapshot import _git_executable
 
@@ -79,6 +80,7 @@ def score(data: Any) -> dict[str, Any]:
         expected[case_id] = finding_ids(case["expected_findings"], f"case {case_id}")
 
     results = {}
+    observations = {}
     for group_id, findings_by_case in groups.items():
         if not group_id.strip() or not isinstance(findings_by_case, dict):
             raise ValueError("each group needs an ID and an object of cases")
@@ -88,8 +90,11 @@ def score(data: Any) -> dict[str, Any]:
             raise ValueError(f"group {group_id} case mismatch: missing {missing}, extra {extra}")
 
         tp = fp = fn = 0
+        recorded = {}
         for case_id, labels in expected.items():
             findings = finding_ids(findings_by_case[case_id], f"group {group_id}, case {case_id}")
+            if "paired_controls" in data:
+                recorded[case_id] = findings
             tp += len(labels & findings)
             fp += len(findings - labels)
             fn += len(labels - findings)
@@ -100,6 +105,12 @@ def score(data: Any) -> dict[str, Any]:
             "precision": tp / (tp + fp) if tp + fp else None,
             "recall": tp / (tp + fn) if tp + fn else None,
         }
+        if recorded:
+            observations[group_id] = recorded
+    if "paired_controls" in data:
+        controls = score_controls(data["paired_controls"], expected, observations)
+        for group_id, metrics in controls.items():
+            results[group_id]["paired_controls"] = metrics
     if "calibration" in data:
         calibration = score_calibration(data["calibration"], expected, set(results))
         for group_id, metrics in calibration.items():

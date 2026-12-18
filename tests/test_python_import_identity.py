@@ -1,0 +1,129 @@
+"""An attribute belongs to the imported object even when a caller uses a second alias."""
+from pathlib import Path
+
+import pytest
+
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.retrieval import search_index
+from anaconda_harness.snapshot import inventory
+
+
+def _observe(tmp_path: Path, caller, *, method=False):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {
+        "loja/calculo.py": "def total(): return 17\nclass Conta:\n    def total(self): return 42\n",
+        "loja/outro.py": "def total(): return 99\nclass Conta:\n    def total(self): return 78\n",
+        "loja/app.py": caller,
+    }, "Identidade de imports")
+    target = "método `Conta.total`" if method else "total()"
+    question = f"Confira {target} em loja/calculo.py para fechar_caixa"
+    preview = Conversation().preview(question, ChatSettings(), GitScope(repo, ".", tmp_path / "profile"))
+    included = "loja/app.py" in dict(preview.lines_by_path)
+    if not method:
+        found = search_index(inventory(repo, "."), "fechar_caixa")
+        calls = [edge for row in found["results"] for edge in row["relations"]]
+        assert all(edge["target_path"] == "loja/calculo.py" and edge["source_path"] == "loja/app.py" for edge in calls)
+        assert bool(calls) == included
+    return included
+
+
+@pytest.mark.parametrize("module, statement, expected", [
+    ("calculo", "copia.total = outra", False),
+    ("calculo", "del copia.total", False),
+    ("calculo", "copia.outra = total", True),
+    ("outro", "copia.total = outra", True),
+    ("outro", "del copia.total", True),
+    ("outro", "copia.outra = total", True),
+])
+@pytest.mark.parametrize("place", ["module", "function", "mixed", "local_alias"])
+@pytest.mark.parametrize("second, receiver", [
+    ("import loja.calculo", "loja.calculo"),
+    ("from . import calculo as soma", "soma"),
+    ("import loja.calculo as mesmo", "mesmo"),
+])
+def test_alias_and_dotted_name_resolve_to_the_same_object(tmp_path, module, statement, expected, place, second, receiver):
+    first = f"from . import {module} as copia"
+    header = "def fechar_caixa():"
+    code = {
+        "module": [first, second, statement, header],
+        "function": [header, "    " + first, "    " + second, "    " + statement],
+        "mixed": [first, statement, header, "    " + second],
+        "local_alias": [second, header, "    " + first, "    " + statement],
+    }[place]
+    source = "\n".join(code + [f"    return {receiver}.total()", ""])
+    assert _observe(tmp_path, source) is expected
+
+
+@pytest.mark.parametrize("caller", [
+    "from . import calculo as c, calculo as d\ndef fechar_caixa(c):\n    c.total = 5\n    return d.total()\n",
+    "from . import outro as c\nc.total = 5\ndef fechar_caixa():\n    from . import calculo as c\n    return c.total()\n",
+    "import loja.calculo as c\nfrom . import calculo as d\ndef mudar():\n    c.total = outra\n"
+    "def fechar_caixa(): return d.total()\n",
+    "import loja.calculo as c\nfrom . import calculo as d\n"
+    "def fechar_caixa():\n    def mudar(): c.total = outra\n    return d.total()\n",
+    "from . import calculo as c\nfrom .calculo import total as preco\nc.total = nova\n"
+    "def fechar_caixa(): return preco()\n",
+])
+def test_unrelated_writes_do_not_suppress_a_call(tmp_path, caller):
+    assert _observe(tmp_path, caller)
+
+
+@pytest.mark.parametrize("origin, mutation, expected", [
+    ("from .calculo import Conta as c", "c.total = nova", False),
+    ("from .calculo import Conta as c", "c.valor = 3", True),
+    ("from .outro import Conta as c", "c.total = nova", True),
+    ("from . import calculo as c", "c.Conta = Outra", False),
+    ("from . import calculo as c", "c.Conta.total = nova", False),
+    ("from . import calculo as c", "c.total = nova", True),
+])
+def test_method_uses_the_owning_class_and_member(tmp_path, origin, mutation, expected):
+    source = f"{origin}\nimport loja.calculo\n{mutation}\ndef fechar_caixa(): return loja.calculo.Conta().total()\n"
+    assert _observe(tmp_path, source, method=True) is expected
+
+
+_MOD = "from . import calculo as c"
+_DIRECT = "from .calculo import total as f"
+_WRITE = "c.total = nova"
+
+
+@pytest.mark.parametrize("module, local, expected", [
+    ([_MOD, _DIRECT, _WRITE], [], True),
+    ([_MOD, _WRITE, _DIRECT], [], False),
+    ([_MOD, _WRITE], [_DIRECT], False),
+    ([_MOD], [_WRITE, _DIRECT], False),
+    ([_MOD], [_DIRECT, _WRITE], True),
+    ([], [_MOD, _WRITE, _DIRECT], False),
+    ([], [_MOD, _DIRECT, _WRITE], True),
+    ([_MOD, _DIRECT], [_WRITE], True),
+    ([_MOD, "c.valor = 2", _DIRECT], [], True),
+    ([_MOD], [_WRITE + "; " + _DIRECT], False),
+    ([_MOD], [_DIRECT + "; " + _WRITE], True),
+    ([_MOD, _WRITE, _DIRECT, _WRITE], [], False),
+])
+def test_direct_import_takes_the_object_available_at_import_time(tmp_path, module, local, expected):
+    source = "\n".join([*module, "def fechar_caixa():", *("    " + s for s in local), "    return f()", ""])
+    assert _observe(tmp_path, source) is expected
+
+
+@pytest.mark.parametrize("change, before, expected", [
+    ("c.Conta = Outra", False, True),
+    ("c.Conta = Outra", True, False),
+    ("c.Conta.total = nova", False, False),
+    ("c.Conta.total = nova", True, False),
+])
+def test_direct_class_import_retains_the_class_but_not_a_replaced_method(tmp_path, change, before, expected):
+    declaration = "from .calculo import Conta as Compra"
+    steps = [change, declaration] if before else [declaration, change]
+    source = "\n".join([_MOD, *steps, "def fechar_caixa(): return Compra().total()", ""])
+    assert _observe(tmp_path, source, method=True) is expected
+
+
+@pytest.mark.parametrize("module, expected", [
+    ("import loja.calculo\nloja.calculo = outra", False),
+    ("import loja.calculo\nloja.outra = outra", True),
+    ("from . import outro as loja\nloja.calculo = outra", True),
+])
+def test_repeated_dotted_import_does_not_restore_a_replaced_package_member(tmp_path, module, expected):
+    caller = f"{module}\ndef fechar_caixa():\n    import loja.calculo\n    return loja.calculo.total()\n"
+    assert _observe(tmp_path, caller) is expected

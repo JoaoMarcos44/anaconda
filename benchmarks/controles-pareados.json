@@ -1,0 +1,33 @@
+{
+  "metadata": {
+    "synthetic": true,
+    "notice": "Exemplo fictício de registros de telemetria. Não mede um modelo ou um sistema real."
+  },
+  "cases": {
+    "build_concluido": {"expected_findings": ["recibo"]},
+    "build_agendado": {"expected_findings": []},
+    "inventario_salvo": {"expected_findings": ["registro"]},
+    "inventario_aberto": {"expected_findings": []}
+  },
+  "paired_controls": {
+    "baseline": "referencia",
+    "pairs": {
+      "build": {"positive": "build_concluido", "negative": "build_agendado", "finding": "recibo"},
+      "inventario": {"positive": "inventario_salvo", "negative": "inventario_aberto", "finding": "registro"}
+    }
+  },
+  "groups": {
+    "referencia": {
+      "build_concluido": ["recibo"],
+      "build_agendado": ["recibo"],
+      "inventario_salvo": [],
+      "inventario_aberto": []
+    },
+    "revisao": {
+      "build_concluido": ["recibo"],
+      "build_agendado": [],
+      "inventario_salvo": ["registro"],
+      "inventario_aberto": []
+    }
+  }
+}

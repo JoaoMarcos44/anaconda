@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ntpath
 import os
 from os.path import abspath
@@ -71,6 +71,13 @@ class Inventory:
     scope: str
     entries: dict[str, Entry]
     skipped: dict[str, int]
+    # Keep only the applicable ceiling for otherwise eligible files omitted by size.
+    # They participate in path disambiguation but can never be passed to read_inventory.
+    size_limits: dict[str, int] = field(default_factory=dict, repr=False)
+
+    @property
+    def resolution_paths(self):
+        return self.entries.keys() | self.size_limits.keys() if self.size_limits else self.entries.keys()
 
 
 def _scope(value: str) -> str:
@@ -341,25 +348,27 @@ def _file_limit(path: str, exact_path: str | None) -> int:
 
 
 def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[str],
-              env: dict[str, str], deadline: float, exact_path: str | None = None) -> dict[str, Entry]:
+              env: dict[str, str], deadline: float, exact_path: str | None = None) -> tuple[dict[str, Entry], dict[str, int]]:
     if not candidates:
-        return {}
+        return {}, {}
     request = b"".join(oid + b"\n" for _, oid in candidates)
     response = _run(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], env, deadline, request)
     lines = response.splitlines()
     if len(lines) != len(candidates):
         raise ValueError("Git objects could not be inspected")
-    entries = {}
+    entries, size_limits = {}, {}
     for (path, oid), line in zip(candidates, lines):
         fields = line.split(b" ")
         if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
             raise ValueError("invalid Git blob metadata")
         size = int(fields[2])
-        if size > _file_limit(path, exact_path):
+        limit = _file_limit(path, exact_path)
+        if size > limit:
             skipped["file_size"] += 1
+            size_limits[path] = limit
         else:
             entries[path] = Entry(oid.decode("ascii"), size)
-    return entries
+    return entries, size_limits
 
 
 def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counter[str],
@@ -520,8 +529,9 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
         commit = _head(root, env, deadline)
     candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config,
                                       cited_data)
-    entries = _metadata(root, candidates, skipped, env, deadline, _exact_scope(normalized, exact_python, exact_java))
-    return Inventory(root, commit, normalized, entries, dict(skipped))
+    exact = _exact_scope(normalized, exact_python, exact_java)
+    entries, size_limits = _metadata(root, candidates, skipped, env, deadline, exact)
+    return Inventory(root, commit, normalized, entries, dict(skipped), size_limits)
 
 
 def inventory(repo: Path, scope: str, *, missing_ok: bool = False,

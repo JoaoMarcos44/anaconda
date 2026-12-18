@@ -15,8 +15,8 @@ import unicodedata
 from . import envelope
 from .architecture import _aliases, _module
 from .cross_file import _C_LIKE, _PARSE_ERRORS, _layout, _normalized, _open_literal, _skip_literal, lean_rows
-from .retrieval import _function_calls, _function_locals, _module_bindings
-from .slicing import _first_parameter, _scope_binding_counts
+from .retrieval import _CallScope, _dotted_name, _function_calls, _function_locals, _module_bindings
+from .slicing import _first_parameter, _scope_binding_counts, parse_source
 
 _FOCUS_MIN_RATIO = 0.30
 _FOCUS_KEYWORDS = frozenset("""
@@ -457,7 +457,7 @@ def _target_units(suffix, source, masked, rows, leaf):
     start = found[0]
     if suffix == ".py":
         try:
-            tree = ast.parse(_normalized(source))
+            tree = parse_source(_normalized(source))
         except _PARSE_ERRORS:
             return None
         nodes = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -540,7 +540,7 @@ class _Block:
 
 def _python_blocks(source, rows, skip):
     try:
-        tree = ast.parse(_normalized(source))
+        tree = parse_source(_normalized(source))
     except _PARSE_ERRORS:
         return None
     blocks, lines = [], _normalized(source).split("\n")
@@ -812,11 +812,12 @@ class Definition:
     first: int
     signature_end: int
     last: int
+    body_columns: tuple[int, int] | None = None
 
 
 def _python_definitions(path, source):
     try:
-        tree = ast.parse(_normalized(source))
+        tree = parse_source(_normalized(source))
     except _PARSE_ERRORS:
         return []
     found = []
@@ -856,19 +857,19 @@ def _c_like_definition(suffix, text, owner):
 
 
 def _brace_pairs(masked):
-    """One pass: (line, column) of each `{` -> line of its matching `}`; unmatched braces are left out."""
+    """One pass: (line, column) of each `{` -> (line, column) of its matching `}`."""
     pairs, stack = {}, []
     for number, line in enumerate(masked, 1):
         for column, char in enumerate(line):
             if char == "{":
                 stack.append((number, column))
             elif char == "}" and stack:
-                pairs[stack.pop()] = number
+                pairs[stack.pop()] = (number, column)
     return pairs
 
 
 def _brace_span(masked, pairs, start):
-    """(line of the opening brace, line of its match) for a declaration at `start`; None for `;` first.
+    """Locations of the body braces for a declaration at `start`; None for `;` first.
 
     The signature is looked for within _HEADER_LINES lines; the body end comes from the precomputed pairs.
     """
@@ -883,7 +884,7 @@ def _brace_span(masked, pairs, start):
                 return None
             elif char == "{" and parens <= 0:
                 close = pairs.get((number, column))
-                return (number, close) if close else None
+                return ((number, column), close) if close else None
     return None
 
 
@@ -906,12 +907,13 @@ def _c_like_definitions(path, suffix, source):
         declared = None if header else _c_like_definition(suffix, text, owner)
         span = _brace_span(masked, pairs, number) if header or declared else None
         if header and span:
-            containers.append((header.group(1), span[1]))
+            containers.append((header.group(1), span[1][0]))
         elif declared and span:
             declared_owner, leaf = declared
             name = f"{declared_owner}.{leaf}" if declared_owner else leaf
-            found.append(Definition(path, name, declared_owner, leaf, number, span[0], span[1]))
-            number = span[1]
+            (signature_end, left), (last, right) = span
+            found.append(Definition(path, name, declared_owner, leaf, number, signature_end, last, (left, right)))
+            number = last
         number += 1
     return found
 
@@ -1002,9 +1004,16 @@ def _mentions(question, suffixes):
     return sorted(found)
 
 
+def _callee_mention(mention, callee):
+    _, owner, leaf, _ = mention
+    callee_owner, _, callee_leaf = callee
+    return leaf == callee_leaf and (not owner or owner == callee_owner)
+
+
 def mentions_code(question, suffixes=frozenset(), *, callee=None):
     """Whether the question writes any `Tipo.metodo` or code-like name worth looking up."""
-    return any(leaf != callee for _, _, leaf, _ in _mentions(question, suffixes))
+    target = (callee or "").replace("::", ".").rpartition(".")
+    return any(not _callee_mention(mention, target) for mention in _mentions(question, suffixes))
 
 
 def changed_mentions(question, previous, suffixes, *, explicit=None):
@@ -1016,8 +1025,8 @@ def changed_mentions(question, previous, suffixes, *, explicit=None):
         return False
     if explicit:
         # Repeating the target alone does not request another call site.
-        leaf = explicit.replace("::", ".").rsplit(".", 1)[-1]
-        if all(name == leaf for _, _, name, _ in current):
+        target = explicit.replace("::", ".").rpartition(".")
+        if all(_callee_mention(mention, target) for mention in current):
             return False
     prior = _mentions(previous, suffixes)
     return len(current) != len(prior) or any(a[1:] != b[1:] for a, b in zip(current, prior))
@@ -1037,12 +1046,14 @@ def named_definitions(question, found, suffixes=frozenset(), limit=3, *, callee=
     named = []
     seen = set()
     mentions = _mentions(question, suffixes)
+    target = (callee or "").replace("::", ".").rpartition(".")
     # Count the explicit target once, but do not resolve it again across the scope.
-    if callee and any(leaf == callee for _, _, leaf, _ in mentions):
+    if any(_callee_mention(mention, target) for mention in mentions):
         limit -= 1
-    for _, owner, leaf, fuzzy in mentions:
-        if leaf == callee:
+    for mention in mentions:
+        if _callee_mention(mention, target):
             continue
+        _, owner, leaf, fuzzy = mention
         # A later quoted mention can allow a near match that a bare word did not.
         key = (owner, leaf, fuzzy)
         if key in seen:
@@ -1076,11 +1087,12 @@ def named_definitions(question, found, suffixes=frozenset(), limit=3, *, callee=
 class PythonTargets:
     """Module names and their definitions from the same authorized lookup as the caller."""
 
-    def __init__(self, paths, found, scope):
+    def __init__(self, files, found, scope):
+        self.files = files
         self.modules = {}
         self.definitions = set()
         self.owners = {}
-        for path in paths:
+        for path in files:
             if path.casefold().endswith(".py"):
                 for name in _aliases(_module(path), scope):
                     self.modules.setdefault(name, set()).add(path)
@@ -1089,24 +1101,20 @@ class PythonTargets:
                 self.definitions.add((item.path, item.owner or item.name))
                 self.owners.setdefault(item.leaf, set()).add((item.path, item.owner))
 
-
-def _caller_imports(path, tree, function, targets):
-    """Keep the import statement with its binding so a renamed call can show its origin."""
-    imports = {}
-    for block in (tree, function):
-        statements = [node for node in block.body if isinstance(node, (ast.Import, ast.ImportFrom))]
-        if not statements:
-            continue
-        bindings = _module_bindings(path, block, targets.definitions, targets.modules)
-        for node in statements:
-            for alias in node.names:
-                name = alias.asname or alias.name.split(".")[0]
-                imports[name] = bindings.get(name), node, alias, block is function
-        # The local imports are accounted for above. Leave all other bindings
-        # in this private AST so parameters and reassignment still shadow them.
-        if block is function:
-            function.body = [node for node in function.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
-    return imports
+    def has_binding(self, path, owner, leaf):
+        """Check that the selected declaration still owns its name in the module."""
+        if (path, owner) not in self.owners.get(leaf, ()):
+            return False
+        tree = parse_source(self.files[path])
+        classes = []
+        bindings, _ = _scope_binding_counts(tree.body, classes)
+        if bindings["*"] or bindings[owner or leaf] != 1:
+            return False
+        if not owner:
+            return True
+        cls = next(node for node in classes if node.name == owner)
+        members, _ = _scope_binding_counts(cls.body, [])
+        return members[leaf] == 1 and not bindings[f"{owner}.{leaf}"]
 
 
 def _method_receiver(function):
@@ -1122,10 +1130,28 @@ def _method_receiver(function):
     return None if bindings[name] else name
 
 
+def _python_call_binding(func, path, owner, leaf, target_path):
+    """A receiver name and the import it needs, or None when it is unrelated."""
+    if isinstance(func, ast.Name) and not owner:
+        return func.id, ("definition", target_path, leaf), path == target_path and func.id == leaf
+    if not isinstance(func, ast.Attribute) or func.attr != leaf:
+        return None
+    receiver = func.value.func if owner and isinstance(func.value, ast.Call) else func.value
+    if owner:
+        if isinstance(receiver, ast.Name):
+            return receiver.id, ("definition", target_path, owner), path == target_path and receiver.id == owner
+        if not isinstance(receiver, ast.Attribute) or receiver.attr != owner:
+            return None
+        receiver = receiver.value
+    if name := _dotted_name(receiver):
+        return name, ("module", target_path, ""), False
+    return None
+
+
 def _python_calls(source, caller, owner, leaf, target_path, targets):
     """Inspect only the named function's own calls, using the same shadowing rules as search."""
     try:
-        tree = ast.parse(source)
+        tree = parse_source(source)
     except _PARSE_ERRORS:
         return [], set()
     function = next((node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1141,74 +1167,60 @@ def _python_calls(source, caller, owner, leaf, target_path, targets):
         if len(owners) != 1:
             return [], set()
         owner, = owners
+    if python_target and not targets.has_binding(target_path, owner, leaf):
+        return [], set()
     parameter = None
-    if len(candidates) > 1 and owner and caller.path == target_path and caller.owner == owner:
+    if owner and caller.path == target_path and caller.owner == owner:
         parameter = _method_receiver(function)
-    imports = _caller_imports(caller.path, tree, function, targets) if python_target else {}
-    # The selected file identifies the target, but a same-named call in another
-    # file must still be tied to it when several modules define that name.
-    require_binding = python_target and caller.path != target_path and any(
-        path != target_path and name == (owner or leaf) for path, name in targets.definitions
-    )
-    shadowed_names = _function_locals(function)
-    if parameter:
-        # Comprehension targets can still shadow the receiver inside their own scope.
-        shadowed_names.discard(parameter)
-    if python_target and caller.path != target_path and leaf not in imports:
-        # A bare call can refer to the caller module's own definition or assignment.
-        # An explicit import inside the function takes precedence over that binding.
+    scope = None
+    if python_target:
+        module = _module_bindings(caller.path, tree, targets.definitions, targets.modules)
+        scope = _CallScope(module, caller.path, function, targets.definitions, targets.modules)
+    # A unique free function may appear as a bare call in a file with no competing binding.
+    allow_bare = False
+    if scope and not owner and caller.path != target_path and not scope.origin(leaf):
         bindings, _ = _scope_binding_counts(tree.body, [])
-        if bindings[leaf]:
-            shadowed_names.add(leaf)
+        allow_bare = not (bindings[leaf] or bindings["*"]) and not any(
+            path != target_path and name == leaf for path, name in targets.definitions)
     calls, evidence = [], set()
+    shadowed_names = scope.locals if scope else _function_locals(function)
+    target_member = f"{owner}.{leaf}" if owner else leaf
+    # The first argument can still be shadowed inside a comprehension.
+    shadowed_names.discard(parameter)
     for call, shadowed in _function_calls(function, shadowed_names):
         func = call.func
-        module_class = None
-        if isinstance(func, ast.Name):
-            if python_target and owner:
-                continue
-            name, expected = func.id, ("definition", target_path, leaf)
-            if name not in imports and (name != leaf or require_binding):
-                continue
-        elif isinstance(func, ast.Attribute) and func.attr == leaf:
-            # Both Class.method() and Class().method() can name the class.
-            base = func.value.func if owner and isinstance(func.value, ast.Call) else func.value
-            receiver = base.id if isinstance(base, ast.Name) else None
-            # mod.Class.method() and mod.Class().method() name both the
-            # imported module and its class, even when the method is not unique.
-            if (owner and isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name)
-                    and base.value.id in imports):
-                receiver, module_class = base.value.id, base.attr
-            if parameter and receiver == parameter:
-                if receiver not in shadowed and isinstance(func.value, ast.Name):
-                    calls.append(call)
-                continue
-            if receiver not in imports:
-                # An unknown receiver cannot distinguish homonyms. A call in
-                # the target file may still identify its own class directly.
-                local_method = owner and caller.path == target_path and receiver == owner and receiver not in shadowed
-                if not require_binding and (len(candidates) <= 1 or local_method):
-                    calls.append(call)
-                continue
-            name, expected = receiver, ("module", target_path, "")
-        else:
+        if scope is None:
+            if (isinstance(func, ast.Name) and func.id == leaf and func.id not in shadowed
+                    or isinstance(func, ast.Attribute) and func.attr == leaf):
+                calls.append(call)
             continue
-        if name in shadowed:
+        if (parameter and isinstance(func, ast.Attribute) and func.attr == leaf
+                and isinstance(func.value, ast.Name) and func.value.id == parameter):
+            if not scope.shadowed(f"{parameter}.{leaf}", shadowed) and not scope.overwritten(target_path, target_member):
+                calls.append(call)
             continue
-        if name in imports:
-            binding, node, alias, local = imports[name]
-            if local and node.end_lineno > call.lineno:
+        resolution = _python_call_binding(func, caller.path, owner, leaf, target_path)
+        if resolution is None:
+            continue
+        name, expected, same_module = resolution
+        bare = allow_bare and isinstance(func, ast.Name) and name == leaf
+        origin = scope.origin(name)
+        if not origin and not same_module and not bare:
+            continue
+        qualified = name
+        if isinstance(func, ast.Attribute):
+            member = target_member if expected[0] == "module" else leaf
+            qualified = f"{name}.{member}"
+            captured = owner if origin and expected[0] == "definition" else ""
+            if scope.overwritten(target_path, target_member, captured=captured):
                 continue
-            if module_class:
-                if binding != expected or module_class != owner or (target_path, owner) not in candidates:
-                    continue
-            elif isinstance(func, ast.Attribute) and binding and binding[:2] == ("definition", target_path):
-                # An imported class can own the method instead of a module-level function.
-                if binding[2] != owner or binding[1:] not in candidates:
-                    continue
-            elif owner or binding != expected:
+        if scope.shadowed(qualified, shadowed):
+            continue
+        if origin:
+            if scope.resolve(name, call) != expected:
                 continue
-            if module_class or name != leaf:
+            if isinstance(func, ast.Attribute) or name != leaf:
+                node, alias = origin.statement, origin.alias
                 # Keep the import header, the binding used here and a standalone
                 # closing parenthesis. Unrelated names can crowd out the caller.
                 evidence.add(node.lineno)
@@ -1260,9 +1272,15 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
         for call in calls:
             wanted.update(_python_call_window(call, lines, caller.last, after))
     else:
+        masked = _masked(PurePosixPath(caller.path).suffix.casefold(), source)
+        if masked is None or caller.body_columns is None:
+            return {}
         pattern = re.compile(rf"(?<![\w$]){re.escape(callee_leaf)}[ \t]*(?:<[^()<>]*>[ \t]*)?!?\(")
-        calls = [n for n in range(caller.signature_end + 1, caller.last + 1)
-                 if len(lines[n - 1]) <= _MAX_LINE and pattern.search(lines[n - 1])]
+        left, right = caller.body_columns
+        calls = [n for n in range(caller.signature_end, caller.last + 1)
+                 if len(lines[n - 1]) <= _MAX_LINE and pattern.search(
+                     masked[n - 1], left + 1 if n == caller.signature_end else 0,
+                     right if n == caller.last else len(lines[n - 1]))]
         for n in calls:
             wanted.update(range(n, min(caller.last, n + after) + 1))
     if not calls:

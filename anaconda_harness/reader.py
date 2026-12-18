@@ -16,7 +16,7 @@ def _unavailable() -> ValueError:
 
 
 # Why the one requested file was left out, for display only (the error text stays the same).
-_REFUSALS = {"binary": "control", "encoding": "encoding", "extension": "type"}
+_REFUSALS = {"binary": "control", "encoding": "encoding", "extension": "type", "file_size": "size"}
 
 
 def _refused(skipped) -> ValueError:

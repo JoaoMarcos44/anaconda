@@ -82,7 +82,8 @@ _SHOWN_PARAMS = {
 
 # What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
 _SHOWN_DESCRIPTIONS = {
-    "/limpar": "limpar a conversa ou usar /limpar manter N para conservar os N turnos mais recentes e o contexto",
+    "/limpar": "limpar a conversa ou manter os N turnos mais recentes com o contexto (0 mantém só as fontes)",
+    "/orcamento": "limite em bytes UTF-8 ou /orcamento prever TEXTO para medir o prompt sem enviá-lo",
     "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho, com objetivo local opcional para /retomar",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
@@ -105,6 +106,7 @@ def shown_param(name: str) -> str:
 
 # One concrete example per main command: (in the console, from the shell).
 COMMAND_EXAMPLES = {
+    "/orcamento": ("/orcamento prever Como funciona a soma?", 'anaconda orcamento prever "Como funciona a soma?"'),
     "/analisar": ("/analisar src", "anaconda analisar ."),
     "/lentes": ("/lentes auto", "anaconda lentes auto"),
     "/investigar": ("/investigar CWE-89", "anaconda investigar CWE-89"),

@@ -497,3 +497,96 @@ def test_search_does_not_assume_a_child_of_an_ambiguous_import(repo):
     result = search(repo, "route_needle")
     assert result["coverage"]["unresolved_calls"] == 1
     assert not any(row["relations"] for row in result["results"])
+
+
+@pytest.mark.parametrize("imports, body, targets", [
+    ("import shop.core.price", "return shop.core.price.complete()", ["src/shop/core/price.py"]),
+    ("import shop.core.price", "return shop.complete()", []),
+    ("import shop.core.price", "return shop.other.price.complete()", []),
+    ("import shop.core.price as calc", "return calc.complete()", ["src/shop/core/price.py"]),
+    ("import shop.core.price as calc", "return shop.core.price.complete()", []),
+    ("import shop.core.price as calc", "return calc.price.complete()", []),
+    ("import shop.core.price\nimport shop.other.price",
+     "return shop.other.price.complete() + shop.core.price.complete()",
+     ["src/shop/core/price.py", "src/shop/other/price.py"]),
+    ("import shop.core.price\nshop = None", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core = None", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core.price = None", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core.price.complete = other", "return shop.core.price.complete()", []),
+    ("import shop.core.price", "shop.core.price.complete = other\n    return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core.price.tax = 3", "return shop.core.price.complete()", ["src/shop/core/price.py"]),
+    ("import shop\nimport shop.core.price", "return shop.core.price.complete()", ["src/shop/core/price.py"]),
+    ("import shop.core.price", "shop = None\n    return shop.core.price.complete()", []),
+    ("import shop.core.price", "return [shop.core.price.complete() for shop in itens]", []),
+    ("import shop.core.price", "return [shop for shop in shop.core.price.complete()]", ["src/shop/core/price.py"]),
+    ("import shop.core.price\nfrom x import *", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nfrom x import shop", "return shop.core.price.complete()", []),
+])
+def test_dotted_module_calls_require_the_exact_unshadowed_import(repo, imports, body, targets):
+    write(repo, "src/main.py", f"{imports}\n\ndef route_needle():\n    {body}\n")
+    write(repo, "src/shop/__init__.py", "")
+    write(repo, "src/shop/core/price.py", "def complete(): return 1\n")
+    write(repo, "src/shop/other/price.py", "def complete(): return 2\n")
+    commit(repo)
+    result = search(repo, "route_needle", "src")
+    relations = [edge for hit in result["results"] for edge in hit["relations"]]
+    assert sorted(edge["target_path"] for edge in relations) == targets
+    assert result["coverage"]["unresolved_calls"] == body.count("complete()") - len(targets)
+
+
+def test_dotted_module_rejects_an_ambiguous_package(repo):
+    write(repo, "main.py", "import shop.helper\ndef route_needle(): return shop.helper.complete()\n")
+    write(repo, "shop.py", "helper = None\n")
+    write(repo, "shop/__init__.py", "")
+    write(repo, "shop/helper.py", "def complete(): return 1\n")
+    commit(repo)
+    result = search(repo, "route_needle")
+    assert result["coverage"]["unresolved_calls"] == 1
+    assert not any(row["relations"] for row in result["results"])
+
+
+@pytest.mark.parametrize("body, confirmed_lines", [
+    ("from .helper import complete as f\n    return f()", [4]),
+    ("import src.helper as f\n    return f.complete()", [4]),
+    ("import src.helper\n    return src.helper.complete()", [4]),
+    ("from . import helper as f\n    return f.complete()", [4]),
+    ("from .helper import complete as f; return f()", [3]),
+    ("f(); from .helper import complete as f; return f()", [3]),
+    ("f(); from .helper import complete as f", []),
+    ("return f()\n    from .helper import complete as f", []),
+    ("from .other import complete as f\n    return f()", []),
+    ("from .helper import complete as f\n    f = other\n    return f()", []),
+    ("from . import helper as f\n    f.complete = other\n    return f.complete()", []),
+    ("from .helper import complete as f\n    return [f() for f in items]", []),
+    ("from .helper import complete as f\n    return [v for f in f()]", [4]),
+    ("if enabled:\n        from .helper import complete as f\n    return f()", []),
+    ("import src.other\n    return src.helper.complete()", []),
+    ("def nested():\n        from .helper import complete as f\n        return f()\n    return nested", []),
+])
+def test_local_imports_must_precede_the_call_and_keep_the_binding(repo, body, confirmed_lines):
+    write(repo, "src/main.py", f"import src.helper\nasync def route_needle():\n    {body}\n")
+    write(repo, "src/helper.py", "def complete(): return 42\n")
+    commit(repo)
+    report = search(repo, "route_needle", "src")
+    assert [rel for row in report["results"] for rel in row["relations"]] == [
+        {"kind": "calls", "source_path": "src/main.py", "source_line": line,
+         "target_path": "src/helper.py", "target_line": 1} for line in confirmed_lines
+    ]
+    assert report["coverage"]["unresolved_calls"] == report["coverage"]["examined_calls"] - len(confirmed_lines)
+
+
+@pytest.mark.parametrize("import_line, expression", [
+    ("from shop.core.helper import complete", "complete()"),
+    ("from shop.core import helper", "helper.complete()"),
+    ("import shop.core.helper", "shop.core.helper.complete()"),
+])
+@pytest.mark.parametrize("collision", ["shop.py", "shop/core.py", None])
+def test_from_import_checks_the_whole_package(repo, import_line, expression, collision):
+    write(repo, "main.py", f"{import_line}\ndef route_needle(): return {expression}\n")
+    write(repo, "shop/core/helper.py", "def complete(): return 42\n")
+    if collision:
+        write(repo, collision, "value = 42\n")
+    commit(repo)
+    report = search(repo, "route_needle")
+    assert report["coverage"]["relations"] == int(collision is None)
+    assert report["coverage"]["unresolved_calls"] == int(collision is not None)

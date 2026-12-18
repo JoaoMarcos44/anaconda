@@ -107,6 +107,8 @@ O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A ins
 
 ## Testes do projeto
 
+Para medir falsos positivos e omissões usando casos positivos e controles negativos, execute `anaconda --benchmark benchmarks/controles-pareados.json` na raiz do checkout. A comparação é offline e usa dados sintéticos. O foco opcional `/skill paired-evidence` ajuda a conferir as evidências na conversa. [Como definir e comparar os pares](docs/anaconda.md#controles-pareados)
+
 A versão 1.3 inclui um experimento reproduzível com seis casos de desenvolvimento e dez casos de avaliação. Para consultar todos os modelos inventariados, ver o tamanho da comparação e medir os componentes localmente, use os comandos abaixo.
 
 ```shell
@@ -114,6 +116,7 @@ anaconda-experiment catalog
 anaconda-experiment plan --split evaluation --repetitions 3
 anaconda-experiment plan --split controls --claude-model ID_EXATO --model ID_EXATO --repetitions 1
 anaconda-experiment offline
+anaconda-experiment context-check
 ```
 
 A execução com modelos é explícita e registra cada tentativa em um diário local. A primeira chamada real ao Sol recebeu uma recusa de autenticação. A comparação de qualidade entre modelos continua sem resultados. [Protocolo e resultados da versão 1.3](docs/experimentos.md)

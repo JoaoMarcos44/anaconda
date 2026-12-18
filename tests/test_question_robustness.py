@@ -37,6 +37,9 @@ def test_frame_names_one_scoped_file_by_component_suffix(cited, available, expec
 @pytest.mark.parametrize("question", [
     "Erro em ../estoque/deposito.go:5",
     "Erro em C:/obra/estoque/deposito.go:5:2",
+    r"Erro em C:\obra\estoque\deposito.go:5:2",
+    r"Erro em ..\estoque\deposito.go:5:2",
+    r"Erro em \\servidor\estoque\deposito.go:5:2",
 ])
 def test_frames_that_escape_or_carry_a_drive_are_ignored_not_resolved(tmp_path, question):
     revision = _revision(tmp_path, GO_FILES)
@@ -118,3 +121,67 @@ def test_python_traceback_frames_resolve_the_scoped_file(tmp_path):
                 "ZeroDivisionError: division by zero")
     context = _context(revision, question)
     assert "svc/pagamento.py" in _sent_paths(context)
+
+
+def test_windows_trace_ignores_library_and_preserves_source_line_order(tmp_path):
+    files = {
+        "src/loja total/conta.py": "def total(itens):\n    return sum(itens)\n" + "# fora\n" * 90,
+        "src/venda.py": "def pedido(itens):\n    return total(itens)\n",
+        "src/extra.py": "def ausente(): return 27\n",
+    }
+    question = ('Traceback (most recent call last):\n'
+                '  File "src\\venda.py", line 2, in pedido\n    return total(itens)\n'
+                '  File "src\\loja total\\conta.py", line 2, in total\n    x.strip()\n'
+                '  File "C:\\Python\\Lib\\site-packages\\src\\extra.py", line 1\n')
+    revision = _revision(tmp_path, files)
+    assert not conversation._question_target(question)[1]
+    context = conversation._build_context(revision, 2000, conversation._question_target(question), question=question)
+    assert context.paths == ("src/loja total/conta.py", "src/venda.py")
+    assert "return sum(itens)" in context.text and "return total(itens)" in context.text
+    assert "fora" not in context.text
+
+
+def test_mutual_recursion_targets_the_innermost_python_frame(tmp_path):
+    files = {
+        "src/a.py": "def desconto(x):\n    passo = 0.5\n    return preco(x - passo)\n" + "# fora\n" * 100,
+        "src/b.py": "def preco(x):\n    return desconto(x + 1)\n" + "# fora\n" * 100,
+    }
+    question = ('File "src/a.py", line 3, in desconto\n'
+                'File "src/b.py", line 2, in preco\n'
+                'File "src/a.py", line 2, in desconto')
+    context = conversation._build_context(_revision(tmp_path, files), 2000,
+                                          conversation._question_target(question), question=question)
+    assert context.paths == ("src/a.py", "src/b.py")
+    assert "passo = 0.5" in context.text and "return desconto(x + 1)" in context.text
+
+
+def test_repeated_outer_frame_sends_the_call_closest_to_the_failure(tmp_path):
+    source = ("def executar(x):\n    if x:\n        return executar(x - 1)\n"
+              + "    x += 1\n" * 10 + "    return finalizar(x)\n")
+    files = {"src/a.py": source, "src/b.py": "def finalizar(x):\n    return 1 / x\n"}
+    question = ('File "src/a.py", line 3, in executar\n'
+                'File "src/a.py", line 14, in executar\n'
+                'File "src/b.py", line 2, in finalizar')
+    context = conversation._build_context(_revision(tmp_path, files), 2000,
+                                          conversation._question_target(question), question=question)
+    assert dict(context.lines_by_path)["src/a.py"] == (1, 14)
+    assert "return finalizar(x)" in context.text and "return executar(x - 1)" not in context.text
+
+
+@pytest.mark.parametrize(("paths", "expected"), [
+    (["pkg/data.py", "alt/data.py", "src/pkg/data.py"], (None, 0)),
+    (["alt/data.py", "aux/data.py", "src/pkg/data.py"], ("src/pkg/data.py", 2)),
+    (["src/pkg/oldata.py", "pkg/metadata.py"], (None, 0)),
+])
+def test_longest_suffix_wins_even_after_shorter_ties(paths, expected):
+    frame = "/build/./lib/pkg/data.py"
+    assert conversation._frame_match(frame, paths) == expected
+    assert conversation._frame_match(frame, list(reversed(paths))) == expected
+
+
+def test_long_python_trace_keeps_two_nearest_callers(tmp_path):
+    files = {f"src/step{i}.py": f"def step{i}(value):\n    return value + {i}\n" for i in range(10)}
+    question = "\n".join(f'File "{name}", line 2' for name in files)
+    context = conversation._build_context(_revision(tmp_path, files), 2000,
+                                          conversation._question_target(question), question=question)
+    assert context.paths == ("src/step9.py", "src/step8.py", "src/step7.py")

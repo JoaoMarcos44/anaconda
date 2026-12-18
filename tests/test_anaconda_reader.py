@@ -441,3 +441,47 @@ def test_citations_keep_privacy_scope_policy_and_head_checks(repo, tmp_path, cap
     session.execute("/mais")
     changed = capsys.readouterr().out
     assert "O commit mudou" in changed and "alteracao_publicada" not in changed
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, ValueError])
+def test_interrupted_next_page_can_be_retried_without_storing_the_source(repo, tmp_path, monkeypatch, capsys, failure):
+    path = "src/long.py"
+    write(repo, path, "".join(f"registro_{i:03} = {i}\n" for i in range(1, 126)))
+    revision = commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+    session.execute("/ler " + path)
+    capsys.readouterr()
+
+    def interrupted(*args, **kwargs):
+        raise failure("Git operation timed out")
+
+    with monkeypatch.context() as pause:
+        pause.setattr(terminal, "read_source", interrupted)
+        if failure is KeyboardInterrupt:
+            session.execute("/mais")
+        else:
+            with pytest.raises(ValueError, match="timed out"):
+                session.execute("/mais")
+    assert session.page == {"commit": revision, "path": path, "next_line": 61}
+    session.execute("/mais")
+    page = capsys.readouterr().out
+    assert "registro_061 = 61" in page and "registro_060 = 60" not in page
+    assert session.page == {"commit": revision, "path": path, "next_line": 121}
+    session.execute("/mais")
+    assert session.page is None
+
+
+def test_next_page_discards_previous_position_after_commit_change(repo, tmp_path, capsys):
+    path = "src/long.py"
+    write(repo, path, "registro = 1\n" * 125)
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+    session.execute("/ler " + path)
+    capsys.readouterr()
+    write(repo, path, "registro = 2\n" * 125)
+    commit(repo)
+    session.execute("/mais")
+    assert "O commit mudou" in capsys.readouterr().out
+    assert session.page is None
+    session.execute("/mais")
+    assert "Nenhuma página seguinte" in capsys.readouterr().out

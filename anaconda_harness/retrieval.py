@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 from bisect import bisect_right
 from collections import defaultdict
+from dataclasses import dataclass
+from functools import cached_property
 import re
 import unicodedata
 
@@ -91,8 +93,11 @@ def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_co
         pending.extend(reversed(children))
 
 
-def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_comprehension_targets=False):
+def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_comprehension_targets=False,
+                         skip_direct_imports=False):
     for statement in node.body:
+        if skip_direct_imports and isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
         if isinstance(statement, _SCOPE):
             yield statement
         else:
@@ -107,7 +112,42 @@ def _named_binding(node: ast.AST) -> str | None:
     return None
 
 
-def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def _dotted_name(node: ast.AST) -> str:
+    """The written chain of names, never a guess about the result of a call or subscript."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return ""
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _imported_module(name, targets, *, relative=False):
+    """A static import needs a unique module and no conflicting package along the way."""
+    path, _ = _lookup_module(targets, name, relative=relative)
+    if path is None:
+        return None
+    while "." in name:
+        name = name.rpartition(".")[0]
+        parent, ambiguous = _lookup_module(targets, name, relative=relative)
+        if ambiguous:
+            return None
+        if parent:
+            package, _, filename = parent.rpartition("/")
+            if filename != "__init__.py" or not path.startswith(package + "/"):
+                return None
+    return path
+
+
+def _first_write(positions, key, location):
+    if key not in positions or location < positions[key]:
+        positions[key] = location
+
+
+def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef, *, import_writes=None) -> set[str]:
+    """With import tracking, collect attribute writes separately and leave direct imports to the resolver."""
     args = node.args
     names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
     names.update(param.name for param in getattr(node, "type_params", ()))
@@ -115,11 +155,17 @@ def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         names.add(args.vararg.arg)
     if args.kwarg:
         names.add(args.kwarg.arg)
-    for item in _function_body_nodes(node, skip_comprehension_targets=True):
+    # Direct imports can be tracked with their source positions. Conditional imports still shadow names.
+    for item in _function_body_nodes(node, skip_comprehension_targets=True, skip_direct_imports=import_writes is not None):
         if binding := _named_binding(item):
             names.add(binding)
         elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
             names.add(item.id)
+        elif isinstance(item, ast.Attribute) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            member = _dotted_name(item)
+            names.add(member)
+            if import_writes is not None:
+                _first_write(import_writes, member, (item.lineno, item.col_offset))
         elif item is not node and isinstance(item, (*_FUNCTION, ast.ClassDef)):
             names.add(item.name)
         elif isinstance(item, (ast.Global, ast.Nonlocal)):
@@ -158,9 +204,22 @@ def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str
         pending.extend(reversed(children))
 
 
+@dataclass
+class _Bindings:
+    names: dict[str, tuple[str, str, str]]
+    writes: dict[str, tuple[int, int]]
+    imports: dict[str, _Import]
+
+    @cached_property
+    def changed(self):
+        return _written_members(self.writes, self.names.get)
+
+
 def _module_bindings(path, tree, definitions, targets):
     """Resolve simple, unique module bindings; invalid or competing bindings stay unknown."""
     bindings = defaultdict(list)
+    packages = defaultdict(list)
+    writes = {}
     module = _module(path)
     wildcard = False
 
@@ -174,13 +233,17 @@ def _module_bindings(path, tree, definitions, targets):
             add(statement.name, None)
         elif isinstance(statement, ast.Import):
             for alias in statement.names:
-                bound = alias.asname or alias.name.split(".")[0]
-                dest = _lookup_module(targets, alias.name)[0] if alias.asname or "." not in alias.name else None
-                add(bound, ("module", dest, "") if dest else None)
+                if not alias.asname:
+                    packages[alias.name.partition(".")[0]].append(alias.name)
+                else:
+                    dest = _imported_module(alias.name, targets)
+                    add(alias.asname, ("module", dest, "") if dest else None)
         elif isinstance(statement, ast.ImportFrom):
             base = _relative_base(path, module, statement)
             relative = bool(statement.level)
             parent, ambiguous = _lookup_module(targets, base, relative=relative) if base else (None, False)
+            if parent and _imported_module(base, targets, relative=relative) is None:
+                ambiguous = True
             for alias in statement.names:
                 if alias.name == "*":
                     wildcard = True
@@ -190,7 +253,7 @@ def _module_bindings(path, tree, definitions, targets):
                 if base and not ambiguous:
                     if parent and (parent, alias.name) in definitions:
                         options.append(("definition", parent, alias.name))
-                    child, _ = _lookup_module(targets, base + "." + alias.name, relative=relative)
+                    child = _imported_module(base + "." + alias.name, targets, relative=relative)
                     if child:
                         options.append(("module", child, ""))
                 add(bound, options[0] if len(options) == 1 else None)
@@ -200,6 +263,8 @@ def _module_bindings(path, tree, definitions, targets):
                     add(binding, None)
                 elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
                     add(item.id, None)
+                elif isinstance(item, ast.Attribute) and isinstance(item.ctx, (ast.Store, ast.Del)):
+                    _first_write(writes, _dotted_name(item), (item.lineno, item.col_offset))
                 elif isinstance(item, (ast.Import, ast.ImportFrom)):
                     for alias in item.names:
                         if alias.name == "*":
@@ -209,9 +274,130 @@ def _module_bindings(path, tree, definitions, targets):
                 elif isinstance(item, (*_FUNCTION, ast.ClassDef)):
                     add(item.name, None)
     if wildcard:
-        return {}
-    return {name: values[0] for name, values in bindings.items()
-            if len(values) == 1 and values[0] is not None}
+        return _Bindings({}, writes, _import_origins(tree, {}))
+    # Imports of sibling modules can share a package. Any other binding of
+    # that root makes the entire chain uncertain.
+    for root, modules in packages.items():
+        if root in bindings:
+            del bindings[root]
+            continue
+        for name in modules:
+            dest = _imported_module(name, targets)
+            if dest:
+                add(name, ("module", dest, ""))
+    unique = {name: values[0] for name, values in bindings.items()
+              if len(values) == 1 and values[0] is not None}
+    return _Bindings(unique, writes, _import_origins(tree, unique))
+
+
+@dataclass(frozen=True)
+class _Import:
+    binding: tuple[str, str, str] | None
+    statement: ast.Import | ast.ImportFrom
+    alias: ast.alias
+    local: bool
+
+    def at(self, call):
+        node = self.statement
+        if self.local and call is not None and (node.end_lineno, node.end_col_offset) > (call.lineno, call.col_offset):
+            return None
+        return self.binding
+
+
+def _import_origins(block, names):
+    """Retain the origin of each import, including unresolved names that rule out an outer binding."""
+    local = isinstance(block, _FUNCTION)
+    imports = {}
+    for node in block.body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        for alias in node.names:
+            name = alias.asname or alias.name
+            imports[name] = _Import(names.get(name), node, alias, local)
+            # A dotted import also binds its root, never the bare name of its last component.
+            if "." in name:
+                imports.setdefault(name.partition(".")[0], _Import(None, node, alias, local))
+    return imports
+
+
+def _written_members(writes, resolve, shadowed=()):
+    """Key an attribute write by its imported file and member, independent of alias spelling."""
+    modified = {}
+    for name, location in writes.items():
+        if "." not in name or name.partition(".")[0] in shadowed:
+            continue
+        prefix = name.rpartition(".")[0]
+        while prefix:
+            binding = resolve(prefix)
+            if binding:
+                _, path, owner = binding
+                member = name[len(prefix) + 1:]
+                _first_write(modified, (path, f"{owner}.{member}" if owner else member), location)
+                break
+            prefix = prefix.rpartition(".")[0]
+    return modified
+
+
+class _CallScope:
+    """Resolve calls against the same imports and member changes for search and prompt selection."""
+
+    def __init__(self, module, path, function, definitions, targets):
+        self.module = module
+        self.imports = {}
+        if any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in function.body):
+            self.imports = _module_bindings(path, function, definitions, targets).imports
+        writes = {}
+        self.locals = _function_locals(function, import_writes=writes)
+        self.changed = _written_members(writes, self._binding, self.locals)
+
+    def origin(self, name):
+        if name.partition(".")[0] in self.imports:
+            return self.imports.get(name)
+        return self.module.imports.get(name)
+
+    def _binding(self, name, call=None):
+        if name.partition(".")[0] in self.imports:
+            origin = self.imports.get(name)
+            return origin.at(call) if origin else None
+        return self.module.names.get(name)
+
+    def resolve(self, name, call):
+        binding = self._binding(name, call)
+        if not binding or binding[0] != "definition":
+            return binding
+        origin = self.origin(name)
+        if origin is None:
+            return binding
+        # A direct import keeps the object bound at that statement. A subsequent
+        # assignment to the module attribute doesn't change the imported object.
+        key = binding[1], binding[2]
+        if origin.local and key in self.module.changed:
+            return None
+        first = (self.changed if origin.local else self.module.changed).get(key)
+        if first and first < (origin.statement.lineno, origin.statement.col_offset):
+            return None
+        return binding
+
+    def shadowed(self, name, local):
+        """Local imports replace the outer spelling, even if the two modules differ."""
+        local_root = name.partition(".")[0] in self.imports
+        while name:
+            if name in local:
+                return True
+            if name in self.module.writes:
+                # Importing the same dotted module again doesn't restore a replaced package member.
+                origin = self.imports.get(name)
+                if not local_root or (origin and origin.binding and origin.binding == self.module.names.get(name)):
+                    return True
+            name = name.rpartition(".")[0]
+        return False
+
+    def overwritten(self, path, member, *, captured=""):
+        while member and member != captured:
+            if (path, member) in self.changed or (path, member) in self.module.changed:
+                return True
+            member = member.rpartition(".")[0]
+        return False
 
 
 def _parsed_python(files, scope):
@@ -259,7 +445,7 @@ def _parsed_python(files, scope):
             targets[alias].add(path)
     bindings = {path: _module_bindings(path, tree, definitions, targets)
                 for path, tree in trees.items()}
-    return functions, definitions, bindings, counts
+    return functions, definitions, bindings, targets, counts
 
 
 def search_index(index: snapshot.Inventory, query: str) -> dict:
@@ -288,7 +474,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         else:
             files[path] = text
 
-    functions, definitions, bindings, parse_counts = _parsed_python(files, index.scope)
+    functions, definitions, bindings, targets, parse_counts = _parsed_python(files, index.scope)
     lines_by_path = {path: physical_lines(text) for path, text in files.items()}
     candidates = {}
     seed_lines = defaultdict(list)
@@ -340,22 +526,25 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         node = definitions.get((source, name))
         if node is None or node.lineno != lineno:
             continue
-        for item, local in _function_calls(node, _function_locals(node)):
+        scope = _CallScope(bindings[source], source, node, definitions, targets)
+        for item, local in _function_calls(node, scope.locals):
             if relation_count >= MAX_RELATIONS:
                 relations_limited = True
                 break
             examined_calls += 1
             target = None
             if isinstance(item.func, ast.Name) and item.func.id not in local:
-                binding = bindings[source].get(item.func.id)
+                binding = scope.resolve(item.func.id, item)
                 if binding and binding[0] == "definition":
                     target = (binding[1], binding[2])
-            elif (isinstance(item.func, ast.Attribute) and isinstance(item.func.value, ast.Name)
-                  and item.func.value.id not in local):
-                binding = bindings[source].get(item.func.value.id)
-                if binding and binding[0] == "module":
+            elif isinstance(item.func, ast.Attribute):
+                receiver = _dotted_name(item.func.value)
+                binding = scope.resolve(receiver, item)
+                if (binding and binding[0] == "module"
+                        and not scope.shadowed(f"{receiver}.{item.func.attr}", local)
+                        and not scope.overwritten(binding[1], item.func.attr)):
                     target = (binding[1], item.func.attr)
-            if target and bindings[target[0]].get(target[1]) != ("definition", *target):
+            if target and bindings[target[0]].names.get(target[1]) != ("definition", *target):
                 target = None
             definition = definitions.get(target) if target else None
             if definition is None:

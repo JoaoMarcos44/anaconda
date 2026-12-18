@@ -92,6 +92,13 @@ def _processo_vivo(pid: int) -> bool:
             return False
         except PermissionError:
             return True
+        if sys.platform.startswith("linux"):
+            try:
+                # Um zumbi ainda responde a kill(pid, 0), mas não usa mais o worktree.
+                estado = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2]
+                return not estado.startswith((b"Z ", b"X "))
+            except OSError:
+                pass  # /proc pode não estar montado ou acessível.
         return True
     # Nunca os.kill(pid, 0) no Windows: lá ele termina o processo.
     from ctypes import wintypes

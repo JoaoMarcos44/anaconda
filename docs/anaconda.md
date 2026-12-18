@@ -66,7 +66,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. Mesmo desligado, um arquivo de dados citado por caminho na pergunta pode ir; arquivos citados só por literal no código e caminhos ocultos exigem `/config on`. |
 | `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
 | `/cache` | Mostrar os bytes do último prompt, do contexto e do histórico, as reutilizações locais e os tokens informados pelo provedor na última resposta. |
-| `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
+| `/limpar [manter N]` | Sem argumentos, descartar a conversa, o histórico da barra de entrada e as fontes aprovadas. Com `manter N`, conservar as fontes e os N turnos mais recentes. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
 | `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
@@ -75,7 +75,8 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
 | `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
 | `/daybreak` (ou `/daybreak status`) e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
-| `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
+| `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
+| `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
 | `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado; mostrar até duas origens por destino, relações omitidas e chamadas sem resolução. |
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
@@ -127,6 +128,9 @@ A tela identifica o recorte e mostra como abrir a linha inteira.
 A leitura respeita a política e o escopo ativos. Arquivos com sinais de privacidade
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
+
+A leitura local admite até 48 KiB por arquivo. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a mensagem informa o limite da captura. Aumentar o orçamento do prompt não altera esse limite. Para recortes de arquivos maiores, veja as condições de Python e Java abaixo.
+
 Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser usada
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
 No console, você também pode completar o caminho com Tab e acrescentar a linha depois das aspas, como em `/ler "src/total mensal.py":61`.
@@ -163,7 +167,17 @@ anaconda "Como funciona /plano?"
 anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?" --format json
 ```
 
-O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. A busca por nome em um diretório exige uma declaração no lote autorizado. Para caminhos com espaços ou pontuação, coloque o caminho completo entre aspas, como `"src\pasta com espaco\nota (final), v1.py"`, ou selecione-o com `/escopo`. Em listas, separe caminhos Windows por vírgula e espaço ou coloque cada caminho entre aspas; após um rótulo de uma letra, use espaço antes das aspas para não parecer uma unidade. Na pergunta, `:12` após um caminho com barras invertidas identifica o arquivo inteiro; para usar a fatia da linha, selecione o arquivo com `/escopo` usando barras `/` e execute `/fatiar 12`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
+O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. Cada pergunta admite até 256 KiB e precisa caber no orçamento. A seleção geral de fontes ocupa até metade dos bytes disponíveis após as instruções. Ao citar um arquivo ou uma função como `nome()`, a seleção pode usar o espaço que sobra após as instruções e a pergunta. A busca por nome em um diretório exige uma declaração no lote autorizado.
+
+Para caminhos com espaços ou pontuação, coloque o caminho completo entre aspas, como `"src\pasta com espaco\nota (final), v1.py"`, ou selecione-o com `/escopo`. Em listas, separe caminhos Windows por vírgula e espaço ou coloque cada caminho entre aspas. Após um rótulo de uma letra, use espaço antes das aspas para não parecer uma unidade.
+
+Na pergunta, `src\loja.py:12` identifica o arquivo inteiro. Um traceback como `File "src\loja.py", line 12` ou uma referência com linha e coluna como `src\loja.py:12:4` permite localizar a função da linha 12. Use caminhos relativos ao repositório. O harness ignora referências de rastros com unidade de disco, prefixo de rede ou `..` ao identificar arquivos. Para escolher uma fatia por linha, use `/escopo src/loja.py` e `/fatiar 12`.
+
+O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Alterar a seleção de fontes exige nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes obrigatórias exceder o limite, o console informa o erro.
+
+Para conferir o tamanho antes de enviar, use `/orcamento prever Como funciona total() em src/loja.py?`. A prévia usa a mesma seleção e o mesmo ajuste ao limite da pergunta real. Mostra o commit, os arquivos e as linhas que cabem, além dos bytes UTF-8 das instruções com a pergunta, das fontes e do histórico. A prévia é local, dispensa o cliente do provedor e preserva a conversa. O envio seguinte verifica de novo o commit, a política e a autorização. Para uma prévia avulsa no terminal, execute `anaconda orcamento prever "Como funciona total() em src/loja.py?" --repo . --scope src`.
+
+No console, `/limpar manter 0` remove os turnos anteriores das próximas perguntas e preserva as fontes aprovadas. Use `/limpar manter 2` para conservar apenas os dois turnos mais recentes. O valor pode ir de 0 a 8. As medidas da última resposta continuam disponíveis em `/cache`.
 
 Recortes numerados seguem para o provedor em texto compacto, aberto por uma legenda única. Cada arquivo começa com `@@ caminho (papel)`, como `alvo` ou `dependência`. Cada linha enviada aparece como `n|texto`, com o número físico da linha no arquivo, e `…` marca as linhas omitidas entre duas linhas enviadas. Nomes sem definição enviada aparecem em `sem definição: Nome (tipo, motivo)`; o rótulo `nomes externos` do alvo omite nomes cuja definição vai no mesmo envio. Um bloco de dependência não traz os próprios imports nem a linha `package`, exceto re-exportações, imports renomeados, sem nomes ou de `__future__`. Do alvo sai o import cujos nomes usados têm bloco de dependência no envio; a confirmação lista essas linhas, que voltam se o orçamento tirar o bloco. Dentro de uma linha, quebras de linha, outros caracteres de controle (exceto tabulação) e caracteres invisíveis de largura zero ou de direção do texto aparecem como `\U{hex}` (por exemplo `\U{2028}` ou `\U{202E}`). Uma barra invertida seguida de `U{` aparece como `\U{5C}`. No caminho do cabeçalho, `(` aparece como `\U{28}`, e no rótulo `sem definição`, `;` aparece como `\U{3B}`. Assim, o conteúdo de um arquivo não consegue simular um cabeçalho nem a linha de outro arquivo. Arquivos inteiros sem recorte continuam em JSON. A confirmação lista os mesmos caminhos e linhas enviados.
 
@@ -231,7 +245,13 @@ anaconda --repo . --scope .github/workflows --include-config --authorized --priv
 anaconda --repo . --scope anaconda_harness/schema.json --include-config --authorized --index
 ```
 
-`--include-config` e `/config on` habilitam arquivos JSON, TOML ou YAML escolhidos por caminho. Na conversa, com a configuração desligada, um arquivo JSON, TOML, YAML, `.properties` ou `go.mod` citado por caminho na própria pergunta é escolha explícita do operador e entra no contexto, numerado e sujeito à confirmação; caminhos ocultos (como `.github/...`) e nomes ou rótulos sensíveis continuam fora. Arquivos de dados nomeados apenas por um literal de caminho no código enviado (por exemplo `open("config/limites.json")`) só entram com `--include-config` ou `/config on`; desligada, a referência é ignorada em silêncio. Com `/config on`, um alvo Go recebe ainda só a linha `go X.Y` do `go.mod` mais próximo; nenhuma outra linha desse arquivo é enviada. O escopo literal `.github/workflows` inclui seus arquivos YAML diretos. Um escopo amplo como `.` conserva o inventário padrão de código. Filtros de nomes sensíveis, política, objetos Git, links, tamanho, codificação e privacidade continuam ativos. A leitura local passa pelo filtro de conteúdo. Regras AST trabalham com Python. A análise de uma configuração depende de leitura textual ou da revisão autorizada do lote.
+`--include-config` e `/config on` habilitam arquivos JSON, TOML ou YAML escolhidos por caminho. O escopo literal `.github/workflows` inclui seus arquivos YAML diretos. Um escopo amplo como `.` conserva o inventário padrão de código.
+
+Na conversa, citar o caminho de um JSON, TOML, YAML, `.properties` ou `go.mod` na pergunta seleciona as linhas não vazias do arquivo, numeradas e sujeitas à confirmação. Isso também funciona com `/config off`, que exclui caminhos ocultos. O contexto inclui cada arquivo uma vez e avisa quando um dado citado não foi localizado. Ao reduzir o contexto, o harness preserva os dados pedidos e os avisos de ausência. Se o obrigatório ultrapassar o orçamento, o envio para e você pode conferir o tamanho com `/orcamento prever TEXTO`.
+
+Arquivos de dados nomeados apenas por um literal de caminho no código, como `open("config/limites.json")`, só entram com `--include-config` ou `/config on` e se houver espaço. Para um alvo Go, a inclusão automática do `go.mod` mais próximo se limita à linha `go X.Y`. O pedido explícito do arquivo na pergunta tem prioridade.
+
+Continuam ativos os filtros de nomes sensíveis, política, objetos Git, links, tamanho, codificação e privacidade. A leitura local passa pelo filtro de conteúdo. Regras AST trabalham com Python. A análise de uma configuração depende de leitura textual ou da revisão autorizada do lote.
 
 ## Política e privacidade
 
@@ -302,6 +322,32 @@ No console, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da funç
 Após um novo commit, `--compare` faz uma rechecagem local. No console, selecione o mesmo repositório e escopo da auditoria antes de usar `/comparar AUDIT_ID`. O resultado diferencia trecho na mesma linha, trecho movido, evidência alterada, ocorrência ambígua e arquivo fora da cobertura. A mudança de um trecho nunca promove o achado para `PATCHED` automaticamente.
 
 ## Avaliar o harness
+
+### Controles pareados
+
+Para conferir se uma revisão distingue um sinal de um caso parecido em que ele deve faltar, use dois registros já avaliados. A inspiração no [Atomic Red Team](https://github.com/redcanaryco/atomic-red-team) é organizar testes pequenos, identificáveis e reproduzíveis. Aqui a comparação é local e opera apenas sobre rótulos. Não há importação ou execução de testes externos.
+
+Na raiz do checkout, experimente os [registros sintéticos de build e inventário](../benchmarks/controles-pareados.json).
+
+```shell
+anaconda --benchmark benchmarks/controles-pareados.json
+```
+
+O mesmo arquivo funciona com `/benchmark benchmarks/controles-pareados.json` no console. No exemplo, a referência registrou um recibo antes da conclusão do build e omitiu o registro do inventário salvo. A revisão fictícia acerta os dois pares. Esses valores ilustram o formato e não medem um modelo.
+
+Para usar suas próprias observações, acrescente `paired_controls` ao formato de [precisão e recall](#precisão-e-recall). Em `pairs`, dê a cada par um ID de até 80 caracteres com letras e números ASCII, ponto, hífen ou sublinhado, começando por letra ou número. Cada par tem três campos.
+
+| Campo | Significado |
+|---|---|
+| `positive` | ID de um caso em que o gabarito exige o sinal |
+| `negative` | ID de um caso em que o gabarito exclui o mesmo sinal |
+| `finding` | Rótulo exato do sinal nos dois casos |
+
+Registre o que cada grupo observou em todos os casos. Use `[]` somente quando a avaliação foi concluída e nenhum sinal apareceu. Sem observação, mantenha o ensaio inconclusivo fora do cálculo. O avaliador rejeita grupos incompletos, pares incompatíveis com o gabarito e a repetição da mesma combinação de caso e sinal. O limite é de 100 mil comparações de par e grupo por arquivo.
+
+O grupo mantém as métricas sobre todos os achados. Em `paired_controls`, cada par tem uma oportunidade positiva e uma negativa para o sinal escolhido. `passed` conta os pares com ambas corretas. `missed` lista omissões e `false_positives` lista alertas no controle negativo. Um par pode aparecer nas duas listas. Sem alertas, a precisão é `null`. Para comparar as listas, indique em `baseline` o nome de um grupo de referência de até 80 caracteres. Cada outro grupo mostrará em `regressions` e `recoveries` os erros novos e os resolvidos, inclusive quando a precisão total fica igual.
+
+Na conversa ou revisão, o foco opcional `/skill paired-evidence` pede evidências dos dois casos e orienta o assistente a marcar a análise como inconclusiva quando faltarem registros. Use `/skill off` para remover o foco. O benchmark funciona sem essa habilidade, não envia os registros ao provedor e não os adiciona ao histórico da conversa.
 
 ### Calibração de probabilidades
 

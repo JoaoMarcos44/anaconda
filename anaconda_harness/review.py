@@ -69,6 +69,10 @@ SKILLS = {
         "inferência estática e observação independente de transferência."
     ),
     "evidence-review": "Confira se cada citação sustenta a observação e descreva a informação que falta.",
+    "paired-evidence": (
+        "Compare os registros do caso positivo e do controle negativo para o mesmo sinal. "
+        "Cite a evidência de cada um. Separe falso positivo de omissão. Sem ambos, marque inconclusivo."
+    ),
     "false-positive-check": "Procure validações, contratos e explicações alternativas que possam invalidar cada hipótese.",
     "regression-review": "Identifique comportamentos que uma correção deve preservar e casos de teste correspondentes.",
     "responsible-disclosure": "Formule cada observação para o mantenedor com evidência mínima, incerteza e correção.",
