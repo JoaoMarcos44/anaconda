@@ -324,7 +324,7 @@ def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
 def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
-                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime", "locals", "spacing")]
+                  for name in ("core", "regressions", "aliases", "labels", "exports", "lifetime", "locals", "spacing", "chains")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -616,3 +616,18 @@ def test_tight_spacing_budget_distinguishes_a_partial_caller_from_a_miss(capsys)
     assert small["incomplete_evidence"] == ["comment-weight"] and not small["extra_evidence"]
     assert result["budget_changes"][0]["recoveries"] == {"incomplete_evidence": ["comment-weight"]}
     assert not result["groups"]["prompt_2400"]["incomplete_evidence"]
+
+
+def test_chain_suite_keeps_the_shared_value_and_rejects_an_overwritten_member(capsys):
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-7d1de9a.json"
+    args = ["--suite", "chains", "--strict", "--breakdown"]
+    report = _run(capsys, *args, "--baseline", str(reference))
+    for name, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 6
+        assert report["comparison"]["changes"][name] == {"recoveries": {
+            "missed": ["chain-capture", "chain-export", "chain-local", "chain-module", "chain-source"],
+            "false_positives": ["chain-write"],
+        }}
+    export = _run(capsys, *args, "--scenario", "chain-export")
+    for preview in export["evidence"]["controls"]["positive"]["previews"].values():
+        assert preview["selected_lines"]["shop/__init__.py"] == [1, 2]

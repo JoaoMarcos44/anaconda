@@ -419,10 +419,56 @@ _SPACING = {
 }
 
 
+_CHAIN_IMPORT = "from . import calc as rates, other as backup\n"
+_CHAINS = {
+    "chain-local": Scenario(
+        "Assign one import to two local names, then call the first one.",
+        "Retain the import, the shared assignment and the correct local call.",
+        _IMPORT + "def checkout():\n    charge = keep = fee\n    return charge()\n",
+        "from .other import total as fee\ndef checkout():\n    charge = keep = fee\n    return charge()\n",
+        anchor="charge()", proof=((CALLER, 3),),
+    ),
+    "chain-module": Scenario(
+        "Share a module between three names and delete the first name.",
+        "Resolve the last name after its sibling disappears.",
+        _CHAIN_IMPORT + "a = b = c = rates\ndel a\ndef checkout(): return c.total()\n",
+        _CHAIN_IMPORT + "a = b = c = backup\ndel a\ndef checkout(): return c.total()\n",
+        anchor="c.total()", proof=((CALLER, 2),),
+    ),
+    "chain-source": Scenario(
+        "Replace the source name while capturing a member into two local names.",
+        "Read the original member once before updating either name.",
+        _CHAIN_IMPORT + "def checkout():\n    unit = rates\n    unit = fee = unit.total\n    return fee()\n",
+        _CHAIN_IMPORT + "def checkout():\n    unit = backup\n    unit = fee = unit.total\n    return fee()\n",
+        proof=((CALLER, 3), (CALLER, 4)),
+    ),
+    "chain-capture": Scenario(
+        "Move an attribute replacement across a shared capture.",
+        "Only a capture before the replacement preserves the original function.",
+        _CHAIN_IMPORT + "unit = fee = rates.total\nrates.total = backup.total\ndef checkout(): return fee()\n",
+        _CHAIN_IMPORT + "rates.total = backup.total\nunit = fee = rates.total\ndef checkout(): return fee()\n",
+        proof=((CALLER, 2),),
+    ),
+    "chain-write": Scenario(
+        "Change the member through the second name of a shared local module.",
+        "Reject a call through the original module if its member has changed.",
+        _CHAIN_IMPORT + "def checkout():\n    unit = copy = backup\n    copy.total = backup.total\n    return rates.total()\n",
+        _CHAIN_IMPORT + "def checkout():\n    unit = copy = rates\n    copy.total = backup.total\n    return rates.total()\n",
+        anchor="rates.total()",
+    ),
+    "chain-export": _assigned_export(
+        "Expose an imported function under two names in the package initializer.",
+        "Include both package lines that prove which function was exported.",
+        "from .calc import total\nfee = price = total\n",
+        "from .other import total\nfee = price = total\n", (1, 2),
+    ),
+}
+
+
 _SUITES = {
     "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES,
     "labels": _LABELS, "exports": _EXPORTS, "lifetime": _LIFETIME, "locals": _LOCALS,
-    "spacing": _SPACING,
+    "spacing": _SPACING, "chains": _CHAINS,
 }
 SUITE_NAMES = (*_SUITES, "all")
 

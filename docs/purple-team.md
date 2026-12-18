@@ -12,7 +12,8 @@ Use `anaconda-experiment purple-team` para testar se mudanças pequenas no códi
 | [`lifetime`](#nomes-temporários) | 6 | Cópias e escritas antes da troca de um nome |
 | [`locals`](#nomes-locais-que-mudam-de-valor) | 6 | Reutilização de nomes dentro de uma função |
 | [`spacing`](#comentários-e-linhas-em-branco) | 5 | Retornos separados da chamada e peso de comentários |
-| `all` | 46 | União dos conjuntos anteriores |
+| [`chains`](#atribuições-encadeadas) | 6 | Uma origem comum para dois ou mais nomes |
+| `all` | 52 | União dos conjuntos anteriores |
 
 Basta ter o pacote instalado e Git disponível. O comando cria dois commits locais por cenário e reutiliza cada commit em todos os orçamentos. A busca lê os arquivos estaticamente. Nenhum exemplo é importado ou executado. Os repositórios e perfis temporários são removidos ao terminar, inclusive se a medição falhar. O comando não consulta provedores.
 
@@ -110,7 +111,7 @@ Os formatos de texto e HTML também mostram a comparação quando há vários or
 anaconda-experiment purple-team --suite spacing --scenario comment-weight --budget-bytes 2050 --budget-bytes 2400 --format compact
 ```
 
-Em uma medição com 46 pares e os três orçamentos padrão, `cl100k_base` contou 4.690 tokens no relatório com `--breakdown` e 168 no resumo da mesma medição. A diferença só se aplica a quem usa a saída como contexto. Os 92 prompts de cada orçamento custaram 58.739, 59.182 e 60.415 tokens, respectivamente. O menor total aprovado ocorreu com 2.400 bytes por prompt. A qualidade de uma resposta real pode depender de linhas opcionais presentes apenas com mais espaço.
+Na revisão `7d1de9a`, com 46 pares e os três orçamentos padrão, `cl100k_base` contou 4.690 tokens no relatório com `--breakdown` e 168 no resumo da mesma medição. A diferença só se aplica a quem usa a saída como contexto. Os 92 prompts de cada orçamento custaram 58.739, 59.182 e 60.415 tokens, respectivamente. O menor total aprovado ocorreu com 2.400 bytes por prompt. A qualidade de uma resposta real pode depender de linhas opcionais presentes apenas com mais espaço.
 
 ## Ler o relatório sem rede
 
@@ -193,7 +194,21 @@ anaconda-experiment purple-team --suite aliases --scenario copy-reexport --budge
 
 A [referência em 1c4574c](../benchmarks/purple-team-1c4574c.json) usa os mesmos exemplos e orçamentos sem contagem de tokens. Em cada orçamento faltavam sete chamadas e aparecia uma chamada indevida por escrita em outra referência ao mesmo módulo. Com a correção foram incluídas as oito chamadas certas e excluídas as oito negativas. Com `cl100k_base`, o custo dos 16 prompts passou de 9.646 para 10.145 tokens por orçamento. O aumento inclui a evidência recuperada.
 
-A análise estática segue atribuições diretas com destino único e até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Se uma cadeia ultrapassar o limite, ela ainda pode indicar que um membro foi substituído. A cadeia incompleta não comprova uma chamada. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
+A análise estática segue atribuições diretas a nomes simples, com até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Se uma cadeia ultrapassar o limite, ela ainda pode indicar que um membro foi substituído. A cadeia incompleta não comprova uma chamada. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
+
+## Atribuições encadeadas
+
+Em `unit = charge = unit.total`, o Python avalia `unit.total` uma vez, antes de substituir `unit`. Os dois nomes recebem a mesma função. Já em `first = second = rates`, os nomes se referem ao mesmo módulo. Uma escrita em `second.total` também altera o que `first.total` e `rates.total` vão chamar.
+
+```sh
+anaconda-experiment purple-team --suite chains --baseline benchmarks/purple-team-7d1de9a.json --breakdown --strict --format text
+anaconda-experiment purple-team --suite chains --scenario chain-source --format text
+anaconda-experiment purple-team --suite chains --scenario chain-write --format text
+```
+
+Os seis pares exercitam atribuições locais, nomes de módulo, reuso do nome da origem, ordem de captura, escrita por outro nome e reexportação por pacote. A linha da atribuição conta uma vez no limite de 16 linhas mesmo quando há vários destinos. A regra exige nomes simples à esquerda e uma referência direta à direita. O desempacotamento e os destinos mistos, como uma combinação de nome e atributo, ficam fora dessa regra.
+
+Na [referência de 7d1de9a](../benchmarks/purple-team-7d1de9a.json), faltavam cinco chamadas e uma ligação indevida aparecia nas três buscas e em cada prévia. Os seis positivos e os seis negativos passaram após a correção. As chamadas recuperadas acrescentaram 419 tokens e a exclusão da relação incorreta retirou 74. Os 12 prompts passaram de 7.276 para 7.621 tokens por orçamento com `cl100k_base`.
 
 ## Nomes publicados pelo pacote
 

@@ -51,16 +51,21 @@ class _Copy:
     member_at: ast.AST | None = None
 
 
-def _copy_name(node):
-    if isinstance(node, ast.Assign) and len(node.targets) == 1:
-        target = node.targets[0]
+def _copy_names(node):
+    """A chained assignment shares one value. Unpacking and member stores have different semantics."""
+    if isinstance(node, ast.Assign):
+        targets = node.targets
     elif isinstance(node, ast.AnnAssign):
-        target = node.target
+        targets = (node.target,)
     else:
-        return None
-    if isinstance(target, ast.Name) and isinstance(node.value, (ast.Name, ast.Attribute)):
-        return target.id
-    return None
+        return ()
+    if not isinstance(node.value, (ast.Name, ast.Attribute)):
+        return ()
+    if len(targets) == 1:
+        return (targets[0].id,) if isinstance(targets[0], ast.Name) else ()
+    if all(isinstance(target, ast.Name) for target in targets):
+        return tuple(target.id for target in targets)
+    return ()
 
 
 def _assignments(block, statements, *bindings):
@@ -68,15 +73,15 @@ def _assignments(block, statements, *bindings):
     candidates = set()
     earlier = set()
     for node in statements:
-        target = _copy_name(node)
-        if not target:
+        targets = _copy_names(node)
+        if not targets:
             continue
         # Most assignments copy ordinary values. Avoid a second scope walk for those functions.
         name = _dotted_name(node.value)
         parent = name.rpartition(".")[0]
         if name and (name in earlier or parent in earlier or any(name in b or parent in b for b in bindings)):
             candidates.add(node)
-            earlier.add(target)
+            earlier.update(targets)
     if not candidates:
         return {}
     counts, external = _scope_binding_counts(block.body, [])
@@ -160,7 +165,7 @@ class _Bindings:
 
     def collect_copies(self, tree, steps, sources):
         """Only export stable names. A temporary name can still supply a value or modify a module."""
-        assignments = {node: name for node in steps if (name := _copy_name(node))}
+        assignments = {node: names for node in steps if (names := _copy_names(node))}
         if not assignments and not self.writes:
             return
         state = _ModuleState(self)
@@ -173,9 +178,9 @@ class _Bindings:
                 for part in statement.names:
                     state.import_name(statement, part, sources.get(part))
             elif step := steps.get(statement):
-                state.apply(statement, step, assignments.get(statement))
+                state.apply(statement, step, assignments.get(statement, ()))
 
-        candidates = [name for name in assignments.values() if name in state.active]
+        candidates = [name for names in assignments.values() for name in names if name in state.active]
         if candidates:
             counts, external = _scope_binding_counts(tree.body, [])
             for name in candidates:
@@ -245,7 +250,7 @@ class _ModuleState:
             for path in self.possible.get(root, ()):
                 _first_write(changed, (path, member), position)
 
-    def apply(self, statement, step, target):
+    def apply(self, statement, step, targets):
         conditional = isinstance(statement, (ast.If, ast.Match, ast.For, ast.AsyncFor, ast.While,
                                              ast.Try, ast.TryStar, ast.With, ast.AsyncWith))
         if conditional and self.module.writes:
@@ -257,7 +262,7 @@ class _ModuleState:
             self._record_writes(step.writes)
         # Evaluate the right side before invalidating a spelling on the left.
         value = possible = None
-        if target:
+        if targets:
             value = _copy_value(statement, lambda name: self._lookup(name, statement))
             possible = self.possible.get(_dotted_name(statement.value))
         for name in step.rebound:
@@ -266,6 +271,8 @@ class _ModuleState:
             if paths:
                 self.possible[name] = paths
         if value and (value.member_at is not statement or value.binding[1:] not in self.module.changed):
-            self.active[target] = value
+            for target in targets:
+                self.active[target] = value
         elif possible:
-            self.possible[target] = possible
+            for target in targets:
+                self.possible[target] = possible
