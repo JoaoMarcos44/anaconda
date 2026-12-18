@@ -321,7 +321,7 @@ def test_invalid_cost_limits_do_not_run_fixtures(options, capsys):
 def test_combined_catalog_has_distinct_ids_and_exact_scenario_replay(capsys):
     with patch("subprocess.Popen", side_effect=AssertionError("process")):
         suites = [_run(capsys, "--list", "--suite", name)["scenarios"]
-                  for name in ("core", "regressions", "aliases", "labels")]
+                  for name in ("core", "regressions", "aliases", "labels", "exports")]
         combined = _run(capsys, "--list", "--suite", "all")["scenarios"]
         assert sum(map(len, suites)) == len(combined)
         assert combined == {key: value for suite in suites for key, value in suite.items()}
@@ -399,3 +399,20 @@ def test_extra_line_fails_the_pair_even_when_call_metrics_are_perfect(capsys, mo
     assert _run(capsys, *report["replay"]["mixed-labels"].split()[2:]) == report
     summary = _output(capsys, *args, "--format", "text")
     assert "Extra" in summary and "unnecessary lines  mixed-labels" in summary
+
+
+def test_export_suite_varies_only_the_package_and_checks_all_binding_lines(capsys):
+    args = ["--suite", "exports", "--strict"]
+    reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-84dbee7.json"
+    report = _run(capsys, *args, "--baseline", str(reference))
+    for name, group in report["groups"].items():
+        assert group["tp"] == group["tn"] == 4
+        assert report["comparison"]["changes"][name] == {
+            "recoveries": {"missed": sorted(report["scenarios"])},
+        }
+    evidence = _run(capsys, *args, "--scenario", "export-namespace")["evidence"]
+    positive, negative = (evidence["controls"][role] for role in ("positive", "negative"))
+    assert positive["call"] == negative["call"] and positive["commit"] != negative["commit"]
+    for budget, row in positive["previews"].items():
+        assert row["selected_lines"]["shop/__init__.py"] == [1, 2, 4, 5, 6]
+        assert "shop/__init__.py" not in negative["previews"][budget]["selected_lines"]

@@ -157,3 +157,39 @@ def test_quoted_caller_before_the_path_keeps_the_explicit_definition_and_import(
     last = Conversation().preview(question, ChatSettings(), scope)
     assert set(dict(first.lines_by_path)) == {TARGET, PACKAGE, CALLER}
     assert last.lines_by_path == first.lines_by_path
+
+
+@pytest.mark.parametrize("package, proof", [
+    ("from .calc import total as base\nprice = base\nVERSION = 2\n", (1, 2)),
+    ("from . import calc\nrates = calc\nprice: object = (\n    rates.total\n)\ncalc.total = None\n", (1, 2, 3, 4, 5)),
+    ("from .calc import total as base\nfrom . import calc\ncalc.total = None\nprice = base\n", (1, 4)),
+    ("from . import calc\nrates = calc\nrates.total = None\nprice = calc.total\n", ()),
+    ("from .calc import total as base\nprice = base\nif enabled: price = None\n", ()),
+    ("from .calc import total as base\nprice = base\nimport shop as store\nstore.price = None\n", ()),
+    ("from .other import total as base\nprice = base\n", ()),
+])
+def test_assignment_exports_preserve_only_the_captured_binding(tmp_path, package, proof):
+    caller = "from . import price as fee\ndef checkout():\n    callback = fee\n    return callback()\n"
+    selection = check(project(tmp_path, package, caller), bool(proof))
+    if proof:
+        assert selection[PACKAGE] == proof and selection[CALLER] == (1, 2, 3, 4)
+
+
+@pytest.mark.parametrize("extra", [
+    {"shop/price.py": "def price(): return 11\n"},
+    {"src/shop/__init__.py": "from .other import total as price\n"},
+])
+def test_assignment_does_not_override_competing_package_paths(tmp_path, extra):
+    package = "from .calc import total as base\nprice = base\n"
+    caller = "from shop import price\ndef checkout(): return price()\n"
+    check(project(tmp_path, package, caller, extra), False)
+
+
+@pytest.mark.parametrize("copies, expected", [(15, True), (16, False)])
+def test_assignment_limit_covers_both_package_and_caller(tmp_path, copies, expected):
+    assignments = "".join(f"f{i + 1} = f{i}\n" for i in range(copies))
+    package = f"from .calc import total as f0\n{assignments}"
+    caller = f"import shop as store\ndef checkout():\n    shop_alias = store\n    return shop_alias.f{copies}()\n"
+    selection = check(project(tmp_path, package, caller), expected)
+    if expected:
+        assert selection[PACKAGE] == tuple(range(1, copies + 2))

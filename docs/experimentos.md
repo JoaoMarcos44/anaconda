@@ -214,6 +214,17 @@ A [referência em 1c4574c](../benchmarks/purple-team-1c4574c.json) usa os mesmos
 
 A análise estática segue atribuições diretas com destino único e até 16 linhas de atribuições na cadeia. Uma cópia da função mantém o valor capturado. Uma cópia do módulo observa mudanças nos seus membros. Uma expressão calculada, uma atribuição condicional ou uma ligação ambígua pode ficar sem resolução.
 
+### Nomes publicados pelo pacote
+
+Em `--suite exports`, os dois controles mantêm o mesmo chamador. Só muda o conteúdo de `shop/__init__.py`. Os quatro pares verificam a origem da função publicada, a ordem entre cópia e substituição, a cópia de um módulo e a troca posterior do nome publicado. A prévia precisa mostrar tanto o import quanto as atribuições que explicam a chamada. O limite de 16 linhas de atribuição é compartilhado entre pacote e chamador.
+
+```bash
+anaconda-experiment purple-team --suite exports --strict --baseline benchmarks/purple-team-84dbee7.json
+anaconda-experiment purple-team --suite exports --scenario export-namespace --format text
+```
+
+Na [referência de 84dbee7](../benchmarks/purple-team-84dbee7.json), as três buscas e as prévias omitiram os quatro casos positivos. A correção recuperou os quatro e manteve os quatro negativos de fora. Nos oito prompts, a contagem local por `cl100k_base` passou de 4.752 para 5.134 tokens em cada orçamento padrão.
+
 ### Linhas necessárias e dispensáveis
 
 `--suite labels` exercita cinco recibos sintéticos. Cada par troca o import da função por outro de mesmo nome. A prévia precisa mostrar a chamada, a linha de retorno e as linhas específicas de cada caso.

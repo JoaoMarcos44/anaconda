@@ -24,6 +24,7 @@ class Scenario:
     extras: tuple[tuple[str, str], ...] = ()
     proof: tuple[tuple[str, int], ...] = ()
     excluded: tuple[tuple[str, int], ...] = ()
+    negative_extras: tuple[tuple[str, str], ...] | None = None
 
 
 _SCENARIOS = {
@@ -236,7 +237,46 @@ _LABELS = {
 }
 
 
-_SUITES = {"core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES, "labels": _LABELS}
+def _assigned_export(red, blue, positive, negative, proof, *, client=None, anchor="fee()"):
+    package = "shop/__init__.py"
+    source = client or "from . import price as fee\ndef checkout(): return fee()\n"
+    return Scenario(red, blue, source, source, anchor=anchor,
+                    extras=((package, positive),), negative_extras=((package, negative),),
+                    proof=tuple((package, n) for n in proof))
+
+
+_BASE = "from .calc import total as base\nprice = base\n"
+_SOURCE = "from . import calc as costs\n"
+_EXPORTS = {
+    "assigned-export": _assigned_export(
+        "Publish one of two homonymous functions under a package name using an assignment.",
+        "Include the import and assignment from the package that exposes the target.",
+        _BASE, "from .other import total as base\nprice = base\n", (1, 2),
+    ),
+    "export-member-order": _assigned_export(
+        "Move a member replacement across a package-level capture.",
+        "Keep the function only when the package captured it before replacement.",
+        _SOURCE + "price = costs.total\ncosts.total = None\n",
+        _SOURCE + "costs.total = None\nprice = costs.total\n", (1, 2),
+        client="import shop as store\ndef checkout(): return store.price()\n", anchor="store.price()",
+    ),
+    "export-namespace": _assigned_export(
+        "Copy a namespace and change a member before publishing its value.",
+        "Track the namespace and all lines of the annotated capture, excluding an unrelated write.",
+        _SOURCE + "rates = costs\ncosts.unit = 1\nprice: object = (\n    rates.total\n)\n",
+        _SOURCE + "rates = costs\ncosts.total = None\nprice: object = (\n    rates.total\n)\n", (1, 2, 4, 5, 6),
+    ),
+    "export-replaced": _assigned_export(
+        "Overwrite the package alias or an unrelated setting after the assignment.",
+        "Reject the changed export and retain a stable one.",
+        _BASE + "version = 2\n", _BASE + "price = None\n", (1, 2),
+    ),
+}
+
+
+_SUITES = {
+    "core": _SCENARIOS, "regressions": _REGRESSIONS, "aliases": _ALIASES, "labels": _LABELS, "exports": _EXPORTS,
+}
 SUITE_NAMES = (*_SUITES, "all")
 
 

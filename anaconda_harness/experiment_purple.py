@@ -27,11 +27,11 @@ def catalog(suite="core") -> dict:
     }
 
 
-def _observe(folder, scenario: _Scenario, source, budgets, counter):
+def _observe(folder, scenario: _Scenario, source, budgets, counter, *, extras=None):
     """Run the same read-only probes on each control, without seeing its expected outcome."""
     files = {
         _TARGET: "def total(): return 17\n", "shop/other.py": "def total(): return 99\n",
-        _CALLER: source, **dict(scenario.extras),
+        _CALLER: source, **dict(scenario.extras if extras is None else extras),
     }
     line, = (i for i, text in enumerate(source.splitlines(), 1) if scenario.anchor in text)
     folder.mkdir()
@@ -152,7 +152,8 @@ def _measure(folder, scenarios, budgets, counter):
     for i, (name, scenario) in enumerate(scenarios.items()):
         controls = {
             "positive": _observe(folder / str(i * 2), scenario, scenario.positive, budgets, counter),
-            "negative": _observe(folder / str(i * 2 + 1), scenario, scenario.negative, budgets, counter),
+            "negative": _observe(folder / str(i * 2 + 1), scenario, scenario.negative, budgets, counter,
+                                 extras=scenario.negative_extras),
         }
         measured[name] = controls
         manifest[name] = {"question": scenario.question, "proof": scenario.proof,

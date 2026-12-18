@@ -1,0 +1,126 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "b5da849a81de897460381581e0d688e4a067233d5453610462a22377414a0d35",
+  "scenarios": [
+    "assigned-export",
+    "export-member-order",
+    "export-namespace",
+    "export-replaced"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "assigned-export",
+        "export-member-order",
+        "export-namespace",
+        "export-replaced"
+      ],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "assigned-export",
+        "export-member-order",
+        "export-namespace",
+        "export-replaced"
+      ],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "assigned-export",
+        "export-member-order",
+        "export-namespace",
+        "export-replaced"
+      ],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "assigned-export",
+        "export-member-order",
+        "export-namespace",
+        "export-replaced"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 14656,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "assigned-export",
+        "export-member-order",
+        "export-namespace",
+        "export-replaced"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 14656,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 0,
+      "tn": 4,
+      "fp": 0,
+      "fn": 4,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "assigned-export",
+        "export-member-order",
+        "export-namespace",
+        "export-replaced"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 14656,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "assigned-export": "anaconda-experiment purple-team --suite exports --scenario assigned-export --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "export-member-order": "anaconda-experiment purple-team --suite exports --scenario export-member-order --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "export-namespace": "anaconda-experiment purple-team --suite exports --scenario export-namespace --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "export-replaced": "anaconda-experiment purple-team --suite exports --scenario export-replaced --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400"
+  },
+  "suite": "exports",
+  "report_sha256": "05695bb1510415608dee537dfd3149f51ee0894062673f8781ecafbd610900e3"
+}
