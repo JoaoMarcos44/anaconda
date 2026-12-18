@@ -7,6 +7,7 @@ import time
 import pytest
 
 from anaconda_harness import lenses
+from anaconda_harness._lenses import field_types
 
 SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
 
@@ -345,8 +346,8 @@ def _project(n_files: int, lines: int) -> dict[str, str]:
 
 def test_single_type_index_and_linear_cost(monkeypatch):
     calls, units = [], []
-    original, spend = lenses._seg_types_go, lenses._Index.spend
-    monkeypatch.setattr(lenses, "_seg_types_go", lambda *a: calls.append(a[0]) or original(*a))
+    original, spend = field_types._seg_types_go, lenses._Index.spend
+    monkeypatch.setattr(field_types, "_seg_types_go", lambda *a: calls.append(a[0]) or original(*a))
     monkeypatch.setattr(lenses._Index, "spend", lambda self, u: units.append(u) or spend(self, u))
     small, large = _project(10, 300), _project(20, 600)
     t0 = time.perf_counter()

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from anaconda_harness import lenses
+from anaconda_harness._lenses import prefilter
 
 
 SUFFIXES = {"python": "py", "java": "java", "typescript": "ts", "rust": "rs", "go": "go"}
@@ -5410,7 +5411,7 @@ def test_cycle7_prefilter_preserves_selection(monkeypatch):
         return ([l.id for l in s.lenses], {k: sorted(map(repr, v)) for k, v in s.signals_by_lens.items()},
                 s.exhausted)
     with_prefilter = [summary(a) for a in entries]
-    monkeypatch.setattr(lenses, "_can_match", lambda *a, **k: True)
+    monkeypatch.setattr(prefilter, "_can_match", lambda *a, **k: True)
     assert [summary(a) for a in entries] == with_prefilter
 
 
