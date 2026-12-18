@@ -445,8 +445,8 @@ def main(argv=None):
     detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
     p = sub.add_parser("purple-team", help="testar busca e contexto em cenários sintéticos pareados, offline")
     p.add_argument("--suite", choices=PURPLE_SUITES, help="conjunto de cenários (padrão: core)")
-    p.add_argument("--format", choices=("json", "text", "html"), default="json",
-                   help="JSON completo, resumo em texto ou relatório HTML local")
+    p.add_argument("--format", choices=("json", "text", "html", "compact"), default="json",
+                   help="JSON completo, texto, HTML local ou JSON compacto com custos e falhas")
     pick = p.add_mutually_exclusive_group()
     pick.add_argument("--list", action="store_true", help="listar desafios e verificações sem executar testes")
     pick.add_argument("--scenario", action="append", metavar="ID",
@@ -489,6 +489,10 @@ def main(argv=None):
             from . import experiment_purple
 
             if args.list:
+                if args.format == "compact":
+                    raise ValueError("--format compact exige uma medição. Use --list com json, text ou html.")
+                if args.baseline is not None or args.count_tokens or args.budget_bytes is not None:
+                    raise ValueError("--list não executa medições. Remova --baseline, --count-tokens e --budget-bytes.")
                 if args.baseline_sha256 is not None or args.report_sha256 is not None:
                     raise ValueError("--list não aceita --baseline-sha256 ou --report-sha256.")
                 if args.breakdown or any(n is not None for n in (
@@ -541,6 +545,10 @@ def main(argv=None):
             from .purple_html import format_html
 
             print(format_html(value, suite=args.suite or "core"))
+        elif args.operation == "purple-team" and args.format == "compact":
+            from .purple_summary import compact
+
+            print(json.dumps(compact(value), ensure_ascii=True, separators=(",", ":"), allow_nan=False))
         elif args.operation == "purple-team" and args.format == "text":
             print(experiment_purple.format_text(value))
         else:

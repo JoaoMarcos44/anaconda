@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import purple_costs, purple_reference
-from .conversation import ChatSettings, Conversation, GitScope
+from .conversation import ChatSettings, Conversation, GitScope, source_budget
 from .experiment_calls import call_destinations
 from .experiment_data import fixture_repository
 from .integrity import digest
@@ -47,9 +47,17 @@ def _observe(folder, control, settings, counter):
     return control.observation(commit, destinations, previews)
 
 
-def _measure(folder, scenarios, budgets, counter):
-    """Use distinct repositories for both variants, reusing each commit across budgets."""
+def _settings(scenarios, budgets):
+    """Reject impossible budgets before initializing a counter or creating synthetic repositories."""
     settings = [ChatSettings(budget=n) for n in budgets]
+    for name, case in scenarios.items():
+        if source_budget(settings[0], case.question) <= 0:
+            raise ValueError(f"O orçamento de {budgets[0]} bytes não deixa espaço para o código em {name}.")
+    return settings
+
+
+def _measure(folder, scenarios, settings, counter):
+    """Use distinct repositories for both variants, reusing each commit across budgets."""
     measured = {}
     for i, (name, scenario) in enumerate(scenarios.items()):
         measured[name] = {
@@ -165,6 +173,7 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
         budgets = sorted(_BUDGETS if budgets is None else budgets)
         if not 1 <= len(budgets) <= 8 or len(set(budgets)) != len(budgets):
             raise ValueError("Use de um a oito orçamentos distintos.")
+        settings = _settings(scenarios, budgets)
         if count_tokens or needs_tokens:
             from .experiment_tokens import token_counter
 
@@ -178,7 +187,7 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
             _check_evidence(previous, suite, scenarios, budgets, method)
     if report is None:
         with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
-            measured = _measure(Path(tmp), scenarios, budgets, counter)
+            measured = _measure(Path(tmp), scenarios, settings, counter)
         report = _summarize(measured, suite, scenarios, budgets, method, breakdown)
     if previous is not None:
         report["comparison"] = purple_reference.compare(previous, report)

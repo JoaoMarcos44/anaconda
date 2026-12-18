@@ -104,11 +104,12 @@ The reader test checks the size of each shipped Python module, including subpack
 | Calculate precision, recall and paired errors | `paired_controls.py` |
 | Validate saved results, build replay commands and compare revisions | `purple_reference.py` |
 | Sum the two previews for each pair and check growth limits | `purple_costs.py` |
+| Rank passing budgets and retain failure IDs in a compact JSON view | `purple_summary.py` |
 | Show scores, costs and source ranges in the terminal or on a local page | `purple_report.py`, `purple_html.py` |
 
 Add a pair to the catalog once. Both the CLI and the combined suite use that registry. Keep the question and call site comparable across the two controls. Scenario text is inspected as source. It is never executed. Check new pairs against a known revision before changing the selection logic. Run the existing suites separately to confirm that their input digests and results still match.
 
-For a single saved pair, `--from-report` rebuilds the measurement from the recorded coordinates and costs. For multiple pairs it checks the stored aggregates. Only a fresh measurement exercises the current search code and recomputes the input fingerprint from Git commits. Presentation is independent of measurement.
+For a single saved pair, `--from-report` rebuilds the measurement from the recorded coordinates and costs. For multiple pairs it checks the stored aggregates. Only a fresh measurement exercises the current search code and recomputes the input fingerprint from Git commits. Presentation is independent of measurement. The compact view refers to the original measurement by its digest. Keep the original JSON for later comparisons. Both live measurement and chat use `source_budget` to account for instructions, serialized question and separator before fitting source.
 
 ## Focused regression tests
 
