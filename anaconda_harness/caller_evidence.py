@@ -161,7 +161,9 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
             if origin and (alias or exported or isinstance(func, ast.Attribute) or name != leaf):
                 evidence.update(_import_lines(origin))
             if exported:
-                exports.setdefault(site[0], set()).update(_import_lines(exported.origin))
+                proof = exports.setdefault(site[0], set())
+                proof.update(_import_lines(exported.origin))
+                proof.update(exported.rows)
             calls.append(call)
             continue
         if (parameter and isinstance(func, ast.Attribute) and func.attr == leaf

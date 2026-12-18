@@ -6,6 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import chain
 
 from .architecture import _lookup_module, _module, _relative_base
 from .python_bindings import _scope_binding_counts
@@ -484,6 +485,7 @@ class _CallScope:
 
     def __init__(self, module, path, function, index):
         self.module = module
+        self.exports = index.exports
         self.copies = {}
         has_import = False
         self.rebindings = set()
@@ -620,41 +622,59 @@ class _CallScope:
         """Resolve the name at the call site before following any package export."""
         func = call.func
         if isinstance(func, ast.Name) and func.id not in local:
-            binding = self.resolve(func.id, call)
-            if binding and binding[0] == "definition":
-                return binding[1], binding[2]
+            name = func.id
+            binding = self.resolve(name, call)
+            if not binding or binding[0] != "definition":
+                return None
+            site = binding[1], binding[2]
         elif isinstance(func, ast.Attribute):
-            receiver = _dotted_name(func.value)
-            binding = self.resolve(receiver, call)
-            if (binding and binding[0] == "module" and not self.shadowed(f"{receiver}.{func.attr}", local)
-                    and not self.overwritten(binding[1], func.attr)):
-                return binding[1], func.attr
-        return None
+            name = _dotted_name(func.value)
+            binding = self.resolve(name, call)
+            if (not binding or binding[0] != "module" or self.shadowed(f"{name}.{func.attr}", local)
+                    or self.overwritten(binding[1], func.attr)):
+                return None
+            site = binding[1], func.attr
+        else:
+            return None
+        # A package boundary must not reset the proof budget.
+        if (exported := self.exports.get(site)) and exported.rows:
+            alias = self.copied(name)
+            if alias and len(alias.rows) + len(exported.rows) > _MAX_ALIAS_LINES:
+                return None
+        return site
 
 
 @dataclass(frozen=True)
 class _Export:
     target: tuple[str, str]
     origin: _Import
+    rows: tuple[int, ...] = ()
 
 
 def _package_exports(packages, definitions, targets):
-    """One explicit import from a real definition. Never follow a chain or traverse an import cycle."""
+    """Follow one package boundary, using only imports from actual definitions."""
     exports = {}
     for path, tree in packages:
         module = _module(path)
         if not module:
             continue
         bindings = _module_bindings(path, tree, definitions, targets)
-        for name, (kind, source, leaf) in bindings.names.items():
-            if kind != "definition" or source == path or f"{module}.{name}" in targets:
+        for name in chain(bindings.names, bindings.copies):
+            kind, source, leaf = bindings._binding(name)
+            target = source, leaf
+            if (kind != "definition" or source == path or target not in definitions
+                    or f"{module}.{name}" in targets or (path, name) in bindings.changed):
+                continue
+            if alias := bindings.copies.get(name):
+                # collect_copies already checked writes at the capture statement.
+                if alias.origin:
+                    exports[path, name] = _Export(target, alias.origin, alias.rows)
                 continue
             origin = bindings.imports[name][-1]
             statement = origin.statement
-            changed = bindings.changed.get((source, leaf))
-            if (path, name) in bindings.changed or (changed and changed < (statement.lineno, statement.col_offset)):
-                continue
-            exports[path, name] = _Export((source, leaf), origin)
+            changed = bindings.changed.get(target)
+            if not changed or changed >= (statement.lineno, statement.col_offset):
+                exports[path, name] = _Export(target, origin)
     return exports
 
 
