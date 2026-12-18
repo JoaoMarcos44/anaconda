@@ -973,3 +973,45 @@ def test_budget_growth_never_trades_a_named_caller_for_an_optional_literal(tmp_p
     assert set(ask(question, budget=full["prompt_bytes"] - 1)["selected"]) == set(files)
     assert label not in sent[-1]
     assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, 5)
+
+
+@pytest.mark.parametrize("statement, used, restore", [
+    ("label: bytes = b'{text}'", False, False),
+    ("label: str = '{text}'", True, True),
+    ("label = '''start\n{text}\nend'''", False, True),
+    ("label = (\n        '{text}'\n        'end'\n    )", True, True),
+])
+def test_complete_literal_fallback_retains_the_call_and_returns_only_whole_statements(
+        tmp_path, monkeypatch, statement, used, restore):
+    text = "k7q" * 420 if "bytes" in statement else "京都" * 225
+    caller = ("from .a import total as fee\ndef checkout():\n    amount = fee()\n    "
+              + statement.format(text=text) + "\n    return amount" + (", label" if used else "") + "\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": "\ufeff" + caller.replace("\n", "\r\n")}
+    _, ask, confirm, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    assert ask(question, budget=2400)["selected"] == list(files)
+    last = len(caller.splitlines())
+    assert dict(confirm.call_args.args[0].lines_by_path)["src/b.py"] == (1, 2, 3, last)
+    assert text not in sent[-1] and "amount = fee()" in sent[-1] and "return amount" in sent[-1]
+    assert ask(question, budget=5400)["selected"] == list(files)
+    assert (text in sent[-1]) is restore
+    rows = dict(confirm.call_args.args[0].lines_by_path)["src/b.py"]
+    assert rows == (tuple(range(1, last + 1)) if restore else (1, 2, 3, last))
+
+
+@pytest.mark.parametrize("statement", [
+    "label = '''start\n{text}'''; report(amount)",
+    "label = (\n        '{text}'  # currency\n    )",
+    "record.label: str = '{text}'",
+    "label: str = f'{text}{{amount}}'",
+])
+def test_caller_never_compacts_side_effects_or_inline_notes(tmp_path, monkeypatch, statement):
+    text = "京都" * 225
+    caller = ("from .a import total\ndef checkout(record):\n    amount = total()\n    "
+              + statement.format(text=text) + "\n    return amount\n")
+    files = {"src/a.py": "def total(): return 17\n", "src/b.py": caller}
+    _, ask, _, sent = _session(tmp_path, monkeypatch, files)
+    question = "Explain total() in src/a.py for `checkout`"
+    assert ask(question, budget=2400)["selected"] == ["src/a.py"]
+    assert ask(question, budget=5400)["selected"] == list(files)
+    assert text in sent[-1]

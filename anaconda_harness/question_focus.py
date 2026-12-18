@@ -1277,37 +1277,62 @@ def _python_call_window(call, lines, last, after):
     return rows
 
 
-def _caller_literals(function, rows):
-    """Prioritize the call over a neighboring string that outweighs the rest of the caller's code."""
-    candidates = {}
+def _literal_assignments(function, rows):
+    """Find complete, standalone assignments of literal text to a local name."""
     for node in function.body:
-        if (not isinstance(node, ast.Assign) or node.lineno not in rows or node.end_lineno != node.lineno
-                or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name)
-                or not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, (str, bytes))):
+        if node.lineno not in rows or node.end_lineno not in rows:
             continue
-        # AST columns are byte offsets. Never trim part of a line or a multi-line literal.
-        raw = rows[node.lineno].encode("utf-8")
-        if not raw[:node.col_offset].strip() and not raw[node.end_col_offset:].strip():
-            candidates[node.lineno] = node.targets[0].id, node.value.end_col_offset - node.value.col_offset
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.annotation, ast.Name):
+            target = node.target
+        else:
+            continue
+        value = node.value
+        if (not isinstance(target, ast.Name) or not isinstance(value, ast.Constant)
+                or not isinstance(value.value, (str, bytes))):
+            continue
+        # AST columns count UTF-8 bytes. Leave shared lines and possible inline notes intact.
+        numbers = range(node.lineno, node.end_lineno + 1)
+        if (rows[node.lineno].encode("utf-8")[:node.col_offset].strip()
+                or rows[node.end_lineno].encode("utf-8")[node.end_col_offset:].strip()
+                or len(numbers) > 1 and any(n not in rows or "#" in rows[n] for n in numbers)):
+            continue
+        size = value.end_col_offset - value.col_offset
+        size += sum(len(rows[n].encode("utf-8")) + 1 for n in range(value.lineno, value.end_lineno))
+        yield target, numbers, size
+
+
+def _caller_literals(function, rows):
+    """Prioritize a call over a neighboring string that outweighs the rest of the caller's code."""
+    candidates = list(_literal_assignments(function, rows))
     if not candidates:
         return rows, frozenset()
-    code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in candidates)
-    large = {n: name for n, (name, size) in candidates.items() if size > code_bytes}
+    covered = {n for _, numbers, _ in candidates for n in numbers}
+    code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered)
+    large = {target: numbers for target, numbers, size in candidates if size > code_bytes}
     if not large:
         return rows, frozenset()
 
     # Preserve visible state changes and code that can inspect its own locals.
     references, external = set(), set()
     for item in ast.walk(function):
-        if isinstance(item, ast.Name) and item.lineno not in large:
+        if isinstance(item, ast.Name) and item not in large:
             references.add(item.id)
         elif isinstance(item, (ast.Global, ast.Nonlocal)):
             external.update(item.names)
     if references & {"locals", "vars", "eval", "exec", "dir"}:
         return rows, frozenset()
-    unused = {n for n, name in large.items() if name not in references and name not in external}
-    optional = frozenset(n for n, name in large.items() if name in references and name not in external)
-    return {n: text for n, text in rows.items() if n not in unused}, optional
+    unused, optional = set(), set()
+    for target, numbers in large.items():
+        if target.id in external:
+            continue
+        # Multi-line text stays visible whenever it fits. Drop its entire span as one fallback.
+        if len(numbers) > 1 or target.id in references:
+            optional.update(numbers)
+        else:
+            unused.update(numbers)
+    return {n: text for n, text in rows.items() if n not in unused}, frozenset(optional)
 
 
 @dataclass(frozen=True)
