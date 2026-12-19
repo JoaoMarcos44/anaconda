@@ -38,6 +38,17 @@ class _Import:
         return self.binding
 
 
+def _import_lines(origin):
+    # Keep the header, the binding used here and a standalone closing parenthesis.
+    # Unrelated names can crowd out the caller.
+    node, alias = origin.statement, origin.alias
+    numbers = {node.lineno, *range(node.lineno + 1, node.names[0].lineno),
+               *range(alias.lineno, alias.end_lineno + 1)}
+    if node.end_lineno > node.names[-1].end_lineno:
+        numbers.add(node.end_lineno)
+    return numbers
+
+
 # A prompt must be able to show every step that justifies a copied binding.
 _MAX_ALIAS_LINES = 16
 
@@ -190,6 +201,8 @@ class _Bindings:
     names: dict[str, tuple[str, str, str]]
     writes: dict[str, tuple[int, int]]
     imports: dict[str, list[_Import]]
+    # A user-defined global can hide a builtin even without a project call target.
+    non_imports: set[str] = field(default_factory=set)
     first_load: dict[str, _Import] = field(default_factory=dict)
     copies: dict[str, _Copy] = field(default_factory=dict)
     changed: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
