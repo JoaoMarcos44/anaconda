@@ -530,3 +530,292 @@ def test_a_later_type_is_still_visible_to_the_function_body():
               "def charge(): return sum(fees) + set.fee\n")
     rows, _ = _closure(source, "charge")
     assert set(rows) == {1, 2, 3}
+
+
+@pytest.mark.parametrize("block", [
+    "if ready: view.append(price())",
+    "if not ready: pass\nelse: view.append(price())",
+    "if ready: receipt = view.append(price())",
+    "if ready: list.append(view, price())",
+    "if ready: (current := view).append(price())",
+    "if ready:\n    def configure(fee=view.append(price())): pass",
+    "for n in (price(),): view.append(n)",
+    "for n in (price(),): receipt = view.append(n)",
+    "for n in (price(),): list.append(view, n)",
+    "for n in ():\n    pass\nelse:\n    view.append(price())",
+    "while ready:\n    view.append(price())\n    break",
+    "for n in (price(),):\n    if ready: view.append(n)",
+])
+def test_block_write_keeps_its_original_alias_and_inputs(block):
+    source = ("def price(): return 7\n"
+              "ready = True\n"
+              "fees = []\n"
+              "view = fees\n"
+              f"{block}\n"
+              "view = []\n"
+              "view.append(300)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    expected = source.replace("view = []\nview.append(300)\n", "")
+    if "ready" not in block:
+        expected = expected.replace("ready = True\n", "")
+    assert _text(rows) == expected.rstrip()
+
+
+@pytest.mark.parametrize(("container", "method", "argument", "lookup"), [
+    ("[]", "append", "n", "sum(fees)"),
+    ("{}", "update", "daily=n", "sum(fees.values())"),
+    ("set()", "add", "n", "sum(fees)"),
+    ("bytearray()", "extend", "[n]", "sum(fees)"),
+])
+def test_bound_method_in_a_loop_keeps_the_captured_container(container, method, argument, lookup):
+    source = (f"fees = {container}\n"
+              "view = fees\n"
+              f"store = view.{method}\n"
+              f"view = {container}\n"
+              f"for n in (7,): store({argument})\n"
+              "def price(): return " + lookup + "\n"
+              "def charge(): return price()\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 5, 6, 7}
+
+
+@pytest.mark.parametrize("block", [
+    "for view[0] in (price(),): pass",
+    "for view[0], _ in [(price(), 0)]: pass",
+    "if True: view[0], _ = price(), 0",
+    "if True: [view[0]] = [price()]",
+    "while True:\n    view[0] = price()\n    break",
+])
+def test_subscript_targets_in_a_block_are_writes(block):
+    source = f"def price(): return 7\nfees = [0]\nview = fees\n{block}\ndef charge(): return fees[0]\n"
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+
+
+@pytest.mark.parametrize("block", [
+    "if ready: view.count(300)",
+    "if ready: receipt = view.count(300)",
+    "if ready: view.copy().append(300)",
+    "if ready: view[0]",
+    "if ready: receipt = view[0]",
+    "if ready: view[0]: int",
+    "if ready: other[view[0]] = 300",
+    "if ready:\n    def later(): view.append(300)",
+    "if ready: later = lambda: view.append(300)",
+    "if ready: later = (view.append(n) for n in (300,))",
+    "if ready: result = [view.append(300) for view in ([],)]",
+    "if ready:\n    view = []\n    view.append(300)",
+    "for view in ([],): view.append(300)",
+    "for store in (other.append,): store(300)",
+    "for n in (300,): view.count(n)",
+    "while not ready: view.count(300)",
+    "view = other\nif ready: view.append(300)",
+    "store = other.append\nif ready: store(300)",
+])
+def test_reads_deferred_calls_and_rebound_receivers_are_not_block_writes(block):
+    source = ("fees = [0]\n"
+              "view = fees\n"
+              "store = view.append\n"
+              "other = [0]\n"
+              "ready = True\n"
+              f"{block}\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == "fees = [0]\ndef charge(): return sum(fees)"
+
+
+@pytest.mark.parametrize("outer", ["if True:", "for row in (7,):"])
+def test_nested_loop_target_does_not_pull_in_unrelated_bindings(outer):
+    source = ("fees = []\n"
+              "n = 300\n"
+              f"{outer}\n"
+              "    for n in (7,): fees.append(n)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 3, 4, 5}
+
+
+def test_nested_loop_iterable_can_read_the_previous_binding():
+    source = ("fees = []\n"
+              "n = 7\n"
+              "if True:\n"
+              "    for n in (n,): fees.append(n)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 5}
+
+
+@pytest.mark.parametrize("block", [
+    "if False: fees.append(300)",
+    "if True: pass\nelse: fees.append(300)",
+    "while False: fees.append(300)",
+    "for n in (): fees.append(300)",
+    "for n in []: fees.append(300)",
+])
+def test_statically_unreachable_body_does_not_initialize_the_collection(block):
+    source = f"fees = []\n{block}\ndef charge(): return sum(fees)\n"
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == "fees = []\ndef charge(): return sum(fees)"
+
+
+def test_two_aliases_in_one_block_do_not_pull_in_later_mutations():
+    source = ("fees = []\n"
+              "left = fees\n"
+              "right = fees\n"
+              "if True:\n"
+              "    left.append(3)\n"
+              "    right.append(4)\n"
+              "left = []\n"
+              "left.append(300)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 5, 6, 9}
+
+
+@pytest.mark.parametrize("snapshot", ["sum(fees)", "fees[0]", "fees.copy()"])
+def test_module_initializer_sees_only_stored_writes_before_its_read(snapshot):
+    source = ("fees = []\n"
+              "if True: fees.append(7)\n"
+              f"saved = {snapshot}\n"
+              "if True: fees.append(300)\n"
+              "def charge(): return saved\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 5}
+
+
+def test_several_reads_do_not_consume_the_history_of_a_collection():
+    source = ("fees = []\n"
+              "if True: fees.append(3)\n"
+              "first = sum(fees)\n"
+              "if True: fees.append(4)\n"
+              "second = sum(fees)\n"
+              "def charge(): return first, second, sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 5, 6}
+
+
+def test_condition_itself_can_consume_an_item():
+    source = "fees = [7, 11]\nif fees.pop(): pass\ndef charge(): return sum(fees)\n"
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3}
+
+
+def test_repeated_mutations_do_not_rescan_the_block_for_every_call(monkeypatch):
+    from anaconda_harness import python_closure
+
+    source = "fees = []\nif True:\n" + "    fees.append(7)\n" * 80 + "def charge(): return sum(fees)\n"
+    visited = []
+    original = python_closure._initializer_names
+
+    def record(statement):
+        visited.append(statement.lineno)
+        return original(statement)
+
+    monkeypatch.setattr(python_closure, "_initializer_names", record)
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+    assert visited.count(2) <= 1
+
+
+def test_repeated_reads_follow_each_stored_write_once(monkeypatch):
+    from anaconda_harness import python_closure
+
+    values = [f"saved_{i}" for i in range(24)]
+    setup = "".join(f"if True: fees.append(1)\n{name} = sum(fees)\n" for name in values)
+    source = f"fees = []\n{setup}def charge(): return {', '.join(values)}\n"
+    visited = []
+    original = python_closure._initializer_names
+
+    def record(statement):
+        visited.append(statement.lineno)
+        return original(statement)
+
+    monkeypatch.setattr(python_closure, "_initializer_names", record)
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+    assert all(visited.count(2 * n) == 1 for n in range(1, len(values) + 1))
+
+
+@pytest.mark.parametrize("block", [
+    "if False: fees[0] = 300",
+    "if True: pass\nelse: fees[0] = 300",
+    "if False: fees[0], _ = 300, 0",
+    "for n in []: fees[0] = 300",
+    "for fees[0] in (): pass",
+    "for fees[0], _ in []: pass",
+    "while False: fees[0] = 300",
+    "if True:\n    while False: fees[0] = 300",
+])
+def test_unreachable_subscript_writes_do_not_initialize_the_collection(block):
+    source = f"fees = [7]\n{block}\ndef charge(): return sum(fees)\n"
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == "fees = [7]\ndef charge(): return sum(fees)"
+
+
+def test_empty_loop_can_still_write_to_a_different_object_in_its_else_clause():
+    source = ("fees = [7]\n"
+              "extras = []\n"
+              "for fees[0] in ():\n"
+              "    pass\n"
+              "else:\n"
+              "    extras.append(11)\n"
+              "def charge(): return sum(fees)\n"
+              "def surcharge(): return sum(extras)\n")
+    assert set(_closure(source, "charge")[0]) == {1, 7}
+    assert set(_closure(source, "surcharge")[0]) == {1, 2, 3, 4, 5, 6, 8}
+
+
+@pytest.mark.parametrize("setup", [
+    "if enabled: view.add(price())",
+    "for amount in (price(),): view.add(amount)",
+    "receipt = view.add(price())",
+])
+def test_optional_setup_in_a_conditional_block_keeps_the_write_and_its_inputs(setup):
+    source = ("def price(): return 7\n"
+              "enabled = True\n"
+              "fees = set()\n"
+              "view = fees\n"
+              "if enabled:\n"
+              "    try:\n"
+              f"        {setup}\n"
+              "    except ImportError:\n"
+              "        pass\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+
+
+@pytest.mark.parametrize("setup", [
+    "view.issubset({300})",
+    "view.copy().add(300)",
+    "def later(): view.add(300)",
+    "view = set()\n        view.add(300)",
+])
+def test_optional_setup_ignores_reads_deferred_calls_and_replaced_aliases(setup):
+    source = ("fees = set()\nview = fees\n"
+              f"if True:\n    try:\n        {setup}\n    except ImportError:\n        pass\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == "fees = set()\ndef charge(): return sum(fees)"
+
+
+@pytest.mark.parametrize("bucket", ["[].append", "set().add"])
+def test_loop_keeps_the_bucket_created_by_setdefault(bucket):
+    init, method = bucket.split(".")
+    source = ("fees = {}\n"
+              "view = fees\n"
+              f"for n in (7,): view.setdefault('daily', {init}).{method}(n)\n"
+              "def charge(): return sum(fees.get('daily', ()))\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+
+
+@pytest.mark.parametrize("receiver", ["fees.get('daily', [])", "other.setdefault('daily', [])",
+                                     "fees.copy().setdefault('daily', [])"])
+def test_loop_does_not_confuse_an_unstored_default_with_a_shared_bucket(receiver):
+    source = ("fees = {}\nother = {}\n"
+              f"for n in (300,): {receiver}.append(n)\n"
+              "def charge(): return sum(fees.get('daily', ()))\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 4}
