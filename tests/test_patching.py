@@ -157,6 +157,13 @@ def test_reject_protected_paths(path: str) -> None:
     rejected(edit(path), "protegido", inventory=inventory)
 
 
+@pytest.mark.parametrize("module", sorted(p.name for p in Path(patching.__file__).parent.glob("ledger_*.py")))
+def test_extracted_ledger_modules_keep_patch_protection(module: str) -> None:
+    path = f"anaconda_harness/{module}"
+    diff = edit(path, removed=(), added=("# Documentation only",))
+    rejected(diff, f"arquivo protegido: {path}", inventory=INVENTORY | {path})
+
+
 def test_protected_file_list_contains_contract() -> None:
     data = json.loads(Path(patching.__file__).with_name("rsi_protegidos.json").read_text("utf-8"))
     assert set(data["protegidos"]) == set(protected())
