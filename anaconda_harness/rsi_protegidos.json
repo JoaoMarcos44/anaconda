@@ -17,6 +17,7 @@
     "anaconda_harness/integrity.py",
     "anaconda_harness/experiment_tokens.py",
     "anaconda_harness/ledger.py",
+    "anaconda_harness/ledger_*.py",
     "anaconda_harness/windows_job.py",
     "anaconda_harness/executables.py",
     "anaconda_harness/sandbox_git.py",
