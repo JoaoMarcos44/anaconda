@@ -819,3 +819,359 @@ def test_loop_does_not_confuse_an_unstored_default_with_a_shared_bucket(receiver
               "def charge(): return sum(fees.get('daily', ()))\n")
     rows, _ = _closure(source, "charge")
     assert set(rows) == {1, 4}
+
+
+@pytest.mark.parametrize(("container", "key"), [("[[]]", "0"), ("{'daily': []}", "'daily'")])
+@pytest.mark.parametrize("write", [
+    "view.append(price())",
+    "receipt = view.append(price())",
+    "add = view.append\nadd(price())",
+    "view += [price()]",
+])
+def test_write_through_a_literal_item_keeps_the_alias_at_the_time_of_the_call(container, key, write):
+    source = ("def price(): return 7\n"
+              f"fees = {container}\n"
+              f"view = fees[{key}]\n"
+              f"{write}\n"
+              "view = []\n"
+              "view.append(300)\n"
+              f"def charge(): return sum(fees[{key}])\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.replace("view = []\nview.append(300)\n", "").rstrip()
+
+
+def test_indirect_read_keeps_the_index_write_to_a_nested_dictionary():
+    source = ("fees = [{}]\n"
+              "view = fees[0]\n"
+              "view['daily'] = 7\n"
+              "def price(): return fees[0]['daily']\n"
+              "def charge(): return price()\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 5}
+
+
+@pytest.mark.parametrize("write", [
+    "receipt = items.append(7)",
+    "add = items.append\nadd(7)",
+    "list.append(items, 7)",
+    "def configure(n=items.append(7)): pass",
+])
+def test_stored_call_on_the_object_inside_a_literal_is_visible_to_the_reader(write):
+    source = f"items = []\nfees = {{'daily': items}}\n{write}\ndef charge(): return sum(fees['daily'])\n"
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+
+
+@pytest.mark.parametrize("setup", [
+    "view = fees[0].copy()\nview.append(300)",
+    "view = fees[0]\nview = []\nview.append(300)",
+    "view = fees[0]\nfees[0] = []\nview.append(300)",
+    "view = fees[0]\nfees = [[]]\nview.append(300)",
+    "view = fees[0]\nview.count(300)",
+    "view = fees[0]\nsaved = view.count(300)",
+    "view = fees[0]\ndef configure(): view.append(300)",
+    "view = fees[0]\nadd = view.append\nadd = [].append\nadd(300)",
+])
+def test_only_immediate_writes_to_the_existing_item_are_kept(setup):
+    source = f"fees = [[]]\n{setup}\ndef charge(): return sum(fees[0])\n"
+    rows, _ = _closure(source, "charge")
+    assert "300" not in _text(rows)
+    assert "def charge(): return sum(fees[0])" in rows.values()
+
+
+@pytest.mark.parametrize("container", ["[items.copy()]", "[list(items)]", "[[]]"])
+def test_writes_to_an_unshared_item_do_not_reach_the_container(container):
+    source = f"items = []\nfees = {container}\nadd = items.append\nadd(300)\ndef charge(): return sum(fees[0])\n"
+    rows, _ = _closure(source, "charge")
+    assert "300" not in _text(rows)
+    assert "def charge(): return sum(fees[0])" in rows.values()
+
+
+@pytest.mark.parametrize("lookup", ["len(fees)", "bool(fees)"])
+def test_outer_size_does_not_need_a_write_inside_the_item(lookup):
+    source = f"fees = [[]]\nview = fees[0]\nview.append(300)\ndef charge(): return {lookup}\n"
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 4}
+
+
+@pytest.mark.parametrize("replace", ["fees[0] = []", "fees = [[]]"])
+def test_replacing_a_named_item_stops_writes_only_for_the_container(replace):
+    source = ("items = []\n"
+              "fees = [items]\n"
+              "view = fees[0]\n"
+              f"{replace}\n"
+              "view.append(300)\n"
+              "def charge(): return sum(fees[0])\n"
+              "def original(): return sum(items)\n")
+    assert "view.append(300)" not in _closure(source, "charge")[0].values()
+    assert "view.append(300)" in _closure(source, "original")[0].values()
+
+
+def test_read_only_method_can_receive_a_write_as_an_argument():
+    source = "fees = []\nfees.count(fees.append(7))\ndef charge(): return sum(fees)\n"
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3}
+
+
+@pytest.mark.parametrize(("helper", "setup"), [
+    ("def store(n): fees.append(n)", "store(price())"),
+    ("def store(n): return fees.append(n)", "receipt = store(price())"),
+    ("def store(out, n): out.append(n)", "store(fees, price())"),
+    ("def store(n, out, /): out.append(n)", "store(price(), fees)"),
+    ("def store(n, *, out): out.append(n)", "store(price(), out=fees)"),
+    ("def store(out, n): out.append(n)", "def configure(value=store(fees, price())): pass"),
+    ("def current(): return fees", "current().append(price())"),
+    ("def current(out): return out", "current(fees).append(price())"),
+])
+def test_immediate_helper_keeps_the_write_its_definition_and_the_argument(helper, setup):
+    source = ("def price(): return 7\n"
+              "fees = []\n"
+              f"{helper}\n"
+              f"{setup}\n"
+              "def total(): return sum(fees)\n"
+              "def charge(): return total()\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+
+
+@pytest.mark.parametrize(("helper", "setup"), [
+    ("def store(n): return fees.count(n)", "store(300)"),
+    ("def store(fees, n): fees.append(n)", "store(other, 300)"),
+    ("def store(fees, n): fees.append(n)", "store(fees.copy(), 300)"),
+    ("def store(*, fees, n): fees.append(n)", "store(fees=other, n=300)"),
+    ("def store(n): fees.append(n)", "def configure(): store(300)"),
+    ("def store(n): fees.append(n)", "callback = lambda: store(300)"),
+    ("def store(n): fees.append(n)", "store = other.append\nstore(300)"),
+    ("def store(n): fees.append(n)", "store(300)\nfees = []"),
+    ("async def store(n): fees.append(n)", "store(300)"),
+    ("def store(n): fees.append((yield n))", "store(300)"),
+    ("def store(n): return lambda: fees.append(n)", "store(300)"),
+    ("def current(): return fees.copy()", "current().append(300)"),
+    ("def current(fees): return fees", "current(other).append(300)"),
+    ("def current(): return fees", "current().count(300)"),
+    ("def current(): return fees", "current = list\ncurrent().append(300)"),
+    ("def replace(fn): return other.append\n@replace\ndef store(n): fees.append(n)", "store(300)"),
+])
+def test_unrelated_or_deferred_helper_does_not_initialize_the_collection(helper, setup):
+    source = f"fees = []\nother = []\n{helper}\n{setup}\ndef charge(): return sum(fees)\n"
+    rows, _ = _closure(source, "charge")
+    assert "300" not in _text(rows)
+    assert "def charge(): return sum(fees)" in rows.values()
+
+
+def test_helper_keeps_the_argument_before_it_is_reassigned():
+    source = ("fees = []\n"
+              "out = fees\n"
+              "def store(out, n): out.append(n)\n"
+              "store(out, 7)\n"
+              "out = []\n"
+              "store(out, 300)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 7}
+
+
+@pytest.mark.parametrize(("container", "first", "second"), [
+    ("[[], []]", "0", "1"),
+    ("{'daily': [], 'monthly': []}", "'daily'", "'monthly'"),
+])
+@pytest.mark.parametrize("operation", [
+    "view.append(7)",
+    "receipt = view.append(7)",
+    "for n in (7,): view.append(n)",
+    "store = view.append\nstore(7)",
+    "def store(out, n): out.append(n)\nstore(view, 7)",
+])
+def test_item_alias_keeps_only_writes_to_the_requested_key(container, first, second, operation):
+    source = (f"fees = {container}\n"
+              f"view = fees[{second}]\n"
+              f"{operation}\n"
+              f"view = fees[{first}]\n"
+              "view.append(300)\n"
+              f"def charge(): return sum(fees[{second}])\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.replace(f"view = fees[{first}]\nview.append(300)\n", "").rstrip()
+
+
+def test_two_keys_can_refer_to_the_same_named_item():
+    source = ("daily = []\nfees = [daily, daily]\nview = fees[1]\n"
+              "view.append(7)\ndef charge(): return sum(fees[0])\n")
+    assert _text(_closure(source, "charge")[0]) == source.rstrip()
+
+
+@pytest.mark.parametrize("setup", [
+    "fees = {'a': [], 'b': []}\nview = fees['a']",
+    "fees = {'b': [], 'b': []}\nview = []",
+    "fees = {'b': []}\nview = fees['b'].copy()",
+    "fees = {'b': []}\nview = fees['b']\nfees['b'] = []",
+])
+def test_unshared_dictionary_items_do_not_provide_the_selected_value(setup):
+    source = f"{setup}\nview.append(300)\ndef charge(): return sum(fees['b'])\n"
+    assert "300" not in _text(_closure(source, "charge")[0])
+
+
+@pytest.mark.parametrize("operation", [
+    "if True: fees[0].append(7)",
+    "for n in (7,): fees[0].append(n)",
+    "receipt = fees[0].append(7)",
+    "def store(out, n): out.append(n)\nstore(fees[0], 7)",
+    "def current(out): return out\ncurrent(fees[0]).append(7)",
+])
+def test_immediate_writes_to_the_selected_item_keep_their_setup(operation):
+    source = f"fees = [[]]\n{operation}\ndef charge(): return sum(fees[0])\n"
+    assert _text(_closure(source, "charge")[0]) == source.rstrip()
+
+
+@pytest.mark.parametrize("snapshot", ["sum(fees[0])", "fees[0].copy()", "fees[0][0]"])
+def test_item_snapshot_uses_only_earlier_writes(snapshot):
+    source = ("fees = [[]]\nview = fees[0]\nview.append(7)\n"
+              f"saved = {snapshot}\nview.append(300)\ndef charge(): return saved\n")
+    assert set(_closure(source, "charge")[0]) == {1, 2, 3, 4, 6}
+
+
+@pytest.mark.parametrize("expression", [
+    "len(fees) + sum(sum(fees[0]) for fees in ([[]],))",
+    "len(fees) + (lambda fees: sum(fees[0]))([[]])",
+])
+def test_shadowed_subscript_does_not_read_the_module_item(expression):
+    source = f"fees = [[]]\nview = fees[0]\nview.append(300)\ndef charge(): return {expression}\n"
+    assert set(_closure(source, "charge")[0]) == {1, 4}
+
+
+@pytest.mark.parametrize(("helper", "call"), [
+    ("def store(n): view.append(n)", "store(7)"),
+    ("def current(): return view", "current().append(7)"),
+    ("def store(out, n): out.append(n)", "store(view, 7)"),
+    ("def current(out): return out", "current(view).append(7)"),
+])
+def test_helper_does_not_pull_a_later_write_to_a_different_object(helper, call):
+    source = ("fees = []\nview = fees\n"
+              f"{helper}\n{call}\n"
+              "view = []\nview.append(300)\n"
+              "def charge(): return sum(fees)\n")
+    assert set(_closure(source, "charge")[0]) == {1, 2, 3, 4, 7}
+
+
+@pytest.mark.parametrize(("helper", "call"), [
+    ("def store(n): fees.append(n)", "store"),
+    ("def current(): return fees", "current().append"),
+])
+def test_immediate_helper_cannot_add_future_writes_to_an_earlier_snapshot(helper, call):
+    source = (f"fees = []\n{helper}\n{call}(7)\nsaved = sum(fees)\n"
+              f"{call}(300)\ndef charge(): return saved\n")
+    assert set(_closure(source, "charge")[0]) == {1, 2, 3, 4, 6}
+
+
+def test_global_writer_still_needs_its_other_global_inputs():
+    source = ("price = 7\nfees = []\nview = fees\n"
+              "def store(): view.append(price)\nstore()\n"
+              "view = []\nview.append(300)\n"
+              "def charge(): return sum(fees)\n")
+    assert set(_closure(source, "charge")[0]) == {1, 2, 3, 4, 5, 8}
+
+
+def test_repeated_calls_do_not_reanalyze_the_same_helper_body(monkeypatch):
+    from anaconda_harness import python_closure
+
+    source = ("fees = []\ndef store(n): fees.extend([n] * 3)\n"
+              + "store(7)\n" * 80 + "def charge(): return sum(fees)\n")
+    visited = []
+    original = python_closure.ast.walk
+
+    def record(node):
+        if isinstance(node, python_closure.ast.Expr) and node.lineno == 2:
+            visited.append(node)
+        return original(node)
+
+    monkeypatch.setattr(python_closure.ast, "walk", record)
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == source.rstrip()
+    assert len(visited) <= 1
+
+
+@pytest.mark.parametrize("body", [
+    "def price(fees): return sum(fees[0])\n    return len(fees) + price([[]])",
+    "def price():\n        fees = [[]]\n        return sum(fees[0])\n    return len(fees) + price()",
+    "return sum(sum(fees[0]) for fees in [[[]] for _ in range(len(fees))])",
+    "return (lambda fees=[[len(fees)]]: sum(fees[0]))()",
+])
+def test_local_item_reference_is_independent_of_an_outer_size_read(body):
+    source = ("fees = [[]]\nview = fees[0]\nview.append(300)\n"
+              f"def charge():\n    {body}\n")
+    rows, _ = _closure(source, "charge")
+    assert "300" not in _text(rows)
+    assert "fees = [[]]" in rows.values()
+
+
+@pytest.mark.parametrize("body", [
+    "def price(): return sum(fees[0])\n    return price()",
+    "def price(fees=fees[0]): return sum(fees)\n    return price()",
+    "return sum(n for n in fees[0])",
+    "return sum(sum(fees[0]) for _ in range(1))",
+    "return (lambda: sum(fees[0]))()",
+    "return (lambda fees=fees[0]: sum(fees))()",
+])
+def test_unshadowed_item_read_in_a_nested_scope_keeps_the_write(body):
+    source = ("fees = [[]]\nview = fees[0]\nview.append(7)\n"
+              f"def charge():\n    {body}\n")
+    assert _text(_closure(source, "charge")[0]) == source.rstrip()
+
+
+@pytest.mark.parametrize("receiver", ["fees", "outer"])
+@pytest.mark.parametrize("action", [
+    "view.append(7)\nTARGET[0].count(300)",
+    "TARGET[0].count(300)\nview.append(7)",
+    "TARGET[0].append(5)\nview.append(7)",
+    "view.append(7)\nTARGET[0].append(5)",
+    "TARGET[1].append(300)\nview.append(7)",
+    "view.append(7)\nTARGET[1].append(300)",
+])
+def test_direct_item_methods_do_not_replace_the_object_seen_through_an_alias(receiver, action):
+    change = action.replace("TARGET", receiver)
+    source = ("fees = [[], []]\nouter = fees\nview = fees[0]\n"
+              f"{change}\ndef charge(): return sum(fees[0])\n")
+    text = _text(_closure(source, "charge")[0])
+    assert "view.append(7)" in text and "view = fees[0]" in text
+    assert "300" not in text
+    if "append(5)" in change:
+        assert change in text
+        assert ("outer = fees" in text) == (receiver == "outer")
+
+
+@pytest.mark.parametrize("expression", [
+    "sum(map(sum, fees))",
+    "sum(fees[0]) + sum(map(sum, fees))",
+    "sum(fees[1])",
+])
+def test_reading_the_entire_collection_keeps_direct_item_writes(expression):
+    source = ("fees = [[], []]\nouter = fees\nouter[1].append(7)\n"
+              f"def charge(): return {expression}\n")
+    assert _text(_closure(source, "charge")[0]) == source.rstrip()
+
+
+def test_direct_item_write_survives_a_module_level_aggregate():
+    source = ("fees = [[], []]\nfees[1].append(7)\nsaved = sum(map(sum, fees))\n"
+              "def charge(): return saved\n")
+    assert _text(_closure(source, "charge")[0]) == source.rstrip()
+
+
+def test_read_through_a_subscript_can_still_run_a_mutating_argument():
+    source = "fees = [[]]\nfees[0].count(fees[0].append(7))\ndef charge(): return sum(fees[0])\n"
+    assert _text(_closure(source, "charge")[0]) == source.rstrip()
+
+
+def test_repeated_global_writes_resolve_the_helper_inputs_once(monkeypatch):
+    from anaconda_harness import python_closure
+
+    source = ("fees = []\nprice = 7\ndef store(): fees.append(price)\n"
+              + "store()\n" * 64 + "def charge(): return sum(fees)\n")
+    original = python_closure._global_names
+    seen = []
+
+    def record(scope, node, *args):
+        seen.append(node.name)
+        return original(scope, node, *args)
+
+    monkeypatch.setattr(python_closure, "_global_names", record)
+    assert _text(_closure(source, "charge")[0]) == source.rstrip()
+    assert seen.count("store") == 1

@@ -8,6 +8,7 @@ import warnings
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from itertools import chain, islice
+from typing import NamedTuple
 
 from .python_parsing import parse_module
 
@@ -136,6 +137,47 @@ def _function_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[s
     return names - globals_declared, augmented & globals_declared
 
 
+class _ReceiverBinding(NamedTuple):
+    index: int
+    returns: bool
+    receiver: ast.Name
+    position: int | None
+
+
+def _receiver_binding(node, index, mutators):
+    """One synchronous statement, with a global or parameter as receiver."""
+    args = node.args
+    if node.decorator_list or len(node.body) != 1 or args.vararg or args.kwarg:
+        return
+    match node.body[0]:
+        case ast.Return(value=ast.Name() as receiver):
+            returns = True
+        case ast.Expr(value=ast.Call() as call) | ast.Return(value=ast.Call() as call):
+            if not isinstance(call.func, ast.Attribute) or call.func.attr not in mutators:
+                return
+            returns, receiver = False, call.func.value
+        case _:
+            return
+    if not isinstance(receiver, ast.Name) or any(
+            isinstance(n, (ast.Yield, ast.YieldFrom, ast.NamedExpr)) for n in ast.walk(node.body[0])):
+        return
+    params = (*args.posonlyargs, *args.args, *args.kwonlyargs)
+    pos = next((i for i, arg in enumerate(params) if arg.arg == receiver.id), None)
+    return _ReceiverBinding(index, returns, receiver, pos)
+
+
+def _helper_receiver(call, helpers, *, returned=False):
+    if not isinstance(call.func, ast.Name) or not (helper := helpers.get(call.func.id)):
+        return
+    if helper.returns != returned or any(isinstance(arg, ast.Starred) for arg in call.args):
+        return
+    if helper.position is None:
+        return helper.receiver
+    if helper.position < len(call.args):
+        return call.args[helper.position]
+    return next((kw.value for kw in call.keywords if kw.arg == helper.receiver.id), None)
+
+
 def _definition_header(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
     """Separate expressions in the defining scope from those in the type-parameter scope."""
     type_params = getattr(node, "type_params", ())
@@ -158,9 +200,36 @@ def _private_name(name: str, owner: str) -> str:
     return name
 
 
+class _ItemAccesses:
+    """Separate a literal lookup from a read of all values or a check of keys alone."""
+
+    def __init__(self, shallow, is_mapping):
+        self.shallow, self.is_mapping = shallow, is_mapping
+        self.by_name: dict[str, set | None] = {}
+
+    def split(self, node, bound):
+        """Return the receiver, optional value key and expressions still evaluated."""
+        match node:
+            case ast.Subscript(value=ast.Name(id=name), slice=ast.Constant() as key, ctx=ast.Load()):
+                return name, key, ()
+            case ast.Call(func=ast.Name(id=fn), args=[ast.Name(id=name)], keywords=[]):
+                if fn in self.shallow and fn not in bound:
+                    return name, None, (node.func,)
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr=method), keywords=[]):
+                if self.is_mapping(name):
+                    if method == "keys" and not node.args:
+                        return name, None, ()
+                    if method == "get" and node.args and isinstance(node.args[0], ast.Constant):
+                        return name, node.args[0], node.args[1:]
+            case ast.Compare(left=item, ops=[ast.In() | ast.NotIn()], comparators=[ast.Name(id=name)]):
+                if self.is_mapping(name):
+                    return name, None, (item,)
+
+
 def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), include_nested_bodies=True,
-                  owner: str = "", comprehension_reads: set[str] | None = None) -> set[str]:
-    """Find name reads from outside the local expression scopes."""
+                  owner: str = "", comprehension_reads: set[str] | None = None,
+                  accesses: _ItemAccesses | None = None) -> set[str]:
+    """Find nonlocal reads. An optional access map records literal keys or None for a whole value."""
     result = set()
     pending = [(expression, bound) for expression in expressions if expression is not None]
     while pending:
@@ -168,11 +237,24 @@ def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), i
         if isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Load) and (name := _private_name(node.id, owner)) not in bound:
                 result.add(name)
-        elif not include_nested_bodies and isinstance(node, _SCOPES):
+                if accesses is not None:
+                    accesses.by_name[name] = None
+        elif accesses is not None and (parts := accesses.split(node, bound)):
+            receiver, key, rest = parts
+            if (name := _private_name(receiver, owner)) not in bound:
+                result.add(name)
+                if key is not None and (keys := accesses.by_name.setdefault(name, set())) is not None:
+                    keys.add(key.value)
+            pending.extend((expression, bound) for expression in rest)
+        elif (not include_nested_bodies or accesses is not None) and isinstance(node, _SCOPES):
             outer, inner, type_names = _definition_header(node)
             pending.extend((expression, bound) for expression in outer if expression is not None)
             type_bound = bound | type_names
             pending.extend((expression, type_bound) for expression in inner if expression is not None)
+            if include_nested_bodies:
+                # A default can read the module item that its parameter shadows in the body.
+                body_bound = type_bound if isinstance(node, ast.ClassDef) else type_bound | _function_names(node)[0]
+                pending.extend((statement, body_bound) for statement in node.body)
         elif not include_nested_bodies and isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             result.add(_private_name(node.target.id, owner))
             pending.append((node.value, bound))
@@ -208,6 +290,17 @@ def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), i
         else:
             pending.extend((child, bound) for child in ast.iter_child_nodes(node))
     return result
+
+
+def _item_accesses(reader, shallow, is_mapping):
+    """Module-level defaults are evaluated separately, before the function runs."""
+    accesses = _ItemAccesses(shallow, is_mapping)
+    if isinstance(reader, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        local, _ = _function_names(reader)
+        _header_loads(reader.body, bound=local, accesses=accesses)
+    else:
+        _header_loads([reader], accesses=accesses)
+    return accesses.by_name
 
 
 def _annotation_expressions(expressions: list[ast.AST | None]) -> Iterator[ast.AST | None]:

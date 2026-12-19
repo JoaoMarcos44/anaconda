@@ -330,3 +330,195 @@ def test_numbered_python_file_keeps_a_reference_through_the_current_module(tmp_p
     revision = _revision(tmp_path, {path: source})
     context = _excerpt(revision, path, "Explain charge() in invoice.py")
     assert _rows(context)[1] == "cost = 137"
+
+
+@pytest.mark.parametrize(("setup", "expression"), [
+    ("fees = {'daily': []}\nview = fees['daily']\nview.append(137)", "sum(fees['daily'])"),
+    ("items = []\nfees = [items]\nwrite = items.append\nwrite(137)", "sum(fees[0])"),
+])
+def test_python_file_keeps_the_write_to_an_item_read_through_its_container(tmp_path, setup, expression):
+    path = "invoice.py"
+    source = f"{setup}\n{PY_FILLER}def charge(): return {expression}\n"
+    revision = _revision(tmp_path, {path: source})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*setup.splitlines(), f"def charge(): return {expression}"]
+
+
+@pytest.mark.parametrize("setup", [
+    "def store(out, n): out.append(n)\nstore(fees, 137)",
+    "def store(n): fees.append(n)\nstore(137)",
+    "def current(): return fees\ncurrent().append(137)",
+])
+def test_short_python_file_keeps_the_module_call_that_initializes_fees(tmp_path, setup):
+    path = "invoice.py"
+    source = f"fees = []\n{setup}\ndef charge(): return sum(fees)\n"
+    revision = _revision(tmp_path, {path: source})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    _full(context, path, source)
+
+
+def test_custom_item_method_named_count_can_change_the_value(tmp_path):
+    path = "invoice.py"
+    setup = ("class Fee:\n    def count(self, n): self.amount = n\n"
+             "fees = [Fee()]\nview = fees\nview[0].count(7)\n")
+    target = "def charge(): return fees[0].amount"
+    revision = _revision(tmp_path, {path: setup + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*setup.splitlines(), target]
+
+
+@pytest.mark.parametrize("setup", [
+    "fees[1].append(7)\nsaved = sum(map(sum, fees))",
+    "view = fees[1]\nview.append(7)\nsaved = sum(map(sum, fees))",
+    "def store(out, n): out.append(n)\nstore(fees[1], 7)\nsaved = sum(map(sum, fees))",
+])
+def test_a_saved_aggregate_and_a_later_item_read_have_independent_inputs(tmp_path, setup):
+    path = "invoice.py"
+    start = f"fees = [[], []]\n{setup}\n"
+    target = "def charge(): return saved + sum(fees[0])"
+    revision = _revision(tmp_path, {path: start + "fees[1].append(300)\n" + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*start.splitlines(), target]
+
+
+@pytest.mark.parametrize("write", ["fees[0].append(7)", "view = fees[0]\nview.append(7)"])
+def test_snapshot_does_not_collect_other_keys_or_later_calls(tmp_path, write):
+    path = "invoice.py"
+    start = f"fees = [[], []]\n{write}\n"
+    read = "saved = sum(fees[0])"
+    target = "def charge(): return saved"
+    source = start + f"fees[1].append(300)\n{read}\nfees[0].append(300)\n{PY_FILLER}{target}\n"
+    revision = _revision(tmp_path, {path: source})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*start.splitlines(), read, target]
+
+
+@pytest.mark.parametrize("expression", [
+    "sum(map(sum, fees))",
+    "sum(sum(item) for item in fees)",
+])
+def test_iteration_over_the_container_keeps_the_item_alias_write(tmp_path, expression):
+    path = "invoice.py"
+    setup = "fees = [[]]\nview = fees[0]\nview.append(7)\n"
+    target = f"def charge(): return {expression}"
+    revision = _revision(tmp_path, {path: setup + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*setup.splitlines(), target]
+
+
+@pytest.mark.parametrize("setup", [
+    "saved = sum(fees[0]) + 1",
+    "saved = 1 if not fees[0] else sum(fees[0])",
+    "saved = (sum(fees[0]), 1)",
+    "saved = bool(fees[0]) and sum(fees[0])",
+    "def saved(total=sum(fees[0])): return total",
+])
+def test_item_write_remains_visible_in_a_compound_initializer_or_default(tmp_path, setup):
+    path = "invoice.py"
+    start = f"fees = [[], 5]\nfees[0].append(7)\n{setup}\n"
+    target = "def charge(): return saved" + ("()" if setup.startswith("def") else "")
+    revision = _revision(tmp_path, {path: start + "fees[0].append(300)\n" + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*start.splitlines(), target]
+
+
+@pytest.mark.parametrize("setup", ["view = fees[0]\nview.append(300)", "fees[0].append(300)"])
+@pytest.mark.parametrize("expression", ["fees[1]", "int(fees[1])"])
+def test_reading_a_scalar_sibling_does_not_require_item_writes(tmp_path, setup, expression):
+    path = "invoice.py"
+    start = "fees = [[], 5]"
+    target = f"def charge(): return {expression}"
+    source = f"{start}\n{setup}\n{PY_FILLER}{target}\n"
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [start, target]
+
+
+@pytest.mark.parametrize(("literal", "key", "change"), [
+    ("[[], 5]", "0", "fees[1] = 0"),
+    ("[[], 5]", "0", "fees.append([])"),
+    ("{'a': [], 'b': 5}", "'a'", "fees['b'] = 0"),
+    ("{'a': [], 'b': 5}", "'a'", "fees.update(c=[])"),
+])
+def test_changing_another_slot_does_not_detach_a_live_item(tmp_path, literal, key, change):
+    path = "invoice.py"
+    start = f"fees = {literal}\nview = fees[{key}]\nview.append(7)\n{change}\n"
+    target = f"def charge(): return sum(fees[{key}])"
+    revision = _revision(tmp_path, {path: start + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*start.splitlines(), target]
+
+
+@pytest.mark.parametrize("write", ["fees[0].append(7)", "view = fees[0]\nview.append(7)"])
+@pytest.mark.parametrize(("setup", "body"), [
+    ("class Cart:\n    price = sum(fees[0])", "return Cart.price"),
+    ("class Cart:\n    def price(self): return sum(fees[0])", "return Cart().price()"),
+    ("ledger = []\nledger.extend(fees[0])", "return sum(ledger)"),
+    ("ledger = []\nledger.append(sum(fees[0]))", "return sum(ledger)"),
+    ("ledger = []\nif True: ledger.extend(fees[0])", "return sum(ledger)"),
+    ("ledger = []\ndef fill(out, source): out.extend(source)\nfill(ledger, fees[0])", "return sum(ledger)"),
+])
+def test_another_initializer_can_read_the_item_before_the_target(tmp_path, write, setup, body):
+    path = "invoice.py"
+    start = f"fees = [[]]\n{write}\n{setup}\n"
+    target = f"def charge(): {body}"
+    revision = _revision(tmp_path, {path: start + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*start.splitlines(), target]
+
+
+@pytest.mark.parametrize("receiver", ["fees[0]", "view"])
+@pytest.mark.parametrize("later", ["fees = [[]]", "fees[0].append(300)"])
+def test_target_default_sees_only_the_writes_before_its_declaration(tmp_path, receiver, later):
+    path = "invoice.py"
+    start = "fees = [[]]\n" + ("view = fees[0]\n" if receiver == "view" else "")
+    start += f"{receiver}.append(7)\n"
+    target = "def charge(total=sum(fees[0])): return total"
+    revision = _revision(tmp_path, {path: start + PY_FILLER + f"{target}\n{later}\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    rows = list(_rows(context).values())
+    assert all(line in rows for line in [*start.splitlines(), target])
+    assert "fees[0].append(300)" not in rows
+
+
+@pytest.mark.parametrize("key", [0, 1])
+def test_an_item_mutation_can_consume_another_item_in_its_argument(tmp_path, key):
+    path = "invoice.py"
+    start = "fees = [[], []]\nfees[0].extend([5, 6])\nfees[1].append(fees[0].pop())\n"
+    target = f"def charge(): return sum(fees[{key}])"
+    revision = _revision(tmp_path, {path: start + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*start.splitlines(), target]
+
+
+@pytest.mark.parametrize("write", [
+    "daily.append(7)",
+    "def load(out, amount): out.append(amount)\nload(daily, 7)",
+])
+@pytest.mark.parametrize(("expression", "uses_write"), [
+    ("sum(rates.get('tax', ()))", True),
+    ("sum(rates.get('local', rates['tax']))", True),
+    ("sum(map(sum, rates.values()))", True),
+    ("sum(rates.get('shipping', ()))", False),
+    ("sum(rates.get('local', ()))", False),
+    ("len(rates.keys())", False),
+    ("int('tax' in rates)", False),
+    ("int('local' not in rates)", False),
+])
+def test_dictionary_queries_only_keep_writes_to_observed_values(tmp_path, write, expression, uses_write):
+    path = "invoice.py"
+    start = "rates = {'tax': [], 'shipping': []}"
+    setup = f"daily = rates['tax']\n{write}"
+    target = f"def charge(): return {expression}"
+    source = f"{start}\n{setup}\n{PY_FILLER}{target}\n"
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
+    expected = setup.splitlines() if uses_write else []
+    assert list(_rows(context).values()) == [start, *expected, target]
+
+
+def test_membership_in_a_sequence_still_compares_its_item_values(tmp_path):
+    path = "invoice.py"
+    start = "rates = [[]]\ndaily = rates[0]\ndaily.append(7)\n"
+    target = "def charge(): return int([7] in rates)"
+    revision = _revision(tmp_path, {path: start + PY_FILLER + target + "\n"})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert list(_rows(context).values()) == [*start.splitlines(), target]
