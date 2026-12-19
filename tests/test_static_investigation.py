@@ -359,3 +359,263 @@ def test_benchmark_reproducible_labels_and_offline_ablations(tmp_path, monkeypat
     assert prompts["slice"] < prompts["whole_file"]
     assert result["coverage_ablation"] == {"budget": 2, "alphabetical": 1, "planned": 3}
     assert result["provider_calls"] == 0 and result["delta"]["one_minimal"]
+
+
+def _observations(source, limit=128):
+    return inspect_tree("invoice.py", source, parse_source(source), dispatch(RULES), limit)
+
+
+@pytest.mark.parametrize("wrapper", [
+    "if False:\n{}",
+    "if None:\n{}",
+    "if 0:\n{}",
+    "if 'active':\n    pass\nelse:\n{}",
+    "if not True:\n{}",
+    "while False:\n{}",
+    "while True:\n    break\nelse:\n{}",
+    "for item in ():\n{}",
+    "for item in []:\n{}",
+])
+def test_disabled_statements_do_not_use_the_finding_budget(wrapper):
+    disabled = ("    def quote(rates=[]):\n        try:\n            assert rates is 3\n"
+                "        except:\n            pass\n")
+    source = wrapper.format(disabled) + "assert current\n"
+    findings, omitted = _observations(source, limit=1)
+    assert omitted == 0
+    assert [f["quote"] for f in findings] == ["assert current"]
+
+
+@pytest.mark.parametrize("source,expected", [
+    ("if enabled:\n    assert first\nelse:\n    assert second", [2, 4]),
+    ("if enabled():\n    assert first\nelse:\n    assert second", [2, 4]),
+    ("if 1:\n    assert first\nelse:\n    assert second", [2]),
+    ("if 0:\n    assert first\nelif enabled:\n    assert second", [4]),
+    ("while active:\n    assert first\nelse:\n    assert second", [2, 4]),
+    ("while 0:\n    assert first\nelse:\n    assert second", [4]),
+    ("for item in ():\n    assert first\nelse:\n    assert second", [4]),
+    ("for item in values:\n    assert first\nelse:\n    assert second", [2, 4]),
+    ("for item in [0]:\n    assert first\nelse:\n    assert second", [2, 4]),
+    ("if __debug__:\n    assert first\nelse:\n    def release(items=[]): pass", [2, 4]),
+])
+def test_static_rules_keep_live_branches_and_unknown_guards(source, expected):
+    findings, omitted = _observations(source)
+    assert [f["line"] for f in findings] == expected and omitted == 0
+
+
+@pytest.mark.parametrize("expression,observed", [
+    ("False and (fee is 5)", False),
+    ("enabled and False and (fee is 5)", False),
+    ("True or (fee is 5)", False),
+    ("(fee is 5) if False else False", False),
+    ("True if True else (fee is 5)", False),
+    ("(fee is 5) and False", True),
+    ("enabled or (fee is 5)", True),
+    ("True and (fee is 5)", True),
+    ("(fee is 5) if enabled else False", True),
+    ("(fee is 5) if True else False", True),
+    ("False if False else (fee is 5)", True),
+    ("[fee is 5 for fee in fees]", True),
+])
+def test_identity_observation_requires_an_evaluated_operand(expression, observed):
+    findings, omitted = _observations(f"match_fee = {expression}\n")
+    assert [f["rule_id"] for f in findings] == (["ANA103"] if observed else [])
+    assert omitted == 0
+
+
+@pytest.mark.parametrize("value,observed", [
+    ("-1", True), ("+1", True), ("-0.0", True), ("-2j", True), ("+0x10", True),
+    ("0", True), ("False", False), ("None", False), ("...", False),
+    ("-amount", False), ("total", False), ("discount()", False),
+])
+@pytest.mark.parametrize("pattern", ["value is not {}", "{} is value", "floor < value is {}"])
+def test_identity_rule_distinguishes_signed_numbers_from_names_and_singletons(value, observed, pattern):
+    findings, omitted = _observations("result = " + pattern.format(value))
+    assert [f["rule_id"] for f in findings] == (["ANA103"] if observed else [])
+    assert omitted == 0
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"], ids=["lf", "cr", "crlf"])
+@pytest.mark.parametrize("source,rule,primary,support", [
+    ("def quote(\n    fees: list =\n    [\n        3,\n    ],\n    other=42,\n): return fees\n",
+     "ANA101", 3, [(1, "definition"), (2, "definition"), (4, "context"), (5, "context")]),
+    ("async def quote(\n    *, fees=[],\n    other=None,\n): return fees\n",
+     "ANA101", 2, [(1, "definition")]),
+    ("def quote(\n    fees=None,\n    /,\n    amount={},\n): pass\n", "ANA101", 4, [(1, "definition")]),
+    ("try:\n    price()\nexcept:\n    # pending review\n    pass\n", "ANA102", 3, [(5, "context")]),
+    ("same = (\n    amount\n    is not\n    10\n)\n", "ANA103", 2, [(3, "context"), (4, "context")]),
+    ("assert (\n    amount > 0\n    and tax > 0\n), 'unrelated message'\n",
+     "ANA104", 1, [(2, "guard"), (3, "guard")]),
+])
+def test_static_multiline_evidence_identifies_the_decisive_rows(newline, source, rule, primary, support):
+    findings, omitted = _observations(("\ufeff" + source).replace("\n", newline))
+    finding, = findings
+    lines = ("\ufeff" + source).split("\n")
+    assert omitted == 0 and (finding["rule_id"], finding["line"]) == (rule, primary)
+    assert finding["quote"] == lines[primary - 1]
+    assert finding.get("references") == [
+        {"path": "invoice.py", "line": line, "quote": lines[line - 1], "role": role}
+        for line, role in support
+    ]
+    assert not finding.get("partial_evidence")
+
+
+def test_evidence_is_bounded_and_discloses_an_interrupted_condition():
+    terms = [f"    amount_{i} > 0" for i in range(17)]
+    source = "assert (\n" + " and\n".join(terms) + "\n)\n"
+    findings, omitted = _observations(source)
+    finding, = findings
+    references = finding.get("references", [])
+    assert omitted == 0 and finding.get("partial_evidence") is True
+    assert len(references) == 8
+    assert references[0]["quote"] == terms[0] + " and"
+    assert references[-1]["quote"] == terms[-1]
+    assert len({item["line"] for item in references}) == len(references)
+    assert all(source.split("\n")[item["line"] - 1] == item["quote"] for item in references)
+
+
+def test_static_single_line_findings_keep_their_existing_identity_fields():
+    source = "def fee(values=[]):\n    assert values\n    return values is 10\n"
+    findings, _ = _observations(source)
+    assert [f["rule_id"] for f in findings] == ["ANA101", "ANA104", "ANA103"]
+    assert all("references" not in f and "partial_evidence" not in f for f in findings)
+
+
+def test_static_supplementary_quotes_respect_the_line_contract():
+    source = "assert (\n    " + "a" * 510 + "\n    and 'one\u2028two'\n    and valid\n)\n"
+    findings, _ = _observations(source)
+    finding, = findings
+    assert finding.get("partial_evidence") is True
+    references = finding["references"]
+    assert [entry["line"] for entry in references] == [2, 4]
+    assert len(references[0]["quote"]) == 480
+    assert all(entry["quote"] in source.split("\n")[entry["line"] - 1] for entry in references)
+
+
+def test_multiline_evidence_round_trips_in_a_saved_audit(project, capsys):
+    from anaconda_harness import report_ui, reporting
+
+    repo, profile, _ = project
+    path = "src/invoice.py"
+    code = ("try:\n    calculate()\nexcept:\n    pass\n"
+            "assert (\n    valid_quote\n    and valid_amount\n)\n")
+    (repo / path).write_bytes(code.encode())
+    revision = commit(repo)
+    args = ["--repo", repo, "--scope", path, "--authorized", "--ledger-dir", profile, "--analyze"]
+    report = invoke(args, capsys)
+    assert report["commit"] == revision
+    assert report["resource_usage"]["provider_calls"] == 0
+    first, second = report["findings"]
+    assert [f["rule_id"] for f in (first, second)] == ["ANA102", "ANA104"]
+    expected = [[4], [6, 7]]
+    assert [[r["line"] for r in f.get("references", [])] for f in (first, second)] == expected
+    audit = report["audit_id"]
+    saved = load(profile, audit)
+    assert verify_seal(saved)["status"] == "verified"
+    graph = claim_graph(profile, audit)
+    assert sorted(node["line"] for node in graph["nodes"] if node["kind"] == "source_quote") == [3, 4, 5, 6, 7]
+    line = r"  - Papel: guard · Fonte: src/invoice\.py · Linha: 7 · Citação literal:     and valid\_amount"
+    assert line in reporting.markdown(saved).splitlines()
+    assert "valid_amount" in str(report_ui.detailed_list(saved["findings"]))
+    sarif = invoke(["--report", audit, "--format", "sarif", "--ledger-dir", profile], capsys)["runs"][0]
+    assert [[r["physicalLocation"]["region"]["startLine"] for r in result["relatedLocations"]]
+            for result in sarif["results"]] == expected
+    transition(profile, second["finding_id"], "UNDER_REVIEW", "Confirm the condition")
+    repeat = invoke(args, capsys)
+    assert repeat["findings"] == report["findings"]
+    assert load(profile, audit) == saved
+    changed = deepcopy(saved)
+    changed["findings"][1]["references"][1]["quote"] = "    and other_amount"
+    with pytest.raises(ValueError, match="integridade"):
+        verify_seal(changed)
+    (repo / path).write_bytes(code.replace("valid_amount", "new_amount").encode())
+    commit(repo)
+    new_first, new_second = invoke(args, capsys)["findings"]
+    assert new_first["finding_id"] == first["finding_id"]
+    assert new_second["finding_id"] != second["finding_id"]
+    assert load(profile, audit) == saved
+
+
+def test_partial_evidence_is_visible_in_saved_exports(project, capsys):
+    from anaconda_harness import report_ui, reporting
+
+    repo, profile, _ = project
+    path = "src/long.py"
+    code = "assert (\n" + " and\n".join(f"    charge_{n}" for n in range(12)) + "\n)\n"
+    (repo / path).write_bytes(code.encode())
+    commit(repo)
+    report = invoke(["--repo", repo, "--scope", path, "--authorized", "--ledger-dir", profile, "--analyze"], capsys)
+    assert "Evidência parcial" in reporting.markdown(report)
+    assert "Evidência parcial" in str(report_ui.detailed_list(report["findings"]))
+    run = invoke(["--report", report["audit_id"], "--format", "sarif", "--ledger-dir", profile], capsys)["runs"][0]
+    result, = run["results"]
+    assert result["properties"]["partialEvidence"] is True and len(result["relatedLocations"]) == 8
+
+
+def test_disabled_observations_do_not_inflate_planning_coverage(project, capsys):
+    repo, profile, _ = project
+    path = "src/conditional.py"
+    code = "if False:\n    assert disabled\nelse:\n    def invoice(rates=[]): return rates\n"
+    (repo / path).write_bytes(code.encode())
+    commit(repo)
+    args = ["--repo", repo, "--scope", path, "--authorized", "--ledger-dir", profile, "--analyze"]
+    report = invoke(args, capsys)
+    assert [item["rule_id"] for item in report["findings"]] == ["ANA101"]
+    goals = report["planning"]["covered_goals"]
+    assert "rule:ANA104" not in goals and "rule:ANA101" in goals
+
+
+@pytest.mark.parametrize("expression, active", [
+    ("[item is 3 for item in []]", False),
+    ("{item is 3 for item in ()}", False),
+    ("(item is 3 for item in {})", False),
+    ("[item is 3 for item in '']", False),
+    ("{item: item is 3 for item in items if False}", False),
+    ("[item is 3 for item in items if ready if 0]", False),
+    ("[item for item in [] if item is 3]", False),
+    ("[item for item in items if False if item is 3]", False),
+    ("[x for item in items if False for x in [item is 3]]", False),
+    ("[x for item in items for x in () if item is 3]", False),
+    ("[item is 3 for item in [0]]", True),
+    ("[item is 3 for item in items if ready]", True),
+    ("[item for item in [price is 3] if False]", True),
+    ("[item for item in items if item is 3 if False]", True),
+    ("[x for item in items if ready for x in [item is 3]]", True),
+    ("[x for x in [item is 3] for y in []]", True),
+    ("[item is 3 for item in [*other]]", True),
+    ("[item is 3 for item in make_items()]", True),
+    ("[item is 3 for item in {**options}]", True),
+    ("[item is 3 for item in (0,)]", True),
+    ("[item is 3 for item in range(limit)]", True),
+])
+def test_comprehension_rules_distinguish_iterator_filter_and_result(expression, active):
+    findings, omitted = _observations(f"result = {expression}")
+    assert omitted == 0
+    assert [f["rule_id"] for f in findings] == (["ANA103"] if active else [])
+
+
+@pytest.mark.parametrize("guard, expected", [
+    ("False and ready", [4]),
+    ("1 and False", [4]),
+    ("True or ready", [2]),
+    ("0 or True", [2]),
+    ("-1", [2]),
+    ("-0.0", [4]),
+    ("not ()", [2]),
+    ("[]", [4]),
+    ("{}", [4]),
+    ("[ *items ]", [2, 4]),
+    ("{**data}", [2, 4]),
+    ("active and ready", [2, 4]),
+    ("0 or config()", [2, 4]),
+    ("not value", [2, 4]),
+])
+def test_simple_constant_conditions_keep_dynamic_paths(guard, expected):
+    findings, omitted = _observations(f"if {guard}:\n    assert live\nelse:\n    assert other")
+    assert [f["line"] for f in findings] == expected and omitted == 0
+
+
+@pytest.mark.parametrize("condition, observed", [("True", False), ("1", False), ("ready", True), ("False", True)])
+def test_skipped_assertion_message_does_not_add_an_identity_warning(condition, observed):
+    findings, omitted = _observations(f"assert {condition}, (item is 12)")
+    assert omitted == 0
+    assert any(f["rule_id"] == "ANA103" for f in findings) == observed

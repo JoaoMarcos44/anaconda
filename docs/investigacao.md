@@ -32,10 +32,18 @@ No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A
 | --- | --- | --- |
 | ANA101 | Coleção mutável literal ou compreensão em valor padrão de função | O contrato permite compartilhar o objeto entre chamadas? |
 | ANA102 | `except:` com um único `pass` | Que falhas o componente precisa tratar ou propagar? |
-| ANA103 | Comparação de identidade com número, texto ou bytes literais | A condição deveria comparar valores? |
+| ANA103 | Comparação de identidade com número literal, inclusive com sinal, texto ou bytes literais | A condição deveria comparar valores? |
 | ANA104 | `assert` em arquivo fora das convenções de testes, exceto quando a condição é um literal verdadeiro ou o nome `__debug__` | A verificação precisa funcionar com Python otimizado? |
 
 A captura lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. Resultados Ochiai do mesmo commit priorizam a leitura antes desses limites. Arquivos com sinais de segredo ou sintaxe ilegível são omitidos. O relatório contabiliza omissões de captura, orçamento e achados além do limite de 128. Cada citação conserva até 480 caracteres da linha original. As colunas no relatório e no SARIF contam caracteres Unicode a partir de 1. Edições locais sem commit ficam fora da captura.
+
+### Conferir o motivo do achado
+
+As regras ignoram o ramo que uma condição literal descarta e os operandos que um `and` ou `or` deixa de avaliar após um literal decisivo. Também ignoram o corpo de um `for` sobre uma lista, tupla, sequência de bytes, string ou dicionário literal vazio. Em compreensões, um filtro literalmente falso interrompe a análise das cláusulas seguintes e do resultado. O iterável e os filtros anteriores ainda podem gerar achados. Quando a decisão depende de um parâmetro ou de uma chamada, os dois caminhos continuam em revisão. O planejador usa os mesmos ramos para contar os tipos de regra possíveis. A análise continua sem executar as fontes.
+
+Um achado de várias linhas pode incluir até oito citações adicionais em `references`. Por exemplo, a ANA102 mostra o `except:` e cita o `pass` que justifica o alerta. Na ANA104, confira as linhas da condição. O relatório, o Markdown e o grafo de evidências conservam as referências no mesmo commit. Em SARIF, procure as posições em `relatedLocations`.
+
+Se uma linha for truncada ou uma citação adicional ficar de fora, `partial_evidence` vale `true`. Confira o trecho completo em `/ler CAMINHO:LINHA` no mesmo commit. As referências participam da identidade do achado. Uma mudança nas linhas citadas pode gerar um novo ID, inclusive ao comparar com uma auditoria antiga que só citava a primeira linha. O histórico da auditoria anterior fica preservado.
 
 ## Grafo e planejamento por cobertura
 
