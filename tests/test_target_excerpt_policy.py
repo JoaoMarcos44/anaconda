@@ -522,3 +522,96 @@ def test_membership_in_a_sequence_still_compares_its_item_values(tmp_path):
     revision = _revision(tmp_path, {path: start + PY_FILLER + target + "\n"})
     context = _excerpt(revision, path, "Explain charge() in invoice.py")
     assert list(_rows(context).values()) == [*start.splitlines(), target]
+
+
+@pytest.mark.parametrize("middle,leaf,setup,required", [
+    ("return price()", "def price(n=sum(fees[0])): return n", "fees = [[]]\nfees[0].append(17)", (1, 2, 3, 4)),
+    ("return price()", "def price(): return sum(fees[0])", "fees = [[]]\nfees[0].append(17)", (1, 2, 3, 4)),
+    ("return len(fees)", "def len(arg): return sum(arg[0])", "fees = [[]]\nfees[0].append(17)", (1, 2, 3, 4)),
+    ("return sum(fees[0]) + price([])", "def price(fees): return 0", "fees = [[]]\nfees[0].append(17)", (1, 2, 3, 4)),
+    ("return price(2)", "def price(count): return count * rate", "rate = 17\nother = 99", (1, 3, 4)),
+])
+def test_named_return_chain_keeps_the_unique_leaf_and_its_state(tmp_path, middle, leaf, setup, required):
+    path = "invoice.py"
+    source = (f"{setup}\n{leaf}\ndef total(): {middle}\n" + PY_FILLER + "def charge(): return total()\n")
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
+    assert context.lines == (*required, len(source.splitlines()))
+    assert "FORA_DO_RECORTE" not in context.text
+
+
+@pytest.mark.parametrize("declarations,middle", [
+    ("def price(): return 900", "def total(price=lambda: 0): return price()"),
+    ("def price(): return 900", "def total(): return (lambda price: price())(lambda: 0)"),
+    ("def price(): return 900", "def total(): return False and price()"),
+    ("def price(): return 900", "def total(): return price() if False else 0"),
+    ("def price(): return 900", "def total(): return other.price()"),
+    ("def price(): return 900", "def total(): return [price() for price in funcs]"),
+    ("def price(): return 900\ndef price(): return 0", "def total(): return price()"),
+    ("@register\ndef price(): return 900", "def total(): return price()"),
+    ("if active:\n    def price(): return 900", "def total(price=lambda: 0): return price()"),
+    ("def price(): return 900\nprice = calculate", "def total(): return price()"),
+    ("def price(): return 900", "def total(): return price"),
+    ("def price(): return 900", "def total(): return sum(price() for _ in ())"),
+    ("def price(): return 900", "def total(): return 0 if paused else price()"),
+    ("def price(): return 900", "def total(): return globals()['price']()"),
+    ("def price(): return 900", "def total(): return (price := lambda: 0)()"),
+])
+def test_unproven_return_sites_never_pull_in_a_same_spelling_leaf(tmp_path, declarations, middle):
+    path = "invoice.py"
+    source = f"{declarations}\n{middle}\n" + PY_FILLER + "def charge(): return total()\n"
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
+    assert middle in context.text
+    assert "900" not in context.text
+
+
+def test_named_return_evidence_does_not_expand_an_unbounded_chain(tmp_path):
+    path = "invoice.py"
+    source = ("def third(): return 900\ndef second(): return third()\ndef first(): return second()\n"
+              + PY_FILLER + "def charge(): return first()\n")
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
+    assert "def first()" in context.text
+    assert "900" not in context.text
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("caller_doc, helper_doc", [(True, False), (False, True), (True, True)])
+def test_documented_return_chain_preserves_state_without_repeating_a_docstring(
+        tmp_path, newline, caller_doc, helper_doc):
+    path = "invoice.py"
+    helper = '    """Return the current invoice total."""\n' if helper_doc else ""
+    caller = '    """Compute the payable charge."""\n' if caller_doc else ""
+    source = ("tax_rate = 3\n"
+              "unused_rate = 47\n"
+              "def price(units): return tax_rate * units\n"
+              f"def total():\n{helper}    return price(2)\n"
+              + PY_FILLER + f"def charge():\n{caller}    return total()\n")
+    target = _revision(tmp_path, {path: source.replace("\n", newline)})
+    context = _excerpt(target, path, "Explain charge() in invoice.py")
+    rows = _rows(context)
+    assert {1, 3, 4, len(source.splitlines())} <= rows.keys()
+    assert "unused_rate" not in context.text and "FORA_DO_RECORTE" not in context.text
+
+
+@pytest.mark.parametrize("setup, middle", [
+    ("async def price(): return 900", "return price()"),
+    ("def price(): return 900", "return other(price)"),
+    ("def price(): return 900", "return price() if active else other()"),
+    ("def price(): return 900", "return 0 < fee < price()"),
+    ("def price(): return 900", "return (n for n in [] if price())"),
+    ("def price(): return 900\ndef tax(): return 3", "return price() + tax()"),
+])
+def test_optional_return_dependency_requires_one_known_eager_call(tmp_path, setup, middle):
+    path = "invoice.py"
+    source = f"{setup}\ndef total(): {middle}\n" + PY_FILLER + "def charge(): return total()\n"
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
+    assert middle in context.text
+    assert "900" not in context.text
+
+
+def test_unshadowed_guarded_definition_stays_with_its_condition(tmp_path):
+    path = "invoice.py"
+    source = ("if active:\n    def price(): return 900\ndef total(): return price()\n"
+              + PY_FILLER + "def charge(): return total()\n")
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
+    assert context.lines == (1, 2, 3, len(source.splitlines()))
+    assert _rows(context)[1] == "if active:" and "900" in _rows(context)[2]
