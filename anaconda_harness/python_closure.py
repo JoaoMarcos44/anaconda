@@ -7,6 +7,7 @@ import re
 import symtable
 import warnings
 from collections import defaultdict
+from typing import NamedTuple
 
 from ._syntax.common import _bounded_writers
 
@@ -161,6 +162,8 @@ def _mutated_roots(statement):
 
 def _initializer_names(statement):
     """A loop body uses its newly assigned targets, but the iterable can read their previous values."""
+    if isinstance(statement, _SCOPES):
+        return _signature_names(statement)
     if isinstance(statement, ast.For):
         bound = {node.id for node in ast.walk(statement.target)
                  if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
@@ -169,7 +172,46 @@ def _initializer_names(statement):
     return _header_loads([statement])
 
 
-def _update_aliases(aliases, statement, counts, index):
+class _Alias(NamedTuple):
+    """Alias paths are name-specific. Write logs belong to the shared object."""
+
+    writes: list
+    path: tuple | None = None
+    stored: list | None = None  # Tracked only for a known built-in container.
+
+
+_MUTATORS = {
+    "add", "append", "clear", "difference_update", "discard", "extend", "insert", "intersection_update",
+    "pop", "popitem", "remove", "reverse", "setdefault", "sort", "symmetric_difference_update", "update",
+}
+
+
+def _is_mutable_container(value, bindings):
+    if isinstance(value, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)):
+        return True
+    return (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id in {"list", "dict", "set", "bytearray"} and not bindings[value.func.id])
+
+
+def _stored_mutations(aliases, statement, index):
+    """Track calls evaluated immediately, only for a known mutable container."""
+    if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+        values = (statement.value,)
+    elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        values = (*statement.args.defaults, *statement.args.kw_defaults)
+    else:
+        return
+    for value in values:
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+                and value.func.attr in _MUTATORS and isinstance(value.func.value, ast.Name)):
+            continue
+        root = value.func.value.id
+        alias = aliases.get(root)
+        if alias is not None and alias.stored is not None:
+            alias.stored.append((index, root, alias.path))
+
+
+def _update_aliases(aliases, statement, counts, index, bindings):
     """Share a log of writes until a simple module alias is rebound."""
     targets, link = (), None
     if isinstance(statement, ast.Assign):
@@ -178,10 +220,12 @@ def _update_aliases(aliases, statement, counts, index):
         targets = [statement.target]
     if targets and all(isinstance(target, ast.Name) for target in targets):
         if isinstance(statement.value, ast.Name):
-            writes, path = aliases.setdefault(statement.value.id, ([], None))
-            link = writes, (index, path)
+            previous = aliases.setdefault(statement.value.id, _Alias([]))
+            link = _Alias(previous.writes, (index, previous.path), previous.stored)
+        elif _is_mutable_container(statement.value, bindings):
+            link = _Alias([], stored=[])
         elif len(targets) > 1:
-            link = [], None
+            link = _Alias([])
     for name, count in counts.items():
         if count:
             aliases.pop(name, None)
@@ -208,10 +252,13 @@ class _ModuleClosure:
                 for root in _mutated_roots(statement):
                     self.mutating[root].append(index)
                     if root in aliases and not counts[root]:
-                        writes, path = aliases[root]
-                        writes.append((index, root, path))
-            _update_aliases(aliases, statement, counts, index)
-        self.shared = {name: writes for name, (writes, _) in aliases.items() if writes}
+                        alias = aliases[root]
+                        alias.writes.append((index, root, alias.path))
+            if aliases:
+                _stored_mutations(aliases, statement, index)
+            _update_aliases(aliases, statement, counts, index, bindings)
+        self.shared = {name: alias.writes for name, alias in aliases.items() if alias.writes}
+        self.stored = {name: alias.stored for name, alias in aliases.items() if alias.stored}
 
     def scope(self, node, parent=None):
         """Index each symbol table once, even for a target with many direct helpers."""
@@ -226,8 +273,16 @@ class _ModuleClosure:
             raise _Unproven
         return found[0]
 
+    def reads(self, names, state_only):
+        """Follow stored mutations on the object a function sees when it reads a module name."""
+        for name in names:
+            yield name, state_only
+            if name in self.stored:
+                for used in self.shared_dependencies(self.stored[name]):
+                    yield used, not self.expand_initializers
+
     def resolve(self, names, *, state_only=False):
-        pending = [(name, state_only) for name in names]
+        pending = list(self.reads(names, state_only))
         while pending:
             name, state_only = pending.pop()
             if name in self.resolved or not self.bindings[name]:
@@ -243,15 +298,15 @@ class _ModuleClosure:
                 if index != self.skip:
                     pending.extend(self.include(index))
             if name in self.shared:
-                pending.extend((used, not self.expand_initializers) for used in self.shared_dependencies(name))
+                for used in self.shared_dependencies(self.shared[name], name):
+                    pending.append((used, not self.expand_initializers))
 
-    def shared_dependencies(self, name):
+    def shared_dependencies(self, writes, direct=None):
         """Include each write once, with the alias chain in force at the time."""
-        writes = self.shared[name]
         linked = set()
         while writes:
             index, alias, path = writes.pop()
-            if alias == name:
+            if alias == direct:
                 continue
             while path and path[0] not in linked:
                 link, path = path
@@ -266,8 +321,7 @@ class _ModuleClosure:
         self.rows.update(_isolated_lines(self.tree.body, index))
         if isinstance(statement, _SCOPES):
             scope = self.scope(statement)
-            for name in _global_names(scope, statement):
-                yield name, True
+            yield from self.reads(_global_names(scope, statement), True)
             for name in _signature_names(statement):
                 yield name, False
         else:

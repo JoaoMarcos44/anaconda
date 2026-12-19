@@ -342,3 +342,53 @@ def test_loop_mutation_does_not_pull_in_a_later_use_of_the_same_alias():
               "def charge(): return registry[1]\n")
     rows, _ = _closure(source, "charge")
     assert set(rows) == {1, 2, 6}
+
+
+@pytest.mark.parametrize("setup", [
+    "saved = items.append(price())",
+    "saved: object = items.append(price())",
+    "def fee(arg=items.append(price())): pass",
+    "async def fee(*, arg=items.append(price())): pass",
+])
+def test_module_write_in_a_default_or_assignment_runs_before_the_target(setup):
+    source = f"def price(): return 7\nitems = []\n{setup}\ndef charge(): return sum(items)\n"
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4}
+
+
+@pytest.mark.parametrize("setup", [
+    "saved = items.count(7)",
+    "def fee(n=items.count(7)): pass",
+    "def fee(): items.append(7)",
+    "def fee(arg=lambda: items.append(7)): pass",
+])
+def test_unevaluated_or_read_only_calls_do_not_initialize_the_target(setup):
+    source = f"items = []\n{setup}\ndef charge(): return sum(items)\n"
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 3}
+
+
+def test_default_preserves_the_previous_alias_and_the_call_that_supply_a_write():
+    source = ("def price(): return 7\n"
+              "items = []\n"
+              "view = items\n"
+              "def register(*, entry=view.append(price())): pass\n"
+              "view = []\n"
+              "def unrelated(arg=view.append(19)): pass\n"
+              "def charge(): return sum(items)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 7}
+
+
+@pytest.mark.parametrize(("setup", "expression"), [
+    ("import operator as obj\nresult = obj.add(137, 12)", "obj.mul(3, 2)"),
+    ("class Counter:\n    def add(self, x): return x + 1\nobj = Counter()\n"
+     "def fee(value=obj.add(137)): pass", "obj.add(5)"),
+    ("obj = []\nview = obj\nobj = []\nresult = obj.append(137)", "sum(view)"),
+    ("obj = []\nview = obj\nview = []\ndef fee(value=obj.append(137)): pass", "sum(view)"),
+    ("obj = []\nresult = obj.append(137)\nobj = []", "sum(obj)"),
+])
+def test_a_method_name_or_a_reused_name_does_not_prove_a_container_write(setup, expression):
+    rows, _ = _closure(f"{setup}\ndef charge(): return {expression}\n", "charge")
+    assert "137" not in _text(rows)
+    assert f"def charge(): return {expression}" in rows.values()

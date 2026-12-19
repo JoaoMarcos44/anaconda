@@ -255,3 +255,78 @@ def test_python_budget_retains_helper_state_when_the_initializer_does_not_fit(tm
     assert context.size_bytes <= budget
     full = _excerpt(revision, path, question, budget=budget + 1024)
     assert "class Schedule:" in full.text and "x" * 1200 in full.text
+
+
+@pytest.mark.parametrize("other", ["previous = 10", "title = 'preço'", "def obsolete(): return 9"])
+def test_compact_python_file_uses_the_smaller_numbered_target(tmp_path, other):
+    # Omitting the blank line changes the full file from JSON to numbered text.
+    # Compare the actual renderings, including their headings and line numbers.
+    path = "invoice.py"
+    source = f"rate = 7\n{other}\n\ndef charge(units):\n    return rate * units\n"
+    revision = _revision(tmp_path, {path: source})
+    question = f"Explain charge() in {path}"
+    context = _excerpt(revision, path, question)
+    assert _rows(context) == {1: "rate = 7", 4: "def charge(units):", 5: "    return rate * units"}
+    assert context.lines == (1, 4, 5)
+    assert " (alvo)\n" in context.text
+
+
+def test_short_python_file_keeps_the_more_economical_complete_context(tmp_path):
+    path = "invoice.py"
+    source = ("rate = 7\nfrom contextlib import nullcontext\n\n"
+              "def charge():\n    with nullcontext(3) as rate:\n        return rate\n")
+    revision = _revision(tmp_path, {path: source})
+    # The external name label makes the target more expensive in this case.
+    _lean_full(_excerpt(revision, path, f"Explain charge() in {path}"), path, source)
+
+
+def test_short_python_file_does_not_change_format_just_for_the_role_label(tmp_path):
+    path = "invoice.py"
+    source = "rate = 7\n\ndef charge(units):\n    return rate * units\n"
+    revision = _revision(tmp_path, {path: source})
+    _lean_full(_excerpt(revision, path, f"Explain charge() in {path}"), path, source)
+
+
+@pytest.mark.parametrize(("declaration", "lookup"), [
+    ("def rate(): return 7", "rate()"),
+    ("class Fee: rate = 7", "Fee.rate"),
+])
+def test_compact_python_target_keeps_indirect_helper_evidence(tmp_path, declaration, lookup):
+    path = "invoice.py"
+    source = f"{declaration}\ndef price(): return {lookup}\n\ndef charge(): return price()\n"
+    revision = _revision(tmp_path, {path: source})
+    # The normal excerpt stops at price(). Switching to it would discard
+    # a declaration used by the helper that the whole file already supplies.
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    _lean_full(context, path, source)
+    assert _rows(context)[1] == declaration
+
+
+def test_numbered_python_file_retains_units_when_only_a_comment_would_be_dropped(tmp_path):
+    path = "invoice.py"
+    source = "# Prices in cents.\nrate = 7\n\ndef charge(): return rate\n"
+    revision = _revision(tmp_path, {path: source})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    _lean_full(context, path, source)
+    assert _rows(context)[1] == "# Prices in cents."
+
+
+@pytest.mark.parametrize(("setup", "expression", "needed"), [
+    ("items = []\nvalue = items.append(7)", "len(items)", "value = items.append(7)"),
+    ("items = []\ndef fee(arg=items.append(7)): pass", "len(items)", "def fee(arg=items.append(7)): pass"),
+    ("rate = 7", "globals()['rate']", "rate = 7"),
+])
+def test_short_excerpt_preserves_setup_outside_ordinary_name_reads(tmp_path, setup, expression, needed):
+    path = "invoice.py"
+    source = f"{setup}\n\ndef charge(): return {expression}\n"
+    revision = _revision(tmp_path, {path: source})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert needed in context.text
+
+
+def test_numbered_python_file_keeps_a_reference_through_the_current_module(tmp_path):
+    path = "invoice.py"
+    source = "cost = 137\n\ndef charge(): return __import__(__name__).cost\n"
+    revision = _revision(tmp_path, {path: source})
+    context = _excerpt(revision, path, "Explain charge() in invoice.py")
+    assert _rows(context)[1] == "cost = 137"
