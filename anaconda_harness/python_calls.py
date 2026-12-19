@@ -14,7 +14,7 @@ from .python_aliases import (
     _copy_candidates, _copy_names, _copy_value, _dotted_name, _first_write, _written_member,
 )
 from .python_flow import (
-    _FUNCTION, _IterationScope, _function_locals, _named_binding, _nodes_without_nested_scope,
+    _FUNCTION, _IterationScope, _StoredIterations, _function_locals, _named_binding, _nodes_without_nested_scope,
 )
 
 
@@ -38,6 +38,7 @@ def _imported_module(name, targets, *, relative=False):
 def _module_bindings(path, tree, definitions, targets):
     """Resolve simple, unique module bindings; invalid or competing bindings stay unknown."""
     bindings = {}
+    non_imports = set()
     packages = defaultdict(list)
     steps = defaultdict(_ModuleStep)
     # A name can carry a module or function only after a definition, import or copy.
@@ -51,6 +52,8 @@ def _module_bindings(path, tree, definitions, targets):
     def add(name, value, part=None):
         if part is not None:
             sources[part] = value
+        else:
+            non_imports.add(name)
         if value:
             tracked.add(name)
         # Repeated imports can name the same external object. Never coalesce
@@ -130,7 +133,9 @@ def _module_bindings(path, tree, definitions, targets):
                 elif isinstance(item, (*_FUNCTION, ast.ClassDef)):
                     shadow(item.name)
     if wildcard:
-        return _import_origins(tree, {}, writes, {}, {})
+        result = _import_origins(tree, {}, writes, {}, {})
+        result.non_imports.add("*")
+        return result
     # Imports of sibling modules can share a package. Any other binding of
     # that root makes the entire chain uncertain.
     competing_roots = set()
@@ -147,6 +152,7 @@ def _module_bindings(path, tree, definitions, targets):
                 add(part.name, sources[part])
     unique = {name: value for name, value in bindings.items() if value is not None}
     result = _import_origins(tree, unique, writes, sources, parents, competing_roots)
+    result.non_imports = non_imports
     if isinstance(tree, ast.Module) and steps:
         result.collect_copies(tree, steps, sources)
     return result
@@ -189,6 +195,7 @@ class _CallLink(NamedTuple):
     site: tuple[str, str] | None
     export: _Export | None = None
     first_load: _Import | None = None
+    replacement: tuple[ast.Assign | ast.AnnAssign, _Import, _Import] | None = None
 
     @property
     def target(self):
@@ -206,6 +213,9 @@ class _CallScope:
         self.index = index
         self.copies = {}
         has_import = False
+        self.member_sources = {}
+        self.replacements = {}
+        self.has_generator = False
         assignments = []
         self.rebindings = set()
         for statement in function.body:
@@ -217,6 +227,10 @@ class _CallScope:
                 has_import = True
             elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
                 assignments.append(statement)
+                if isinstance(statement.value, ast.Attribute):
+                    targets = statement.targets if isinstance(statement, ast.Assign) else (statement.target,)
+                    if len(targets) == 1 and isinstance(targets[0], ast.Attribute):
+                        self.member_sources[targets[0]] = statement
         local = index.bindings(path, function) if has_import else None
         self.imports = local.imports if local else {}
         self.first_load = local.first_load if local else None
@@ -240,6 +254,7 @@ class _CallScope:
                 if len(origins) > 1 and any(o.binding != origins[0].binding for o in origins[1:]):
                     self.reused_imports.add(name)
         self._last_assignment = self._last_value = self._last_possible = None
+        self.iterations = _StoredIterations(function, self) if self.has_generator else None
         self.rebindings.difference_update(self.locals)
         # Until the first import, even an attribute write on a parameter belongs
         # to the argument. The import statement releases its root in _function_calls.
@@ -300,16 +315,37 @@ class _CallScope:
         self.copies[name] = value
         self.locals.discard(name)
 
+    def _member_copy(self, target, key):
+        """A direct module-to-module store captures the function at the time of the write."""
+        statement = self.member_sources.get(target)
+        if not statement or key in self.changed:
+            return
+        source = statement.value
+        if not isinstance(source.value, ast.Name) or not isinstance(target.value, ast.Name):
+            return
+        left, right = target.value.id, source.value.id
+        if self.copied(left) or self.copied(right) or self.shadowed(_dotted_name(source), self.locals, statement):
+            return
+        receiver = self.origin(left, statement)
+        origin = self.origin(right, statement)
+        binding = self.resolve(right, statement)
+        if not receiver or not origin or not binding or binding[0] != "module":
+            return
+        site = binding[1], source.attr
+        if site in self.index and not self.index.export(site) and not self.overwritten(*site):
+            self.replacements[key] = _CallLink(site, replacement=(statement, receiver, origin))
+
     def record_member(self, target, shadowed):
         member = _dotted_name(target)
         root = member.partition(".")[0]
-        if not member or member in self.locals:
+        if not member or (member in self.locals and not self.replacements):
             return
         if root in shadowed:
             if self.branches and not (isinstance(shadowed, _IterationScope) and root in shadowed.variables):
                 for binding in self.branches.possible.get(root, ()):
                     key = _written_member(member, lambda name: binding if name == root else None)
                     if key:
+                        self.replacements.pop(key, None)
                         _first_write(self.changed, key, (target.lineno, target.col_offset))
             return
         # A copied name can refer to a different module at the next statement.
@@ -317,6 +353,9 @@ class _CallScope:
         if root not in self.copies and root not in self.reused_imports:
             self.locals.add(member)
         if key := _written_member(member, lambda name: self._binding(name, target)):
+            self.replacements.pop(key, None)
+            if self.member_sources:
+                self._member_copy(target, key)
             _first_write(self.changed, key, (target.lineno, target.col_offset))
 
     def origin(self, name, call=None):
@@ -389,6 +428,8 @@ class _CallScope:
     def function_link(self, call, local) -> _CallLink:
         """Return the call site and any forwarding or earlier load needed to justify it."""
         func = call.func
+        if isinstance(local, _IterationScope) and local.consumed_at:
+            call = local.consumed_at
         if isinstance(func, ast.Name) and func.id not in local:
             name = func.id
             binding = self.resolve(name, call)
@@ -398,10 +439,13 @@ class _CallScope:
         elif isinstance(func, ast.Attribute):
             name = _dotted_name(func.value)
             binding = self.resolve(name, call)
-            if (not binding or binding[0] != "module" or self.shadowed(f"{name}.{func.attr}", local, call)
-                    or self.overwritten(binding[1], func.attr)):
+            if not binding or binding[0] != "module":
                 return _NO_LINK
             site = binding[1], func.attr
+            if site in self.replacements and not self.shadowed(name, local, call):
+                return self.replacements[site]
+            if self.shadowed(f"{name}.{func.attr}", local, call) or self.overwritten(*site):
+                return _NO_LINK
         else:
             return _NO_LINK
 

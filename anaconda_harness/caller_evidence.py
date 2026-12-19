@@ -12,9 +12,9 @@ from pathlib import PurePosixPath
 
 from . import envelope
 from .architecture import _aliases, _module
-from .python_aliases import _dotted_name
+from .python_aliases import _dotted_name, _import_lines
 from .python_calls import _CallScope, _ImportIndex
-from .python_flow import _function_calls
+from .python_flow import _IterationScope, _function_calls
 from .question_mentions import mentioned_locals
 from .slicing import _first_parameter, _scope_binding_counts, parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized, caller_rows
@@ -107,17 +107,6 @@ def _method_call_binding(func, path, owner, leaf, target_path):
     return None
 
 
-def _import_lines(origin):
-    # Keep the header, the binding used here and a standalone closing parenthesis.
-    # Unrelated names can crowd out the caller.
-    node, alias = origin.statement, origin.alias
-    numbers = {node.lineno, *range(node.lineno + 1, node.names[0].lineno),
-               *range(alias.lineno, alias.end_lineno + 1)}
-    if node.end_lineno > node.names[-1].end_lineno:
-        numbers.add(node.end_lineno)
-    return numbers
-
-
 def _python_caller(source, caller):
     try:
         tree = parse_source(source)
@@ -137,10 +126,10 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
         # can still identify a method if only one class defines that name.
         owners = [name for path, name in candidates if path == target_path]
         if len(owners) != 1:
-            return [], set(), {}
+            return {}, set(), {}
         owner, = owners
     if python_target and not targets.has_binding(target_path, owner, leaf):
-        return [], set(), {}
+        return {}, set(), {}
     parameter = None
     if owner and caller.path == target_path and caller.owner == owner:
         parameter = _method_receiver(function)
@@ -153,17 +142,26 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
         bindings, _ = _scope_binding_counts(tree.body, [])
         allow_bare = not (bindings[leaf] or bindings["*"]) and not any(
             path != target_path and name == leaf for path, name in targets.definitions)
-    calls, evidence, exports = [], set(), {}
+    calls, evidence, exports = {}, set(), {}
     target_member = f"{owner}.{leaf}" if owner else leaf
+
+    def add_call(call, local):
+        # An ordinary call has no gap between its source and execution.
+        calls.setdefault(call, call.lineno)
+        if isinstance(local, _IterationScope) and local.consumed_at:
+            calls[call] = max(calls[call], local.consumed_at.lineno)
+            evidence.update(local.proof)
+
     for call, shadowed in _function_calls(function, scope, receiver=parameter):
         func = call.func
+        at = shadowed.consumed_at if isinstance(shadowed, _IterationScope) and shadowed.consumed_at else call
         # Only collect import evidence for a call that can enter the prompt.
         if len(lines[call.lineno - 1]) > _MAX_LINE or len(lines[func.end_lineno - 1]) > _MAX_LINE:
             continue
         if scope is None:
             if (isinstance(func, ast.Name) and func.id == leaf and func.id not in shadowed
                     or isinstance(func, ast.Attribute) and func.attr == leaf):
-                calls.append(call)
+                add_call(call, shadowed)
             continue
         if not owner:
             link = scope.function_link(call, shadowed)
@@ -172,45 +170,50 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
             if link.target != (target_path, leaf) and not bare:
                 continue
             name = func.id if isinstance(func, ast.Name) else _dotted_name(func.value)
-            origin = scope.origin(name, call)
+            origin = scope.origin(name, at)
             alias = scope.copied(name)
             if alias:
                 evidence.update(alias.rows)
             if origin and (alias or link.export or isinstance(func, ast.Attribute)
                            or name != leaf or name in scope.reused_imports):
                 evidence.update(_import_lines(origin))
+            if link.replacement:
+                statement, receiver, source = link.replacement
+                evidence.update(range(statement.lineno, statement.end_lineno + 1))
+                evidence.update(_import_lines(receiver))
+                evidence.update(_import_lines(source))
             if link.first_load:
                 evidence.update(_import_lines(link.first_load))
             if exported := link.export:
                 proof = exports.setdefault(link.site[0], set())
                 proof.update(_import_lines(exported.origin))
                 proof.update(exported.rows)
-            calls.append(call)
+            add_call(call, shadowed)
             continue
         if (parameter and isinstance(func, ast.Attribute) and func.attr == leaf
                 and isinstance(func.value, ast.Name) and func.value.id == parameter):
-            if not scope.shadowed(f"{parameter}.{leaf}", shadowed, call) and not scope.overwritten(target_path, target_member):
-                calls.append(call)
+            if not scope.shadowed(f"{parameter}.{leaf}", shadowed, at) and not scope.overwritten(target_path, target_member):
+                add_call(call, shadowed)
             continue
         resolution = _method_call_binding(func, caller.path, owner, leaf, target_path)
         if resolution is None:
             continue
         name, expected, same_module = resolution
-        origin = scope.origin(name, call)
+        origin = scope.origin(name, at)
         if not origin and not same_module:
             continue
         member = target_member if expected[0] == "module" else leaf
         captured = owner if origin and expected[0] == "definition" else ""
         if (scope.overwritten(target_path, target_member, captured=captured)
-                or scope.shadowed(f"{name}.{member}", shadowed, call)):
+                or scope.shadowed(f"{name}.{member}", shadowed, at)):
             continue
         if origin:
-            if scope.resolve(name, call) != expected:
+            if scope.resolve(name, at) != expected:
                 continue
             evidence.update(_import_lines(origin))
             if alias := scope.copied(name):
                 evidence.update(alias.rows)
-        calls.append(call)
+        add_call(call, shadowed)
     return calls, evidence, exports
 
 
@@ -269,12 +272,15 @@ def _literal_target(node):
     return None
 
 
-def _literal_assignments(function, rows, lines):
+def _literal_assignments(function, rows, lines, gaps):
     """Inspect the entire statement even when the caller window ends inside it."""
     for position, node in enumerate(function.body):
         if node.lineno not in rows:
             continue
         target = _literal_target(node)
+        if (node.lineno in gaps and node.lineno == node.end_lineno and isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Constant)):
+            target = _assigned_name(node)
         if target is None:
             continue
         value = node.value
@@ -353,7 +359,10 @@ def _result_after_literal(body, position, calls, lines):
 
 def _python_caller_rows(function, rows, lines, calls, question, after):
     """Keep the call and its result when neighboring strings outweigh the rest of the visible code."""
-    candidates = list(_literal_assignments(function, rows, lines))
+    # A generator's window can contain unrelated statements before it is read.
+    gaps = {n for call, end in calls.items() if end > call.end_lineno
+            for n in range(call.end_lineno + 1, min(end, call.lineno + after + 1))}
+    candidates = list(_literal_assignments(function, rows, lines, gaps))
     covered = {n for _, numbers, _, _ in candidates for n in numbers}
     code_bytes = sum(len(text.encode("utf-8")) for n, text in rows.items() if n not in covered and text.strip())
     call_sites = set(calls)
@@ -363,13 +372,16 @@ def _python_caller_rows(function, rows, lines, calls, question, after):
     small_bytes = sum(size for _, numbers, size, _ in candidates if len(numbers) == 1 and size <= code_bytes)
     large = {target: (numbers, position) for target, numbers, size, position in candidates
              if size > code_bytes or (len(numbers) == 1 and small_bytes > code_bytes)}
-    if not large:
+    intervening = {target: (numbers, position) for target, numbers, _, position in candidates
+                   if target.lineno in gaps and len(numbers) == 1 and isinstance(function.body[position], ast.Assign)}
+    reducible = intervening | large
+    if not reducible:
         return rows, frozenset(optional), results
 
     # Preserve visible state changes and code that can inspect its own locals.
     references, external = set(), set()
     for item in ast.walk(function):
-        if isinstance(item, ast.Name) and item not in large:
+        if isinstance(item, ast.Name) and item not in reducible:
             references.add(item.id)
         elif isinstance(item, (ast.Global, ast.Nonlocal)):
             external.update(item.names)
@@ -378,8 +390,8 @@ def _python_caller_rows(function, rows, lines, calls, question, after):
     if question:
         references.update(mentioned_locals(question, function.name))
     unused = set()
-    for target, (numbers, position) in large.items():
-        if target.id in external:
+    for target, (numbers, position) in reducible.items():
+        if target.id in external or target not in large and target.id in references:
             continue
         if len(numbers) > 1:
             visible = [n for n in numbers if n in rows]
