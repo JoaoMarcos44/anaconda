@@ -239,3 +239,131 @@ def test_long_python_uses_smaller_serialized_expansions(long_contexts, monkeypat
     result = chat.ask(QUESTION, settings, scope, confirm=lambda _: True)
     assert sent[0][1].text == choices[expected].text
     assert result["prompt_bytes"] == len(sent[0][0].encode("utf-8")) <= settings.budget
+
+
+def _invoice(tmp_path, setup, target, newline="\n"):
+    prefix = setup.splitlines()
+    lines = [*prefix, "# unrelated " + "x" * 6000, *target.splitlines()]
+    repo = tmp_path / "repo"
+    source = (newline.join(lines) + newline)
+    fixture_repository(repo, {PATH: source}, "Bounded state on the first question [skip ci]")
+    scope = GitScope(repo, PATH, tmp_path / "profile")
+    revision = scope.revision()
+
+    def context(numbers, external=()):
+        payload = {"path": PATH, "lines": [(n, lines[n-1]) for n in numbers], "external_names": external}
+        text = conversation._numbered_source("alvo", payload)
+        return SourceContext(revision, (PATH,), text, tuple(numbers))
+
+    return scope, context, source
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("helper", [False, True], ids=["direct", "helper"])
+@pytest.mark.parametrize("offset", [0, -1])
+def test_first_request_fits_the_complete_state_or_uses_the_original_fallback(
+        tmp_path, monkeypatch, newline, helper, offset):
+    setup = ("fees = {'tax': [], 'other': []}\n"
+             "view = fees['tax']\n"
+             "view.append(17)  # café\n"
+             "fees['other'].append(900)")
+    if helper:
+        setup += "\ndef price(): return sum(fees['tax'])"
+    target = "def calcular():\n    return " + ("price()" if helper else "sum(fees['tax'])")
+    scope, context, source = _invoice(tmp_path, setup, target, newline)
+    full = context((1, 2, 3, 5, 7, 8) if helper else (1, 2, 3, 6, 7))
+    reduced = context((5, 7, 8)) if helper else context((6, 7), ["fees"])
+    expected = full if offset == 0 else reduced
+    assert wire_size(reduced) < wire_size(full) < len(source.encode())
+    settings = ChatSettings(budget=wire_size(full) + offset)
+    sent = []
+    confirm = Mock(return_value=True)
+    parsed = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parsed)
+
+    def submit(prompt, *args, **kwargs):
+        sent.append(prompt)
+        return "Local response.", None, {}
+
+    monkeypatch.setattr(Prompt, "submit", submit)
+    chat = Conversation()
+    result = chat.ask(QUESTION, settings, scope, confirm=confirm)
+    request, = sent
+    assert request.sources.text == expected.text
+    assert request.sources.lines == expected.lines
+    assert result["prompt_bytes"] == wire_size(expected) <= settings.budget
+    assert sum(call.args[0] == source for call in parsed.call_args_list) == 1
+    assert chat.builds == 1
+    confirm.assert_called_once_with(request.sources)
+
+
+def test_a_longer_question_can_drop_state_without_reading_or_asking_again(tmp_path, monkeypatch):
+    scope, context, _ = _invoice(tmp_path, "rates = []\nrates.append(23)\ndef total(): return sum(rates)",
+                                  "def calcular(): return total()")
+    full = context((1, 2, 3, 5))
+    reduced = context((3, 5))
+    settings = ChatSettings(budget=wire_size(full))
+    sent = []
+    confirmation = Mock(return_value=True)
+
+    def submit(prompt, *args, **kwargs):
+        sent.append(prompt.sources.text)
+        return "Local response.", None, {}
+
+    monkeypatch.setattr(Prompt, "submit", submit)
+    chat = Conversation()
+    chat.ask(QUESTION, settings, scope, confirm=confirmation)
+    assert chat.context.text == full.text and chat.context.may_reduce
+    monkeypatch.setattr(conversation, "_build_context", Mock(side_effect=AssertionError("unexpected rebuild")))
+    chat.ask(QUESTION + "?", settings, scope, confirm=confirmation)
+    assert sent == [full.text, reduced.text]
+    assert chat.builds == chat.hits == 1
+    confirmation.assert_called_once_with(chat.context)
+
+
+@pytest.mark.parametrize("setup,target,included,excluded", [
+    ("fees = []\nif ready:\n    fees.append(7)\nready_later = 400", "sum(fees)", (1, 2, 3), (4,)),
+    ("fees = []\nfor rate in [7]:\n    fees.append(rate)", "sum(fees)", (1, 2, 3), ()),
+    ("fees = []\nif False:\n    fees.append(9)", "sum(fees)", (1,), (2, 3)),
+    ("fees = [[]]\npart = fees[0]\npart.append(8)\nsaved = sum(fees[0])\npart.append(9)",
+     "saved", (1, 2, 3, 4), (5,)),
+    ("fees = []\ndef add(out): out.append(8)\nadd(fees)", "sum(fees)", (1, 2, 3), ()),
+    ("fees = [[], []]\nfees[1].append(9)\ndef price(): return sum(fees[0])",
+     "price()", (1, 3), (2,)),
+    ("fees = {'x': [], 'y': []}\nfees['x'].append(9)\nfees['y'].append(8)",
+     "sum(fees.get('y', ()))", (1, 3), (2,)),
+    ("fees = []\nfees.append(9)", "sum(fees for fees in (4,))", (), (1, 2)),
+])
+def test_small_budget_preserves_only_relevant_collection_setup(tmp_path, setup, target, included, excluded):
+    scope, _, _ = _invoice(tmp_path, setup, f"def calcular(): return {target}")
+    preview = Conversation().preview(QUESTION, ChatSettings(budget=2600), scope)
+    rows = dict(preview.lines_by_path)[PATH]
+    assert set(included) <= set(rows) and set(excluded).isdisjoint(rows)
+    assert rows[-1] == len(setup.splitlines()) + 2
+    assert preview.prompt_bytes <= 2600
+
+
+def test_oversized_optional_state_does_not_replace_a_mapping_or_a_direct_helper(tmp_path):
+    setup = ("from types import MappingProxyType\n"
+             "caps = MappingProxyType({'limit': 4})\n"
+             "rates = ['" + "x" * 5200 + "']\n"
+             "def price(): return len(rates)")
+    scope, context, _ = _invoice(tmp_path, setup, "def calcular(): return price() + caps['limit']")
+    original = context((1, 2, 4, 6))
+    preview = Conversation().preview(QUESTION, ChatSettings(budget=wire_size(original)), scope)
+    assert preview.prompt_bytes == wire_size(original)
+    assert dict(preview.lines_by_path) == {PATH: original.lines}
+
+
+@pytest.mark.parametrize("offset", [0, -1])
+def test_a_returned_call_chain_has_one_atomic_extra_tier(tmp_path, offset):
+    setup = ("fees = [[]]\n"
+             "fees[0].append(47)\n"
+             "def price(n=sum(fees[0])): return n\n"
+             "def total(): return price()")
+    scope, context, _ = _invoice(tmp_path, setup, "def calcular(): return total()")
+    full, fallback = context((1, 2, 3, 4, 6)), context((4, 6))
+    preview = Conversation().preview(QUESTION, ChatSettings(budget=wire_size(full) + offset), scope)
+    expected = full if offset == 0 else fallback
+    assert preview.prompt_bytes == wire_size(expected)
+    assert dict(preview.lines_by_path) == {PATH: expected.lines}

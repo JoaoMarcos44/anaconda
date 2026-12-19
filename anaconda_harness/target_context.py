@@ -10,7 +10,9 @@ from pathlib import PurePosixPath
 
 from . import chat_context, cross_file, envelope, java_context
 from .review import ProviderError
-from .slicing import _bounded_source_variants, _conversation_source_variants, parse_source, physical_lines
+from .slicing import (
+    _additional_python_rows, _bounded_source_variants, _conversation_source_variants, parse_source, physical_lines,
+)
 from .python_bindings import _definition_header
 from .python_parsing import parse_module
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
@@ -56,7 +58,8 @@ class _UnresolvedName(ValueError):
 
 
 def _resolve_named_targets(files, root, functions, requested):
-    """Resolve the requested definitions, returning Java spans and the selected names."""
+    """Resolve names and keep the matching Python trees for optional same-file evidence."""
+    python_trees = {}
     resolved = {name: set() for name in functions}
     java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
     possible = ({p: s for p, s in java_sources.items() if _may_declare_java(s, functions[0])}
@@ -81,7 +84,7 @@ def _resolve_named_targets(files, root, functions, requested):
         if len(matches) != 1:
             raise ValueError("Método Java qualificado ausente ou ambíguo. Confira a classe ou cite o arquivo Java.")
         requested.update(matches)
-        return java_methods, functions
+        return java_methods, functions, python_trees
     for path, source in files.items():
         if not path.casefold().endswith(".py"):
             continue
@@ -92,6 +95,7 @@ def _resolve_named_targets(files, root, functions, requested):
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in resolved:
                 resolved[node.name].add(path)
+                python_trees[path] = tree
     if isinstance(functions, _AdjacentNames) and len(functions) > 1:
         selected = next((name for name in functions if resolved[name]), functions[0])
         functions = (selected,)
@@ -99,7 +103,7 @@ def _resolve_named_targets(files, root, functions, requested):
     named_files = bool(requested)
     # Explicit files can still supply full source when Java methods could not be indexed.
     if named_files and not java_methods and not any(path.casefold().endswith(".py") for path in requested):
-        return java_methods, functions
+        return java_methods, functions, python_trees
     for paths in resolved.values():
         if not paths or (not named_files and len(paths) != 1):
             if java_methods is None:
@@ -108,7 +112,7 @@ def _resolve_named_targets(files, root, functions, requested):
                 raise ValueError("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
             raise _UnresolvedName("Função ou método ausente ou ambíguo no lote permitido. Cite o arquivo ou ajuste /escopo.")
         requested.update(paths)
-    return java_methods, functions
+    return java_methods, functions, python_trees
 
 
 class _MissingTarget(ValueError):
@@ -388,10 +392,10 @@ def _covered_imports(path, source, rows, dependencies):
     return covered
 
 
-def _without_sent_names(text, path, selected):
+def _without_sent_names(text, path, selected, *, local=()):
     """`nomes externos` of the target block lists only names no selected dependency block defines."""
     target = envelope.blocks(text, (path,)).get(path)
-    defined = {name for item in selected for name, _ in item.names}
+    defined = set(local) | {name for item in selected for name, _ in item.names}
     if target is None or not defined:
         return text
     meta = []
@@ -424,15 +428,29 @@ def _with_dependencies(context, path, selected, omitted, base, source=None):
         restorable=restorable)
 
 
-def _with_local_rows(context, path, rows, limit):
+def _with_local_rows(context, path, rows, limit, *, defined=()):
     """Same-file producer rows join the target block (never a second block for the path); the plain target is the fallback."""
     joined = _merged_block(context.text, context.paths, path, rows) if rows else None
     if joined is None or len(joined[1]) == len(dict(context.lines_by_path).get(path) or ()):
         return context
     text, lines = joined
+    if defined:
+        text = _without_sent_names(text, path, (), local=defined)
     candidate = SourceContext(context.revision, context.paths, text, lines, context,
                               lines_by_path=((path, lines), *context.lines_by_path[1:]))
     return candidate if candidate.size_bytes <= limit else context
+
+
+def _with_python_support(context, path, source, name, budget, tree):
+    """Add a complete group only if it fits alongside the original selection."""
+    if context.paths != (path,) or not context.lines or context.reference_paths:
+        return context
+    bounded = len(source.encode("utf-8")) > budget
+    rows, defined = _additional_python_rows(source, name, set(context.lines), tree, bounded=bounded)
+    if not rows:
+        return context
+    rows = cross_file.lean_rows(path, source, rows)
+    return _with_local_rows(context, path, rows, budget, defined=defined)
 
 
 def _cross_file_context(context, index, revision, path, source, name, budget, question=""):

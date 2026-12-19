@@ -219,6 +219,10 @@ Uma declaração simples como `V = typing.TypeVar("V")` pode entrar junto do imp
 
 Uma tabela literal criada por `types.MappingProxyType` pode entrar junto do import da fábrica. A seleção exige vínculos inequívocos e verifica se o grupo cabe no contexto serializado.
 
+Se o arquivo exceder o orçamento, a conversa verifica se as inicializações usadas pela função ou por um auxiliar direto cabem junto com o recorte. Uma cadeia local como `total() → subtotal() → preco()` também pode incluir a definição de `preco` e o estado que ela lê. A seleção exige chamadas diretas em retornos simples, sem ambiguidade de nomes. Uma definição com o mesmo nome de um parâmetro continua de fora.
+
+O grupo adicional precisa caber inteiro no pedido. Um chamador citado na pergunta ou uma dependência já selecionada em outro arquivo mantém a prioridade. Para conferir as linhas antes da confirmação, use `/orcamento prever Como funciona total() em src/loja.py?`. O ajuste é local e dispensa outra chamada ao provedor.
+
 Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo com `/escopo` e pergunte por uma única função. Se o arquivo passar de 48 KiB, o contexto é enviado como um recorte numerado da função, limitado a 48 KiB e sujeito à confirmação e ao orçamento da conversa.
 
 ### Recortar uma função TypeScript

@@ -42,7 +42,7 @@ from .target_context import (
     _UnresolvedName, _WholeFile, _covered_imports as _covered_imports, _cross_file_context,
     _dependency_payload as _dependency_payload, _java_excerpt as _java_excerpt, _java_reference_context,
     _qualified_java_target, _resolve_named_targets, _single_target_context, _source_json,
-    _with_dependencies as _with_dependencies, _without_sent_names as _without_sent_names,
+    _with_dependencies as _with_dependencies, _without_sent_names as _without_sent_names, _with_python_support,
 )
 
 MAX_PAIRS = 8
@@ -143,9 +143,11 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         raise ValueError("O lote Java ficou incompleto. Cite o arquivo Java para localizar o método qualificado.")
     unresolved = None
     java_methods = {}
+    python_trees = {}
     if functions and not language_qualified:
         try:
-            java_methods, functions = _resolve_named_targets(snapshot.files, revision.root, functions, requested)
+            java_methods, functions, python_trees = _resolve_named_targets(
+                snapshot.files, revision.root, functions, requested)
         except ValueError as error:
             if adjacent:
                 # Fall back to the cited file alone, reusing its snapshot and the file-only routing rules.
@@ -190,6 +192,9 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
             if not proven:
                 return context, functions
             context = _cross_file_context(context, index, revision, path, source, functions[0], budget, question)
+            if (path in python_trees and not oversized and "." not in functions[0]
+                    and not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=functions[0])):
+                context = _with_python_support(context, path, source, functions[0], budget, python_trees[path])
             return _question_focus(context, index, path, source, functions[0], question), functions
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "

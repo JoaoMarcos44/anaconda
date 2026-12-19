@@ -18,7 +18,7 @@ from .python_bindings import (
 )
 from .python_closure import (
     _CLOSURE_ERRORS, _closure_parts, _definition_rows, _first_parameter as _first_parameter, _proven_members,
-    _target_closure, _unresolved_names,
+    _ModuleClosure, _global_names, _parsed, _signature_names, _target_closure, _unresolved_names,
 )
 from .statement_graph import StatementGraph
 
@@ -115,6 +115,97 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
         if imports:
             return dict(sorted({**imports, **body}.items())), body_size, external, body
     return body, body_size, external, body
+
+
+def _returned_helper(node, definitions):
+    """One direct local call in an unconditional return, outside any nested scope."""
+    if node is None or node.decorator_list or getattr(node, "type_params", ()):
+        return None
+    body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
+        return None
+    calls = set()
+    for child in ast.walk(body[0]):
+        if (isinstance(child, (ast.IfExp, ast.BoolOp, ast.Lambda, ast.comprehension, ast.NamedExpr,
+                               ast.Yield, ast.YieldFrom)) or isinstance(child, ast.Compare) and len(child.ops) > 1):
+            return None
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id in definitions:
+            calls.add(child.func.id)
+    if not calls:
+        return None
+    calls.difference_update(_function_names(node)[0])
+    if len(calls) == 1:
+        helper = definitions[calls.pop()]
+        if not helper.decorator_list:
+            return helper
+    return None
+
+
+def _value_reads(reader):
+    """A store into a receiver does not by itself consume its prior contents."""
+    stores = {node.value for node in ast.walk(reader)
+              if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, ast.Store)}
+    for node in ast.walk(reader):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node not in stores:
+            yield node.id
+        elif isinstance(node, ast.AugAssign):
+            value = node.target
+            if isinstance(value, (ast.Attribute, ast.Subscript)):
+                value = value.value
+            if isinstance(value, ast.Name):
+                yield value.id
+
+
+def _additional_python_rows(source, name, selected, tree, *, bounded):
+    """Optional module setup and one missing return dependency for an already selected target."""
+    try:
+        definitions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        target = definitions.get(name)
+        if target is None or target.lineno not in selected:
+            return {}, set()
+        helper = _returned_helper(target, definitions)
+        if helper is not None and helper.lineno not in selected:
+            # Never rebuild a subset of a direct helper tier that was already dropped.
+            return {}, set()
+        leaf = _returned_helper(helper, definitions)
+        if leaf is not None and leaf.lineno in selected:
+            leaf = None
+        # Only the bounded tier can lack the ordinary module state of the direct readers.
+        assignments = {}
+        if bounded:
+            for node in tree.body:
+                if node.lineno in selected:
+                    continue
+                if isinstance(node, ast.Assign):
+                    assignments.update((t.id, node.lineno) for t in node.targets if isinstance(t, ast.Name))
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+                    assignments[node.target.id] = node.lineno
+        reads = {reader: assignments.keys() & set(_value_reads(reader))
+                 for reader in (target, helper) if reader and assignments}
+        if leaf is None and not any(reads.values()):
+            return {}, set()
+        lines, tree, bindings, table = _parsed(source, tree)
+        if bindings[name] != 1:
+            return {}, set()
+        if helper and bindings[helper.name] != 1:
+            helper = leaf = None
+        closure = _ModuleClosure(tree, bindings, lines, table)
+        for reader in (target, helper):
+            if not reads.get(reader):
+                continue
+            used = _global_names(closure.scope(reader), reader) | _signature_names(reader)
+            needed = {n for n in used & reads[reader] if bindings[n] == 1}
+            if needed:
+                closure.skip = tree.body.index(reader)
+                closure.resolve(needed, state_only=True, reader=reader)
+        if leaf is not None and bindings[leaf.name] == 1:
+            closure.skip = tree.body.index(target)
+            closure.resolve({leaf.name})
+        rows = {n: lines[n - 1] for n in sorted(closure.rows)}
+        sent = {name for name, line in assignments.items() if line in rows}
+        return rows, sent
+    except _CLOSURE_ERRORS:
+        return {}, set()
 
 
 def target_closure_dependencies(source, name):

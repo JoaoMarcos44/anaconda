@@ -33,10 +33,10 @@ def _target_closure(source, name, *, expand_initializers=True):
         return None
 
 
-def _parsed(source):
-    """Physical lines, module tree, bindings and symbol table; unproven with a wildcard import."""
+def _parsed(source, tree=None):
+    """Reuse the selected tree and reject wildcard imports."""
     lines = physical_lines(source)
-    tree = parse_source(source)
+    tree = tree or parse_source(source)
     bindings = _module_bindings(tree, lines)
     if "*" in bindings:
         raise _Unproven
