@@ -36,13 +36,21 @@ def contract_source_variants(source, name, budget):
 
 
 def _conversation_source_variants(source, name, budget):
-    """The whole-file fallback fits: send the full same-file closure or nothing. Otherwise keep the bounded slice."""
+    """Try the full same-file closure when the raw file fits. Rendering checks the serialized size."""
     if "." in name or len(source.encode("utf-8")) <= budget:
         rows, external = _target_closure(source, name) or ({}, [])
         return rows, rows, rows, rows, external
+    return _bounded_source_variants(source, name, budget)
+
+
+def _bounded_source_variants(source, name, budget, *, keep_state=False):
     module, helper = {}, {}
     expanded, _, external, body = _contract_source(source, name, budget, True, include_module=True,
                                                    allow_full=False, module_variant=module, helper_variant=helper)
+    if keep_state:
+        # Prefer the proven direct helpers and module state before falling back to the bounded slice.
+        direct, _ = _target_closure(source, name, expand_initializers=False) or ({}, [])
+        expanded = direct or expanded
     return body, module or expanded, helper or expanded, expanded, external
 
 

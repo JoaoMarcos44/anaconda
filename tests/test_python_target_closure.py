@@ -2,7 +2,7 @@
 
 import pytest
 
-from anaconda_harness.slicing import _conversation_source_variants
+from anaconda_harness.slicing import _conversation_source_variants, dependency_rows
 
 FILLER = "".join(f"# linha alheia {i}\n" for i in range(30))
 BUDGET = 64_000
@@ -196,3 +196,149 @@ def test_attribute_writers_are_skipped_when_the_class_has_too_many():
     assert _text(rows).count("self.itens = v") == 5
     rows, _ = _closure(head + _attribute_writers(6) + tail + FILLER, "Lista.todos")
     assert "self.itens = v" not in _text(rows) and "def todos(self):" in _text(rows)
+
+
+@pytest.mark.parametrize("factory", ["load()", "{'rate': load()}['rate']", "Box.rate"])
+def test_member_read_does_not_hide_initializer_needed_by_target(factory):
+    source = ("def load(): return 7\n"
+              "class Box: rate = 7\n"
+              f"RATE = {factory}\n"
+              "class Invoice:\n"
+              "    def fee(self): return RATE\n"
+              "    def charge(self): return RATE + self.fee()\n")
+    rows, _ = _closure(source, "Invoice.charge")
+    # The sibling is visited first and reaches RATE with a one-level limit.
+    required = 2 if factory == "Box.rate" else 1
+    assert set(rows) == {required, 3, 4, 5, 6}
+
+
+def test_helper_keeps_the_initializer_of_module_state_without_following_body_calls():
+    source = ("def load(): return 7\n"
+              "def extra(): return 1\n"
+              "RATE = load()\n"
+              "def fee(): return RATE + extra()\n"
+              "def charge(): return fee()\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 3, 4, 5}
+
+
+@pytest.mark.parametrize("helper", [
+    "def fee(RATE=2): return RATE",
+    "def fee():\n    RATE = 2\n    return RATE",
+    "def fee(): return sum(RATE for RATE in (2,))",
+])
+def test_local_helper_binding_cannot_pull_in_module_state(helper):
+    source = f"def load(): return 7\nRATE = load()\n{helper}\ndef charge(): return fee()\n"
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == set(range(3, len(source.splitlines()) + 1))
+
+
+def test_initialized_dependency_does_not_use_a_factory_parameter_as_a_global():
+    source = "FEE = 11\ndef factory(FEE=7): return FEE\nRATE = factory()\n"
+    assert set(dependency_rows(source, "RATE")) == {2, 3}
+
+
+def test_cached_state_cycle_preserves_factory_and_target_once():
+    source = ("def load(): return 7\n"
+              "def helper(): return STATE['rate']\n"
+              "STATE = {'helper': helper, 'rate': load()}\n"
+              "def charge(): return helper()\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4}
+
+
+@pytest.mark.parametrize(("expression", "reads_module"), [
+    ("sum(rate for rate in (2, 3))", False),
+    ("(lambda rate: rate)(2)", False),
+    ("sum(rate for rate in (rate, 3))", True),
+    ("(lambda rate=rate: rate)()", True),
+])
+def test_initializer_uses_only_free_names_in_expression_scopes(expression, reads_module):
+    source = ("def load(): return 7\n"
+              "rate = load()\n"
+              f"BASE = {expression}\n"
+              "def fee(): return BASE\n"
+              "def charge(): return fee()\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == ({1, 2, 3, 4, 5} if reads_module else {3, 4, 5})
+
+
+@pytest.mark.parametrize("setup", [
+    "registry = tmp = {}",
+    "registry = {}\ntmp = registry",
+    "registry = {}\nview = registry\ntmp = view",
+])
+def test_helper_parameter_does_not_hide_changes_to_the_target_state(setup):
+    source = (f"{setup}\n"
+              "tmp[1] = 7\n"
+              "del tmp\n"
+              "tmp = {}\n"
+              "tmp[1] = 19\n"
+              "def fee(tmp): return tmp\n"
+              "def charge(): return fee(2) + registry[1]\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows.values()) == {*setup.splitlines(), "tmp[1] = 7", "def fee(tmp): return tmp",
+                                  "def charge(): return fee(2) + registry[1]"}
+
+
+def test_unrelated_helper_keeps_state_writes_through_chained_assignment():
+    source = ("registry = tmp = {}\n"
+              "tmp.update(rate=7)\n"
+              "def fee(): return registry['rate']\n"
+              "def charge(): return fee()\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4}
+
+
+@pytest.mark.parametrize("replacement", ["tmp = {}", "registry = {}"])
+def test_replaced_alias_does_not_contribute_unrelated_module_writes(replacement):
+    source = ("registry = tmp = {}\n"
+              f"{replacement}\n"
+              "tmp['unused'] = 7\n"
+              "def fee(tmp): return tmp\n"
+              "def charge(): return fee(2) + len(registry)\n")
+    rows, _ = _closure(source, "charge")
+    assert {4, 5} <= rows.keys()
+    assert "tmp['unused'] = 7" not in rows.values()
+
+
+@pytest.mark.parametrize("write", [
+    "for key in (1, 2): tmp[key] = amount()",
+    "if ready: tmp[1] = amount()",
+])
+def test_module_block_can_initialize_shared_state(write):
+    source = ("def amount(): return 7\n"
+              "ready = True\n"
+              "registry = tmp = {}\n"
+              f"{write}\n"
+              "def charge(): return registry[1]\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == ({1, 2, 3, 4, 5} if "ready" in write else {1, 3, 4, 5})
+
+
+def test_loop_target_does_not_mutate_the_previous_object():
+    source = ("registry = tmp = {}\n"
+              "for tmp in ({},): tmp[1] = 7\n"
+              "def charge(): return len(registry)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 3}
+
+
+def test_script_exit_is_not_an_initializer_for_an_import():
+    source = ("import sys\n"
+              "def launch(): return 0\n"
+              "def runtime_name(): return sys.implementation.name\n"
+              "if __name__ == '__main__': sys.exit(launch())\n")
+    rows, _ = _closure(source, "runtime_name")
+    assert set(rows) == {1, 3}
+
+
+def test_loop_mutation_does_not_pull_in_a_later_use_of_the_same_alias():
+    source = ("registry = tmp = {}\n"
+              "for key in (1, 2): tmp[key] = 7\n"
+              "del tmp, key\n"
+              "other = tmp = {}\n"
+              "tmp[3] = 21\n"
+              "def charge(): return registry[1]\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 6}
