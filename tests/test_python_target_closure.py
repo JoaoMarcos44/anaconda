@@ -392,3 +392,141 @@ def test_a_method_name_or_a_reused_name_does_not_prove_a_container_write(setup, 
     rows, _ = _closure(f"{setup}\ndef charge(): return {expression}\n", "charge")
     assert "137" not in _text(rows)
     assert f"def charge(): return {expression}" in rows.values()
+
+
+@pytest.mark.parametrize("call", [
+    "write(price())",
+    "result = write(price())",
+    "def configure(*, fee=write(price())): pass",
+])
+def test_copied_mutator_keeps_the_receiver_and_the_arguments_at_the_call(call):
+    source = ("def price(): return 7\n"
+              "fees = []\n"
+              "current = fees\n"
+              "add = current.append\n"
+              "write = add\n"
+              "current = []\n"
+              "add = current.append\n"
+              "add(300)\n"
+              f"{call}\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 5, 9, 10}
+
+
+@pytest.mark.parametrize("setup", [
+    "write = fees.append\nwrite = other.append\nwrite(300)",
+    "write = fees.append\ndel write\ndef write(x): return x\nwrite(300)",
+    "write = fees.append\nfees = []\nwrite(300)",
+    "write = fees.copy().append\nwrite(300)",
+    "write = fees.count\nwrite(300)",
+    "write = fees.append\ndef configure(): write(300)",
+    "write = fees.append\ndef configure(fn=lambda: write(300)): pass",
+    "class list:\n    @staticmethod\n    def append(items, fee): pass\nlist.append(fees, 300)",
+    "current = fees\ncurrent = other\ncurrent += [300]",
+])
+def test_unrelated_or_deferred_calls_do_not_supply_fees(setup):
+    source = f"fees = []\nother = []\n{setup}\ndef charge(): return sum(fees)\n"
+    rows, _ = _closure(source, "charge")
+    assert "300" not in _text(rows)
+    assert "def charge(): return sum(fees)" in rows.values()
+
+
+@pytest.mark.parametrize("operation", [
+    "list.append(view, fee)",
+    "receipt = list.append(view, fee)",
+    "def configure(f=list.append(view, fee)): pass",
+    "(current := view).append(fee)",
+    "view += [fee]",
+])
+def test_a_write_through_an_alias_keeps_the_value_and_its_source(operation):
+    source = ("fees = []\n"
+              "view = fees\n"
+              "fee = 7\n"
+              f"{operation}\n"
+              "view = []\n"
+              "view.append(300)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 7}
+
+
+def test_unpacking_reads_the_original_objects_before_replacing_either_name():
+    source = ("fees = []\n"
+              "other = []\n"
+              "left = other\n"
+              "right = fees\n"
+              "left, right = right, left\n"
+              "left.append(7)\n"
+              "right.append(300)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 5, 6, 8}
+
+
+def test_in_place_update_preserves_a_shared_container_for_later_writes():
+    source = ("fees = set()\n"
+              "view = fees\n"
+              "view |= {5}\n"
+              "view.add(7)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3, 4, 5}
+
+
+def test_constructor_lookup_precedes_the_later_definition_of_a_builtin():
+    source = ("fees = bytearray()\n"
+              "class bytearray:\n"
+              "    @staticmethod\n"
+              "    def append(values, x): return False\n"
+              "bytearray.append(fees, 42)\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 6}
+
+
+def test_constructor_defined_before_the_collection_is_still_required():
+    source = ("def list(): return [7]\n"
+              "fees = list()\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3}
+
+
+@pytest.mark.parametrize(("operand", "shared"), [
+    ("frozenset({2})", True),
+    ("{2: 3}.keys()", False),
+    ("{2: 3}.items()", False),
+])
+def test_set_union_can_replace_the_alias_instead_of_mutating_the_set(operand, shared):
+    source = ("fees = {1}\n"
+              "view = fees\n"
+              f"view |= {operand}\n"
+              "view.add(7)\n"
+              "def charge(): return fees\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == ({1, 2, 3, 4, 5} if shared else {1, 5})
+
+
+@pytest.mark.parametrize("write", [
+    "add = fees.add\nadd(7)",
+    "receipt = fees.add(7)",
+    "set.add(fees, 7)",
+    "def configure(fee=set.add(fees, 7)): pass",
+])
+def test_a_later_type_definition_does_not_erase_a_builtin_write(write):
+    source = (f"fees = set()\n{write}\n"
+              "class set:\n"
+              "    @staticmethod\n"
+              "    def add(values, fee): return 19\n"
+              "def charge(): return sum(fees)\n")
+    rows, _ = _closure(source, "charge")
+    assert _text(rows) == f"fees = set()\n{write}\ndef charge(): return sum(fees)"
+
+
+def test_a_later_type_is_still_visible_to_the_function_body():
+    source = ("fees = set()\n"
+              "class set: fee = 7\n"
+              "def charge(): return sum(fees) + set.fee\n")
+    rows, _ = _closure(source, "charge")
+    assert set(rows) == {1, 2, 3}
