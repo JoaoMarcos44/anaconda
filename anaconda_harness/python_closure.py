@@ -12,7 +12,7 @@ from ._syntax.common import _bounded_writers
 
 from .python_bindings import (
     _SCOPES, _annotation_expressions, _concrete_definition, _definition_header, _header_loads, _module_bindings,
-    _scope_binding_counts, _standalone_span, parse_source, physical_lines,
+    _scope_binding_counts, _scope_body_loads, _standalone_span, parse_source, physical_lines,
 )
 
 
@@ -67,7 +67,7 @@ def _closure_parts(source, name):
         scope = _child_scope(table, node)
         closure.skip = tree.body.index(node)
         closure.rows.update(_isolated_lines(tree.body, closure.skip))
-        used = _global_names(scope) | _signature_names(node)
+        used = _global_names(scope, node) | _signature_names(node)
         closure.resolve(used)
     builtin_names = set(vars(builtins)) - bindings.keys()
     rows = {line: lines[line - 1] for line in sorted(closure.rows)}
@@ -108,13 +108,19 @@ def _child_scope(table, node):
     return found[0]
 
 
-def _global_names(scope):
+def _global_names(scope, node, owner=""):
     """Module names read or written by a scope and every lambda, comprehension, closure or class nested in it."""
     result, pending = set(), [scope]
+    has_class = False
     while pending:
         current = pending.pop()
+        has_class = has_class or current.get_type() == "class"
         result.update(symbol.get_name() for symbol in current.get_symbols() if symbol.is_global())
         pending.extend(current.get_children())
+    if has_class:
+        # A class-local symbol can still read a module value before its first store.
+        # Keep global writes as well as the reads used by the bounded slicer.
+        result.update(_scope_body_loads(scope, list(ast.walk(node)), owner.lstrip("_")) or ())
     return result
 
 
@@ -313,14 +319,16 @@ def _member_state(closure, klass, class_scope, attributes, position):
             continue
         closure.resolve(_signature_names(node) - members.keys())
         # Constructors initialize fields: follow them like state. Other members are called: depth one.
-        closure.resolve(_global_names(_child_scope(class_scope, node)), state_only=node.name != "__init__")
+        used = _global_names(_child_scope(class_scope, node), node, klass.name)
+        closure.resolve(used, state_only=node.name != "__init__")
     for index in sorted(lean - whole - {position}):
         node = klass.body[index]
         _isolated_lines(klass.body, index)
         rows, names = _lean_writer(node, instance, closure.lines)
         closure.rows.update(rows)
         closure.resolve(_signature_names(node) - members.keys())
-        closure.resolve(names & _global_names(_child_scope(class_scope, node)), state_only=node.name != "__init__")
+        used = _global_names(_child_scope(class_scope, node), node, klass.name)
+        closure.resolve(names & used, state_only=node.name != "__init__")
     return members
 
 
@@ -333,7 +341,7 @@ def _method_closure(closure, klass, position, method, class_scope):
     members = _member_state(closure, klass, class_scope, _receiver_attributes(klass, method), position)
     header = _signature_names(klass)
     signature = _signature_names(method) - members.keys()
-    used = _global_names(_child_scope(class_scope, method))
+    used = _global_names(_child_scope(class_scope, method), method, klass.name)
     closure.resolve(header | signature | used)
     return header | signature | used
 
