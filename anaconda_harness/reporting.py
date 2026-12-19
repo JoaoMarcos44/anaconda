@@ -277,6 +277,8 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
                                  f"Fonte: {_literal(reference.get('path'))} · "
                                  f"Linha: {_literal(reference.get('line'))} · "
                                  f"{citation_label}: {citation_text}")
+            if finding.get("partial_evidence"):
+                lines.append("- Evidência parcial. Confira o trecho completo no commit.")
             if finding.get("rule_id"):
                 lines.append(f"- Regra e severidade: {_literal(finding['rule_id'])} · {_literal(finding.get('severity'))}")
             if decisions is not None and decisions[finding["finding_id"]]["history"]:

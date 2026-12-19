@@ -1,5 +1,4 @@
 """Local rule manager, incremental AST cache and budgeted review of an authorized Git snapshot."""
-import ast
 from collections import OrderedDict
 from datetime import datetime, timezone
 import hashlib
@@ -14,7 +13,7 @@ from .local_tools import _read_json, package_version
 from .privacy import privacy_flags
 from .slicing import parse_source, physical_lines
 from .snapshot import read_inventory
-from .static_rules import BY_ID, RULES, dispatch, inspect_tree
+from .static_rules import BY_ID, RULES, dispatch, inspect_tree, review_nodes
 from .validation import ochiai
 
 
@@ -96,7 +95,7 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
         goals[path] = {directory, own}
         weights[directory], weights[own] = 2, 1
         costs[path] = max(1, len(source.encode("utf-8")))
-        for kind in {type(node) for node in ast.walk(tree)}:
+        for kind in {type(node) for node in review_nodes(tree)}:
             for rule in by_node.get(kind, ()):
                 goal = "rule:" + rule.id
                 goals[path].add(goal)
