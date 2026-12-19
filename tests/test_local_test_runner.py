@@ -33,7 +33,7 @@ import json, os, runpy, sys
 from pathlib import Path
 runner = runpy.run_path(sys.argv[1])
 runner["enable_collection"]()
-command = [sys.executable, "-I", "-c", sys.argv[2]]
+command = [sys.executable, "-I", "-c", sys.argv[2], str(os.getpid())]
 print(json.dumps(runner["monitored_batch"](command, dict(os.environ), Path.cwd(), timeout=2)))
 """
 
@@ -78,3 +78,21 @@ while target.exists():
     assert result["exit_code"] == 0 and not result["timed_out"]
     event, = result["adoption_examples"]
     assert event["exit_code"] == 0 and event["pid"] == int((tmp_path / "descendant").read_text())
+
+
+def test_hangup_stops_worker_and_reaps_its_descendant(tmp_path):
+    import signal
+
+    result = _run(tmp_path, """
+import os, signal, subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(3)"])
+Path("child").write_text(str(child.pid))
+os.kill(int(sys.argv[1]), signal.SIGHUP)
+time.sleep(3)
+""")
+    assert result["interrupted"] == signal.SIGHUP and not result["timed_out"]
+    assert result["exit_code"] == -signal.SIGTERM
+    event, = result["adoption_examples"]
+    assert event["pid"] == int((tmp_path / "child").read_text())
+    assert event["signal"] == signal.SIGTERM

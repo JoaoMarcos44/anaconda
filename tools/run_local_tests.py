@@ -115,7 +115,7 @@ def monitored_batch(command, env, work, timeout):
         nonlocal interrupted
         interrupted = signum
 
-    handlers = {s: signal.signal(s, cancel) for s in (signal.SIGINT, signal.SIGTERM)}
+    handlers = {s: signal.signal(s, cancel) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
     stopping = None
