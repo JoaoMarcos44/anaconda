@@ -221,3 +221,37 @@ def test_benchmark_prefers_lines_by_path(tmp_path):
     files = {"a.py": "um\ndois\ntrês\n", "b.py": "x\ny\n"}
     context = SourceContext(revision, ("a.py", "b.py"), "x", lines_by_path=(("a.py", (2,)), ("b.py", None)))
     assert ab.context_lines(context, files) == {("a.py", 2), ("b.py", 1), ("b.py", 2)}
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_python_target_fits_when_numbering_pushes_the_file_over_budget(tmp_path, newline):
+    path = "billing.py"
+    source = ("def fee():\n    return '" + "é" * 400 + "'\n"
+              "def charge():\n    return len(fee())\n").replace("\n", newline)
+    revision = _revision(tmp_path, {path: source})
+    budget = len(source.encode("utf-8"))
+    question = f"Explain charge() in {path}"
+    # A larger budget must not prevent delivery of a target the bounded slice already fits.
+    smaller = _excerpt(revision, path, question, budget=budget - 1)
+    context = _excerpt(revision, path, question, budget=budget)
+    assert context.lines == smaller.lines == (3, 4)
+    assert context.size_bytes <= budget
+    assert "fee" in context.text
+    full = _excerpt(revision, path, question, budget=budget + 1024)
+    assert "é" * 400 in full.text
+
+
+def test_python_budget_retains_helper_state_when_the_initializer_does_not_fit(tmp_path):
+    path = "billing.py"
+    source = ("class Schedule:\n    value = '" + "x" * 1200 + "'\n"
+              "registry = {'base': Schedule}\n"
+              "def fee(): return registry['base'].value\n"
+              "def charge(): return fee()\n")
+    revision = _revision(tmp_path, {path: source})
+    question = f"Explain charge() in {path}"
+    budget = len(source.encode("utf-8"))
+    context = _excerpt(revision, path, question, budget=budget)
+    assert {3, 4, 5} <= set(context.lines)
+    assert context.size_bytes <= budget
+    full = _excerpt(revision, path, question, budget=budget + 1024)
+    assert "class Schedule:" in full.text and "x" * 1200 in full.text

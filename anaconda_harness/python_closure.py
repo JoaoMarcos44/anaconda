@@ -20,17 +20,13 @@ class _Unproven(Exception):
     """A target or one of its same-file dependencies has no unique, isolated definition."""
 
 
-def _target_closure(source, name):
-    """Return the target rows with every same-file dependency, or None when anything stays unproven."""
+def _target_closure(source, name, *, expand_initializers=True):
+    """Return the target and its same-file dependencies, or None if they cannot be proven."""
     try:
-        return _closure_rows(source, name)
+        rows, used, *_ = _closure_parts(source, name, expand_initializers=expand_initializers)
+        return rows, used
     except (_Unproven, SyntaxError, ValueError, RecursionError, OverflowError):
         return None
-
-
-def _closure_rows(source, name):
-    rows, used, *_ = _closure_parts(source, name)
-    return rows, used
 
 
 def _parsed(source):
@@ -47,16 +43,16 @@ def _parsed(source):
     return lines, tree, bindings, table
 
 
-def _closure_parts(source, name):
+def _closure_parts(source, name, *, expand_initializers=True):
     """Closure rows, external names, module tree, bindings, target node and its class (or None)."""
     lines, tree, bindings, table = _parsed(source)
     owner, _, member = name.rpartition(".")
-    closure = _ModuleClosure(tree, bindings, lines)
+    closure = _ModuleClosure(tree, bindings, lines, table, expand_initializers=expand_initializers)
     if owner:
         index, klass = _unique_class(tree, bindings, owner)
         position, method = _unique_member(klass, member)
         closure.skip = index
-        used = _method_closure(closure, klass, position, method, _child_scope(table, klass))
+        used = _method_closure(closure, klass, position, method, closure.scope(klass))
         node = method
     else:
         klass = None
@@ -64,7 +60,7 @@ def _closure_parts(source, name):
                                            and n.name == name], bindings)
         if node is None:
             raise _Unproven
-        scope = _child_scope(table, node)
+        scope = closure.scope(node)
         closure.skip = tree.body.index(node)
         closure.rows.update(_isolated_lines(tree.body, closure.skip))
         used = _global_names(scope, node) | _signature_names(node)
@@ -98,14 +94,6 @@ def _member_bindings(klass):
             if count:
                 result[bound].append(index)
     return result
-
-
-def _child_scope(table, node):
-    found = [child for child in table.get_children()
-             if child.get_name() == node.name and child.get_lineno() == node.lineno]
-    if len(found) != 1:
-        raise _Unproven
-    return found[0]
 
 
 def _global_names(scope, node, owner=""):
@@ -151,6 +139,10 @@ def _mutated_roots(statement):
     """Module names whose value a top-level statement changes in place."""
     targets = []
     match statement:
+        case ast.If() | ast.For():
+            # Inside a block, require an explicit write. Calls such as sys.exit() are not initializers.
+            return {name for node in statement.body + statement.orelse if not isinstance(node, ast.Expr)
+                    for name in _mutated_roots(node)}
         case ast.Assign(targets=items) | ast.Delete(targets=items):
             targets = items
         case ast.AugAssign(target=item) | ast.AnnAssign(target=item):
@@ -167,13 +159,47 @@ def _mutated_roots(statement):
     return roots
 
 
+def _initializer_names(statement):
+    """A loop body uses its newly assigned targets, but the iterable can read their previous values."""
+    if isinstance(statement, ast.For):
+        bound = {node.id for node in ast.walk(statement.target)
+                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        return (_header_loads([statement.iter, statement.target, *statement.orelse])
+                | _header_loads(statement.body, bound=bound))
+    return _header_loads([statement])
+
+
+def _update_aliases(aliases, statement, counts, index):
+    """Share a log of writes until a simple module alias is rebound."""
+    targets, link = (), None
+    if isinstance(statement, ast.Assign):
+        targets = statement.targets
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        targets = [statement.target]
+    if targets and all(isinstance(target, ast.Name) for target in targets):
+        if isinstance(statement.value, ast.Name):
+            writes, path = aliases.setdefault(statement.value.id, ([], None))
+            link = writes, (index, path)
+        elif len(targets) > 1:
+            link = [], None
+    for name, count in counts.items():
+        if count:
+            aliases.pop(name, None)
+    if link:
+        for target in targets:
+            aliases[target.id] = link
+
+
 class _ModuleClosure:
     """Collect module statements: transitive for state and initializers, depth one for called definitions."""
 
-    def __init__(self, tree, bindings, lines):
+    def __init__(self, tree, bindings, lines, table, *, expand_initializers=True):
+        self.expand_initializers = expand_initializers
+        self.table, self.children = table, {}
         self.tree, self.bindings, self.lines, self.skip = tree, bindings, lines, None
         self.rows, self.resolved = set(), set()
         self.defining, self.mutating = defaultdict(list), defaultdict(list)
+        aliases = {}
         for index, statement in enumerate(tree.body):
             counts, _ = _scope_binding_counts([statement], [])
             for bound, count in counts.items():
@@ -181,11 +207,29 @@ class _ModuleClosure:
             if not isinstance(statement, _SCOPES):
                 for root in _mutated_roots(statement):
                     self.mutating[root].append(index)
+                    if root in aliases and not counts[root]:
+                        writes, path = aliases[root]
+                        writes.append((index, root, path))
+            _update_aliases(aliases, statement, counts, index)
+        self.shared = {name: writes for name, (writes, _) in aliases.items() if writes}
+
+    def scope(self, node, parent=None):
+        """Index each symbol table once, even for a target with many direct helpers."""
+        table = self.table if parent is None else parent
+        if table not in self.children:
+            scopes = defaultdict(list)
+            for child in table.get_children():
+                scopes[child.get_name(), child.get_lineno()].append(child)
+            self.children[table] = scopes
+        found = self.children[table].get((node.name, node.lineno), ())
+        if len(found) != 1:
+            raise _Unproven
+        return found[0]
 
     def resolve(self, names, *, state_only=False):
-        pending = list(names)
+        pending = [(name, state_only) for name in names]
         while pending:
-            name = pending.pop()
+            name, state_only = pending.pop()
             if name in self.resolved or not self.bindings[name]:
                 continue
             indices = self.defining.get(name, [])
@@ -198,15 +242,37 @@ class _ModuleClosure:
             for index in dict.fromkeys([*indices, *self.mutating.get(name, ())]):
                 if index != self.skip:
                     pending.extend(self.include(index))
+            if name in self.shared:
+                pending.extend((used, not self.expand_initializers) for used in self.shared_dependencies(name))
+
+    def shared_dependencies(self, name):
+        """Include each write once, with the alias chain in force at the time."""
+        writes = self.shared[name]
+        linked = set()
+        while writes:
+            index, alias, path = writes.pop()
+            if alias == name:
+                continue
+            while path and path[0] not in linked:
+                link, path = path
+                linked.add(link)
+                self.rows.update(_isolated_lines(self.tree.body, link))
+            self.rows.update(_isolated_lines(self.tree.body, index))
+            yield from _initializer_names(self.tree.body[index]) - {alias}
 
     def include(self, index):
-        """Add one module statement and return the names it needs transitively."""
+        """Always follow state and signatures. Only bound calls from helpers or a smaller fallback."""
         statement = self.tree.body[index]
         self.rows.update(_isolated_lines(self.tree.body, index))
         if isinstance(statement, _SCOPES):
-            self.resolve(_load_names(statement) - _signature_names(statement), state_only=True)
-            return _signature_names(statement)
-        return _load_names(statement)
+            scope = self.scope(statement)
+            for name in _global_names(scope, statement):
+                yield name, True
+            for name in _signature_names(statement):
+                yield name, False
+        else:
+            for name in _initializer_names(statement):
+                yield name, not self.expand_initializers
 
 
 _BODY_FIELDS = ("body", "orelse", "handlers", "finalbody", "cases")
@@ -319,7 +385,7 @@ def _member_state(closure, klass, class_scope, attributes, position):
             continue
         closure.resolve(_signature_names(node) - members.keys())
         # Constructors initialize fields: follow them like state. Other members are called: depth one.
-        used = _global_names(_child_scope(class_scope, node), node, klass.name)
+        used = _global_names(closure.scope(node, class_scope), node, klass.name)
         closure.resolve(used, state_only=node.name != "__init__")
     for index in sorted(lean - whole - {position}):
         node = klass.body[index]
@@ -327,7 +393,7 @@ def _member_state(closure, klass, class_scope, attributes, position):
         rows, names = _lean_writer(node, instance, closure.lines)
         closure.rows.update(rows)
         closure.resolve(_signature_names(node) - members.keys())
-        used = _global_names(_child_scope(class_scope, node), node, klass.name)
+        used = _global_names(closure.scope(node, class_scope), node, klass.name)
         closure.resolve(names & used, state_only=node.name != "__init__")
     return members
 
@@ -341,7 +407,7 @@ def _method_closure(closure, klass, position, method, class_scope):
     members = _member_state(closure, klass, class_scope, _receiver_attributes(klass, method), position)
     header = _signature_names(klass)
     signature = _signature_names(method) - members.keys()
-    used = _global_names(_child_scope(class_scope, method), method, klass.name)
+    used = _global_names(closure.scope(method, class_scope), method, klass.name)
     closure.resolve(header | signature | used)
     return header | signature | used
 
@@ -350,9 +416,9 @@ def _member_rows(source, owner, names):
     """Class header plus only the named members: methods with their closure, attributes by what defines them."""
     lines, tree, bindings, table = _parsed(source)
     index, klass = _unique_class(tree, bindings, owner)
-    closure = _ModuleClosure(tree, bindings, lines)
+    closure = _ModuleClosure(tree, bindings, lines, table)
     closure.skip = index
-    class_scope = _child_scope(table, klass)
+    class_scope = closure.scope(klass)
     members = _member_bindings(klass)
     written = set().union(*map(_written_attributes, klass.body))
     methods = {name for name in names if any(isinstance(klass.body[i], (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -383,12 +449,10 @@ def _proven_members(source, owner, names):
 
 
 def _definition_rows(source, name):
-    lines = physical_lines(source)
-    tree = parse_source(source)
-    bindings = _module_bindings(tree, lines)
-    if "*" in bindings or not name.isidentifier() or not bindings[name] or name in _import_origins(tree):
+    lines, tree, bindings, table = _parsed(source)
+    if not name.isidentifier() or not bindings[name] or name in _import_origins(tree):
         return {}
-    closure = _ModuleClosure(tree, bindings, lines)
+    closure = _ModuleClosure(tree, bindings, lines, table)
     defining = [tree.body[index] for index in closure.defining.get(name, ())]
     if any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) for item in defining):
         return (_target_closure(source, name) or ({},))[0]

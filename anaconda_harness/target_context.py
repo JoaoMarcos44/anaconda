@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 
 from . import chat_context, cross_file, envelope, java_context
 from .review import ProviderError
-from .slicing import _conversation_source_variants, parse_source, physical_lines
+from .slicing import _bounded_source_variants, _conversation_source_variants, parse_source, physical_lines
 from .python_parsing import parse_module
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
@@ -153,7 +153,19 @@ def _definition_lines(source, names):
 
 
 def _python_target_context(revision, path, source, name, budget):
-    body, module, helper, mapping, external = _conversation_source_variants(source, name, budget)
+    variants = _conversation_source_variants(source, name, budget)
+    context = _render_python_variants(revision, path, source, variants, budget)
+    # The raw source can fit before either its numbered closure or the whole JSON file does.
+    if (context is None and variants[0] and "." not in name
+            and len(source.encode("utf-8")) <= budget
+            and len(_source_json({path: source}, _FULL_HEADER).encode("utf-8")) > budget):
+        bounded = _bounded_source_variants(source, name, budget, keep_state=True)
+        return _render_python_variants(revision, path, source, bounded, budget)
+    return context
+
+
+def _render_python_variants(revision, path, source, variants, budget):
+    body, module, helper, mapping, external = variants
     if not body:
         return None
     # The slicer shares the widest row set with tiers that need no separate fallback.
