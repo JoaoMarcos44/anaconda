@@ -35,7 +35,7 @@ _QUALIFIER_AFTER = re.compile(r"\s*(?:\.|::)\s*[^\W\d]")
 _LINE_SUFFIX = re.compile(r":(\d+)(?::(\d+))?$")
 _LINE_AFTER = re.compile(r":(\d+)(?::\d+)?(?![\w/])(?!:(?!\s|$))")  # Rust ends a panic location with `:`
 _PYTHON_FRAME_LINE = re.compile(r"\s*,\s*line\s+(\d+)")  # Python traceback: File "/abs/x.py", line N
-_GO_QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
+_QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 
 # Rust uses Unicode Pattern_White_Space. A line comment ends at LF.
@@ -221,11 +221,11 @@ def _symbol_targets(question, path_spans, names, qualified, *, file_suffix="", n
     return targets
 
 
-def _go_qualified_reference(question, definitions, path_spans):
+def _qualified_reference(question, definitions, path_spans):
     def outside_path(match):
         return not any(start <= match.start() and match.end() <= end for start, end in path_spans)
 
-    calls = [match for match in _GO_QUALIFIED_CALL.finditer(question) if outside_path(match)]
+    calls = [match for match in _QUALIFIED_CALL.finditer(question) if outside_path(match)]
     parentheses = [match for match in re.finditer(r"\(\)", question) if outside_path(match)]
     if not definitions and len(calls) == len(parentheses) == 1:
         owner, method = calls[0].groups()
@@ -502,7 +502,8 @@ def _question_target(question, *, java_scope="", go_scope=""):
                 raise ValueError("Caminho Windows inválido na pergunta.")
             paths.add(name)
             path_spans.append((start, end))
-    suffix = PurePosixPath(next(iter(paths))).suffix.casefold() if len(paths) == 1 else ""
+    cited = next(iter(paths)) if len(paths) == 1 else ""
+    suffix = PurePosixPath(cited).suffix.casefold() if cited else ""
     if not paths and go_scope.casefold().endswith(".go"):
         suffix = ".go"
     scoped_proposal = (not paths and java_scope.casefold().endswith(".java")
@@ -518,7 +519,7 @@ def _question_target(question, *, java_scope="", go_scope=""):
     if (method_requested and "." not in adjacent
             or suffix == ".java" and _NEW_JAVA_METHOD_PREFIX.search(question)):
         adjacent = ""
-    go_method = _go_qualified_reference(question, definitions, path_spans) if suffix == ".go" else ""
+    go_method = _qualified_reference(question, definitions, path_spans) if suffix == ".go" else ""
     if adjacent and not explicit and suffix == ".py":
         return tuple(paths), _adjacent_python_names(question, adjacent, path_spans)
     if adjacent:
@@ -532,6 +533,14 @@ def _question_target(question, *, java_scope="", go_scope=""):
             question, path_spans, names, qualified, file_suffix=suffix,
             new_positions=new_positions if scoped_proposal else None,
         )
+        # Only qualify a call the ordinary selector accepted outside a trace.
+        # A prefix matching the file itself can name a module function.
+        if suffix == ".py" and len(functions) == 1 and not isinstance(cited, _Frame):
+            member, = functions
+            if f".{member}()" in question:
+                method = _qualified_reference(question, definitions, path_spans)
+                if method and method.partition(".")[0] != PurePosixPath(cited).stem:
+                    functions = {method}
     if new_positions:
         paths.add(java_scope)
     if max(len(paths), len(functions)) > MAX_FILES:

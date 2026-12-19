@@ -241,3 +241,62 @@ def test_uncited_java_method_named_in_several_files_keeps_the_batch_lookup(tmp_p
     files = {JAVA_PATH: JAVA_SOURCE, "src/Outro.java": "class Outro { int saldo; }\n" + FILLER}
     _context(_revision(tmp_path, files), "Por que saldo() arredonda?")
     assert [sorted(files) for files in calls] == [[JAVA_PATH, "src/Outro.java"], [JAVA_PATH]]
+
+
+_RECEIPTS = (
+    "def charge():\n    return -1\n\n"
+    "class Invoice:\n    def charge(self):\n        return 7\n\n"
+    "class Quote:\n    def charge(self):\n        return 11\n"
+    + PY_FILLER
+)
+
+
+@pytest.mark.parametrize("question", [
+    "Explain Invoice.charge() in billing.py",
+    "In `billing.py`, why is Invoice.charge() here?",
+    "Explain `Invoice.charge()` in billing.py",
+])
+def test_python_method_call_keeps_its_owner_beside_a_file(tmp_path, question):
+    revision = _revision(tmp_path, {"billing.py": _RECEIPTS})
+    context = _context(revision, question)
+    assert context.lines == (4, 5, 6)
+
+
+def test_switching_python_owners_requires_new_evidence_and_approval(tmp_path, monkeypatch):
+    revision = _revision(tmp_path, {"billing.py": _RECEIPTS})
+    scope = conversation.GitScope(revision.root, ".", revision.profile)
+    settings = conversation.ChatSettings()
+    chat = conversation.Conversation()
+    approvals = []
+    prompts = []
+
+    def capture(prompt, settings, *, authorized=False, data_dir=None):
+        assert authorized
+        prompts.append(prompt)
+        return "Local answer.", None, {}
+
+    monkeypatch.setattr(conversation.Prompt, "submit", capture)
+    for owner in ("Invoice", "Quote"):
+        chat.ask(f"Explain {owner}.charge() in billing.py", settings, scope,
+                 confirm=lambda context: approvals.append(context.lines) or True)
+
+    assert approvals == [(4, 5, 6), (8, 9, 10)]
+    assert [prompt.sources.lines for prompt in prompts] == approvals
+    assert "Invoice" not in prompts[1].text
+
+    with pytest.raises(conversation.Cancelled):
+        chat.ask("Explain Invoice.charge() in billing.py", settings, scope, confirm=lambda _: False)
+    assert len(prompts) == 2 and not chat.approved
+
+
+@pytest.mark.parametrize(("path", "target"), [
+    ("billing.py", "charge()"), ("billing.py", "billing.charge()"), ("Billing.py", "Billing.charge()"),
+])
+def test_python_function_call_can_still_name_the_cited_module(tmp_path, path, target):
+    revision = _revision(tmp_path, {path: _RECEIPTS})
+    assert _context(revision, f"Explain {target} in {path}").lines == (1, 2)
+
+
+def test_python_traceback_call_is_not_an_explicit_method_request():
+    trace = '  File "billing.py", line 2, in charge\n    Invoice.charge()\nValueError'
+    assert conversation._question_target(trace)[1] == ()
