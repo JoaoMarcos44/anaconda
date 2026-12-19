@@ -1,5 +1,6 @@
 """External names, nested functions, class scopes and comprehensions."""
 import subprocess
+from textwrap import indent
 
 import pytest
 
@@ -238,3 +239,175 @@ def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path,
         assert context.lines == (1, 3, 4, 6, 7)
         assert context.base_context.lines == (6, 7)
         assert envelope.blocks(context.base_context.text, context.paths)["src/contas.py"].rows == body
+
+
+@pytest.mark.parametrize("use", [
+    "rate += 3",
+    "rate = rate + 1",
+    "rate: int = rate",
+    "rate = int(rate)",
+    "rate = max((rate, 2))",
+    "rate, other = (rate, 2)",
+    "for rate in (rate,):\n    pass",
+    "with manager(rate) as rate:\n    pass",
+    "def apply(self, x=rate + 1):\n    return x\nrate = 2",
+])
+@pytest.mark.parametrize("initialized", [False, True])
+def test_class_read_before_local_write_ignores_function_argument(use, initialized):
+    # A class-local read can fall through to the module, even when the enclosing
+    # function has a parameter with the exact same name.
+    body = ("rate = 2\n" if initialized else "") + use
+    function = ("def charge(rate, manager):\n    class Fee:\n" + indent(body, "        ") +
+                "\n    return Fee\n")
+    source = "rate = 7\nnoise = 9\n" + function + "# padding\n" * 100
+    selected, size, names = contract_source(source, "charge", len(function.encode()) + len(b"rate = 7\n"))
+    assert names == ([] if initialized else ["rate"])
+    assert set(selected) == set(range(3, 3 + len(function.splitlines()))) | (set() if initialized else {1})
+    assert size == len(function.encode()) + (0 if initialized else len(b"rate = 7\n"))
+
+
+@pytest.mark.parametrize(("body", "uses_module"), [
+    ("rate += 1", True),
+    ("rate = 2\nrate += 1", False),
+    ("rate: int\nrate += 1", True),
+    ("rate: int = 3\nrate += 1", False),
+    ("rate = 2\ndel rate\nrate += 1", True),
+    ("if flag:\n    rate = 1\nrate += 1", True),
+    ("if flag:\n    rate = 1\nelse:\n    rate = 2\nrate += 1", False),
+    ("try:\n    raise ValueError\nexcept ValueError as rate:\n    pass\nrate += 1", True),
+    ("rate = 2\nclass Inner:\n    rate += 3", True),
+    ("rate = 2\nclass Inner:\n    rate = 1\n    rate += 3", False),
+    ("rate = 2\nfor item in (1,):\n    del rate\nrate += 1", True),
+])
+def test_augmented_class_read_requires_a_live_binding(body, uses_module):
+    source = ("rate = 7\n\ndef charge(flag):\n    class Fee:\n" + indent(body, "        ") +
+              "\n    return Fee\n")
+    _, _, names = contract_source(source, "charge", 4096, include_module=False)
+    assert names == (["rate"] if uses_module else [])
+
+
+@pytest.mark.parametrize(("before", "expected"), [
+    ("", True), ("rate = 11", False), ("rate = 11\ndel rate", True),
+])
+def test_bounded_prompt_shows_only_the_rate_used_by_the_class(tmp_path, before, expected):
+    body = (before + "\n" if before else "") + "rate += 2"
+    source = ("rate = 7\nunused = 3\n\ndef charge(rate):\n    class Fee:\n" + indent(body, "        ") +
+              "\n    return Fee.rate\n" + "# unrelated\n" * 800)
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"billing.py": source}, "Check class module reads in the prompt [skip ci]")
+    view = Conversation().preview("Explain charge() in billing.py", ChatSettings(budget=3200),
+                                  GitScope(repo, ".", tmp_path / "profile"))
+    selected = dict(view.lines_by_path)["billing.py"]
+    assert (1 in selected) is expected and 2 not in selected
+    assert {4, 5, 6 + before.count("\n") + bool(before)} <= set(selected)
+
+
+@pytest.mark.parametrize(("body", "uses_module"), [
+    ("for rate in (1, 2):\n    amount = rate", False),
+    ("for rate in ():\n    pass\namount = rate", True),
+    ("for rate in (1,):\n    pass\namount = rate", False),
+    ("for rate in values:\n    pass\namount = rate", True),
+    ("rate = 1\nfor n in (1, 2):\n    amount = rate\n    if n == 1:\n        del rate", True),
+    ("rate = 1\nfor n in (1,):\n    amount = rate\n    del rate", False),
+    ("for rate, other in [(1, 2)]:\n    amount = rate", False),
+    ("with manager(1) as rate:\n    amount = rate", False),
+    ("with manager(1) as rate:\n    pass\namount = rate", False),
+    ("with manager(1) as rate:\n    del rate\namount = rate", True),
+    ("with manager(1) as rate, manager(rate) as price:\n    pass", False),
+    ("with manager(1):\n    raise ValueError\n    rate = 1\namount = rate", True),
+    ("rate, other = (1, 2)\namount = rate", False),
+    ("rate = 2\nif rate + 2:\n    amount = rate", False),
+    ("rate = 2\nclass Nested:\n    rate = 3\namount = rate", False),
+    ("rate = 2\n@staticmethod\ndef cost(amount: int = rate) -> int:\n    return amount", False),
+])
+def test_class_target_is_visible_only_after_a_successful_binding(body, uses_module):
+    source = ("rate = 7\n\ndef charge(values, manager):\n    class Fee:\n" +
+              indent(body, "        ") + "\n    return Fee\n")
+    _, _, names = contract_source(source, "charge", 4096, include_module=False)
+    assert names == (["rate"] if uses_module else [])
+
+
+@pytest.mark.parametrize(("body", "uses_module"), [
+    ("amount = [rate for item in (1,)]\nrate = 2", False),
+    ("amount = tuple(rate for item in (1,))\nrate = 2", False),
+    ("amount = [item for item in (rate,)]\nrate = 2", True),
+    ("rate = 2\namount = [item for item in (rate,)]", False),
+    ("amount = [rate for item in (rate,)]\nrate = 2", True),
+])
+def test_first_iterable_and_comprehension_body_see_different_scopes(body, uses_module):
+    source = ("rate = 7\n\ndef charge(rate):\n    class Fee:\n" + indent(body, "        ") +
+              "\n    return Fee.amount\n")
+    _, _, names = contract_source(source, "charge", 4096, include_module=False)
+    assert names == (["rate"] if uses_module else [])
+
+
+@pytest.mark.parametrize("body", [
+    "info = __module__\n__module__ = 'fees'\nrate += 2",
+    "'Fees'\ninfo = __doc__\n__doc__ = 'help'\nrate += 2",
+    "__amount = 2\nrate += __amount",
+    "__amount__ = 2\nrate += __amount__",
+    "class Part:\n    __amount = 2\n    price = __amount\nrate += 2",
+])
+def test_class_metadata_does_not_hide_unrelated_module_reads(body):
+    source = "rate = 7\n\ndef charge(rate):\n    class Fee:\n" + indent(body, "        ") + "\n    return Fee\n"
+    _, _, names = contract_source(source, "charge", 4096, include_module=False)
+    assert names == ["rate"]
+
+
+@pytest.mark.parametrize("loop", [
+    "for item in (1, 2):\n    amount = rate\nelse:\n    del rate",
+    "for item in (1, 2):\n    amount = rate\n    def cost(self, rate):\n        del rate",
+    "for item in (1, 2):\n    amount = rate\n    del rate\n    rate = 3",
+])
+def test_loop_keeps_class_binding_when_the_next_iteration_can_read_it(loop):
+    source = ("rate = 7\n\ndef charge():\n    class Fee:\n        rate = 2\n" +
+              indent(loop, "        ") + "\n    return Fee\n")
+    _, _, names = contract_source(source, "charge", 4096, include_module=False)
+    assert names == []
+
+
+@pytest.mark.parametrize(("body", "uses_module"), [
+    ("__rate += 1", True),
+    ("__rate = 2\namount = __rate", False),
+    ("amount = __rate\n__rate = 2", True),
+    ("_Fee__rate = 2\namount = __rate", False),
+    ("__rate = 2\namount = _Fee__rate", False),
+    ("__rate = 2\ndel _Fee__rate\namount = __rate", True),
+    ("def cost(self, __rate):\n    return __rate", False),
+    ("__rate = 2\ndef cost(self):\n    return __rate", True),
+    ("__rate = 2\namount = [__rate for i in (1,)]", True),
+    ("__rate = 2\namount = [i for i in (__rate,)]", False),
+    ("__rate = 2\namount = [_Fee__rate for __rate in (1,)]", False),
+    ("from builtins import int as __rate\namount = __rate(1)", False),
+    ("try:\n    raise ValueError\nexcept ValueError as __rate:\n    pass\namount = __rate", True),
+])
+def test_class_private_reads_include_only_the_runtime_spelling(body, uses_module):
+    function = "def charge():\n    class _Fee:\n" + indent(body, "        ") + "\n    return _Fee\n"
+    source = "_Fee__rate = 7\n__rate = 11\n\n" + function + "# unrelated\n" * 500
+    lines, _, names = contract_source(source, "charge", 4096)
+    assert names == (["_Fee__rate"] if uses_module else [])
+    assert (1 in lines) is uses_module and 2 not in lines
+
+
+@pytest.mark.parametrize("method", [False, True])
+@pytest.mark.parametrize(("body", "uses_module"), [
+    ("rate += 1", True),
+    ("rate = 2\nrate += 1", False),
+    ("rate = int(rate)", True),
+    ("rate = 2\namount = [rate for item in (1,)]", False),
+    ("amount = [item for item in (rate,)]\nrate = 2", True),
+])
+def test_small_file_prompt_keeps_class_dependencies_for_functions_and_methods(tmp_path, method, body, uses_module):
+    # The file fits, but the proven dependency closure is smaller than the full source.
+    target = "Invoice.charge" if method else "charge"
+    signature = "def charge(self, rate):" if method else "def charge(rate):"
+    function = signature + "\n    class Fee:\n" + indent(body, "        ") + "\n    return Fee\n"
+    definition = "class Invoice:\n" + indent(function, "    ") if method else function
+    source = "rate = 7\nnoise = 9\n\n" + definition + "# unrelated\n" * 50
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"billing.py": source}, "Verify the small-file class closure [skip ci]")
+    view = Conversation().preview(f"Explain `{target}()` in billing.py", ChatSettings(budget=3200),
+                                  GitScope(repo, ".", tmp_path / "profile"))
+    selected = dict(view.lines_by_path)["billing.py"]
+    assert (1 in selected) is uses_module and 2 not in selected
+    assert set(range(4, 4 + len(definition.splitlines()))) <= set(selected)

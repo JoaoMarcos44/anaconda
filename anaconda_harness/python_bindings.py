@@ -151,22 +151,30 @@ def _definition_header(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassD
     return outer, inner, {param.name for param in type_params}
 
 
-def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), include_nested_bodies=True) -> set[str]:
+def _private_name(name: str, owner: str) -> str:
+    """Match the symbol table spelling inside a class and its methods."""
+    if owner and name.startswith("__") and not name.endswith("__"):
+        return f"_{owner}{name}"
+    return name
+
+
+def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), include_nested_bodies=True,
+                  owner: str = "", comprehension_reads: set[str] | None = None) -> set[str]:
     """Find name reads from outside the local expression scopes."""
     result = set()
     pending = [(expression, bound) for expression in expressions if expression is not None]
     while pending:
         node, bound = pending.pop()
         if isinstance(node, ast.Name):
-            if isinstance(node.ctx, ast.Load) and node.id not in bound:
-                result.add(node.id)
+            if isinstance(node.ctx, ast.Load) and (name := _private_name(node.id, owner)) not in bound:
+                result.add(name)
         elif not include_nested_bodies and isinstance(node, _SCOPES):
             outer, inner, type_names = _definition_header(node)
             pending.extend((expression, bound) for expression in outer if expression is not None)
             type_bound = bound | type_names
             pending.extend((expression, type_bound) for expression in inner if expression is not None)
         elif not include_nested_bodies and isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-            result.add(node.target.id)
+            result.add(_private_name(node.target.id, owner))
             pending.append((node.value, bound))
         elif isinstance(node, ast.Lambda):
             args = node.args
@@ -181,16 +189,22 @@ def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), i
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             generators = node.generators
             pending.append((generators[0].iter, bound))
-            names = {name.id for generator in generators for name in ast.walk(generator.target)
+            names = {_private_name(name.id, owner) for generator in generators for name in ast.walk(generator.target)
                      if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)}
             inner = bound | names
+            body = []
             for index, generator in enumerate(generators):
-                pending.append((generator.target, inner))
+                body.append(generator.target)
                 if index:
-                    pending.append((generator.iter, inner))
-                pending.extend((condition, inner) for condition in generator.ifs)
-            values = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
-            pending.extend((value, inner) for value in values)
+                    body.append(generator.iter)
+                body.extend(generator.ifs)
+            body.extend((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,))
+            if comprehension_reads is None:
+                pending.extend((value, inner) for value in body)
+            else:
+                # Only the first iterable runs in the class namespace, even when
+                # the compiler inlines a comprehension into the class body.
+                comprehension_reads.update(_header_loads(body, bound=inner, include_nested_bodies=False, owner=owner))
         else:
             pending.extend((child, bound) for child in ast.iter_child_nodes(node))
     return result
@@ -216,28 +230,41 @@ def _annotation_expressions(expressions: list[ast.AST | None]) -> Iterator[ast.A
             yield parsed.body
 
 
-def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None:
-    """Find simple class-namespace reads that can fall through to the module."""
-    # A custom namespace or compiler-supplied class attributes can already contain a name.
-    if node.bases or node.keywords or any(name.startswith("__") and name.endswith("__") for name in names):
-        return None
+def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str]:
+    """Find class-namespace reads that can fall through to the module."""
+    if node.keywords or any(not isinstance(base, ast.Name) or base.id != "object" for base in node.bases):
+        # A custom metaclass can prepare the namespace before the first statement.
+        return names
+    owner = node.name.lstrip("_")
     unbound = set()
     visits_left = None
 
+    def identifier(name: str) -> str:
+        return _private_name(name, owner)
+
     def record_read(value: ast.expr | None, bound: set[str]) -> bool:
+        """Record reads at this point and report whether evaluation can fail."""
         if value is None or isinstance(value, ast.Constant):
-            return True
-        if not isinstance(value, ast.Name):
             return False
-        if value.id in names and value.id not in bound:
-            unbound.add(value.id)
+        if isinstance(value, ast.Name):
+            name = identifier(value.id)
+            if name in names and name not in bound:
+                unbound.add(name)
+            return name not in bound
+        reads = _header_loads((value,), include_nested_bodies=False, owner=owner, comprehension_reads=set())
+        unbound.update((reads & names) - bound)
         return True
 
-    def record_raise(value: ast.expr | None, bound: set[str]) -> bool:
-        if not isinstance(value, ast.Call):
-            return record_read(value, bound)
-        operands = (value.func, *value.args, *(keyword.value for keyword in value.keywords))
-        return all(record_read(operand, bound) for operand in operands)
+    def store(target: ast.expr, bound: set[str]):
+        if isinstance(target, ast.Name):
+            bound.add(identifier(target.id))
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for child in target.elts:
+                store(child, bound)
+        elif isinstance(target, ast.Starred):
+            store(target.value, bound)
+        else:
+            record_read(target, bound)
 
     def common_bindings(first: set[str] | None, second: set[str] | None) -> set[str] | None:
         # An unreachable exit contributes no paths. Copy live bindings before further writes.
@@ -246,9 +273,7 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
         return first if second is None else first & second
 
     def bindings_in_match(stmt: ast.Match, before: set[str]):
-        if not record_read(stmt.subject, before):
-            return None
-        raised = before if isinstance(stmt.subject, ast.Name) and stmt.subject.id not in before else None
+        raised = before if record_read(stmt.subject, before) else None
         normal, pending = None, before
         for case in stmt.cases:
             if pending is None:
@@ -262,12 +287,11 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                 raised = common_bindings(raised, pending)
             if not isinstance(pattern, ast.MatchAs) or pattern.pattern is not None:
                 return None
-            matched = pending | {pattern.name} if pattern.name is not None else pending
+            matched = pending | {identifier(pattern.name)} if pattern.name is not None else pending
             next_case = pending if can_fail else None
             if case.guard is not None:
-                if not record_read(case.guard, matched):
-                    return None
-                if isinstance(case.guard, ast.Name):
+                record_read(case.guard, matched)
+                if not isinstance(case.guard, ast.Constant):
                     raised = common_bindings(raised, matched)
                 next_case = common_bindings(next_case, matched)
             exits = bindings_after(case.body, matched)
@@ -295,20 +319,18 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
         if not stmt.handlers:
             return normal, common_bindings(raised, failed)
         for handler in stmt.handlers:
-            types = handler.type.elts if isinstance(handler.type, ast.Tuple) else (handler.type,)
-            if not all(record_read(exception_type, failed) for exception_type in types):
-                return None
             if handler.type is not None:
+                record_read(handler.type, failed)
                 # Matching can raise or leave the exception unhandled.
                 raised = common_bindings(raised, failed)
-            entry = failed | {handler.name} if handler.name is not None else failed
+            entry = failed | {identifier(handler.name)} if handler.name is not None else failed
             handled = bindings_after(handler.body, entry)
             if handled is None:
                 return None
             if handler.name is not None:
                 for exit_bindings in handled:
                     if exit_bindings is not None:
-                        exit_bindings.discard(handler.name)
+                        exit_bindings.discard(identifier(handler.name))
             completed, failed_in_handler = handled
             normal = common_bindings(normal, completed)
             raised = common_bindings(raised, failed_in_handler)
@@ -317,17 +339,21 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                 raised = common_bindings(raised, completed)
         return normal, raised
 
-    def bindings_in_finally(statements: list[ast.stmt], normal: set[str] | None, raised: set[str] | None):
+    def limit_replays():
         nonlocal visits_left
+        if visits_left is None:
+            # Each statement is visited at most once before the first replay.
+            visits_left = 4 * sum(isinstance(item, ast.stmt) for item in ast.walk(node))
+
+    def bindings_in_finally(statements: list[ast.stmt], normal: set[str] | None, raised: set[str] | None):
         from_normal = bindings_after(statements, normal)
         if from_normal is None:
             return None
         if normal == raised:
             from_exception = from_normal
         else:
-            if visits_left is None and normal is not None and raised is not None:
-                # Until the first replay, each statement can be visited at most once.
-                visits_left = 4 * sum(isinstance(item, ast.stmt) for item in ast.walk(node))
+            if normal is not None and raised is not None:
+                limit_replays()
             from_exception = bindings_after(statements, raised)
         if from_exception is None:
             return None
@@ -335,6 +361,54 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
         # Cleanup can finish and resume the original exception or replace it with another.
         resumed, replaced = from_exception
         return completed, common_bindings(raised_in_cleanup, common_bindings(resumed, replaced))
+
+    def bindings_in_for(stmt: ast.For, before: set[str]):
+        record_read(stmt.iter, before)
+        items = stmt.iter.elts if isinstance(stmt.iter, (ast.Tuple, ast.List, ast.Set)) else None
+        if items == []:
+            return bindings_after(stmt.orelse, before)
+        once = items is not None and len(items) == 1 and not isinstance(items[0], ast.Starred)
+        entry = before
+        failed = None
+        while True:
+            current = entry.copy()
+            store(stmt.target, current)
+            body = bindings_after(stmt.body, current)
+            if body is None:
+                return None
+            normal, error = body
+            failed = common_bindings(failed, error)
+            if once or normal is None or entry <= normal:
+                break
+            # Recheck only if a completed iteration actually cleared a binding.
+            # Names in nested scopes and the loop's else cannot affect re-entry.
+            limit_replays()
+            entry = entry & normal
+        if items is None or all(isinstance(item, ast.Starred) for item in items):
+            normal = common_bindings(normal, before)
+        after = bindings_after(stmt.orelse, normal)
+        if after is None:
+            return None
+        # Obtaining an item can also fail, before or after a completed iteration.
+        failed = common_bindings(failed, common_bindings(before, normal))
+        return after[0], common_bindings(failed, after[1])
+
+    def bindings_in_with(stmt: ast.With, before: set[str]):
+        entry = before.copy()
+        suppressed = None
+        for index, item in enumerate(stmt.items):
+            record_read(item.context_expr, entry)
+            target = item.optional_vars
+            if index or (target is not None and not isinstance(target, ast.Name)):
+                # A manager can suppress an error in a later entry or unpacking.
+                suppressed = common_bindings(suppressed, entry)
+            if target is not None:
+                store(target, entry)
+        body = bindings_after(stmt.body, entry)
+        if body is None:
+            return None
+        normal = common_bindings(suppressed, common_bindings(*body))
+        return normal, common_bindings(before, normal)
 
     def bindings_after(statements: list[ast.stmt], before: set[str] | None) -> tuple[set[str] | None, set[str] | None] | None:
         """Return guaranteed bindings on normal and exceptional exits, or fail on unsupported code."""
@@ -350,33 +424,48 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                 if visits_left == 0:
                     return None
                 visits_left -= 1
-            reads = ()
-            writes = ()
-            if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets):
-                reads = (stmt.value,)
-                writes = tuple(target.id for target in stmt.targets)
+            if isinstance(stmt, ast.Assign):
+                if record_read(stmt.value, bound) or any(not isinstance(t, ast.Name) for t in stmt.targets):
+                    raised = common_bindings(raised, bound)
+                for target in stmt.targets:
+                    store(target, bound)
+            elif isinstance(stmt, ast.AugAssign):
+                # The target is read before the operation and written only on success.
+                record_read(stmt.target, bound)
+                record_read(stmt.value, bound)
+                raised = common_bindings(raised, bound)
+                if isinstance(stmt.target, ast.Name):
+                    bound.add(identifier(stmt.target.id))
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                if stmt.value is not None:
+                    if record_read(stmt.value, bound):
+                        raised = common_bindings(raised, bound)
+                    bound.add(identifier(stmt.target.id))
+                if record_read(stmt.annotation, bound):
+                    raised = common_bindings(raised, bound)
             elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 # An import can raise before binding any of its names.
                 raised = common_bindings(raised, bound)
-                writes = tuple(alias.asname or alias.name.partition(".")[0] for alias in stmt.names)
+                bound.update(identifier(alias.asname or alias.name.partition(".")[0]) for alias in stmt.names)
             elif isinstance(stmt, ast.Delete) and all(isinstance(t, ast.Name) for t in stmt.targets):
                 for target in stmt.targets:
-                    if target.id not in bound:
+                    name = identifier(target.id)
+                    if name not in bound:
                         raised = common_bindings(raised, bound)
-                    bound.discard(target.id)
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # Decorators and deferred annotations or type bounds have different evaluation rules.
-                annotated = stmt.returns is not None or any(
-                    isinstance(arg, ast.arg) and arg.annotation is not None for arg in ast.iter_child_nodes(stmt.args)
-                )
-                if stmt.decorator_list or annotated or getattr(stmt, "type_params", ()):
+                    bound.discard(name)
+            elif isinstance(stmt, _SCOPES):
+                outer, inner, type_names = _definition_header(stmt)
+                if type_names:
                     return None
-                reads = (*stmt.args.defaults, *stmt.args.kw_defaults)
-                writes = (stmt.name,)
+                if stmt.decorator_list or isinstance(stmt, ast.ClassDef):
+                    raised = common_bindings(raised, bound)
+                for value in (*outer, *inner):
+                    if record_read(value, bound):
+                        raised = common_bindings(raised, bound)
+                bound.add(identifier(stmt.name))
             elif isinstance(stmt, ast.If):
-                if not record_read(stmt.test, bound):
-                    return None
-                if isinstance(stmt.test, ast.Name):
+                record_read(stmt.test, bound)
+                if not isinstance(stmt.test, ast.Constant):
                     raised = common_bindings(raised, bound)
                 body_exit = bindings_after(stmt.body, bound)
                 else_exit = bindings_after(stmt.orelse, bound)
@@ -385,52 +474,47 @@ def _unbound_class_reads(node: ast.ClassDef, names: set[str]) -> set[str] | None
                 bound = common_bindings(body_exit[0], else_exit[0])
                 raised = common_bindings(raised, common_bindings(body_exit[1], else_exit[1]))
                 continue
-            elif isinstance(stmt, ast.Match):
-                match_exit = bindings_in_match(stmt, bound)
-                if match_exit is None:
+            elif isinstance(stmt, (ast.Match, ast.For, ast.With, *_TRY)):
+                if isinstance(stmt, ast.Match):
+                    exits = bindings_in_match(stmt, bound)
+                elif isinstance(stmt, ast.For):
+                    exits = bindings_in_for(stmt, bound)
+                elif isinstance(stmt, ast.With):
+                    exits = bindings_in_with(stmt, bound)
+                else:
+                    exits = bindings_in_try(stmt, bound)
+                    if exits is not None and stmt.finalbody:
+                        exits = bindings_in_finally(stmt.finalbody, *exits)
+                if exits is None:
                     return None
-                bound, failed = match_exit
+                bound, failed = exits
                 raised = common_bindings(raised, failed)
-                continue
-            elif isinstance(stmt, _TRY):
-                try_exit = bindings_in_try(stmt, bound)
-                if try_exit is not None and stmt.finalbody:
-                    try_exit = bindings_in_finally(stmt.finalbody, *try_exit)
-                if try_exit is None:
-                    return None
-                bound, failed = try_exit
-                raised = common_bindings(raised, failed)
-                continue
             elif isinstance(stmt, ast.Raise):
-                if not all(record_raise(value, bound) for value in (stmt.exc, stmt.cause)):
-                    return None
+                record_read(stmt.exc, bound)
+                record_read(stmt.cause, bound)
                 raised = common_bindings(raised, bound)
                 bound = None
-                continue
             elif isinstance(stmt, ast.Expr):
-                reads = (stmt.value,)
+                if record_read(stmt.value, bound):
+                    raised = common_bindings(raised, bound)
             elif not isinstance(stmt, (ast.Pass, ast.Global, ast.Nonlocal)):
                 return None
-            if not all(record_read(value, bound) for value in reads):
-                return None
-            if any(isinstance(value, ast.Name) and value.id not in bound for value in reads):
-                raised = common_bindings(raised, bound)
-            bound.update(writes)
         return bound, raised
 
-    return unbound if bindings_after(node.body, set()) is not None else None
+    # Even when ordering is unknown, a class-local read cannot fall through
+    # to an enclosing function's homonym. Keep these possible module reads.
+    initial = {"__module__", "__qualname__"}
+    if ast.get_docstring(node, clean=False) is not None:
+        initial.add("__doc__")
+    return unbound if bindings_after(node.body, initial) is not None else names
 
 
 def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str] | None:
     nodes = list(ast.walk(node))
     if not getattr(node, "type_params", ()) and not any(item is not node and isinstance(item, _SCOPES) for item in nodes):
         return None
-    # Generic aliases and class-private names require separate name resolution.
+    # Generic aliases require separate name resolution.
     if any(getattr(item, "type_params", ()) for item in nodes if not isinstance(item, _SCOPES)):
-        return None
-    if any(isinstance(item, ast.ClassDef) for item in nodes) and any(
-        isinstance(item, ast.Name) and item.id.startswith("__") and not item.id.endswith("__") for item in nodes
-    ):
         return None
 
     try:
@@ -441,19 +525,24 @@ def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef
     except (SyntaxError, ValueError, RecursionError, OverflowError):
         return None
 
-    pending = [(scope, set()) for scope in module.get_children()
-               if scope.get_name() == node.name and scope.get_lineno() == node.lineno]
-    if len(pending) != 1:
-        return None
+    scopes = [scope for scope in module.get_children()
+              if scope.get_name() == node.name and scope.get_lineno() == node.lineno]
+    return _scope_body_loads(scopes[0], nodes) if len(scopes) == 1 else None
 
+
+def _scope_body_loads(scope, nodes, owner="") -> set[str] | None:
+    """Match each lexical scope to its definition, using the existing symbol table."""
+    pending = [(scope, set(), owner)]
     definitions = {("class" if isinstance(item, ast.ClassDef) else "function", item.name, item.lineno): item
                    for item in nodes if isinstance(item, _SCOPES)}
     matched = set()
     result = set()
     while pending:
-        scope, enclosing = pending.pop()
+        scope, enclosing, owner = pending.pop()
         kind = scope.get_type()
         kind = getattr(kind, "value", kind)
+        if kind == "class":
+            owner = scope.get_name().lstrip("_")
         symbols = scope.get_symbols()
         local = {symbol.get_name() for symbol in symbols if symbol.is_local()}
         free = {symbol.get_name() for symbol in symbols if symbol.is_free()}
@@ -465,17 +554,18 @@ def _nested_body_loads(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef
                 return None
             matched.add(key)
             definition = definitions[key]
-            owned = _header_loads(definition.body, include_nested_bodies=False)
+            inner_reads = set() if isinstance(definition, ast.ClassDef) else None
+            owned = _header_loads(definition.body, include_nested_bodies=False, owner=owner,
+                                  comprehension_reads=inner_reads)
+            if inner_reads:
+                result.update(inner_reads - enclosing)
             if isinstance(definition, ast.ClassDef) and (class_reads := owned & local):
-                unbound = _unbound_class_reads(definition, class_reads)
-                if unbound is None:
-                    return None
-                result.update(unbound)
+                result.update(_unbound_class_reads(definition, class_reads))
             # Inlined comprehensions, structural annotations and augmented targets
             # can have real source reads without a corresponding reference flag.
             result.update(owned - visible)
         result.update(name for name, symbol in global_symbols.items() if symbol.is_referenced())
-        pending.extend((child, enclosing if kind == "class" else visible) for child in scope.get_children())
+        pending.extend((child, enclosing if kind == "class" else visible, owner) for child in scope.get_children())
 
     if matched != definitions.keys():
         return None
