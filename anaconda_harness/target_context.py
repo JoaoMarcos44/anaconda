@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from . import chat_context, cross_file, envelope, java_context
 from .review import ProviderError
 from .slicing import _bounded_source_variants, _conversation_source_variants, parse_source, physical_lines
+from .python_bindings import _definition_header
 from .python_parsing import parse_module
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
@@ -341,7 +342,7 @@ def _single_target_context(files, revision, filenames, cited_suffix, name, budge
         if full is None or (isinstance(error, _MissingTarget) and not adjacent):
             raise
         return full.context, False
-    if full is not None and (context is None or context.size_bytes >= full.json_bytes):
+    if full is not None and (context is None or not full.prefers_excerpt(context)):
         return full.context, context is not None
     return context, context is not None
 
@@ -478,9 +479,44 @@ def _fit_dependencies(context, dependencies, limit, render):
     return context
 
 
+_NAMESPACE_READS = {"globals", "vars", "eval", "exec", "getattr", "__globals__", "__dict__", "__import__", "modules"}
+
+
+def _can_omit_python_rows(source, kept, removed):
+    """Do not trade setup, comments or a helper's dependencies for a smaller numbered file."""
+    tree = parse_source(source)
+    uncovered = removed.copy()
+    helpers = set()
+    for node in tree.body:
+        # Multiple statements can start on the same physical line.
+        if node.lineno not in removed:
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            outer, inner, _ = _definition_header(node)
+            if any(outer) or any(inner):
+                return False
+            helpers.add(node.name)
+        elif not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                  and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Constant)):
+            return False
+        uncovered.difference_update(range(node.lineno, node.end_lineno + 1))
+    if uncovered:
+        return False
+
+    # The closure stops at one level of calls. A retained helper can refer to a
+    # second function, or look up a name dynamically instead of loading it.
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Name, ast.Attribute)) or node.lineno not in kept:
+            continue
+        name = node.id if isinstance(node, ast.Name) else node.attr
+        if name in helpers or name in _NAMESPACE_READS:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class _WholeFile:
-    """The cited file as fallback: chosen by its JSON size, sent without structure-only lines when that fits."""
+    """The cited file as JSON or a numbered block without structure-only lines."""
     revision: Revision
     path: str
     source: str
@@ -490,6 +526,16 @@ class _WholeFile:
     @property
     def json_bytes(self) -> int:
         return len(self.json_text.encode("utf-8"))
+
+    def prefers_excerpt(self, target: SourceContext) -> bool:
+        if target.size_bytes < self.json_bytes:
+            return True
+        # A numbered file can cost more than its JSON. Switch only for a strict
+        # reduction in both bytes and lines, with no additional evidence at risk.
+        if not self.path.casefold().endswith(".py") or target.size_bytes >= self.context.size_bytes:
+            return False
+        kept, whole = set(target.lines), set(self.context.lines)
+        return kept < whole and _can_omit_python_rows(self.source, kept, whole - kept)
 
     @cached_property
     def context(self) -> SourceContext:
