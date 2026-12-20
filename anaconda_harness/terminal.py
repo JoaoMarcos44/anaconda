@@ -19,7 +19,7 @@ from .display import Cancelled, activity, print_answer, repository_hint, safe_te
 from .local_tools import doctor
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
-from .reader import read_source
+from .reader import LookupCache, read_source
 from .review import (
     DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, provider_capabilities, validate_settings,
 )
@@ -55,11 +55,12 @@ def _read_reference(value: str) -> tuple[str, int | None]:
     return value, None
 
 
-def _run(args: list[str], *, ast_cache=None) -> dict | None:
+def _run(args: list[str], *, ast_cache=None, lookup_cache=None) -> dict | None:
     """Use the CLI's validation and services, formatting its JSON for people."""
     values, error = [], io.StringIO()
     with redirect_stderr(error):
-        code = cli.main(args, ast_cache=ast_cache, on_json=values.append)
+        options = {"lookup_cache": lookup_cache} if lookup_cache is not None else {}
+        code = cli.main(args, ast_cache=ast_cache, on_json=values.append, **options)
     if code == 130:
         raise KeyboardInterrupt
     if code:
@@ -105,6 +106,7 @@ class Session:
     include_config: bool = False
     slice_line: int | None = None
     ast_cache: AstCache = field(default_factory=AstCache)
+    lookup_cache: LookupCache = field(default_factory=LookupCache, init=False, repr=False, compare=False)
     chat: Conversation = field(default_factory=Conversation)
     clear_input_history: Callable[[], None] | None = None
     reviewed: str | None = None
@@ -201,7 +203,10 @@ class Session:
         emit(_doctor_verdict(report, self.provider, self.one_shot))
 
     def run_cli(self, args: list[str]) -> dict | None:
-        return _run([*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"])
+        command = [*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"]
+        if any(isinstance(arg, str) and arg.partition("=")[0] == "--search" for arg in args):
+            return _run(command, lookup_cache=self.lookup_cache)
+        return _run(command)
 
     def review_options(self, *, use_case: bool = True) -> list[str]:
         options = [f"--provider={self.provider}", f"--model={self.model}", f"--budget-tokens={self.budget}"]
@@ -219,6 +224,7 @@ class Session:
         self.page = None
         self.slice_line = None
         self.ast_cache = AstCache()
+        self.lookup_cache = LookupCache()
 
     def read_page(self, path: str, previous=None):
         requested_line = None
@@ -230,7 +236,7 @@ class Session:
             if requested_line is not None and not self.one_shot and _rich():
                 start = max(1, requested_line - _CONTEXT_BEFORE)
         result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config,
-                             tabs=_TAB)
+                             tabs=_TAB, cache=self.lookup_cache)
         if previous and previous["commit"] != result["commit"]:
             self.page = None
             emit(Note("O commit mudou. Use /ler CAMINHO para recomeçar a leitura.", "warn"))

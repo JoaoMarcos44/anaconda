@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import ntpath
 import os
@@ -79,6 +80,45 @@ class Inventory:
     @property
     def resolution_paths(self):
         return self.entries.keys() | self.size_limits.keys() if self.size_limits else self.entries.keys()
+
+
+class BlobCache:
+    """One batch worth of committed text. Every hit still consumes its capture budget."""
+
+    def __init__(self):
+        self.files = OrderedDict()
+        self.size_bytes = self.hits = 0
+
+    def available(self, index):
+        return {path: text for (root, commit, path, entry), text in self.files.items()
+                if root == index.repo and commit == index.commit and index.entries.get(path) == entry}
+
+    def keep(self, index, path, text):
+        entry = index.entries[path]
+        key = index.repo, index.commit, path, entry
+        if self.files.pop(key, None) is not None:
+            self.size_bytes -= entry.size
+        if text is not None:
+            self.files[key] = text
+            self.size_bytes += entry.size
+        while self.size_bytes > MAX_TOTAL_BYTES or len(self.files) > MAX_FILES:
+            old, _ = self.files.popitem(last=False)
+            self.size_bytes -= old[-1].size
+
+
+_QUESTION_BLOBS = ContextVar("anaconda_question_blobs", default=None)
+
+
+@contextmanager
+def reuse_question_blobs():
+    """Release the temporary source texts even on interruption or in a copied context."""
+    cache = BlobCache()
+    token = _QUESTION_BLOBS.set(lambda: cache)
+    try:
+        yield
+    finally:
+        _QUESTION_BLOBS.reset(token)
+        cache = None
 
 
 def _scope(value: str) -> str:
@@ -375,7 +415,7 @@ def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[
 
 
 def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counter[str],
-                env: dict[str, str], deadline: float, exact_path: str | None = None) -> dict[str, str]:
+                env: dict[str, str], deadline: float, exact_path: str | None = None, *, known=None) -> dict[str, str]:
     selected: list[tuple[str, bytes, int]] = []
     total = 0
     for path, entry in candidates:
@@ -389,13 +429,14 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
         else:
             selected.append((path, entry.oid.encode("ascii"), size))
             total += size
-    if not selected:
-        return {}
-    request = b"".join(oid + b"\n" for _, oid, _ in selected)
+    files = {p: known[p] for p, _, _ in selected if known and p in known}
+    missing = [row for row in selected if row[0] not in files]
+    if not missing:
+        return files
+    request = b"".join(oid + b"\n" for _, oid, _ in missing)
     response = _run(repo, ["cat-file", "--batch"], env, deadline, request)
-    files: dict[str, str] = {}
     offset = 0
-    for path, oid, size in selected:
+    for path, oid, size in missing:
         end = response.find(b"\n", offset)
         if end < 0 or response[offset:end] != oid + b" blob " + str(size).encode("ascii"):
             raise ValueError("invalid Git blob response")
@@ -414,7 +455,7 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
             skipped["encoding"] += 1
     if offset != len(response):
         raise ValueError("invalid Git blob response")
-    return files
+    return {p: files[p] for p, _, _ in selected if p in files}
 
 
 def _repository_location(repo: Path) -> Path:
@@ -550,7 +591,7 @@ def inventory(repo: Path, scope: str, *, missing_ok: bool = False,
 
 
 def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], deadline: float,
-                    exact_python: bool = False, exact_java: bool = False) -> Snapshot:
+                    exact_python: bool = False, exact_java: bool = False, *, cache=None) -> Snapshot:
     if not isinstance(paths, list) or any(not isinstance(path, str) for path in paths):
         raise ValueError("paths must be a list of inventory paths")
     if len(paths) != len(set(paths)):
@@ -559,14 +600,26 @@ def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], dea
         raise ValueError("unknown inventory path")
     skipped = Counter(index.skipped)
     exact_path = _exact_scope(index.scope, exact_python, exact_java) if paths == [index.scope] else None
-    files = _read_files(index.repo, [(path, index.entries[path]) for path in paths], skipped, env, deadline, exact_path)
+    known = cache.available(index) if cache is not None else None
+    files = _read_files(index.repo, [(path, index.entries[path]) for path in paths], skipped, env, deadline,
+                        exact_path, known=known)
+    if known:
+        cache.hits += len(known.keys() & files.keys())
     return Snapshot(index.repo, index.commit, index.scope, files, dict(skipped))
 
 
 def read_inventory(index: Inventory, paths: list[str], *, exact_python: bool = False,
-                   exact_java: bool = False) -> Snapshot:
+                   exact_java: bool = False, cache: BlobCache | None = None) -> Snapshot:
     """Read requested inventoried blobs in order within the capture limits."""
-    return _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS, exact_python, exact_java)
+    current = _QUESTION_BLOBS.get()
+    transient = current() if current and cache is None else None
+    result = _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS, exact_python, exact_java,
+                             cache=transient or cache)
+    # A session cache retains only texts that passed the caller's privacy check.
+    if transient is not None:
+        for path, text in result.files.items():
+            transient.keep(index, path, text)
+    return result
 
 
 def capture(repo: Path, scope: str, *, missing_ok: bool = False, include_config: bool = False) -> Snapshot:

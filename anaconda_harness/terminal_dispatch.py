@@ -20,6 +20,7 @@ from .review import DESTINATIONS
 from .session_state import checkpoint, resume
 from .snapshot import repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
+from .reader import LookupCache
 from .triage import AstCache
 
 from .terminal_reports import (
@@ -293,6 +294,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         session.chat = Conversation()
         session.identity_warned = False  # a new conversation: the full warning again
         session.ast_cache = AstCache()
+        session.lookup_cache = LookupCache()
         session.last_ast_usage = None
         if session.clear_input_history:
             session.clear_input_history()

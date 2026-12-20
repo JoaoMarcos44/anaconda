@@ -584,3 +584,82 @@ def test_from_import_checks_the_whole_package(repo, import_line, expression, col
     report = search(repo, "route_needle")
     assert report["coverage"]["relations"] == int(collision is None)
     assert report["coverage"]["unresolved_calls"] == int(collision is not None)
+
+
+def test_session_reuses_search_analysis_without_reusing_query_results(repo, tmp_path, monkeypatch):
+    from anaconda_harness import retrieval, terminal
+
+    write(repo, "src/fees.py", "def total(): return 17\n")
+    write(repo, "src/cart.py", "from .fees import total as fee\ndef checkout(): return fee()\n")
+    commit(repo)
+    queries = ("calls:checkout", "callers:total", "checkout", "total", "missing", "calls:checkout")
+    gold = {query: search(repo, query, "src") for query in queries}
+    parsed = []
+    real_parse = retrieval.parse_source
+
+    def record(source):
+        parsed.append(source)
+        return real_parse(source)
+
+    monkeypatch.setattr(retrieval, "parse_source", record)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+
+    def query_console(query):
+        return session.run_cli([f"--repo={repo}", "--scope=src", "--authorized", f"--search={query}"])
+
+    for query in queries:
+        result = query_console(query)
+        assert result == gold[query]
+        result["results"].clear()
+    assert len(parsed) == 2
+    session.execute("/limpar")
+    assert query_console(queries[0]) == gold[queries[0]] and len(parsed) == 4
+    write(repo, "src/cart.py", "def checkout(): return 3\n")
+    commit(repo)
+    assert not query_console("callers:total")["results"]
+
+
+def test_search_reuse_does_not_keep_imports_from_a_newly_withheld_file(repo, tmp_path, monkeypatch):
+    from anaconda_harness import retrieval, terminal
+
+    write(repo, "src/fees.py", "def total(): return 17\n")
+    write(repo, "src/cart.py", "from .fees import total as fee\ndef checkout(): return fee()\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    args = [f"--repo={repo}", "--scope=src", "--authorized", "--search=callers:total"]
+    initial = session.run_cli(args)
+    assert initial["coverage"]["relations"] == 1
+    with monkeypatch.context() as changed:
+        changed.setattr(retrieval, "privacy_flags", lambda files: ["fixture"] if "src/fees.py" in files else [])
+        assert session.run_cli(args) == search(repo, "callers:total", "src")
+        assert not session.run_cli(args)["results"]
+    assert session.run_cli(args) == initial
+
+
+def test_search_reuses_only_the_still_visible_subset(repo, tmp_path, monkeypatch):
+    from anaconda_harness import retrieval, terminal
+
+    write(repo, "src/fees.py", "def total(): return 17\n")
+    write(repo, "src/extra.py", "def extra_total(): return 22\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    args = [f"--repo={repo}", "--scope=src", "--authorized", "--search=total"]
+    checked, parsed = [], []
+    real_parse = retrieval.parse_source
+
+    def record(source):
+        parsed.append(source)
+        return real_parse(source)
+
+    def privacy(files):
+        path, = files
+        checked.append(path)
+        return ["fixture"] if path == "src/extra.py" else []
+
+    monkeypatch.setattr(retrieval, "parse_source", record)
+    monkeypatch.setattr(retrieval, "privacy_flags", privacy)
+    for _ in range(3):
+        rows = session.run_cli(args)["results"]
+        assert rows and all(r["path"] == "src/fees.py" for r in rows)
+    assert checked == ["src/extra.py", "src/fees.py"] * 3
+    assert parsed == ["def total(): return 17\n"]

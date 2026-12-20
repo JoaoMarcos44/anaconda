@@ -11,6 +11,32 @@ from .privacy import display_path, privacy_flags
 from .slicing import physical_lines
 
 
+class LookupCache:
+    """An interactive reader and search share one authorized revision in memory."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.partition = None
+        self.blobs = snapshot.BlobCache()
+        self.analysis = None
+        self.search_paths = frozenset()
+        self.search_hits = 0
+
+    def bind(self, index, location, scope, profile, policy, include_config):
+        partition = (index.repo, index.commit, location.resolve(), scope, profile.resolve(), policy, include_config)
+        if partition != self.partition:
+            self.clear()
+            self.partition = partition
+
+    def keep(self, index, path, text):
+        self.blobs.keep(index, path, text)
+        if text is None and path in self.search_paths:
+            self.analysis = None
+            self.search_paths = frozenset()
+
+
 def _unavailable() -> ValueError:
     return ValueError("Arquivo indisponível no escopo permitido.")
 
@@ -68,7 +94,8 @@ def _safe_line(line: str) -> str:
 
 
 def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
-                start: int = 1, limit: int = 60, include_config: bool = False, tabs: int | None = None) -> dict:
+                start: int = 1, limit: int = 60, include_config: bool = False, tabs: int | None = None,
+                cache: LookupCache | None = None) -> dict:
     """Return one safe page of an eligible HEAD file, or withhold it entirely.
 
     ``tabs``: the console expands tabs to that width before escaping (people read spaces, not ``\\u0009``).
@@ -88,6 +115,8 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
         raise _unavailable()
     policy = policy_for(data_dir, root)
     if not policy.includes(normalized_scope) or not policy.includes(normalized_path):
+        if cache is not None:
+            cache.clear()
         raise _unavailable()
 
     commit, oid = _literal_blob(root, normalized_path)
@@ -98,13 +127,17 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
     entry = index.entries.get(normalized_path)
     if entry is None or entry.oid != oid:
         raise _refused(index.skipped)
-    captured = snapshot.read_inventory(index, [normalized_path])
+    if cache is not None:
+        cache.bind(index, location, normalized_scope, data_dir, policy, include_config)
+    captured = snapshot.read_inventory(index, [normalized_path], cache=cache.blobs if cache is not None else None)
     if normalized_path not in captured.files:
         raise _refused(captured.skipped)
 
     source = captured.files[normalized_path]
     lines = physical_lines(source)
     flags = privacy_flags({normalized_path: source})
+    if cache is not None:
+        cache.keep(index, normalized_path, None if flags else source)
     result = {"path": display_path(normalized_path), "commit": commit, "start": start,
               "total_lines": len(lines), "lines": [], "next_line": None, "withheld": bool(flags)}
     if flags:

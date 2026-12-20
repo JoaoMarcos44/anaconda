@@ -136,6 +136,14 @@ def _history_usage(session: Session):
         yield "Turnos anteriores no último prompt respondido", f"{sent} de {available}"
 
 
+def _lookup_usage(session):
+    cache = session.lookup_cache
+    files = _count(len(cache.blobs.files), "arquivo", "arquivos")
+    reads = _count(cache.blobs.hits, "leitura evitada", "leituras evitadas")
+    searches = _count(cache.search_hits, "reutilização", "reutilizações")
+    return f"{files}, {cache.blobs.size_bytes} bytes UTF-8, {reads}, {searches} da análise de busca"
+
+
 def show_cache(session: Session):
     if _rich():
         emit(*_cache_blocks(session))
@@ -153,6 +161,8 @@ def show_cache(session: Session):
         print(f"{label}: {value}")
     print(f"Contextos Git preparados: {session.chat.builds} · Reutilizações: {session.chat.hits}")
     print(f"Entradas no cache de AST da sessão: {len(session.ast_cache.entries)}/{session.ast_cache.capacity}")
+    if session.lookup_cache.partition is not None:
+        print(f"Cache de leitura e busca: {_lookup_usage(session)}")
     if session.last_ast_usage:
         print(f"ASTs na última análise local: preparadas {session.last_ast_usage['ast_parses']} · "
               f"reutilizadas {session.last_ast_usage['ast_cache_hits']}")
@@ -199,6 +209,8 @@ def _cache_blocks(session: Session) -> list:
     blocks += [Field("Contextos preparados", session.chat.builds),
                Field("Reutilizações", session.chat.hits),
                Field("Cache de AST", f"{len(session.ast_cache.entries)}/{session.ast_cache.capacity} entradas")]
+    if session.lookup_cache.partition is not None:
+        blocks.append(Field("Cache de leitura e busca", _lookup_usage(session)))
     if session.last_ast_usage:
         blocks.append(Field("ASTs na última análise", f"preparadas {session.last_ast_usage['ast_parses']} · "
                                                      f"reutilizadas {session.last_ast_usage['ast_cache_hits']}"))

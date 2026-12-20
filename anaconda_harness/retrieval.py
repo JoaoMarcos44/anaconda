@@ -13,7 +13,7 @@ from .architecture import _aliases, _module
 from .privacy import display_path, privacy_flags
 from .python_calls import _CallScope, _ImportIndex
 from .python_flow import _FUNCTION, _SCOPE, _function_body_nodes, _function_calls
-from .reader import _safe_line
+from .reader import LookupCache, _safe_line
 from .slicing import parse_source, physical_lines
 
 MAX_QUERY_CHARS = 512
@@ -207,7 +207,20 @@ def _call_span(line: str, hit: tuple[int, int] | None) -> tuple[int, int] | None
     return prefix + len(raw[:start].decode("utf-8")), prefix + len(raw[:end].decode("utf-8"))
 
 
-def search_index(index: snapshot.Inventory, query: str) -> dict:
+def _search_bindings(index, files, cache):
+    if cache is None:
+        return _parsed_python(files, index.scope)
+    key = index.repo, index.commit, index.scope, MAX_AST_NODES, tuple((p, index.entries[p]) for p in files)
+    if cache.analysis is not None and cache.analysis[0] == key:
+        cache.search_hits += 1
+        return cache.analysis[1]
+    parsed = _parsed_python(files, index.scope)
+    cache.search_paths = frozenset(files)
+    cache.analysis = key, parsed
+    return parsed
+
+
+def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | None = None) -> dict:
     """Search an already-authorized HEAD inventory without executing source code.
 
     The caller is responsible for authorization and policy filtering when creating
@@ -225,7 +238,7 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
     path_limit = len(index.entries) - len(sized_paths)
     paths = sorted(path for path in sized_paths if _safe_path(path))
     privacy_path = len(sized_paths) - len(paths)
-    batch = snapshot.read_inventory(index, paths)
+    batch = snapshot.read_inventory(index, paths, cache=cache.blobs if cache is not None else None)
     files = {}
     withheld = 0
     for path, text in sorted(batch.files.items()):
@@ -233,8 +246,10 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             withheld += 1
         else:
             files[path] = text
+        if cache is not None:
+            cache.keep(index, path, files.get(path))
 
-    functions, definitions, bindings, imports, parse_counts = _parsed_python(files, index.scope)
+    functions, definitions, bindings, imports, parse_counts = _search_bindings(index, files, cache)
     lines_by_path = {path: physical_lines(text) for path, text in files.items()}
     incoming = direction == "callers"
     if direction:
