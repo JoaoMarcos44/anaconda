@@ -580,7 +580,7 @@ class Conversation:
             available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:
                 reuse = not any(target) or (self.approved and not resolve_again)
-                with reuse_module_trees():
+                with reuse_module_trees(), snapshots.reuse_question_blobs():
                     context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
                                              previous=self.context if reuse else None, plan_limit=remaining)
             except (Exception, KeyboardInterrupt):

@@ -131,3 +131,56 @@ def test_source_check_is_shared_by_caller_choices_and_expires_between_previews(t
         withheld.add(path)
         assert set(dict(chat.preview(QUESTION, settings, scope).lines_by_path)) == {TARGET}
         assert seen[path] == 1
+
+
+def test_one_question_does_not_read_the_target_blob_twice(scope, monkeypatch):
+    from anaconda_harness import snapshot
+
+    reads = Counter()
+    run = snapshot._run
+
+    def observe(repo, args, env, deadline, data=None):
+        if args == ["cat-file", "--batch"]:
+            reads.update(data.decode("ascii").splitlines())
+        return run(repo, args, env, deadline, data)
+
+    monkeypatch.setattr(snapshot, "_run", observe)
+    index = snapshot.inventory(scope.location, scope.scope)
+    chat = Conversation()
+    for turn in (1, 2):
+        preview = chat.preview(QUESTION, ChatSettings(budget=4000), scope)
+        assert dict(preview.lines_by_path) == {TARGET: (1,), CALLER: (1, 2, 3)}
+        assert reads == Counter({entry.oid: turn for entry in index.entries.values()})
+    assert chat.context is None
+
+
+def test_interrupted_selection_releases_blob_reuse_even_in_a_copied_context(scope, monkeypatch):
+    from contextvars import copy_context
+
+    from anaconda_harness import conversation, snapshot
+
+    reads = []
+    run = snapshot._run
+    index = snapshot.inventory(scope.location, scope.scope)
+    saved = []
+
+    def record(repo, args, env, deadline, data=None):
+        if args == ["cat-file", "--batch"]:
+            reads.append(data)
+        return run(repo, args, env, deadline, data)
+
+    def interrupt(*args, **kwargs):
+        saved.append(copy_context())
+        assert snapshot.read_inventory(index, [TARGET]).files[TARGET] == FILES[TARGET]
+        assert snapshot.read_inventory(index, [TARGET]).files[TARGET] == FILES[TARGET]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(snapshot, "_run", record)
+    monkeypatch.setattr(conversation, "_build_context", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        Conversation().preview(QUESTION, ChatSettings(budget=4000), scope)
+    assert len(reads) == 1
+    saved[0].run(snapshot.read_inventory, index, [TARGET])
+    saved[0].run(snapshot.read_inventory, index, [TARGET])
+    snapshot.read_inventory(index, [TARGET])
+    assert len(reads) == 4

@@ -228,6 +228,8 @@ def _repository_action(args):
         if not scope:
             raise ValueError("Informe --scope para selecionar arquivos do commit.")
         if not policy.includes(scope):
+            if args.lookup_cache is not None:
+                args.lookup_cache.clear()
             raise ValueError("O escopo solicitado está fora da política deste repositório.")
         include_config = original.get("include_config", False) if original is not None else args.include_config
         index = inventory(authorized_repo, scope, missing_ok=original is not None, permits=policy.includes,
@@ -235,7 +237,9 @@ def _repository_action(args):
         if index.repo != root:
             raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
         if args.search is not None:
-            result = search_index(index, args.search)
+            if args.lookup_cache is not None:
+                args.lookup_cache.bind(index, authorized_repo, index.scope, args.ledger_dir, policy, include_config)
+            result = search_index(index, args.search, cache=args.lookup_cache)
             return search_locations(result) if args.format == "compact" else result
         stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
         if case is not None:
@@ -399,7 +403,7 @@ def _patch_command(args, command):
     return command
 
 
-def main(argv=None, *, ast_cache=None, on_json=None) -> int:
+def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
     if argv is None:  # a real start (launcher, ``-m``, ``cli:main``): fix Git Bash pipes once, here
         from .launcher import utf8_for_msys
         utf8_for_msys()
@@ -418,6 +422,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     try:
         args.words = _cli_alias(_undo_msys_words(args.words))
         args.ast_cache = ast_cache
+        args.lookup_cache = lookup_cache
         if args.format == "compact" and args.search is None:
             raise ValueError("O formato compact exige --search.")
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):

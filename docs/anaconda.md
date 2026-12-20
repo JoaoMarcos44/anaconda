@@ -109,6 +109,11 @@ sem copiar o código-fonte. Se houver uma página seguinte, registra também o c
 e a posição de leitura. Ao retomar, o console verifica se o `HEAD` mudou e se o escopo
 ainda existe. Para abrir o console no checkpoint salvo, execute `anaconda --console retomar`.
 Se a próxima página estiver autorizada, a sessão mostra a linha e o comando `/mais` para continuar.
+
+Na mesma sessão, `/buscar`, `/ler` e `/mais` podem reutilizar até 32 arquivos e 96 KiB de texto do mesmo commit. O console confere o inventário, a política, o escopo e a privacidade em cada comando. Cada arquivo reutilizado continua contando para os limites do lote. Outra consulta no mesmo conjunto de arquivos pode aproveitar a análise de funções e imports. Os resultados são calculados para a pergunta atual.
+
+Use `/cache` para conferir os bytes guardados e as leituras evitadas. `/limpar` descarta esse cache. A troca de repositório, perfil, escopo, política, configuração de arquivos ou commit invalida o reaproveitamento. O checkpoint continua guardando apenas a posição da página. A preparação de uma pergunta tem seu próprio cache temporário, descartado ao fim da seleção.
+
 A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
 mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
