@@ -79,6 +79,7 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
     cache = cache if cache is not None else AstCache()
     cache.begin((index.repo, index.scope, policy, profile.absolute()), {index.entries[p].oid for p in python})
     sources, trees, goals, costs, weights = {}, {}, {}, {}, {}
+    candidates = {}
     reused = 0
     for path, source in snap.files.items():
         if privacy_flags({path: source}):
@@ -95,7 +96,9 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
         goals[path] = {directory, own}
         weights[directory], weights[own] = 2, 1
         costs[path] = max(1, len(source.encode("utf-8")))
-        for kind in {type(node) for node in review_nodes(tree)}:
+        # Retain just the nodes relevant to this request, independently of the session AST cache.
+        candidates[path] = [node for node in review_nodes(tree) if type(node) in by_node]
+        for kind in {type(node) for node in candidates[path]}:
             for rule in by_node.get(kind, ()):
                 goal = "rule:" + rule.id
                 goals[path].add(goal)
@@ -123,7 +126,8 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
     order = [p for component in structure["dependency_order"] for p in component if p in chosen]
     findings, omitted = [], 0
     for path in order:
-        issues, extra = inspect_tree(path, sources[path], trees[path], by_node, 128 - len(findings))
+        issues, extra = inspect_tree(path, sources[path], trees[path], by_node, 128 - len(findings),
+                                     candidates=candidates[path])
         findings.extend(issues)
         omitted += extra
     if len(goals) > len(chosen):
