@@ -142,28 +142,56 @@ class _ReceiverBinding(NamedTuple):
     returns: bool
     receiver: ast.Name
     position: int | None
+    key: ast.Constant | None
+    forwarded: str | None
+    single_lookup: bool
 
 
-def _receiver_binding(node, index, mutators):
-    """One synchronous statement, with a global or parameter as receiver."""
+def _receiver_binding(node, index, mutators, helpers):
+    """A direct receiver, one local lookup or a call to a known synchronous mutator."""
     args = node.args
-    if node.decorator_list or len(node.body) != 1 or args.vararg or args.kwarg:
-        return
-    match node.body[0]:
-        case ast.Return(value=ast.Name() as receiver):
-            returns = True
-        case ast.Expr(value=ast.Call() as call) | ast.Return(value=ast.Call() as call):
-            if not isinstance(call.func, ast.Attribute) or call.func.attr not in mutators:
-                return
-            returns, receiver = False, call.func.value
-        case _:
-            return
-    if not isinstance(receiver, ast.Name) or any(
-            isinstance(n, (ast.Yield, ast.YieldFrom, ast.NamedExpr)) for n in ast.walk(node.body[0])):
+    if node.decorator_list or args.vararg or args.kwarg or len(node.body) > 2 or getattr(node, "type_params", ()):
         return
     params = (*args.posonlyargs, *args.args, *args.kwonlyargs)
-    pos = next((i for i, arg in enumerate(params) if arg.arg == receiver.id), None)
-    return _ReceiverBinding(index, returns, receiver, pos)
+    names = [arg.arg for arg in params]
+    local = forwarded = key = None
+    if len(node.body) == 2:
+        match node.body[0]:
+            case ast.Assign(targets=[ast.Name(id=local)], value=ast.Subscript() as lookup):
+                pass
+            case _:
+                return
+    returns = False
+    match node.body[-1]:
+        case ast.Return(value=ast.Name() | ast.Subscript()) as result:
+            returns, receiver = True, result.value
+        case ast.Expr(value=ast.Call() as call) | ast.Return(value=ast.Call() as call):
+            func = call.func
+            if isinstance(func, ast.Attribute) and func.attr in mutators:
+                receiver = func.value
+            elif (not local and isinstance(func, ast.Name) and func.id not in names
+                  and (other := helpers.get(func.id)) and other.position is not None and not other.forwarded):
+                forwarded, receiver = func.id, _helper_receiver(call, helpers)
+            else:
+                return
+        case _:
+            return
+    if local:
+        if not isinstance(receiver, ast.Name) or receiver.id != local:
+            return
+        receiver = lookup
+    if isinstance(receiver, ast.Subscript) and (key := _literal_key(receiver.slice)):
+        receiver = receiver.value
+    if not isinstance(receiver, ast.Name) or any(
+            isinstance(n, (ast.Yield, ast.YieldFrom, ast.NamedExpr)) for n in ast.walk(node.body[-1])):
+        return
+    pos = names.index(receiver.id) if receiver.id in names else None
+    if pos is None and (key is not None or forwarded):
+        return
+    single = key is not None and not forwarded and sum(
+        isinstance(n, ast.Name) and n.id == receiver.id for n in ast.walk(node)
+    ) == 1
+    return _ReceiverBinding(index, returns, receiver, pos, key, forwarded, single)
 
 
 def _helper_receiver(call, helpers, *, returned=False):
@@ -174,8 +202,20 @@ def _helper_receiver(call, helpers, *, returned=False):
     if helper.position is None:
         return helper.receiver
     if helper.position < len(call.args):
-        return call.args[helper.position]
-    return next((kw.value for kw in call.keywords if kw.arg == helper.receiver.id), None)
+        value = call.args[helper.position]
+    else:
+        value = next((kw.value for kw in call.keywords if kw.arg == helper.receiver.id), None)
+    if value is not None and helper.key is not None:
+        return ast.Subscript(value=value, slice=helper.key, ctx=ast.Load())
+    return value
+
+
+def _literal_key(node):
+    if isinstance(node, ast.Constant):
+        return node
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        if isinstance(node.operand, ast.Constant) and type(node.operand.value) is int:
+            return ast.Constant(value=-node.operand.value)
 
 
 def _definition_header(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -210,8 +250,12 @@ class _ItemAccesses:
     def split(self, node, bound):
         """Return the receiver, optional value key and expressions still evaluated."""
         match node:
-            case ast.Subscript(value=ast.Name(id=name), slice=ast.Constant() as key, ctx=ast.Load()):
-                return name, key, ()
+            case ast.Subscript(value=base, slice=index, ctx=ast.Load()) if (key := _literal_key(index)):
+                if isinstance(base, ast.Name):
+                    return base.id, (key.value,), ()
+                if (isinstance(base, ast.Subscript) and isinstance(base.value, ast.Name)
+                        and (outer := _literal_key(base.slice))):
+                    return base.value.id, (outer.value, key.value), ()
             case ast.Call(func=ast.Name(id=fn), args=[ast.Name(id=name)], keywords=[]):
                 if fn in self.shallow and fn not in bound:
                     return name, None, (node.func,)
@@ -220,7 +264,7 @@ class _ItemAccesses:
                     if method == "keys" and not node.args:
                         return name, None, ()
                     if method == "get" and node.args and isinstance(node.args[0], ast.Constant):
-                        return name, node.args[0], node.args[1:]
+                        return name, (node.args[0].value,), node.args[1:]
             case ast.Compare(left=item, ops=[ast.In() | ast.NotIn()], comparators=[ast.Name(id=name)]):
                 if self.is_mapping(name):
                     return name, None, (item,)
@@ -244,7 +288,7 @@ def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), i
             if (name := _private_name(receiver, owner)) not in bound:
                 result.add(name)
                 if key is not None and (keys := accesses.by_name.setdefault(name, set())) is not None:
-                    keys.add(key.value)
+                    keys.add(key)
             pending.extend((expression, bound) for expression in rest)
         elif (not include_nested_bodies or accesses is not None) and isinstance(node, _SCOPES):
             outer, inner, type_names = _definition_header(node)

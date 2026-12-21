@@ -8,16 +8,17 @@ import symtable
 import warnings
 from bisect import bisect_left
 from collections import defaultdict
+from copy import copy
 from typing import NamedTuple
 
 from ._syntax.common import _bounded_writers
 
 from .python_bindings import (
     _SCOPES, _annotation_expressions, _concrete_definition, _definition_header, _header_loads, _module_bindings,
-    _helper_receiver, _item_accesses, _receiver_binding, _scope_binding_counts, _scope_body_loads, _standalone_span,
-    parse_source, physical_lines,
+    _helper_receiver, _item_accesses, _literal_key, _scope_binding_counts, _scope_body_loads,
+    _standalone_span, parse_source, physical_lines,
 )
-from .python_flow import _unpacked_targets
+from .python_flow import _CollectionAliases, _ItemPaths, _unpacked_targets
 
 
 class _Unproven(Exception):
@@ -206,25 +207,6 @@ def _block_names(statement, bound):
     return names
 
 
-class _Items:
-    """Literal keys refer to shared logs until a statement may replace the items."""
-
-    def __init__(self, logs, mapping):
-        self.logs, self.direct, self.mapping = logs, [], mapping
-
-    def observe(self, statement):
-        match statement:
-            case ast.Assign(targets=[ast.Subscript(value=ast.Name(), slice=ast.Constant(value=key))]):
-                if key not in self.logs:
-                    return
-            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(), attr="append"))):
-                return
-            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(), attr="update"), args=[], keywords=kw)):
-                if all(k.arg and k.arg not in self.logs for k in kw):
-                    return
-        self.logs = {}
-
-
 class _Alias(NamedTuple):
     """Alias paths are name-specific. Write logs belong to the shared object."""
 
@@ -232,12 +214,16 @@ class _Alias(NamedTuple):
     path: tuple = ()
     stored: list | None = None  # Tracked only for a known built-in container.
     mutator: list | None = None  # A bound method retains the receiver's log.
-    items: _Items | None = None
+    items: _ItemPaths | None = None
+    key: ast.Constant | None = None
 
     def record(self, index, name, statement):
-        self.writes.append((index, name, self.path))
+        entry = index, name, self.path
+        self.writes.append(entry)
         if self.items:
             self.items.observe(statement)
+        elif self.stored is not None and self.stored is not self.writes:
+            self.stored.append(entry)
 
 
 _MUTATORS = {
@@ -258,44 +244,27 @@ def _mutable_container(value, defined):
     return isinstance(value, _MUTABLE_LITERALS) or bool((name := _constructor(value)) and not defined.get(name))
 
 
-def _literal_items(value, aliases, defined):
-    if isinstance(value, ast.List) and not any(isinstance(item, ast.Starred) for item in value.elts):
+def _literal_items(value, aliases, defined, *, nested=True):
+    if isinstance(value, (ast.List, ast.Tuple)) and not any(isinstance(item, ast.Starred) for item in value.elts):
         pairs = enumerate(value.elts)
-    elif isinstance(value, ast.Dict) and all(isinstance(key, ast.Constant) for key in value.keys):
-        pairs = {key.value: item for key, item in zip(value.keys, value.values)}.items()
+    elif isinstance(value, ast.Dict):
+        keys = list(map(_literal_key, value.keys))
+        if not all(keys):
+            return
+        pairs = {key.value: item for key, item in zip(keys, value.values)}.items()
     else:
         return
-    items = {}
+    items, children = {}, {}
     for key, item in pairs:
-        if isinstance(item, ast.Name) and (alias := aliases.get(item.id)) and alias.stored is not None:
-            items[key] = alias.stored
+        if ref := aliases.slot(item):
+            items[key], child = ref
+            if nested and child:
+                children[key] = child
         elif _mutable_container(item, defined):
             items[key] = []
-    return _Items(items, isinstance(value, ast.Dict)) if items else None
-
-
-def _item_log(value, aliases):
-    match value:
-        case ast.Subscript(value=ast.Name(id=name), slice=ast.Constant(value=key), ctx=ast.Load()):
-            parent = aliases.get(name)
-            if parent and parent.items and not parent.stored:
-                return parent.items.logs.get(key)
-
-
-def _item_call(statement, aliases):
-    """Keep an item method distinct from a write to the outer container."""
-    match statement:
-        case ast.Expr(value=ast.Call(func=ast.Attribute(value=target, attr=method)) as call):
-            if _item_log(target, aliases) is not None:
-                if method in _MUTATORS:
-                    return not any(isinstance(n, ast.Call) and n is not call for n in ast.walk(call))
-            elif not (isinstance(target, ast.Name) and (alias := aliases.get(target.id))
-                      and (alias.items or alias.writes is alias.stored)):
-                return False
-            # Calls inside arguments can mutate the receiver.
-            return (method in {"copy", "count", "get", "index", "items", "keys", "values"} and not call.keywords
-                    and all(isinstance(arg, (ast.Constant, ast.Name)) for arg in call.args))
-    return False
+            if nested and (child := _literal_items(item, aliases, defined, nested=False)):
+                children[key] = child
+    return _ItemPaths(value, items, children) if items else None
 
 
 def _immediate_values(statement):
@@ -351,25 +320,36 @@ def _stored_mutations(aliases, statement, index, defined, counts, helpers):
             alias = aliases.get(receiver.id)
             if alias and alias.stored is not None:
                 alias.stored.append((index, receiver.id, alias.path))
-        elif (writes := _item_log(receiver, aliases)) is not None and receiver.value.id not in rebound:
-            name = receiver.value.id
-            entry = (index, name, aliases[name].path)
-            writes.append(entry)
-            aliases[name].items.direct.append(entry)
+        elif link := aliases.item(receiver, rebound):
+            link.record(index)
 
 
 def _assignment_alias(aliases, value, index, defined):
+    if isinstance(value, ast.IfExp):
+        value = aliases.choice(value) or value
     if isinstance(value, ast.Name):
         previous = aliases.setdefault(value.id, _Alias([]))
         return previous._replace(path=(index, previous.path))
-    if (writes := _item_log(value, aliases)) is not None:
-        return _Alias(writes, (index, aliases[value.value.id].path), stored=writes)
-    if isinstance(value, ast.Attribute) and value.attr in _MUTATORS and isinstance(value.value, ast.Name):
-        receiver = aliases.get(value.value.id)
-        if receiver and receiver.stored is not None:
-            return _Alias([], (index, receiver.path), mutator=receiver.stored)
+    if key := _literal_key(value):
+        return _Alias([], (index,), key=key)
+    if link := aliases.item(value):
+        return _Alias(link.writes, (index, *link.links), stored=link.writes, items=link.child)
+    if isinstance(value, ast.Attribute) and value.attr in _MUTATORS:
+        if link := aliases.item(value.value):
+            return _Alias([], (index, *link.links), mutator=link.writes)
+        if isinstance(value.value, ast.Name) and (receiver := aliases.get(value.value.id)):
+            if receiver.stored is not None:
+                return _Alias([], (index, receiver.path), mutator=receiver.stored)
     if _mutable_container(value, defined):
         return _Alias([], (index,), stored=[], items=_literal_items(value, aliases, defined))
+    if isinstance(value, ast.Tuple) and (items := _literal_items(value, aliases, defined)):
+        return _Alias([], (index,), items=items)
+    if isinstance(value, ast.Call):
+        if items := aliases.shallow(value):
+            return _Alias([], (index,), stored=[], items=copy(items))
+        if ref := aliases.identity(value):
+            parent, helper = ref
+            return parent._replace(path=(index, (helper,), parent.path))
 
 
 def _builtin_operand(value, aliases, defined):
@@ -444,15 +424,16 @@ class _ModuleClosure:
         self.processed, self.helpers, self.containers = {}, {}, {}
         self.helper_reads = set()
         self.shallow = {"bool", "len"} - bindings.keys()
-        aliases = {}
+        aliases = _CollectionAliases(self.helpers, bindings)
+        self.projections = aliases.projections
         for index, statement in enumerate(tree.body):
             counts, _ = _scope_binding_counts([statement], [])
             if isinstance(statement, ast.FunctionDef) and bindings[statement.name] == 1:
-                self.helpers[statement.name] = _receiver_binding(statement, index, _MUTATORS)
+                aliases.define(statement, index, _MUTATORS)
             if aliases and (self.containers or isinstance(statement, (ast.Assign, ast.AnnAssign))):
                 for value in _immediate_values(statement):
                     self.capture_inputs(index, value, aliases)
-            if not isinstance(statement, _SCOPES) and not _item_call(statement, aliases):
+            if not isinstance(statement, _SCOPES) and not aliases.item_call(statement, _MUTATORS):
                 for root in _mutated_roots(statement):
                     self.mutating[root].append(index)
                     if root in aliases and not counts[root]:
@@ -476,17 +457,14 @@ class _ModuleClosure:
         accesses = _item_accesses(reader, self.shallow, is_mapping)
         for name in accesses.keys() & self.containers.keys() & names:
             parent = self.containers[name]
-            logs = parent.items.logs
-            if parent.stored or not logs:
-                yield parent.items.direct
-            elif (keys := accesses[name]) is None:
-                yield logs
-            else:
-                for key in keys & logs.keys():
-                    yield logs[key]
+            yield from parent.items.reads(accesses[name], parent.stored)
 
     def capture_inputs(self, index, value, aliases):
         """A module-level call or lookup sees the collection as it was at that statement."""
+        if self.containers:
+            value = aliases.reader(self.tree.body[index], value)
+            if value is None:
+                return
         if isinstance(value, ast.Subscript):
             inputs = [value.value]
         elif isinstance(value, ast.Call):
@@ -538,7 +516,8 @@ class _ModuleClosure:
             if state_only and any(isinstance(item, _SCOPES) for item in statements):
                 continue
             self.resolved.add(name)
-            for index in dict.fromkeys([*indices, *self.mutating.get(name, ())]):
+            # The latest capture covers earlier prefixes of the same log. Output stays in source order.
+            for index in reversed(dict.fromkeys([*indices, *self.mutating.get(name, ())])):
                 if index != self.skip:
                     pending.extend(self.include(index))
             if name in self.shared:
@@ -589,6 +568,8 @@ class _ModuleClosure:
             yield from (name for name, _ in self.captured(index))
             for name in self.initializer_names(index) - aliases:
                 helper = self.helpers.get(name)
+                if helper and helper.forwarded:
+                    yield helper.forwarded
                 if not helper or helper.position is not None or helper.receiver.id not in aliases:
                     yield name
                     continue
@@ -604,6 +585,16 @@ class _ModuleClosure:
     def initializer_names(self, index):
         statement = self.tree.body[index]
         names = _initializer_names(statement)
+        if statement in self.projections:
+            name, getter = self.projections[statement]
+            self.rows.update(_isolated_lines(self.tree.body, getter.index))
+            names.discard(name)
+            names.add(getter.receiver.id)
+        if names and self.containers:
+            body = self.tree.body
+            for name, pos in _ItemPaths.declarations(statement, self.containers, self.bindings, self.defining, body):
+                self.rows.update(_isolated_lines(body, pos))
+                names.discard(name)
         for name in names & _CONTAINERS:
             # Calls made before the first module binding use the builtin. Keep other reads,
             # including any deferred reads that can still refer to the later definition.

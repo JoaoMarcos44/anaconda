@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import ast
 from itertools import chain
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .python_aliases import _MAX_ALIAS_LINES, _dotted_name, _import_lines
-from .python_bindings import _scope_binding_counts
+from .python_bindings import _helper_receiver, _literal_key, _receiver_binding, _scope_binding_counts
 
 if TYPE_CHECKING:
     from .python_calls import _CallScope
@@ -29,6 +29,328 @@ def _unpacked_targets(targets):
             pending.append(target.value)
         else:
             yield target
+
+
+class _ItemPaths:
+    """Index at most two literal slots. A whole read follows both levels of writes."""
+
+    def __init__(self, value, logs, children):
+        self.mapping = isinstance(value, ast.Dict)
+        self.length = None if self.mapping else len(value.elts)
+        self.logs, self.children, self.direct = logs, children, []
+        self.references = self.plain_names(value)
+        self.exposed = False
+        # Snapshots retain this map even if a later write invalidates live lookups.
+        self.groups = dict(logs) if children else logs
+        for key, child in children.items():
+            self.groups[key] = {0: logs[key], 1: child.logs}
+
+    def observe(self, statement):
+        match statement:
+            case ast.Assign(targets=[ast.Subscript(value=ast.Name(), slice=ast.Constant(value=key))]):
+                if key not in self.logs:
+                    return
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(), attr="append"))):
+                self.length = None
+                return
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(), attr="pop"), args=[], keywords=[])):
+                if self.length and self.length - 1 not in self.logs:
+                    self.length -= 1
+                    return
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(), attr="update"), args=[], keywords=kw)):
+                if all(k.arg and k.arg not in self.logs for k in kw):
+                    return
+        self.logs = {}
+
+    def normalize(self, key):
+        if not self.mapping and isinstance(key, int) and key < 0 and self.length is not None:
+            return key + self.length
+        return key
+
+    @staticmethod
+    def plain_names(value):
+        # [items, sum(items)] also consumes the contents. Only defer plain references.
+        names = set()
+        for item in value.values if isinstance(value, ast.Dict) else value.elts:
+            match item:
+                case ast.Name(id=name):
+                    names.add(name)
+                case ast.Constant() | ast.List(elts=[]) | ast.Dict(keys=[]):
+                    pass
+                case _:
+                    return set()
+        return names
+
+    @staticmethod
+    def declarations(statement, containers, bindings, defining, body):
+        """Storing a leaf needs its declaration. A later item read chooses its writes."""
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=holder)], value=ast.List() | ast.Dict() | ast.Tuple()):
+                alias = containers.get(holder)
+                if not alias or bindings[holder] != 1 or alias.stored or not alias.items.logs:
+                    return
+            case _:
+                return
+        for name in alias.items.references:
+            positions = defining.get(name)
+            if bindings[name] == 1 and positions and len(positions) == 1:
+                match body[positions[0]]:
+                    case ast.Assign(targets=[ast.Name()], value=ast.List(elts=[]) | ast.Dict(keys=[])):
+                        yield name, positions[0]
+
+    def expose(self):
+        """An untracked reference may still see later writes, including through a shallow copy."""
+        if not self.exposed:
+            self.exposed = True
+            self.references.clear()
+            for child in self.children.values():
+                child.references.clear()
+
+    def reads(self, keys, stored):
+        if stored or not self.logs or keys is None:
+            self.expose()
+        if stored or not self.logs:
+            yield self.direct
+        elif keys is None:
+            yield self.groups
+        else:
+            for path in keys:
+                first = self.normalize(path[0])
+                if first not in self.logs:
+                    if not self.mapping and isinstance(first, int) and first < 0 and self.length is None:
+                        yield self.groups
+                    continue
+                if len(path) == 1 or first not in self.children:
+                    if first in self.children:
+                        self.children[first].expose()
+                    yield self.groups[first]
+                else:
+                    writes = self.logs[first]
+                    yield writes
+                    yield from self.children[first].reads({path[1:]}, writes)
+
+
+class _ItemLink(NamedTuple):
+    name: str
+    writes: list
+    child: _ItemPaths | None
+    links: tuple
+    stores: tuple
+
+    def record(self, index):
+        entry = index, self.name, self.links[0]
+        self.writes.append(entry)
+        for store in self.stores:
+            store.direct.append(entry)
+
+
+class _CollectionAliases(dict):
+    """Track concrete access paths without evaluating expressions or modifying the syntax tree."""
+
+    def __init__(self, helpers, bindings):
+        super().__init__()
+        self.helpers, self.bindings = helpers, bindings
+        self.getters, self.projections = {}, {}
+        self.waiting = {}
+
+    def define(self, node, index, mutators):
+        """A forwarder may be defined first. Its callee must be bound by the time it runs."""
+        binding = _receiver_binding(node, index, mutators, self.helpers)
+        self.helpers[node.name] = binding
+        if (binding and binding.returns and binding.position is None and not node.returns
+                and not (node.args.posonlyargs or node.args.args or node.args.kwonlyargs)
+                and self.bindings[binding.receiver.id] == 1):
+            self.getters[node.name] = binding
+        if binding and not binding.forwarded and not binding.returns:
+            for earlier, position in self.waiting.pop(node.name, ()):
+                self.helpers[earlier.name] = _receiver_binding(earlier, position, mutators, self.helpers)
+        elif not binding:
+            match node.body:
+                case [ast.Expr(value=ast.Call(func=fn)) | ast.Return(value=ast.Call(func=fn))]:
+                    if isinstance(fn, ast.Name) and fn.id not in self.helpers:
+                        self.waiting.setdefault(fn.id, []).append((node, index))
+
+    def item_call(self, statement, mutators):
+        """Keep an item method distinct from a write to the outer container."""
+        match statement:
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=target, attr=method)) as call):
+                if self.item(target):
+                    if method in mutators:
+                        return not any(isinstance(n, ast.Call) and n is not call for n in ast.walk(call))
+                elif not (isinstance(target, ast.Name) and (alias := self.get(target.id))
+                          and (alias.items or alias.writes is alias.stored)):
+                    return False
+                # Calls inside arguments can mutate the receiver.
+                return (method in {"copy", "count", "get", "index", "items", "keys", "values"} and not call.keywords
+                        and all(isinstance(arg, (ast.Constant, ast.Name)) for arg in call.args))
+        return False
+
+    def identity(self, call):
+        """A single return of a parameter preserves its argument, even across a later write."""
+        if not isinstance(call.func, ast.Name):
+            return
+        helper = self.helpers.get(call.func.id)
+        if not helper or not helper.returns or helper.position is None or helper.key is not None:
+            return
+        name = _helper_receiver(call, self.helpers, returned=True)
+        if isinstance(name, ast.Name) and (alias := self.get(name.id)) and alias.items:
+            args = chain(call.args, (kw.value for kw in call.keywords))
+            if all(arg is name or isinstance(arg, ast.Constant) for arg in args):
+                return alias, helper.index
+
+    def slot(self, node):
+        """A plain reference in a literal preserves identity without reading the item yet."""
+        if isinstance(node, ast.Name):
+            ref = self.get(node.id)
+            if not ref or ref.stored is None:
+                return
+            writes, child = ref.stored, ref.items
+        elif isinstance(node, ast.Subscript) and (link := self.item(node)):
+            writes, child = link.writes, link.child
+        else:
+            return
+        if writes or not child or child.children or not child.logs:
+            child = None
+        return writes, child
+
+    def shallow(self, value):
+        """A fresh list or dict shares just the existing child logs, never the outer writes."""
+        match value:
+            case ast.Call(func=ast.Attribute(value=base, attr="copy"), args=[], keywords=[]):
+                if isinstance(base, ast.Name):
+                    ref = self.get(base.id)
+                    if ref and not ref.stored and ref.items and ref.items.logs:
+                        return ref.items
+                if (slot := self.slot(base)) and slot[1]:
+                    return slot[1]
+
+    def constant(self, node):
+        if isinstance(node, ast.Name) and (ref := self.get(node.id)):
+            return ref.key
+        return _literal_key(node)
+
+    def choice(self, value):
+        if isinstance(value, ast.IfExp) and (test := self.constant(value.test)):
+            name = value.body if test.value else value.orelse
+            if isinstance(name, ast.Name) and (ref := self.get(name.id)) and ref.items:
+                return name
+
+    def snapshot(self, statement, call):
+        """Project one immediate aggregate onto a known path. Retain the original source lines."""
+        if not isinstance(call.func, ast.Name) or len(call.args) != 1 or call.keywords:
+            return
+        name = call.func.id
+        if name not in {"sum", "len", "bool", "all", "any"} or self.bindings[name]:
+            return
+        keys, item = [], call.args[0]
+        while isinstance(item, ast.Subscript) and len(keys) < 2:
+            if not (key := self.constant(item.slice)):
+                return
+            keys.append(key)
+            item = item.value
+        if not keys:
+            return
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Name):
+            if self.identity(item):
+                item = _helper_receiver(item, self.helpers, returned=True)
+            elif (not item.args and not item.keywords and isinstance(statement, ast.Assign)
+                  and (getter := self.getters.get(item.func.id)) and getter.receiver.id in self):
+                self.projections[statement] = item.func.id, getter
+                item = getter.receiver
+        if isinstance(item, ast.Name):
+            for key in reversed(keys):
+                item = ast.Subscript(value=item, slice=key, ctx=ast.Load())
+            return item
+
+    def reader(self, statement, value):
+        """Saving a reference does not read every descendant. Select children at the later use."""
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            helper = self.helpers.get(value.func.id)
+            if helper and helper.single_lookup:
+                item = _helper_receiver(value, self.helpers, returned=helper.returns)
+                if item and self.item(item):
+                    args = chain(value.args, (kw.value for kw in value.keywords))
+                    if all(arg is item.value or isinstance(arg, ast.Constant) for arg in args):
+                        if not helper.returns:
+                            return item
+                        value = item
+        match statement:
+            case ast.Assign(targets=[ast.Name()]) | ast.AnnAssign(target=ast.Name()):
+                pass
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="pop"),
+                                        args=[], keywords=[])):
+                if (ref := self.get(name)) and ref.items and ref.items.length:
+                    return None
+                return value
+            case _:
+                return value
+        if isinstance(value, ast.Subscript):
+            if (slot := self.slot(value)) and slot[1]:
+                return None
+        elif isinstance(value, ast.Call):
+            if self.shallow(value) or self.identity(value):
+                return None
+            return self.snapshot(statement, value) or value
+        elif isinstance(value, ast.IfExp):
+            return self.choice(value) or value
+        elif isinstance(value, (ast.List, ast.Tuple)) and not any(isinstance(n, ast.Starred) for n in value.elts):
+            return self.literal_reads(value.elts)
+        elif isinstance(value, ast.Dict) and all(_literal_key(k) for k in value.keys):
+            return self.literal_reads(value.values)
+        return value
+
+    def literal_reads(self, elements):
+        remaining = [n for n in elements if not ((slot := self.slot(n)) and slot[1])]
+        if remaining:
+            return ast.Tuple(elts=remaining, ctx=ast.Load())
+
+    def item(self, value, rebound=()):
+        keys, links = [], []
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            receiver = _helper_receiver(value, self.helpers, returned=True)
+            if not isinstance(receiver, ast.Subscript):
+                return
+            links.append((self.helpers[value.func.id].index,))
+            value = receiver
+        for _ in range(2):
+            match value:
+                case ast.Subscript(value=base, slice=key, ctx=ast.Load()):
+                    mapping = False
+                case ast.Call(func=ast.Attribute(value=base, attr="get"), keywords=[],
+                              args=[key] | [key, ast.Constant() | ast.List(elts=[])
+                                           | ast.Tuple(elts=[]) | ast.Dict(keys=[])]):
+                    mapping = True
+                case _:
+                    break
+            if isinstance(key, ast.Name) and key.id not in rebound:
+                constant = self.get(key.id)
+                if not constant or constant.key is None:
+                    return
+                links.append(constant.path)
+                key = constant.key
+            elif (key := _literal_key(key)) is None:
+                return
+            keys.append((key.value, mapping))
+            value = base
+        if not keys or not isinstance(value, ast.Name) or value.id in rebound:
+            return
+        parent = self.get(value.id)
+        if not parent or parent.stored:
+            return
+        stores = []
+        store = parent.items
+        for key, mapping in reversed(keys):
+            if not store or (mapping and not store.mapping):
+                return
+            key = store.normalize(key)
+            if key not in store.logs:
+                return
+            stores.append(store)
+            writes = store.logs[key]
+            store = store.children.get(key)
+            if writes and len(stores) < len(keys):
+                return
+        return _ItemLink(value.id, writes, store, (parent.path, *links), tuple(stores))
 
 
 def _ordered_targets(function):
