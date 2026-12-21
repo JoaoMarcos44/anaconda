@@ -228,6 +228,12 @@ Se o arquivo exceder o orçamento, a conversa verifica se as inicializações us
 
 O grupo adicional precisa caber inteiro no pedido. Um chamador citado na pergunta ou uma dependência já selecionada em outro arquivo mantém a prioridade. Para conferir as linhas antes da confirmação, use `/orcamento prever Como funciona total() em src/loja.py?`. O ajuste é local e dispensa outra chamada ao provedor.
 
+Em uma leitura como `sum(fees["today"]["tax"])`, o recorte acompanha até duas posições de listas e dicionários literais. Isso permite mostrar a inicialização feita por um apelido, por um método guardado ou por uma função que repassa o argumento a outro auxiliar. O mecanismo também reconhece índices negativos quando o tamanho da lista é conhecido.
+
+Uma cópia rasa com `.copy()` pode compartilhar uma lista interna com a coleção de origem. Por isso o recorte procura escritas nessa lista até o momento do cálculo. Se a pergunta usa um total já calculado, uma escrita posterior na lista pode ficar de fora da prévia.
+
+A seleção é estática. Se uma coleção for substituída, uma chave for dinâmica ou o destino da chamada for ambíguo, o recorte pode omitir uma escrita ou trazer outras posições. Confira a prévia e consulte as linhas do commit antes de decidir.
+
 Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo com `/escopo` e pergunte por uma única função. Se o arquivo passar de 48 KiB, o contexto é enviado como um recorte numerado da função, limitado a 48 KiB e sujeito à confirmação e ao orçamento da conversa.
 
 ### Recortar uma função TypeScript
