@@ -1,4 +1,5 @@
 from copy import deepcopy
+import ast
 from itertools import combinations
 import importlib.util
 import io
@@ -619,3 +620,241 @@ def test_skipped_assertion_message_does_not_add_an_identity_warning(condition, o
     findings, omitted = _observations(f"assert {condition}, (item is 12)")
     assert omitted == 0
     assert any(f["rule_id"] == "ANA103" for f in findings) == observed
+
+
+@pytest.mark.parametrize("prefix,indent", [
+    ("def rate():\n    return fixed", 4),
+    ("async def rate():\n    return fixed", 4),
+    ("def rate():\n    raise ValueError()", 4),
+    ("def rate():\n    if active: return 2\n    else: raise ValueError()", 4),
+    ("def rate():\n    if True: return fixed", 4),
+    ("def rate():\n    if False: pass\n    else: return fixed", 4),
+    ("for item in prices:\n    continue", 4),
+    ("while active:\n    break", 4),
+    ("for item in prices:\n    if item: break\n    else: continue", 4),
+    ("if active:\n    raise ValueError()", 4),
+    ("if True:\n    raise ValueError()", 4),
+    ("if False:\n    pass\nelse:\n    raise ValueError()", 4),
+    ("try:\n    load()\nexcept LookupError:\n    raise", 4),
+    ("try:\n    load()\nfinally:\n    raise ValueError()", 4),
+    ("match state:\n    case 1:\n        raise ValueError()", 8),
+])
+@pytest.mark.parametrize("observation", [
+    "def hidden(items=[]): pass",
+    "try:\n    compute()\nexcept:\n    pass",
+    "expired = price is -1",
+    "assert expired",
+])
+def test_dead_statements_do_not_count_toward_the_finding_limit(prefix, indent, observation):
+    body = "\n".join(" " * indent + line for line in observation.splitlines())
+    source = f"assert current\n{prefix}\n{body}\n"
+    findings, omitted = _observations(source, limit=1)
+    assert omitted == 0 and [r["quote"] for r in findings] == ["assert current"]
+
+
+@pytest.mark.parametrize("source", [
+    "def rate():\n    if active: return 0\n    assert visible",
+    "def rate():\n    yield 0\n    assert visible",
+    "def rate():\n    yield from previous\n    assert visible",
+    "def rate():\n    def previous(): return 0\n    assert visible",
+    "def rate():\n    for line in lines: return line\n    assert visible",
+    "def rate():\n    with suppress(ValueError): raise ValueError()\n    assert visible",
+    "def rate():\n    try: return compute()\n    finally: assert visible",
+    "def rate():\n    try: return compute()\n    except ValueError: assert visible",
+    "def rate():\n    try: raise ValueError()\n    except ValueError: pass\n    assert visible",
+    "def rate():\n    match status:\n        case 1: return 0\n        case 2: assert visible",
+    "def rate():\n    if active: return 0\n    else: assert visible",
+    "for item in items:\n    for entry in item: break\n    assert visible",
+    "for item in items:\n    if item: continue\n    assert visible",
+    "for item in items:\n    break\nelse:\n    assert visible",
+    "for item in items:\n    continue\nassert visible",
+    "assert False\nassert visible",
+    "def rate():\n    if ready(): raise ValueError()\n    assert visible",
+    "def rate():\n    if False: return 0\n    assert visible",
+    "class Price:\n    def quote(self): return 0\n    assert visible",
+])
+def test_local_exits_do_not_hide_independent_statements(source):
+    findings, omitted = _observations(source)
+    assert not omitted
+    assert sum("assert visible" in row["quote"] for row in findings) == 1
+
+
+@pytest.mark.parametrize("code,rule", [
+    ("def rate():\n    return price is -1\n    assert dead", "ANA103"),
+    ("def rate():\n    raise ValueError(price is 2)\n    assert dead", "ANA103"),
+    ("def rate(values=[]):\n    return 2\n    assert dead", "ANA101"),
+    ("@register(price is 9)\ndef rate():\n    return 2\n    assert dead", "ANA103"),
+    ("def rate():\n    try: return 2\n    finally: assert visible", "ANA104"),
+])
+def test_exit_value_and_other_definition_fields_stay_visible(code, rule):
+    findings, omitted = _observations(code)
+    assert not omitted and [r["rule_id"] for r in findings] == [rule]
+
+
+def test_planner_and_dispatch_share_one_walk_without_storing_a_filtered_rule_set(project, capsys, monkeypatch):
+    from anaconda_harness import static_rules, triage
+
+    repo, profile, _ = project
+    path = "src/rate.py"
+    code = ("def price(items=[]):\n    assert items\n    return items\n    x = fee is -7\n")
+    (repo / path).write_bytes(code.encode())
+    commit(repo)
+    visits = []
+    original = static_rules.review_nodes
+
+    def traced(tree):
+        if isinstance(tree, ast.Module):
+            visits.append(tree)
+        yield from original(tree)
+
+    monkeypatch.setattr(static_rules, "review_nodes", traced)
+    monkeypatch.setattr(triage, "review_nodes", traced)
+    shared = AstCache()
+    args = ["--repo", repo, "--scope", path, "--authorized", "--ledger-dir", profile, "--analyze"]
+    for enabled, expected in [([], ["ANA101", "ANA104"]), (["--rule", "ANA104"], ["ANA104"]),
+                              (["--rule", "ANA101"], ["ANA101"])]:
+        report = invoke([*args, *enabled], capsys, ast_cache=shared)
+        assert [row["rule_id"] for row in report["findings"]] == expected
+        assert "rule:ANA103" not in report["planning"]["covered_goals"]
+        assert len(visits) == 1
+        visits.clear()
+
+
+@pytest.mark.parametrize("comparison", ["    is\n    -9", "    is not\n    7", "    is\n    'missing'"])
+def test_long_identity_chain_keeps_the_decisive_pair(comparison):
+    before = "".join(f"    < amount{i}\n" for i in range(9))
+    source = f"match_fee = (\n    base\n{before}{comparison}\n    < ceiling\n    < total\n)\n"
+    findings, omitted = _observations(source)
+    finding, = findings
+    assert finding["rule_id"] == "ANA103" and finding["partial_evidence"] and not omitted
+    references = finding["references"]
+    assert len(references) == 8
+    cited = [ref["line"] for ref in references]
+    assert cited == sorted(set(cited))
+    assert {11, 12, 13, 15} <= set(cited)
+    assert all(ref["quote"] == source.splitlines()[ref["line"] - 1] for ref in references)
+
+
+@pytest.mark.parametrize("block", [
+    "if active: return 2\nelif premium: return 3\nelse: raise ArithmeticError",
+    "if active: return 2\nelif premium: return 3\nelif trial: return 4\nelse: return 5",
+    "if active: return 2\nelif True: raise ArithmeticError",
+    "if 0: pass\nelif premium: return 3\nelse: return 5",
+    "try: compute()\nfinally: raise ArithmeticError",
+    "try: compute()\nexcept LookupError: pass\nfinally: return 1",
+    "try: compute()\nexcept* LookupError: pass\nfinally: raise ArithmeticError",
+    "match category:\n    case 'free': return 0\n    case _: return 2",
+    "match category:\n    case 1 if active: return 1\n    case other: raise ValueError(other)",
+    "for item in (4,): return item",
+    "for item in [fee]: raise ValueError(item)",
+    "for item in [*fees, 3]: return item",
+])
+def test_definite_exits_do_not_displace_a_later_live_observation(block):
+    body = "\n".join("    " + line for line in block.splitlines())
+    source = f"def subtotal():\n{body}\n    assert dead\n\ndef total():\n    assert visible\n"
+    findings, omitted = _observations(source, limit=1)
+    assert not omitted
+    assert [row["line"] for row in findings] == [len(source.splitlines())]
+
+
+@pytest.mark.parametrize("block", [
+    "if active: return 1\nelif premium: return 2",
+    "if active: return 1\nelif premium: apply()\nelse: return 3",
+    "if active: return 1\nelif premium: return 2\nelse: yield 3",
+    "if active: return 1\nif not active: return 2",
+    "try: compute()\nexcept ValueError: return 2",
+    "try: compute()\nfinally:\n    if active: raise ValueError",
+    "try: return compute()\nexcept ValueError: pass\nfinally: log()",
+    "match category:\n    case 'free': return 0\n    case _ if active: return 2",
+    "match category:\n    case 'free': return 0\n    case [other]: return other",
+    "match category:\n    case 'free': yield 0\n    case _: return 2",
+    "match category:\n    case 0: return 1\n    case 1: return 2",
+    "for item in []: return item",
+    "for item in [*fees]: return item",
+    "for item in (*fees,): return item",
+    "for item in fees: raise ValueError",
+    "for item in (1, 2): break",
+    "for item in (1,): continue",
+    "for item in (1,):\n    if active: break\n    return item",
+    "for item in [2]:\n    if premium: continue\n    raise ValueError",
+    "for item in (1,):\n    if active: return item",
+])
+def test_potential_fallthrough_keeps_the_observation(block):
+    body = "\n".join("    " + line for line in block.splitlines())
+    source = f"def subtotal():\n{body}\n    assert visible\n"
+    findings, omitted = _observations(source)
+    assert not omitted
+    assert [row["line"] for row in findings] == [len(source.splitlines())]
+
+
+def test_long_elif_chains_are_checked_in_linear_work(monkeypatch):
+    from anaconda_harness import static_rules
+
+    count = 120
+    body = "    if code == 0: return 1\n" + "".join(
+        f"    elif code == {i}: return {i+1}\n" for i in range(1, count)
+    )
+    source = "def rate(code):\n" + body + "    else: raise ValueError(code)\n    assert dead\n"
+    original = static_rules._literal_truth
+    probes = 0
+
+    def count_probes(node):
+        nonlocal probes
+        probes += 1
+        return original(node)
+
+    monkeypatch.setattr(static_rules, "_literal_truth", count_probes)
+    findings, omitted = _observations(source)
+    assert not findings and not omitted
+    assert probes <= 3 * count
+
+
+@pytest.mark.parametrize("block", [
+    "if active: return 3\nelif amount is -7: return 4\nelse: return 5",
+    "try: check()\nfinally: raise ValueError(amount is -7)",
+    "match amount:\n    case 4 if amount is -7: return 3\n    case _: return 4",
+    "for item in (amount is -7,): return item",
+])
+def test_condition_or_exit_expression_remains_visible(block):
+    body = "\n".join("    " + line for line in block.splitlines())
+    source = f"def subtotal():\n{body}\n    assert dead\n"
+    findings, omitted = _observations(source)
+    assert not omitted
+    assert [row["rule_id"] for row in findings] == ["ANA103"]
+    assert "amount is -7" in findings[0]["quote"]
+
+
+@pytest.mark.parametrize("left,right", [("amount", "-7"), ("0", "balance")])
+@pytest.mark.parametrize("gap", [1, 2, 3])
+@pytest.mark.parametrize("notes", [0, 7, 24])
+def test_long_comparison_preserves_both_operands_and_split_operator_around_comments(left, right, gap, notes):
+    prefix = "ok = (\n    base\n" + "    < limit\n" * 10
+    parts = [f"    < {left}", "    is", "    not", f"    {right}"]
+    parts.insert(gap, "    # Old price is not required.\n" * notes)
+    source = prefix + "\n".join(parts) + "\n    < top\n)\n"
+    findings, omitted = _observations(source)
+    finding, = findings
+    assert not omitted and finding["partial_evidence"]
+    refs = finding["references"]
+    assert len(refs) == 8 and [r["line"] for r in refs] == sorted({r["line"] for r in refs})
+    assert all(source.splitlines()[r["line"] - 1] == r["quote"] for r in refs)
+    assert {f"< {left}", "is", "not", right, "< top"} <= {r["quote"].strip() for r in refs}
+
+
+@pytest.mark.parametrize("guard", [
+    "raise RuntimeError('import disabled')",
+    "if True: raise ImportError",
+    "try: setup()\nfinally: raise SystemExit",
+    "match mode:\n    case _: raise ValueError",
+])
+@pytest.mark.parametrize("definition,rule", [
+    ("def charge():\n    assert valid\n    return 3\n    assert dead", "ANA104"),
+    ("def charge(items=[]): return sum(items)", "ANA101"),
+    ("async def charge(): return amount is 2", "ANA103"),
+    ("class Basket:\n    def amount(self):\n        assert ready", "ANA104"),
+])
+def test_top_level_declarations_remain_reviewable_after_module_exit(guard, definition, rule):
+    source = f"{guard}\nassert skipped\n{definition}\nassert still_skipped\n"
+    findings, omitted = _observations(source)
+    assert not omitted and [item["rule_id"] for item in findings] == [rule]
+    assert findings[0]["quote"] in definition.splitlines()

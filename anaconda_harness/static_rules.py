@@ -42,13 +42,16 @@ def _value_literal(node):
             and isinstance(node.operand, ast.Constant) and type(node.operand.value) in (int, float, complex))
 
 
-def _identity(node, path):
+def _identity_operands(node):
     left = node.left
     for op, right in zip(node.ops, node.comparators):
         if isinstance(op, (ast.Is, ast.IsNot)) and (_value_literal(left) or _value_literal(right)):
-            return [node]
+            return left, right
         left = right
-    return []
+
+
+def _identity(node, path):
+    return [node] if _identity_operands(node) else []
 
 
 def _assertion(node, path):
@@ -133,6 +136,52 @@ def _comprehension_children(node):
     yield from ast.iter_child_nodes(node)
 
 
+_EXITS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+
+def _has_direct_exit(statements):
+    return any(isinstance(stmt, _EXITS) for stmt in statements)
+
+
+def _ends_suite(stmt):
+    """Only conclude that the following statement cannot run from local syntax."""
+    while isinstance(stmt, ast.If):
+        truth = _literal_truth(stmt.test)
+        if truth is not False and not _has_direct_exit(stmt.body):
+            return False
+        if truth is True:
+            return True
+        if len(stmt.orelse) != 1 or not isinstance(stmt.orelse[0], ast.If):
+            return _has_direct_exit(stmt.orelse)
+        stmt = stmt.orelse[0]
+
+    if isinstance(stmt, (ast.Try, ast.TryStar)):
+        return _has_direct_exit(stmt.finalbody)
+    if isinstance(stmt, ast.Match):
+        last = stmt.cases[-1]
+        return (last.guard is None and isinstance(last.pattern, ast.MatchAs) and last.pattern.pattern is None
+                and all(_has_direct_exit(case.body) for case in stmt.cases))
+    if isinstance(stmt, ast.For) and isinstance(stmt.iter, (ast.List, ast.Tuple)):
+        # A break or continue can still reach the next statement outside the loop.
+        return (isinstance(stmt.body[0], (ast.Return, ast.Raise))
+                and any(not isinstance(item, ast.Starred) for item in stmt.iter.elts))
+    return isinstance(stmt, _EXITS)
+
+
+def _reachable(statements, *, module=False):
+    """Stop within this suite only. A handler, finally block or loop else is a separate suite."""
+    remaining = iter(statements)
+    for index, statement in enumerate(remaining):
+        yield statement
+        # An elif is the only statement in its parent's else suite. Avoid rescanning its tail.
+        if index + 1 < len(statements) and _ends_suite(statement):
+            if module:
+                # Review top-level definitions independently of whether the file can be imported.
+                definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                yield from (item for item in remaining if isinstance(item, definitions))
+            return
+
+
 def _possible_children(node):
     """Only prune a branch when the syntax itself fixes the outcome."""
     if isinstance(node, (ast.If, ast.While, ast.IfExp)):
@@ -143,11 +192,11 @@ def _possible_children(node):
             if isinstance(node, ast.IfExp):
                 yield selected
             else:
-                yield from selected
+                yield from _reachable(selected)
             return
     if isinstance(node, ast.For) and _empty_iterable(node.iter):
         yield node.iter
-        yield from node.orelse
+        yield from _reachable(node.orelse)
         return
     if isinstance(node, ast.Assert) and _literal_truth(node.test) is True:
         yield node.test
@@ -172,6 +221,16 @@ def _possible_children(node):
             yield operand
             if _literal_truth(operand) is stop_value:
                 break
+        return
+    if isinstance(getattr(node, "body", None), list):
+        for field, value in ast.iter_fields(node):
+            if isinstance(value, ast.AST):
+                yield value
+            elif isinstance(value, list):
+                if field in {"body", "orelse", "finalbody"}:
+                    yield from _reachable(value, module=isinstance(node, ast.Module))
+                else:
+                    yield from (item for item in value if isinstance(item, ast.AST))
         return
     yield from ast.iter_child_nodes(node)
 
@@ -211,6 +270,15 @@ def _add_support(finding, lines, node, match):
     primary = finding["line"]
     partial = len(lines[primary - 1]) > 480
     references = []
+    decisive = set()
+    if isinstance(node, ast.Compare) and node.end_lineno - node.lineno > 8 and (pair := _identity_operands(node)):
+        left, right = pair
+        decisive.update((left.lineno, left.end_lineno, right.lineno, right.end_lineno))
+        # Between the operands the only possible words outside comments are "is" and "not".
+        for line in range(left.end_lineno + 1, right.lineno):
+            code = lines[line - 1].partition("#")[0]
+            if "is" in code or "not" in code:
+                decisive.add(line)
     for line, role in _supporting_lines(node, match):
         if line == primary:
             continue
@@ -225,9 +293,11 @@ def _add_support(finding, lines, node, match):
             start = max(0, len(text) - len(text.lstrip()) - 80)
             text = text[start:start + 480]
         if len(references) == 8:
-            # Retain the end of the expression even if its middle is too long.
-            references.pop()
+            # Keep the identity comparison visible even when it is in the middle of a long chain.
             partial = True
+            # At most four operand boundaries and two operator lines have priority.
+            drop = next(i for i in reversed(range(len(references))) if references[i]["line"] not in decisive)
+            references.pop(drop)
         references.append({"path": path, "line": line, "role": role, "quote": text})
     if references:
         finding["references"] = references
@@ -235,10 +305,11 @@ def _add_support(finding, lines, node, match):
         finding["partial_evidence"] = True
 
 
-def inspect_tree(path, source, tree, by_node, limit):
+def inspect_tree(path, source, tree, by_node, limit, *, candidates=None):
     lines = physical_lines(source)
     findings, omitted = [], 0
-    for node in review_nodes(tree):
+    nodes = review_nodes(tree) if candidates is None else candidates
+    for node in nodes:
         for rule in by_node.get(type(node), ()):
             for match in rule.matches(node, path):
                 if len(findings) >= limit:
