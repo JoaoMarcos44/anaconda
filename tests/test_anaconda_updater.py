@@ -261,12 +261,12 @@ class UpdaterIntegrationTests(unittest.TestCase):
         self.git(self.work, "push", "-q", str(self.remote), "main")
         return self.git(self.work, "rev-parse", "HEAD").stdout.strip()
 
-    def make_dependency(self):
-        self.dependency = self.root / "fixture_dependency-1.0.0-py3-none-any.whl"
-        dist = "fixture_dependency-1.0.0.dist-info"
+    def make_dependency(self, version="1.0.0"):
+        self.dependency = self.root / f"fixture_dependency-{version}-py3-none-any.whl"
+        dist = f"fixture_dependency-{version}.dist-info"
         files = {
             "fixture_dependency.py": b"VALUE = 42\n",
-            f"{dist}/METADATA": b"Metadata-Version: 2.1\nName: fixture-dependency\nVersion: 1.0.0\n\n",
+            f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: fixture-dependency\nVersion: {version}\n\n".encode(),
             f"{dist}/WHEEL": b"Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         }
         record = f"{dist}/RECORD"
@@ -456,6 +456,101 @@ print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("di
         self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
         self.assertIn("atualizado", current.stdout.lower())
         self.assertEqual(metadata_file.stat().st_mtime_ns, before)
+
+    def test_installation_without_pip_can_update_in_its_own_virtual_environment(self):
+        python, script = self.make_venv()
+        self.pip_install(python, f"git+{self.remote.as_uri()}@{self.first}")
+        expected = self.advance()
+        # This Python and its installer belong only to the disposable fixture.
+        self.assertTrue(python.is_relative_to(self.root))
+        self.python(python, "-c", "import sys; assert sys.prefix != sys.base_prefix", cwd=self.root)
+        self.python(python, "-m", "pip", "uninstall", "-y", "pip", cwd=self.root)
+        self.python(python, "-c", "import importlib.util; assert importlib.util.find_spec('pip') is None",
+                    cwd=self.root)
+        result = self.command(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(expected, result.stdout)
+        self.assertEqual(self.distribution_info(python)["direct"]["vcs_info"]["commit_id"], expected)
+        self.python(python, "-c", "import fixture_dependency; assert fixture_dependency.VALUE == 42", cwd=self.root)
+        current = self.command(script)
+        self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
+        self.assertIn(expected, current.stdout)
+        self.assertFalse((self.audited / ".anaconda").exists())
+
+    def test_current_revision_installed_without_required_dependencies_is_repaired(self):
+        python, script = self.make_venv()
+        expected = self.advance()
+        # The same source version and commit alone cannot prove that the installation is usable.
+        self.pip_install(python, f"git+{self.remote.as_uri()}@{expected}")
+        self.python(python, "-c", "import importlib.util; assert importlib.util.find_spec('fixture_dependency') is None",
+                    cwd=self.root)
+        result = self.command(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(expected, result.stdout)
+        self.python(python, "-c", "import fixture_dependency; assert fixture_dependency.VALUE == 42", cwd=self.root)
+        self.assertEqual(self.distribution_info(python)["direct"]["vcs_info"]["commit_id"], expected)
+        before = script.stat().st_mtime_ns
+        current = self.command(script)
+        self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
+        self.assertIn(expected, current.stdout)
+        self.assertEqual(before, script.stat().st_mtime_ns)
+
+    def check_dependency_repair(self, requirement):
+        self.make_dependency("0.9.0")
+        old_wheel = self.dependency
+        self.make_dependency()
+        project = self.work / "pyproject.toml"
+        project.write_text(project.read_text(encoding="utf-8").replace(
+            "[project.scripts]", f'dependencies = ["{requirement}", "unneeded ; python_version < \'3.0\'"]\n'
+            "[project.scripts]"), encoding="utf-8")
+        self.git(self.work, "add", "pyproject.toml")
+        self.commit(self.work, "require a newer fixture package")
+        self.git(self.work, "push", "-q", str(self.remote), "main")
+        expected = self.git(self.work, "rev-parse", "HEAD").stdout.strip()
+        python, script = self.make_venv()
+        config = python.parent.parent / ("pip.ini" if os.name == "nt" else "pip.conf")
+        with config.open("a", encoding="utf-8") as file:
+            file.write(f"find-links = {self.root.as_uri()}\n")
+        self.pip_install(python, str(old_wheel))
+        self.pip_install(python, f"git+{self.remote.as_uri()}@{expected}")
+        version = "from importlib.metadata import version; print(version('fixture-dependency'))"
+        self.assertEqual(self.python(python, "-c", version, cwd=self.root).stdout.strip(), "0.9.0")
+        result = self.command(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(expected, result.stdout)
+        self.assertEqual(self.python(python, "-c", version, cwd=self.root).stdout.strip(), "1.0.0")
+        before = script.stat().st_mtime_ns
+        current = self.command(script)
+        self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
+        self.assertIn("já está atualizado", current.stdout)
+        self.assertEqual(before, script.stat().st_mtime_ns)
+
+    def test_current_revision_repairs_an_incompatible_dependency(self):
+        self.check_dependency_repair("fixture-dependency>=1,<2")
+
+    def test_current_revision_checks_only_active_dependency_markers(self):
+        self.check_dependency_repair("fixture-dependency>=1 ; python_version >= '3.12'")
+
+    def test_missing_dependency_and_local_edits_do_not_claim_a_healthy_installation(self):
+        self.advance()
+        checkout = self.root / "editable"
+        self.git(self.root, "clone", "-q", str(self.remote), str(checkout))
+        python, script = self.make_venv()
+        self.pip_install(python, str(checkout), editable=True)
+        local = checkout / "local.txt"
+        local.write_text("local edit", encoding="utf-8")
+        for committed in (False, True):
+            if committed:
+                self.git(checkout, "add", "local.txt")
+                self.commit(checkout, "local work")
+            head = self.git(checkout, "rev-parse", "HEAD").stdout
+            result = self.command(script)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("incompleta", result.stderr)
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD").stdout, head)
+            self.assertEqual(local.read_text(encoding="utf-8"), "local edit")
+            self.python(python, "-c", "import importlib.util; assert importlib.util.find_spec('fixture_dependency') is None",
+                        cwd=self.root)
 
     def test_vcs_update_reinstalls_same_version_at_new_commit_then_is_noop(self):
         python, script = self.make_venv()

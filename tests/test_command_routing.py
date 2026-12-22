@@ -214,3 +214,54 @@ def test_initial_console_question_cannot_preauthorize_implicit_sources(repo, tmp
     assert cli.main(["--console", "perguntar", "Pergunta inicial?", "--authorized", *source_flags,
                      "--ledger-dir", str(tmp_path / "ledger")]) == 1
     assert "--repo e --scope" in capsys.readouterr().err and not (tmp_path / "ledger").exists()
+
+
+@pytest.mark.parametrize("line", ["anaconda update", " ANACONDA   UPDATE ", "anaconda\tupdate", "update", "/update"])
+def test_explicit_update_in_the_console_never_starts_a_conversation(monkeypatch, tmp_path, line):
+    from anaconda_harness import updater
+
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    monkeypatch.setattr(updater, "update_package", lambda: calls.append("update") or 0)
+    state = terminal.Session(model="keep-this-model", blue=True)
+    monkeypatch.setattr(state, "ask", lambda *a, **kw: pytest.fail("package command sent to a provider"))
+    assert state.execute(line) is False
+    assert calls == ["update"] and state.commands_run == 1
+    assert state.model == "keep-this-model" and state.blue
+    assert not state.data_dir.exists()
+
+
+@pytest.mark.parametrize(("line", "question"), [
+    ("Como usar anaconda update?", "Como usar anaconda update?"),
+    ("anaconda update?", "anaconda update?"),
+    ("anaconda update funciona no Windows?", "anaconda update funciona no Windows?"),
+    ("/perguntar anaconda update", "anaconda update"),
+    ("/ask anaconda update", "anaconda update"),
+])
+def test_discussing_updates_does_not_modify_the_installation(monkeypatch, tmp_path, line, question):
+    from anaconda_harness import updater
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(updater, "update_package", lambda: pytest.fail("question triggered update"))
+    messages = []
+    state = terminal.Session()
+    monkeypatch.setattr(state, "ask", lambda value, **kw: messages.append(value))
+    assert state.execute(line) is None
+    assert messages == [question]
+
+
+def test_console_can_retry_a_failed_explicit_package_update(monkeypatch, tmp_path):
+    from anaconda_harness import updater
+
+    monkeypatch.chdir(tmp_path)
+    state = terminal.Session()
+    monkeypatch.setattr(state, "ask", lambda *a, **kw: pytest.fail("update sent a prompt"))
+
+    def unavailable():
+        raise updater.UpdateError("offline")
+
+    monkeypatch.setattr(updater, "update_package", unavailable)
+    with pytest.raises(updater.UpdateError, match="offline"):
+        state.execute("anaconda update")
+    monkeypatch.setattr(updater, "update_package", lambda: 0)
+    assert state.execute("anaconda update") is False
