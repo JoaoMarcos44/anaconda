@@ -173,6 +173,7 @@ def _resume(session: Session):
     session.use_sources = saved["use_sources"]
     session.include_config = saved.get("include_config", False)
     restart_chat(session.chat)
+    session.identity_warned = False
     emit(Note(f"Sessão retomada · {_path_label(session.scope)} · {_safe(session.model)} · limite de tamanho {session.budget} "
               "bytes UTF-8", "ok"))
     if saved.get("objective"):
