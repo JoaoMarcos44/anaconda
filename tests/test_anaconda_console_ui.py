@@ -159,6 +159,26 @@ class CompletionTests(unittest.TestCase):
 
 
 class ConsoleDisplayTests(unittest.TestCase):
+    def test_toolbar_distinguishes_questions_from_local_commands_before_enter(self):
+        with console_input(columns=80) as (console, _, _):
+            console._destination = "claude-code"
+            console._sources = True
+            for line in ("achados importantes no app.py?", "diagnóstico do erro", "read the next file",
+                         "/perguntar /ajuda", "/ask /clear", "anaconda update funciona no Windows?"):
+                with self.subTest(line=line):
+                    console._session.default_buffer.reset(document=Document(line))
+                    status = "".join(text for _, text in console._toolbar())
+                    self.assertIn("Pergunta para claude-code", status)
+                    self.assertIn("fontes Git ativas", status)
+                    self.assertNotIn(line, status)
+            for line, action in (("/achados", "/achados"), ("diagnóstico", "/diagnostico"),
+                                 ("anaconda update", "/update"), ("/budget preview texto", "/budget")):
+                with self.subTest(line=line):
+                    console._session.default_buffer.reset(document=Document(line))
+                    status = "".join(text for _, text in console._toolbar())
+                    self.assertIn(action, status)
+                    self.assertNotIn("Pergunta para", status)
+
     def test_toolbar_points_to_the_shell_for_rsi(self):
         with console_input(columns=80) as (console, _, _):
             for command, expected in (
@@ -343,6 +363,7 @@ class ConsoleDisplayTests(unittest.TestCase):
         lines = "".join(output.text).replace("\r\n", "\n").splitlines()
         self.assertIn("  Repositório  repo", lines)
         self.assertTrue(any(line.startswith("  /") for line in lines))
+        self.assertFalse(any(line.startswith(" " * 20) for line in lines))
 
     def test_welcome_shows_version_and_fits_narrow_width(self):
         with patch.object(console_ui, "package_version", return_value="9.8.7"), \
