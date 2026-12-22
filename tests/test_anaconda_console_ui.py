@@ -159,6 +159,31 @@ class CompletionTests(unittest.TestCase):
 
 
 class ConsoleDisplayTests(unittest.TestCase):
+    def test_question_toolbar_keeps_the_destination_and_source_state_when_narrow(self):
+        cases = (("claude-code", True), ("claude-code", False), ("codex", True), ("codex", False))
+        with console_input() as (console, _, output):
+            for destination, sources in cases:
+                state = "com" if sources else "sem"
+                expected = f"{destination} · {state} fontes Git"
+                console._destination, console._sources = destination, sources
+                for columns in (get_cwidth(expected), 30, 40):
+                    for question in ("pergunta livre", "/perguntar o que mudou?"):
+                        with self.subTest(destination=destination, sources=sources,
+                                          columns=columns, question=question):
+                            output.columns = columns
+                            console._session.default_buffer.reset(document=Document(question))
+                            status = "".join(text for _, text in console._toolbar())
+                            self.assertEqual(status.strip(), expected)
+                            self.assertLessEqual(get_cwidth(status), columns)
+
+    def test_question_toolbar_does_not_pass_none_to_rsi_shell_action(self):
+        with console_input() as (console, _, _), \
+             patch.object(console_ui, "rsi_shell_action", wraps=console_ui.rsi_shell_action) as action:
+            for question in ("/perguntar o que mudou?", "achados importantes?", "/ask question"):
+                console._session.default_buffer.reset(document=Document(question))
+                self.assertIn("Pergunta para", "".join(text for _, text in console._toolbar()))
+            action.assert_not_called()
+
     def test_toolbar_distinguishes_questions_from_local_commands_before_enter(self):
         with console_input(columns=80) as (console, _, _):
             console._destination = "claude-code"

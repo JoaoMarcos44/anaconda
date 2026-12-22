@@ -427,12 +427,13 @@ class _ConsoleUI:
         self._failed = failed
 
     def _toolbar(self):
+        width = self._width()
         sep = ("class:bottom-toolbar.muted", " · ")
         state = "ativas" if self._sources else "desativadas"
         parts = _bar([(1, [("class:bottom-toolbar.value", self._destination)]),
                       (1, [("", "fontes Git " + state)]),
                       (2, [("class:bottom-toolbar.key", "Tab"), ("", " completar")]),
-                      (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
+                      (2, [("class:bottom-toolbar.key", "/ajuda")])], width)
         text = self._session.default_buffer.text[:128].lstrip()
         if text:
             words = text.split(maxsplit=1)
@@ -464,7 +465,7 @@ class _ConsoleUI:
             elif text.casefold().lstrip("/").split()[:2] == ["codex", "login"]:
                 parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
                          ("", "iniciar login ou consultar autenticação ")]
-            elif action := rsi_shell_action(name, words[1] if len(words) == 2 else ""):
+            elif name and (action := rsi_shell_action(name, words[1] if len(words) == 2 else "")):
                 parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
                          ("", "execute no terminal ")]
             elif name and text.startswith(("/", "-")):
@@ -478,7 +479,15 @@ class _ConsoleUI:
             else:
                 parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
                          ("", "fontes Git " + state + " ")]
-        return _fit_fragments(parts, self._width())
+                if get_cwidth("".join(text for _, text in parts)) > width:
+                    sources = "com fontes Git" if self._sources else "sem fontes Git"
+                    parts = [("class:bottom-toolbar.value", self._destination), sep, ("", sources)]
+                    spare = width - get_cwidth("".join(text for _, text in parts))
+                    if spare >= 1:
+                        parts.insert(0, ("", " "))
+                    if spare >= 2:
+                        parts.append(("", " "))
+        return _fit_fragments(parts, width)
 
     def _print(self, text, end="\n"):
         print_formatted_text(text, end=end, output=self._output, style=self._style,
