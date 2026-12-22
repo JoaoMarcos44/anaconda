@@ -498,6 +498,44 @@ def test_failed_spinner_start_does_not_register_a_stale_status(monkeypatch):
     assert not motion.announce("Próximo turno")
 
 
+@pytest.mark.parametrize("started", [False, True])
+def test_ctrl_c_while_starting_the_spinner_stops_the_thread(monkeypatch, started):
+    start = threading.Thread.start
+
+    def interrupt(thread):
+        if started:
+            start(thread)
+        raise KeyboardInterrupt
+
+    waiting, _ = _waiting(delay=60)
+    monkeypatch.setattr(threading.Thread, "start", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt), waiting:
+            pytest.fail("the command should have been cancelled")
+        assert not waiting._thread.is_alive()
+        assert not motion.announce("Próximo turno")
+    finally:
+        waiting._stop.set()
+        if started:
+            waiting._thread.join(timeout=1)
+
+
+def test_erasing_the_spinner_cannot_prevent_confirmation(monkeypatch):
+    def disconnected():
+        raise OSError("terminal indisponível")
+
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        waiting.tick()
+        monkeypatch.setattr(waiting.output, "erase_end_of_line", disconnected)
+        with waiting.paused():
+            assert buffer.getvalue().endswith("\x1b[?25h")
+            mark = len(buffer.getvalue())
+            waiting.tick()
+            assert len(buffer.getvalue()) == mark
+    assert not waiting._thread.is_alive()
+
+
 def test_spinner_cleanup_cannot_mask_an_interrupted_turn(monkeypatch):
     def disconnected():
         raise OSError("terminal indisponível")

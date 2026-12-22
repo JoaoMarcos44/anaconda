@@ -134,11 +134,14 @@ class Waiting:
             self._thread = threading.Thread(target=self._loop, name="anaconda-snake", daemon=True)
             try:
                 self._thread.start()
+                _current.append(self)
             except RuntimeError:  # The command can still run without a progress line.
                 self._thread = None
                 self.output = None
-            else:
-                _current.append(self)
+            except KeyboardInterrupt:
+                # A thread can already be running when start() is interrupted.
+                self.__exit__()
+                raise
         return self
 
     def __exit__(self, *exc) -> None:
@@ -146,10 +149,9 @@ class Waiting:
         self._refresh.set()
         if self in _current:
             _current.remove(self)
-        if self._thread is not None:
+        if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=1)
-        if self.active:
-            self._finish_drawing()
+        self._pause_drawing()
 
     def _loop(self) -> None:
         try:
@@ -166,12 +168,14 @@ class Waiting:
                 elif self._wait(self.interval):
                     return
         except Exception:  # noqa: BLE001 - a drawing failure must never surface as a traceback
-            self._finish_drawing()
+            self._pause_drawing()
 
-    def _finish_drawing(self) -> None:
-        """Best-effort cleanup must not hide a cancellation or a command failure."""
+    def _pause_drawing(self) -> None:
+        """Release the cursor for confirmation or exit, even if the line cannot be erased."""
         with self._lock:
             self._paused = True
+            if not self.active:
+                return
             with suppress(Exception):
                 self._erase()
             with suppress(Exception):
@@ -218,12 +222,7 @@ class Waiting:
     @contextmanager
     def paused(self):
         """Erase the line and hold the drawing (e.g. while ``input()`` asks for confirmation)."""
-        with self._lock:
-            self._paused = True
-            if self.active:
-                self._erase()
-                self.output.show_cursor()
-                self.output.flush()
+        self._pause_drawing()
         try:
             yield
         finally:
