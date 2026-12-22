@@ -24,11 +24,11 @@ from .reader import LookupCache
 from .triage import AstCache
 
 from .terminal_reports import (
-    _by_path, _search_fragments, _search_hint, _search_location, _short_audit, _show_architecture, _show_program,
-    _show_report, _skip_label, _unresolved_label,
+    _by_path, _search_fragments, _search_hint, _search_location, _search_scope_hint, _short_audit, _show_architecture,
+    _show_program, _show_report, _skip_label, _unresolved_label,
 )
 from .terminal_views import (
-    _CONFIG_NOTE, _EMPTY, _argument, _fields, _help, _path_label, _rich,
+    _CONFIG_NOTE, _EMPTY, _argument, _count, _fields, _help, _path_label, _rich,
     _working, restart_chat,
 )
 
@@ -96,9 +96,10 @@ def _search(session: Session, arg):
         theme.emit_fragments(_search_fragments(found, arg, session.one_shot))
         return
     coverage = found["coverage"]
-    blocks = [Line(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{coverage['eligible_files']} "
-                   f"arquivos pesquisados · {coverage['returned_results']}/{coverage['candidate_results']} "
-                   "resultados", "muted")]
+    files = _count(coverage["eligible_files"], "arquivo pesquisado", "arquivos pesquisados")
+    results = _count(coverage["candidate_results"], "resultado", "resultados")
+    blocks = [Line(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{files} · "
+                   f"{coverage['returned_results']}/{results}", "muted")]
     shown = 0
     for hit in _by_path(found["results"]):
         blocks.append(Spans((("accent", _search_location(hit)),
@@ -109,6 +110,8 @@ def _search(session: Session, arg):
             shown += 1
     if any(hit.get("snippet_truncated") for hit in found["results"]):
         blocks.append(_search_hint(session.one_shot))
+    if hint := _search_scope_hint(coverage, session.one_shot):
+        blocks.append(hint)
     if "matched_functions" in coverage:
         blocks.append(Line(f"Matching functions: {coverage['matched_functions']}", "muted"))
     blocks.append(Line(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "

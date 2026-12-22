@@ -222,3 +222,31 @@ def test_missing_provider_is_reported_before_asking_for_consent(tmp_path: Path) 
         ])
         assert f"O {label} não está instalado" in output
         assert "/diagnostico" in output and "Digite sim para enviar" not in output
+
+
+def test_partial_search_explains_how_to_reach_a_file_outside_the_batch(tmp_path: Path) -> None:
+    repo, env = _repository(tmp_path)
+    for number in range(32):
+        (repo / f"item_{number:02}.py").write_text(f"preco = {number}\n", encoding="utf-8")
+    _git(repo, env, "add", ".")
+    _commit(repo, env)
+    profile = tmp_path / "profile"
+    output = _console(repo, profile, env, [
+        "/buscar first", "/escopo src/a.py", "/buscar first", "/sair",
+    ])
+    before, after = output.split("Escopo selecionado: src/a.py")
+    assert "32/35 arquivos pesquisados" in before and "def first()" not in before
+    assert "Busca parcial" in before and "/escopo CAMINHO" in before
+    assert "1/1 arquivo pesquisado · 1/1 resultado\n" in after and "def first()" in after
+    assert "Busca parcial" not in after
+
+    def search(*flags):
+        return subprocess.run(
+            [sys.executable, "-B", "-m", "anaconda_harness", "buscar", "first",
+             "--ledger-dir", str(profile), *flags], cwd=repo, env=env, text=True, encoding="utf-8",
+            capture_output=True, timeout=30, check=True,
+        ).stdout
+
+    direct = search()
+    assert "Busca parcial" in direct and "--scope CAMINHO" in direct and "/escopo CAMINHO" not in direct
+    assert "def first()" in search("--scope", "src/a.py")

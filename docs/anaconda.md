@@ -139,6 +139,12 @@ de nome. Após uma falha temporária do Git, repita `/mais` para tentar a mesma 
 
 Na mesma sessão, `/buscar`, `/ler` e `/mais` podem reutilizar até 32 arquivos e 96 KiB de texto do mesmo commit. O console confere o inventário, a política, o escopo e a privacidade em cada comando. Cada arquivo reutilizado continua contando para os limites do lote. Outra consulta no mesmo conjunto de arquivos pode aproveitar a análise de funções e imports. Os resultados são calculados para a pergunta atual.
 
+Quando aparecer “Busca parcial”, a consulta atingiu o limite de arquivos ou de
+tamanho do lote. Use `/escopo CAMINHO` e repita `/buscar` na pasta ou no arquivo de
+interesse. O comando `/escopo` também ativa as fontes Git para a conversa.
+Use `/contexto off` para mantê-las desativadas ou faça a busca no terminal com
+`anaconda buscar CONSULTA --scope CAMINHO`.
+
 Use `/cache` para conferir os bytes guardados e as leituras evitadas. `/limpar` descarta esse cache. A troca de repositório, perfil, escopo, política, configuração de arquivos ou commit invalida o reaproveitamento. O checkpoint continua guardando apenas a posição da página. A preparação de uma pergunta tem seu próprio cache temporário, descartado ao fim da seleção.
 
 A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
