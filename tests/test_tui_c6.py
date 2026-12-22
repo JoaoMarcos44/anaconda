@@ -322,6 +322,18 @@ def test_slice_path_outside_the_repo_is_refused(tmp_path, monkeypatch, capsys, n
 # ---------------------------------------------------------------- item 14: /historico
 
 
+def test_history_rich_counts_only_the_rules_used_in_each_analysis(clean, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = clean
+    assert cli.main(["--repo", str(repo), "--ledger-dir", str(profile), "--scope", ".",
+                     "--authorized", "--analyze", "--rule", "ANA101"]) == 0
+    capsys.readouterr()
+    assert "rule_ids" not in history(profile, repo)[0]
+    out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
+    section = out[out.rindex("▸ Histórico"):]
+    assert section.count("local (1 regra)") == 1
+    assert section.count("local (4 regras)") == 1
+
+
 def test_history_rich_has_a_title_and_compact_rows(many, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = many
     out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)

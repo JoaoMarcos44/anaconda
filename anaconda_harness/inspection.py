@@ -128,7 +128,8 @@ def repository_report(data_dir: Path, repo, audit_id: str, *, directory=None) ->
     return report
 
 
-def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_selection=False) -> list[dict]:
+def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_selection=False,
+            include_rule_ids=False) -> list[dict]:
     """Return compact metadata for the most recently saved repository audits."""
     repository = _repository_key(repo)
     if type(limit) is not int or limit < 1:
@@ -162,6 +163,8 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
                     selection = report.get("selection_status")
                     entry["selection_status"] = (selection if isinstance(selection, str)
                                                  and selection in {"partial", "selected_scope"} else None)
+                if include_rule_ids and isinstance(report.get("rule_ids"), list):
+                    entry["rule_ids"] = report["rule_ids"]
                 result.append({"audit_id": row["audit_id"], **entry, "finding_count": len(report["findings"])})
                 if len(result) == limit:
                     break
