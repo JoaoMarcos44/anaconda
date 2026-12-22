@@ -11,8 +11,6 @@ from .privacy import display_path
 from .static_rules import BY_ID
 from .theme import Line, Spans, Title
 
-MORE = "… e mais {n} achados"  # the one wording of every cut list of findings
-
 LISTED = 15  # Findings per list in the console.
 REPORTED = 10  # Detailed findings in rich /relatorio output.
 _TITLE_CELLS = 60
@@ -149,7 +147,9 @@ def row(finding, sev_width: int, rule_width: int, *, with_id: bool = True, with_
 def _more(findings, limit: int | None, where: str | None) -> list:
     if limit is None or len(findings) <= limit or not where:
         return []
-    return [Line("  " + MORE.format(n=len(findings) - limit) + " — " + where, "muted")]
+    remaining = len(findings) - limit
+    label = "achado" if remaining == 1 else "achados"
+    return [Line(f"  … e mais {remaining} {label} — {where}", "muted")]
 
 
 def finding_list(findings, *, states: dict | None = None, limit: int | None = LISTED, where: str | None = None) -> list:

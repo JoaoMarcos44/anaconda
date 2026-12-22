@@ -436,7 +436,8 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
         blocks.append(Note(f"Achados omitidos pelo limite do relatório: {result['omitted_findings']}.", "warn"))
     if result["findings"]:
         blocks.append(Title("Achados", note=report_ui.counts(result["findings"]), level=2))
-        blocks += report_ui.finding_list(result["findings"], where=_cli("/achados mostra todos", one_shot))
+        where = f"anaconda achados {_safe(result['audit_id'])}" if one_shot else "/achados mostra todos"
+        blocks += report_ui.finding_list(result["findings"], where=where)
         blocks += [Line(""), *_closing(result, one_shot)]
         return blocks
     number = len(result.get("rule_ids") or RULES)
