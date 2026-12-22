@@ -169,6 +169,64 @@ jobs:
           expected = {"Probe.java": {"sample": [(1, 1)], "-": [(1, 1)]}}
           if find_methods(sources, {"sample"}, Path.cwd(), require_bundle=True) != expected:
               raise SystemExit("O JAR verificado do wheel não encontrou o método de prova com o JDK disponível.")
+      - name: Verify the official Windows update from wheel and source installs
+        if: >-
+          github.event_name == 'workflow_dispatch' && github.repository == 'JoaoMarcos44/anaconda'
+          && github.ref == 'refs/heads/main' && runner.os == 'Windows'
+        working-directory: ${{ runner.temp }}/anaconda-wheel
+        shell: python
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          from tempfile import TemporaryDirectory
+          import tomllib
+          import venv
+
+          repo = "https://github.com/JoaoMarcos44/anaconda.git"
+          checkout = Path(os.environ["GITHUB_WORKSPACE"])
+          project = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))
+          wheel, = Path.cwd().glob("*.whl")
+          for kind, modes in (("wheel", ("terminal", "console")), ("sdist", ("console", "terminal"))):
+              with TemporaryDirectory(prefix="anaconda update ") as folder:
+                  root = Path(folder)
+                  venv.create(root / "env", with_pip=True)
+                  scripts = root / "env" / "Scripts"
+                  python = scripts / "python.exe"
+                  exe = scripts / "anaconda.exe"
+                  pip = [python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
+                  package = wheel
+                  if kind == "sdist":
+                      subprocess.run([*pip, "install", *project["build-system"]["requires"]], check=True)
+                      build = "import sys, setuptools.build_meta as backend; backend.build_sdist(sys.argv[1])"
+                      subprocess.run([python, "-I", "-c", build, root], cwd=checkout, check=True)
+                      package, = root.glob("*.tar.gz")
+                  subprocess.run([*pip, "install", package], cwd=root, check=True)
+                  read = ("from importlib.metadata import distribution; "
+                          "print(distribution('anaconda-research-harness').read_text('direct_url.json'))")
+                  before = json.loads(subprocess.check_output([python, "-I", "-c", read], cwd=root))
+                  if before["archive_info"]["hashes"]["sha256"] != hashlib.sha256(package.read_bytes()).hexdigest():
+                      raise SystemExit(f"The installed {kind} differs from the local package")
+                  expected = subprocess.check_output(["git", "ls-remote", "--exit-code", "--refs", repo,
+                                                      "refs/heads/main"], cwd=root, text=True).split()[0]
+                  for turn, mode in enumerate(modes):
+                      stamp = exe.stat().st_mtime_ns
+                      cmd, line = (["update"], None) if mode == "terminal" else (["--console"], "anaconda update\n")
+                      output = subprocess.check_output([exe, *cmd], cwd=root, input=line, encoding="utf-8", timeout=900)
+                      if f"Revisão oficial verificada: {expected}" not in output or (turn and exe.stat().st_mtime_ns != stamp):
+                          raise SystemExit(f"Unexpected revision or redundant installation for {kind} via {mode}")
+                      origin = json.loads(subprocess.check_output([python, "-I", "-c", read], cwd=root))
+                      if origin["url"].rstrip("/").casefold() != repo.casefold() or origin["vcs_info"]["commit_id"] != expected:
+                          raise SystemExit(f"Installed origin differs from main for {kind} via {mode}")
+                      print(f"Verified Windows update {kind} {mode} {turn + 1} {expected}", flush=True)
+                  subprocess.run([*pip, "check"], cwd=root, check=True)
+                  subprocess.run([exe, "--version"], cwd=root, check=True)
       - name: Test installed modules in sequential batches
         if: github.event_name == 'workflow_dispatch'
         working-directory: ${{ runner.temp }}
