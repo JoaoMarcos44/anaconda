@@ -7,6 +7,7 @@ from anaconda_harness import conversation
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.review import ProviderError
+from anaconda_harness.terminal import Session
 
 
 @pytest.fixture
@@ -107,3 +108,27 @@ def test_first_failed_submission_requires_new_consent(source, monkeypatch, failu
     assert confirm.call_count == 2 and transport.call_count == 2
     assert result["prompt_bytes"] == preview.prompt_bytes
     assert chat.approved and chat.history == [(question, "recuperado")]
+
+
+@pytest.mark.parametrize("use_sources", [False, True])
+def test_switching_providers_and_back_never_revives_old_turns(source, monkeypatch, use_sources):
+    session = Session(repo=source.location, scope=source.scope, data_dir=source.profile, use_sources=use_sources)
+    usage = {"input_tokens": 19}
+    transport = Mock(side_effect=[("resposta anterior", usage), ("nova resposta", None)])
+    consent = Mock(return_value=True)
+    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr(session, "confirm_sources", consent)
+    session.execute("pergunta anterior")
+    session.execute("/provedor codex")
+    assert session.chat.history == [("pergunta anterior", "resposta anterior")]
+
+    session.execute("/provedor claude-code")
+    session.execute("/provedor codex")
+    assert session.chat.last_usage == usage
+    preview = session.chat.preview("nova pergunta", session.chat_settings(), session.chat_source())
+    session.execute("nova pergunta")
+    sent = transport.call_args.args[0]
+    assert "pergunta anterior" not in sent and "resposta anterior" not in sent
+    assert preview.turns == 0 and preview.prompt_bytes == len(sent.encode("utf-8"))
+    assert session.chat.history == [("nova pergunta", "nova resposta")]
+    assert consent.call_count == (2 if use_sources else 0)
