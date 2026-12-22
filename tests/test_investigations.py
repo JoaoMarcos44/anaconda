@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+import json
 import subprocess
 
 import pytest
@@ -141,6 +141,27 @@ def test_narrowed_repository_does_not_expose_outside_paths(project):
     assert investigations.list_for_repo(profile, repo / "src") == []
     with pytest.raises(ValueError, match="authorized"):
         investigations.resume(profile, repo / "src", iid)
+
+
+def test_case_list_limits_visible_results_after_directory_filter(project):
+    repo, profile = project
+    folder = repo / "src"
+    older = investigations.create(profile, folder, "src", authorized=True, hypothesis="first", contract="c")
+    newer = investigations.create(profile, folder, "src", authorized=True, hypothesis="second", contract="c")
+    # Root-authorized cases have the same scope but cannot be resumed from the subdirectory.
+    root_case = start(project)
+    store = _store(profile)
+    with store.connect() as conn, store.transaction(conn):
+        template = json.loads(conn.execute(
+            "SELECT state_json FROM anaconda_investigations WHERE investigation_id=?", (root_case["id"],)
+        ).fetchone()[0])
+        ids = [f"investigation_{i:032x}" for i in range(1000)]
+        conn.executemany("INSERT INTO anaconda_investigations VALUES (?, ?, ?)",
+                         ((iid, template["repository"], json.dumps({**template, "id": iid})) for iid in ids))
+
+    assert [row["id"] for row in investigations.list_for_repo(profile, repo, limit=1)] == [ids[-1]]
+    assert [row["id"] for row in investigations.list_for_repo(profile, folder, limit=1)] == [newer["id"]]
+    assert [row["id"] for row in investigations.list_for_repo(profile, folder)] == [newer["id"], older["id"]]
 
 
 def test_schema_version_and_policy_drift_fail_closed(project):
@@ -352,3 +373,33 @@ def test_completed_investigation_requires_a_reason(project):
     with pytest.raises(ValueError):
         investigations.update(profile, repo, iid, {"type": "complete", "reason": ""}, request_id="invalid")
     assert investigations.get(profile, iid)["status"] == "active"
+
+
+@pytest.mark.parametrize("field, pattern", [("targets", "src/item{}.py"), ("configs", "item{}.json")])
+def test_case_rejects_unusable_path_counts_without_losing_previous_context(project, field, pattern):
+    from anaconda_harness import hypothesis, snapshot
+
+    repo, profile = project
+    limit = hypothesis.MAX_TARGETS if field == "targets" else hypothesis.MAX_CONFIGS
+    paths = [pattern.format(i) for i in range(limit + 1)]
+    for path in paths:
+        (repo / path).write_text("{}\n", encoding="utf-8")
+    git(repo, "add", *paths)
+    git(repo, "commit", "-qm", "boundary")
+    iid = start(project)["id"]
+
+    def set_paths(values, request_id):
+        event = {"type": "set", "fields": {field: values, "next_action": request_id}}
+        return investigations.update(profile, repo, iid, event, request_id=request_id)
+
+    saved = set_paths(paths[:-1], "valid")
+    with pytest.raises(ValueError, match=field):
+        set_paths(paths, "excess")
+    restored = investigations.resume(profile, repo, iid)
+    assert restored["revisions"] == saved["revisions"]
+    assert restored["next_action"] == "valid"
+    context = investigations.audit_context(profile, repo, iid)
+    selected, _ = hypothesis.selection_context(
+        repo, snapshot.inventory(repo, context["scope"]), context["targets"], context["configs"],
+        profile, 32_000, lambda files: str(files))
+    assert set(paths[:-1]) <= selected.keys()

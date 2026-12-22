@@ -1,6 +1,5 @@
 """Rendering and literal comparison use synthetic data only."""
 from copy import deepcopy
-import os
 from pathlib import Path
 import subprocess
 
@@ -252,11 +251,9 @@ def test_captured_commits_compare_without_executing_source(tmp_path, report):
     repo.mkdir()
     source = repo / "src" / "a.py"
     source.parent.mkdir()
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
 
     def git(*args):
-        return subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
     def commit():
         git("add", "--all")

@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from anaconda_harness import conversation, processes, typescript_context
+from anaconda_harness import conversation, envelope, processes, typescript_context
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.policy import ScopePolicy
@@ -70,16 +70,17 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
     def unexpected_parser(*args, **kwargs):
         pytest.fail("The parser must run only for one explicit file with one symbol")
 
-    monkeypatch.setattr(conversation, "typescript_excerpt_variants", unexpected_parser)
+    monkeypatch.setattr("anaconda_harness.target_context.typescript_excerpt_variants", unexpected_parser)
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, ((path,), ()))
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
-        conversation._build_context(revision, 1024, ((), ("render",)))
+    # R8 fail-soft: the name absent from the searched files routes as a question naming nothing.
+    unnamed = conversation._build_context(revision, 1024, ((), ()))
+    assert conversation._build_context(revision, 1024, ((), ("render",))).text == unnamed.text
 
-    monkeypatch.setattr(conversation, "typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
+    monkeypatch.setattr("anaconda_harness.target_context.typescript_excerpt_variants", typescript_context.typescript_excerpt_variants)
     monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
     full = conversation._build_context(revision, 16_000, target)
-    assert full.paths == (path,) and full.lines == ()  # C4: recuo integral mantém comentários; nada a remover, vai o JSON
+    assert full.paths == (path,) and full.lines == ()  # Keep comments when the full-file fallback has nothing to omit.
     with pytest.raises(ValueError, match="excede o orçamento"):
         conversation._build_context(revision, 1024, target)
 
@@ -96,7 +97,7 @@ def test_keeps_full_file_or_budget_failure_without_parser(tmp_path, monkeypatch)
              'const call = () => render({ label: "🌿" });\r\n'
              'export const render = ({ label }: Options) => (\r\n'
              '    <main>🌿 {label}</main>\r\n'
-             ');\r\n', (1, 4, 5)),  # C4: `);` sozinho não vai
+             ');\r\n', (1, 4, 5)),  # C4 omits a standalone closing parenthesis and semicolon.
     (".ts", 'export const render = async function() { return 1; };\n', (1,)),
     (".ts", 'export async function render() { return 1; }\n', (1,)),
     (".ts", 'export class Example { render() {} }\nrender();\n// render()\n', ()),
@@ -113,7 +114,7 @@ def test_typescript_excerpt_from_commit(tmp_path, suffix, source, lines):
         context = conversation._build_context(revision, 1024, target)
         assert context.paths == (path,)
         assert context.lines == lines
-        assert "TypeScript" in context.text and "comentário fora" not in context.text
+        assert f"@@ {path} (alvo)" in context.text and "comentário fora" not in context.text
         assert "not a declaration" not in context.text and 'const call' not in context.text
         if suffix == ".tsx":
             assert "<main>🌿 {label}</main>" in context.text
@@ -123,9 +124,8 @@ def test_typescript_excerpt_from_commit(tmp_path, suffix, source, lines):
 
 
 def _declaration_text(path, source, lines):
-    return conversation._numbered_source("Declaração TypeScript do commit. Use TypeScript nas propostas de código.",
-        {"path": path, "lines": [[line, source.splitlines()[line - 1]] for line in lines],
-         "omitted": "restante do arquivo"})
+    return envelope.framed(conversation._numbered_source("alvo", {
+        "path": path, "lines": [[line, source.splitlines()[line - 1]] for line in lines]}))
 
 
 def _prompt_text(revision, path, text, question, history=()):
@@ -231,7 +231,7 @@ def test_typescript_jsx_declaration_fits_first_question_without_imports(tmp_path
     budget = len(_declaration_text(path, source, (2, 3, 4)).encode())
     context = conversation._build_context(revision, budget, target)
 
-    # C4: `);` sozinho não vai.
+    # C4 omits a standalone closing parenthesis and semicolon.
     assert context.paths == (path,) and context.lines == (2, 3)
     assert context.text == _declaration_text(path, source, (2, 3))
     assert context.base_context is None
@@ -251,7 +251,7 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
             "    <main>🌱 rótulo</main>\r\n"
             ");\r\n"
         ) + "// linha fora da declaração\r\n" * 150
-        lines = (1, 2)  # `);` sozinho não é enviado
+        lines = (1, 2)  # Omit a standalone closing parenthesis and semicolon.
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     commit = fixture_repository(repo, {path: source, "src/outro.ts": "export const render = () => 'vizinho';\n"},
                                 "Escolha de arquivo TypeScript")
@@ -282,10 +282,11 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
 
     with pytest.raises(ValueError, match="Arquivo citado ausente ou ambíguo"):
         session.ask("Explique render() em src/outro.ts.", settings, scope, confirm=confirm)
-    with pytest.raises(ValueError, match="Função ou método ausente ou ambíguo"):
-        conversation.Conversation().ask("Explique render().", settings,
-            conversation.GitScope(repo, "src", profile), confirm=confirm)
-    assert len(previews) == len(sent) == 1
+    # R8 fail-soft: the unresolved name in scope `src` sends only what `src` sends for a general question.
+    conversation.Conversation().ask("Explique render().", settings,
+        conversation.GitScope(repo, "src", profile), confirm=confirm)
+    assert len(previews) == len(sent) == 2
+    assert all(p.startswith("src/") for p in previews[-1].paths)
 
 
 TS_DECORATED = b"""const ARGS = ["$event"];

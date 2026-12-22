@@ -1,7 +1,5 @@
 """Stored local AST quotes compare as physical lines without weakening other evidence."""
-from copy import deepcopy
 import json
-from pathlib import Path
 import subprocess
 
 import pytest

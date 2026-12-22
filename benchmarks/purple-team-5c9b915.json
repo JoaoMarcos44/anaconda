@@ -1,0 +1,221 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "8e9d0303964c4f50482fbfb182bea7804a01b118bfe2ed9b49798ae12498283c",
+  "scenarios": [
+    "header-import",
+    "header-delete",
+    "header-match",
+    "header-iterable",
+    "header-manager",
+    "header-earlier",
+    "header-managers"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "header-delete",
+        "header-earlier",
+        "header-import",
+        "header-iterable",
+        "header-manager",
+        "header-managers",
+        "header-match"
+      ],
+      "false_positives": []
+    },
+    "calls": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "header-delete",
+        "header-earlier",
+        "header-import",
+        "header-iterable",
+        "header-manager",
+        "header-managers",
+        "header-match"
+      ],
+      "false_positives": []
+    },
+    "callers": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "header-delete",
+        "header-earlier",
+        "header-import",
+        "header-iterable",
+        "header-manager",
+        "header-managers",
+        "header-match"
+      ],
+      "false_positives": []
+    },
+    "prompt_2400": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "header-delete",
+        "header-earlier",
+        "header-import",
+        "header-iterable",
+        "header-manager",
+        "header-managers",
+        "header-match"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 25648,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "header-delete",
+        "header-earlier",
+        "header-import",
+        "header-iterable",
+        "header-manager",
+        "header-managers",
+        "header-match"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 25648,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 0,
+      "tn": 7,
+      "fp": 0,
+      "fn": 7,
+      "precision": null,
+      "recall": 0.0,
+      "missed": [
+        "header-delete",
+        "header-earlier",
+        "header-import",
+        "header-iterable",
+        "header-manager",
+        "header-managers",
+        "header-match"
+      ],
+      "false_positives": [],
+      "prompt_bytes": 25648,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "header-delete": "anaconda-experiment purple-team --suite headers --scenario header-delete --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "header-earlier": "anaconda-experiment purple-team --suite headers --scenario header-earlier --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "header-import": "anaconda-experiment purple-team --suite headers --scenario header-import --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "header-iterable": "anaconda-experiment purple-team --suite headers --scenario header-iterable --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "header-manager": "anaconda-experiment purple-team --suite headers --scenario header-manager --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "header-managers": "anaconda-experiment purple-team --suite headers --scenario header-managers --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "header-match": "anaconda-experiment purple-team --suite headers --scenario header-match --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "headers",
+  "pair_costs": {
+    "prompt_2400": {
+      "header-import": {
+        "prompt_bytes": 3664
+      },
+      "header-delete": {
+        "prompt_bytes": 3664
+      },
+      "header-match": {
+        "prompt_bytes": 3664
+      },
+      "header-iterable": {
+        "prompt_bytes": 3664
+      },
+      "header-manager": {
+        "prompt_bytes": 3664
+      },
+      "header-earlier": {
+        "prompt_bytes": 3664
+      },
+      "header-managers": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_3050": {
+      "header-import": {
+        "prompt_bytes": 3664
+      },
+      "header-delete": {
+        "prompt_bytes": 3664
+      },
+      "header-match": {
+        "prompt_bytes": 3664
+      },
+      "header-iterable": {
+        "prompt_bytes": 3664
+      },
+      "header-manager": {
+        "prompt_bytes": 3664
+      },
+      "header-earlier": {
+        "prompt_bytes": 3664
+      },
+      "header-managers": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_5400": {
+      "header-import": {
+        "prompt_bytes": 3664
+      },
+      "header-delete": {
+        "prompt_bytes": 3664
+      },
+      "header-match": {
+        "prompt_bytes": 3664
+      },
+      "header-iterable": {
+        "prompt_bytes": 3664
+      },
+      "header-manager": {
+        "prompt_bytes": 3664
+      },
+      "header-earlier": {
+        "prompt_bytes": 3664
+      },
+      "header-managers": {
+        "prompt_bytes": 3664
+      }
+    }
+  },
+  "report_sha256": "6e8f8bed5d6764017e37a1308d5fd94a91c765d3150a5c975bb73f5433b394a2"
+}

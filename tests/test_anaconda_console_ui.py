@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import io
 import os
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -86,9 +87,28 @@ class ConsoleFactoryTests(unittest.TestCase):
         with patch.object(console_ui.sys, "stdin", FakeStream(True)), \
              patch.object(console_ui.sys, "stdout", FakeStream(True)), \
              patch.dict(os.environ, {"TERM": "xterm"}), \
+             patch.object(console_ui, "_console_input", return_value="entrada") as native, \
              patch.object(console_ui, "_ConsoleUI") as console:
             self.assertIs(console_ui.interactive_console(COMMANDS), console.return_value)
-        console.assert_called_once_with(COMMANDS)
+        native.assert_called_once_with()
+        console.assert_called_once_with(COMMANDS, input="entrada")
+
+    def test_non_windows_keeps_prompt_toolkit_default_input(self):
+        with patch.object(console_ui.sys, "platform", "linux"):
+            self.assertIsNone(console_ui._console_input())
+
+    @unittest.skipUnless(sys.platform == "win32", "leitor nativo do console só existe no Windows")
+    def test_windows_reads_native_key_records_not_vt_text(self):
+        # Windows Terminal/ConPTY may encode keys as win32-input-mode
+        # (CSI Vk;Sc;Uc;Kd;Cs;Rc _). prompt_toolkit's VT reader does not decode
+        # them, so "a" + Enter showed up as "[65;30;97;1;32;1_[13;28;13;1;32;1_".
+        from prompt_toolkit.input.win32 import ConsoleInputReader, Vt100ConsoleInputReader
+
+        with patch("prompt_toolkit.input.win32._is_win_vt100_input_enabled", return_value=True):
+            native = console_ui._console_input()
+        self.assertIsInstance(native.console_input_reader, ConsoleInputReader)
+        self.assertNotIsInstance(native.console_input_reader, Vt100ConsoleInputReader)
+        self.assertFalse(native._use_virtual_terminal_input)
 
 
 class CompletionTests(unittest.TestCase):
@@ -98,6 +118,16 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(completion_texts(completer, "AJ"), ["ajuda"])
         self.assertEqual(completion_texts(completer, "texto /aj"), [])
 
+    def test_local_conversation_options_complete(self):
+        from anaconda_harness.terminal import completion_commands
+
+        completer = console_ui._ConsoleCompleter(completion_commands())
+        self.assertEqual(completion_texts(completer, "/orcamento pre"), ["prever"])
+        self.assertEqual(completion_texts(completer, "limpar m"), ["manter"])
+        self.assertEqual(completion_texts(completer, "/checkpoint o"), ["objetivo"])
+        self.assertEqual(completion_texts(completer, "/checkpoint sem"), ["sem-objetivo"])
+        self.assertEqual(completion_texts(completer, "/orcamento prever x"), [])
+
     def test_only_inventoried_paths_are_suggested_and_quotes_work(self):
         completer = console_ui._ConsoleCompleter(COMMANDS)
         completer.paths = ("src/main.py", "src pasta/modulo.py", "docs/guia.md")
@@ -106,10 +136,20 @@ class CompletionTests(unittest.TestCase):
             self.assertEqual(completion_texts(completer, "/escopo src/"), ["src/main.py"])
             self.assertEqual(completion_texts(completer, "/ler docs/"), ["docs/guia.md"])
             self.assertEqual(completion_texts(completer, 'escopo "src p'),
-                             ['"src pasta/modulo.py"'])
+                             ['"src pasta"', '"src pasta/modulo.py"'])
             self.assertEqual(completion_texts(completer, "/escopo privado/"), [])
             self.assertEqual(completion_texts(completer, "/repo src/"), [])
             self.assertEqual(completion_texts(completer, "/ajuda src"), [])
+
+    def test_scope_offers_each_folder_from_safe_indexed_paths_once(self):
+        completer = console_ui._ConsoleCompleter(COMMANDS)
+        completer.paths = ("src/api/x.py", "src/api/y.py", "src/api/z.py", "src/privado/\x1b[2J.py")
+
+        self.assertEqual(completion_texts(completer, "/escopo src/"),
+                         ["src/api", "src/api/x.py", "src/api/y.py", "src/api/z.py"])
+        self.assertEqual(completion_texts(completer, "/escopo src/privado"), [])
+        self.assertEqual(completion_texts(completer, "/ler src/"),
+                         ["src/api/x.py", "src/api/y.py", "src/api/z.py"])
 
     def test_path_with_terminal_controls_is_not_suggested(self):
         completer = console_ui._ConsoleCompleter(COMMANDS)
@@ -119,16 +159,31 @@ class CompletionTests(unittest.TestCase):
 
 
 class ConsoleDisplayTests(unittest.TestCase):
+    def test_toolbar_points_to_the_shell_for_rsi(self):
+        with console_input(columns=80) as (console, _, _):
+            for command, expected in (
+                ("rsi status", "anaconda rsi status"),
+                ("/rsi ciclo", "anaconda rsi ciclo"),
+                ("anaconda rsi status", "anaconda rsi status"),
+            ):
+                console._session.default_buffer.reset(document=Document(command))
+                toolbar = "".join(text for _, text in console._toolbar())
+                self.assertIn(expected, toolbar)
+                self.assertIn("terminal", toolbar)
+                self.assertNotIn("Pergunta para", toolbar)
+
     def test_toolbar_shows_source_consent_destination_and_command_usage(self):
         with console_input(columns=90) as (console, pipe, _):
             pipe.send_text("/ajuda\r")
             console.read("repo", ".", "modelo", provider="codex", sources=False, blue=True)
             console._session.default_buffer.reset(document=Document(""))
-            status = console._toolbar()[0][1]
-            self.assertIn("Fontes Git off", status)
-            self.assertIn("Daybreak Blue", status)
+            status = "".join(text for _, text in console._toolbar())
+            self.assertIn("fontes Git desativadas", status)  # Spell out the state.
+            self.assertIn("codex · Daybreak Blue", status)  # Show the destination first without a label.
+            self.assertIn("Tab completar · /ajuda", status)
+            self.assertLessEqual(get_cwidth(status), 90)
             console._session.default_buffer.reset(document=Document("/ler "))
-            self.assertIn("/ler CAMINHO", console._toolbar()[0][1])
+            self.assertIn("/ler CAMINHO", "".join(text for _, text in console._toolbar()))
 
     def test_welcome_displays_context_and_escapes_terminal_controls(self):
         with console_input() as (console, _, output):
@@ -152,14 +207,21 @@ class ConsoleDisplayTests(unittest.TestCase):
                 self.assertLessEqual(get_cwidth(line), columns - 2)
         self.assertNotEqual(narrow, wide)
 
-    def test_context_uses_one_line_when_it_fits(self):
+    def test_context_is_one_unlabelled_line_with_the_repo_basename(self):
         with console_input(columns=100) as (console, _, _):
-            console._context = ("repo", "src", "modelo")
+            console._context = ("C:/projetos/repo", "src", "modelo")
             message = "".join(text for _, text in console._message())
-        self.assertEqual(message.count("\n"), 1)
-        self.assertIn("Repositório: repo", message)
-        self.assertIn("Escopo: src", message)
-        self.assertIn("Modelo: modelo", message)
+        self.assertEqual(message, "◆ repo · src · modelo\n› ")  # P1-3: Fixed diamond marker
+
+    def test_context_keeps_the_repository_cuts_model_then_scope_and_escapes_controls(self):
+        # Prefer the repository name when space is limited.
+        with console_input(columns=30) as (console, _, _):
+            console._context = ("C:/x/repo\x1b[2J", "pasta/muito/longa/do/escopo", "modelo-final")
+            first = "".join(text for _, text in console._message()).splitlines()[0]
+        self.assertTrue(first.startswith("◆ repo\\u001b[2J · …"))  # Never truncate the brand name.
+        self.assertTrue(first.endswith("escopo") and "modelo" not in first)
+        self.assertLessEqual(get_cwidth(first), 26)
+        self.assertNotIn("\x1b", first)
 
     def test_no_color_uses_one_bit_output(self):
         with patch.dict(os.environ, {"NO_COLOR": "1"}), console_input() as (console, pipe, output):
@@ -174,7 +236,7 @@ class ConsoleDisplayTests(unittest.TestCase):
             pipe.send_text("/sair\r")
             self.assertEqual(console.read("repo", ".", "modelo"), "/sair")
         text = "".join(output.text)
-        for fragment in ("┌", "┐", "└", "┘", "Repositório", "Escopo", "Modelo", "›"):
+        for fragment in ("┌", "┐", "└", "┘", "repo", "›"):  # the model is cut before the repository name
             self.assertIn(fragment, text)
 
     def test_write_keeps_lines_but_escapes_terminal_controls(self):
@@ -184,6 +246,45 @@ class ConsoleDisplayTests(unittest.TestCase):
         self.assertIn("primeira\nsegunda", text)
         self.assertIn(r"\u001b", text)
         self.assertNotIn("\x1b", text)
+
+
+    def test_toolbar_fits_narrow_terminal_and_escapes_typed_text(self):
+        with console_input(columns=30) as (console, _, _):
+            console._destination = "codex"
+            for typed in ("", "/ler ", "/aj", "/zz\x1b[2J", "pergunta livre"):
+                console._session.default_buffer.reset(document=Document(typed))
+                status = "".join(text for _, text in console._toolbar())
+                self.assertLessEqual(get_cwidth(status), 30)
+                self.assertNotIn("\x1b", status)
+
+    def test_narrow_toolbar_keeps_tab_and_help_and_drops_status_first(self):
+        with console_input(columns=40) as (console, _, _):
+            console._destination = "codex"
+            console._session.default_buffer.reset(document=Document(""))
+            status = "".join(text for _, text in console._toolbar())
+        self.assertIn("Tab completar · /ajuda", status)
+        self.assertNotIn("…", status)
+        self.assertLessEqual(get_cwidth(status), 40)
+
+    def test_welcome_fields_share_the_command_indent(self):
+        with console_input(columns=80) as (console, _, output):
+            console.welcome("repo", "src", "modelo")
+        lines = "".join(output.text).replace("\r\n", "\n").splitlines()
+        self.assertIn("  Repositório  repo", lines)
+        self.assertTrue(any(line.startswith("  /") for line in lines))
+
+    def test_welcome_shows_version_and_fits_narrow_width(self):
+        with patch.object(console_ui, "package_version", return_value="9.8.7"), \
+             console_input(columns=40) as (console, _, output):
+            console.welcome("C:/um/repositorio/com/caminho/bem/comprido/demais", "src", "modelo-x",
+                            provider="claude-code")
+        text = "".join(output.text).replace("\r\n", "\n")
+        self.assertIn("9.8.7", text)
+        self.assertIn("revisão defensiva de código", text)
+        self.assertIn("/login claude-code", text)
+        self.assertIn("claude-code", text)
+        for line in text.splitlines():
+            self.assertLessEqual(get_cwidth(line), 40)
 
 
 class ConsoleKeyboardTests(unittest.TestCase):
@@ -202,7 +303,8 @@ class ConsoleKeyboardTests(unittest.TestCase):
                 for item in ("ajuda", "pergunta privada", "/perguntar texto", "/ler pasta/privada", "/plano"):
                     history.append_string(item)
             self.assertEqual(len(history.get_strings()), 64)
-            self.assertEqual(set(history.get_strings()), {"ajuda", "/plano"})
+            # Cycle 5: /ler keeps its path argument; questions and /perguntar stay out.
+            self.assertEqual(set(history.get_strings()), {"ajuda", "/plano", "/ler pasta/privada"})
             self.assertEqual(list(history.load_history_strings()), history.get_strings()[::-1])
 
     def test_arrows_browse_in_memory_history(self):
@@ -242,7 +344,7 @@ class ConsoleKeyboardTests(unittest.TestCase):
                     enter.join()
 
     def test_ctrl_c_and_ctrl_d_propagate_to_caller(self):
-        for key, exception in (("\x03", KeyboardInterrupt), ("\x04", EOFError)):
+        for key, exception in (("\x03\x03", KeyboardInterrupt), ("\x04", EOFError)):  # Ctrl+C: 2 toques
             with self.subTest(key=key), console_input() as (console, pipe, _):
                 pipe.send_text(key)
                 with self.assertRaises(exception):

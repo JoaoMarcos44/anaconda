@@ -1,0 +1,162 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "5f09023659cdafa9212a77ffb297786c11c7574554c6e4da08be5a33bfd07a78",
+  "scenarios": [
+    "alias-switch",
+    "loop-shadow",
+    "member-order",
+    "comprehension-write",
+    "local-rebinding",
+    "package-export",
+    "unicode-window",
+    "two-callers"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 5,
+      "tn": 7,
+      "fp": 1,
+      "fn": 3,
+      "precision": 0.8333333333333334,
+      "recall": 0.625,
+      "missed": [
+        "local-rebinding",
+        "member-order",
+        "package-export"
+      ],
+      "false_positives": [
+        "comprehension-write"
+      ]
+    },
+    "calls": {
+      "tp": 5,
+      "tn": 7,
+      "fp": 1,
+      "fn": 3,
+      "precision": 0.8333333333333334,
+      "recall": 0.625,
+      "missed": [
+        "local-rebinding",
+        "member-order",
+        "package-export"
+      ],
+      "false_positives": [
+        "comprehension-write"
+      ]
+    },
+    "callers": {
+      "tp": 5,
+      "tn": 7,
+      "fp": 1,
+      "fn": 3,
+      "precision": 0.8333333333333334,
+      "recall": 0.625,
+      "missed": [
+        "local-rebinding",
+        "member-order",
+        "package-export"
+      ],
+      "false_positives": [
+        "comprehension-write"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 4,
+      "tn": 7,
+      "fp": 1,
+      "fn": 4,
+      "precision": 0.8,
+      "recall": 0.5,
+      "missed": [
+        "local-rebinding",
+        "member-order",
+        "package-export",
+        "unicode-window"
+      ],
+      "false_positives": [
+        "comprehension-write"
+      ],
+      "prompt_bytes": 30481,
+      "incomplete_evidence": [
+        "two-callers"
+      ]
+    },
+    "prompt_3050": {
+      "tp": 3,
+      "tn": 7,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.75,
+      "recall": 0.375,
+      "missed": [
+        "local-rebinding",
+        "member-order",
+        "package-export",
+        "two-callers",
+        "unicode-window"
+      ],
+      "false_positives": [
+        "comprehension-write"
+      ],
+      "prompt_bytes": 32578,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 5,
+      "tn": 7,
+      "fp": 1,
+      "fn": 3,
+      "precision": 0.8333333333333334,
+      "recall": 0.625,
+      "missed": [
+        "local-rebinding",
+        "member-order",
+        "package-export"
+      ],
+      "false_positives": [
+        "comprehension-write"
+      ],
+      "prompt_bytes": 34309,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [
+    {
+      "from_bytes": 2400,
+      "to_bytes": 3050,
+      "regressions": {
+        "missed": [
+          "two-callers"
+        ]
+      }
+    },
+    {
+      "from_bytes": 3050,
+      "to_bytes": 5400,
+      "recoveries": {
+        "missed": [
+          "two-callers",
+          "unicode-window"
+        ]
+      }
+    }
+  ],
+  "status": "failed",
+  "replay": {
+    "comprehension-write": "anaconda-experiment purple-team --scenario comprehension-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "local-rebinding": "anaconda-experiment purple-team --scenario local-rebinding --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "member-order": "anaconda-experiment purple-team --scenario member-order --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "package-export": "anaconda-experiment purple-team --scenario package-export --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "two-callers": "anaconda-experiment purple-team --scenario two-callers --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400",
+    "unicode-window": "anaconda-experiment purple-team --scenario unicode-window --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400"
+  },
+  "report_sha256": "baeb7f7d728a1a9cc8b31fa1ef76bad12b0822a007206353ce6857dd82f99ec3"
+}

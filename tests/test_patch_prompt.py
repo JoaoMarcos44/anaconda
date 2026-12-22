@@ -1,11 +1,11 @@
-"""Prompt e contrato de saída do modo patch, com transporte falso (strings)."""
+"""Check patch prompts and output contracts using a fake transport."""
 import dataclasses
 import json
 
 import pytest
 
 from anaconda_harness import patch_prompt, review
-from anaconda_harness.patch_prompt import RespostaPatch, extrair_resposta, montar_pedido
+from anaconda_harness.patch_prompt import PatchResponse, extract_response, build_request
 
 
 DIFF = (
@@ -13,7 +13,7 @@ DIFF = (
     "--- a/pkg/modulo.py\n+++ b/pkg/modulo.py\n"
     "@@ -1,2 +1,2 @@\n def soma(a, b):\n-    return a - b\n+    return a + b\n"
 )
-CAMPOS = {
+FIELDS = {
     "justificativa": "Corrige o operador.",
     "arquivos_tocados": ["pkg/modulo.py", "tests/test_novo.py"],
     "testes_novos": ["tests/test_novo.py::test_soma"],
@@ -21,122 +21,122 @@ CAMPOS = {
 }
 
 
-def _pedido(**mudancas):
-    argumentos = {
-        "pedido": "Faça soma somar.",
-        "arquivos_alvo": {"pkg/modulo.py": "def soma(a, b):\n    return a - b\n"},
-        "vizinhos": {"pkg/uso.py": "def usar(x: int) -> int"},
-        "mapa": "pkg.uso -> pkg.modulo",
-        "testes_exigidos": True,
+def _request(**changes):
+    arguments = {
+        "request": "Faça soma somar.",
+        "target_files": {"pkg/modulo.py": "def soma(a, b):\n    return a - b\n"},
+        "neighbors": {"pkg/uso.py": "def usar(x: int) -> int"},
+        "mapping": "pkg.uso -> pkg.modulo",
+        "required_tests": True,
     }
-    argumentos.update(mudancas)
-    return montar_pedido(**argumentos)
+    arguments.update(changes)
+    return build_request(**arguments)
 
 
-def _bloco(cabecalho=None, patch=DIFF):
-    return json.dumps(cabecalho or CAMPOS, ensure_ascii=False) + "\n<<<PATCH\n" + patch + "PATCH>>>\n"
+def _block(header=None, patch=DIFF):
+    return json.dumps(header or FIELDS, ensure_ascii=False) + "\n<<<PATCH\n" + patch + "PATCH>>>\n"
 
 
-def test_alvo_inteiro_e_numerado_vizinhos_e_mapa_presentes():
-    texto = _pedido()
-    assert "     1| def soma(a, b):" in texto
-    assert "     2|     return a - b" in texto
-    assert "pkg/modulo.py" in texto and "def usar(x: int) -> int" in texto
-    assert "pkg.uso -> pkg.modulo" in texto and "Faça soma somar." in texto
+def test_full_numbered_target_with_neighbors_and_map():
+    text = _request()
+    assert "     1| def soma(a, b):" in text
+    assert "     2|     return a - b" in text
+    assert "pkg/modulo.py" in text and "def usar(x: int) -> int" in text
+    assert "pkg.uso -> pkg.modulo" in text and "Faça soma somar." in text
 
 
-def test_instrucoes_de_contrato_e_protecao():
-    texto = _pedido()
-    for trecho in ("diff --git", "commit base", "<<<PATCH", "PATCH>>>", "avaliador", "benchmarks", "CI",
+def test_contract_and_protection_instructions():
+    text = _request()
+    for snippet in ("diff --git", "commit base", "<<<PATCH", "PATCH>>>", "avaliador", "benchmarks", "CI",
                    "testes existentes"):
-        assert trecho in texto
-    assert "RED" in texto
+        assert snippet in text
+    assert "RED" in text
 
 
-def test_sem_testes_exigidos_omite_exigencia_red():
-    assert "RED" not in _pedido(testes_exigidos=False)
+def test_omit_red_requirement_without_required_tests():
+    assert "RED" not in _request(required_tests=False)
 
 
-@pytest.mark.parametrize("mudanca", [
-    {"pedido": ""}, {"pedido": 3}, {"arquivos_alvo": {}}, {"arquivos_alvo": {"a.py": 1}},
-    {"vizinhos": {"b.py": None}}, {"mapa": None}, {"testes_exigidos": 1},
+@pytest.mark.parametrize("change", [
+    {"request": ""}, {"request": 3}, {"target_files": {}}, {"target_files": {"a.py": 1}},
+    {"neighbors": {"b.py": None}}, {"mapping": None}, {"required_tests": 1},
 ])
-def test_entradas_invalidas(mudanca):
+def test_invalid_inputs(change):
     with pytest.raises(ValueError):
-        _pedido(**mudanca)
+        _request(**change)
 
 
-@pytest.mark.parametrize("mudanca", [
-    {"arquivos_alvo": {"cfg.py": 'password = "segredo-real-123"\n'}},
-    {"vizinhos": {"cfg.py": 'api_token = "valor-real-xyz"'}},
-    {"pedido": 'Use secret_key = "abc123def456ghi"'},
-    {"mapa": 'token = "valor-real-xyz"'},
+@pytest.mark.parametrize("change", [
+    {"target_files": {"cfg.py": 'password = "segredo-real-123"\n'}},
+    {"neighbors": {"cfg.py": 'api_token = "valor-real-xyz"'}},
+    {"request": 'Use secret_key = "abc123def456ghi"'},
+    {"mapping": 'token = "valor-real-xyz"'},
 ])
-def test_trava_de_privacidade(mudanca):
+def test_privacy_gate(change):
     with pytest.raises(ValueError, match="privacidade"):
-        _pedido(**mudanca)
+        _request(**change)
 
 
-def test_pedido_acima_do_limite_de_entrada(monkeypatch):
+def test_request_exceeds_input_limit(monkeypatch):
     monkeypatch.setattr(review, "MAX_INPUT_BYTES", 200)
     with pytest.raises(ValueError):
-        _pedido()
+        _request()
 
 
-def test_extrai_json_do_schema():
-    resposta = extrair_resposta(json.dumps({**CAMPOS, "patch": DIFF}))
-    assert resposta == RespostaPatch("Corrige o operador.", ("pkg/modulo.py", "tests/test_novo.py"),
+def test_extract_schema_json():
+    response = extract_response(json.dumps({**FIELDS, "patch": DIFF}))
+    assert response == PatchResponse("Corrige o operador.", ("pkg/modulo.py", "tests/test_novo.py"),
                                      ("tests/test_novo.py::test_soma",), ("Nenhum conhecido.",), DIFF)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        resposta.patch = ""
+        response.patch = ""
 
 
-def test_extrai_bloco_delimitado():
-    resposta = extrair_resposta(_bloco())
-    assert resposta.patch == DIFF and resposta.arquivos_tocados == ("pkg/modulo.py", "tests/test_novo.py")
+def test_extract_delimited_block():
+    response = extract_response(_block())
+    assert response.patch == DIFF and response.arquivos_tocados == ("pkg/modulo.py", "tests/test_novo.py")
 
 
-@pytest.mark.parametrize("texto", [
+@pytest.mark.parametrize("text", [
     "", "   \n", "sem json", "[]",
-    _bloco() + _bloco(),
-    _bloco().replace("PATCH>>>", ""),
-    _bloco() + "texto depois",
-    _bloco(patch="--- a/x\n+++ b/x\n"),
-    json.dumps({**CAMPOS, "patch": "uma explicação"}),
-    json.dumps({**CAMPOS, "patch": DIFF, "extra": 1}),
-    json.dumps(CAMPOS),
-    json.dumps({**CAMPOS, "patch": DIFF, "riscos": "texto"}),
-    json.dumps({**CAMPOS, "patch": DIFF, "arquivos_tocados": []}),
-    json.dumps({**CAMPOS, "patch": DIFF, "arquivos_tocados": ["a.py", "a.py"]}),
-    json.dumps({**CAMPOS, "patch": DIFF, "testes_novos": [1]}),
-    json.dumps({**CAMPOS, "patch": DIFF, "justificativa": "  "}),
+    _block() + _block(),
+    _block().replace("PATCH>>>", ""),
+    _block() + "texto depois",
+    _block(patch="--- a/x\n+++ b/x\n"),
+    json.dumps({**FIELDS, "patch": "uma explicação"}),
+    json.dumps({**FIELDS, "patch": DIFF, "extra": 1}),
+    json.dumps(FIELDS),
+    json.dumps({**FIELDS, "patch": DIFF, "riscos": "texto"}),
+    json.dumps({**FIELDS, "patch": DIFF, "arquivos_tocados": []}),
+    json.dumps({**FIELDS, "patch": DIFF, "arquivos_tocados": ["a.py", "a.py"]}),
+    json.dumps({**FIELDS, "patch": DIFF, "testes_novos": [1]}),
+    json.dumps({**FIELDS, "patch": DIFF, "justificativa": "  "}),
     '{"justificativa": "a", "justificativa": "b"}',
-    _bloco({**CAMPOS, "patch": DIFF}),
-    _bloco({k: v for k, v in CAMPOS.items() if k != "riscos"}),
-    "lixo antes\n" + _bloco(),
+    _block({**FIELDS, "patch": DIFF}),
+    _block({k: v for k, v in FIELDS.items() if k != "riscos"}),
+    "lixo antes\n" + _block(),
 ])
-def test_rejeita_respostas_invalidas_ou_ambiguas(texto):
+def test_reject_invalid_or_ambiguous_responses(text):
     with pytest.raises(ValueError):
-        extrair_resposta(texto)
+        extract_response(text)
 
 
-def test_rejeita_tipo_nao_texto():
+def test_reject_non_text_response():
     with pytest.raises(ValueError):
-        extrair_resposta(b"diff --git")
+        extract_response(b"diff --git")
 
 
-def test_teto_de_bytes():
+def test_byte_limit():
     assert patch_prompt.MAX_PATCH_REPLY_BYTES == 256 * 1024
-    enorme = DIFF + "+" + "x" * patch_prompt.MAX_PATCH_REPLY_BYTES + "\n"
+    huge = DIFF + "+" + "x" * patch_prompt.MAX_PATCH_REPLY_BYTES + "\n"
     with pytest.raises(ValueError, match="limite"):
-        extrair_resposta(_bloco(patch=enorme))
+        extract_response(_block(patch=huge))
 
 
-def test_schema_estrito_coincide_com_o_contrato():
+def test_strict_schema_matches_contract():
     schema = json.loads(patch_prompt.PATCH_SCHEMA.read_text(encoding="utf-8"))
-    campos = [campo.name for campo in dataclasses.fields(RespostaPatch)]
+    fields = [field.name for field in dataclasses.fields(PatchResponse)]
     assert schema["type"] == "object" and schema["additionalProperties"] is False
-    assert sorted(schema["required"]) == sorted(campos) == sorted(schema["properties"])
-    for nome in ("arquivos_tocados", "testes_novos", "riscos"):
-        assert schema["properties"][nome] == {"type": "array", "items": {"type": "string"}}
+    assert sorted(schema["required"]) == sorted(fields) == sorted(schema["properties"])
+    for name in ("arquivos_tocados", "testes_novos", "riscos"):
+        assert schema["properties"][name] == {"type": "array", "items": {"type": "string"}}
     assert schema["properties"]["patch"]["type"] == "string"

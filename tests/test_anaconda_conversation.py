@@ -62,11 +62,11 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
     monkeypatch.setenv("CODEX_REFRESH_TOKEN_URL_OVERRIDE", "https://example.invalid")
     monkeypatch.setattr(sys, "stdin", io.StringIO(
-        "/daybreak\n/comando-inexistente\nplano extra\nComo funciona?\nExplique de novo\n/perguntar /sair\n/cache\nsair\n"))
+        "/daybreak on\n/comando-inexistente\nplano extra\nComo funciona?\nExplique de novo\n/perguntar /sair\n/cache\nsair\n"))
     monkeypatch.chdir(tmp_path)
     assert cli.main([]) == 0
     printed = capsys.readouterr().out
-    assert "Comando desconhecido" in printed and "Até logo!" in printed and "/plano não recebe argumentos" in printed
+    assert "Comando desconhecido" in printed and "Até logo." in printed and "/plano não recebe argumentos" in printed
     assert "Tokens lidos do cache na última resposta: 7" in printed
     assert "/sair\nresposta\\u001b[2J" in printed and "\x1b" not in printed
     prompts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
@@ -78,7 +78,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
 
 def test_context_reuses_blobs_rechecks_revision_and_excludes_dirty_and_out_of_scope(git_scope, codex, monkeypatch):
     reader = Mock(wraps=conversation.read_inventory)
-    monkeypatch.setattr(conversation, "read_inventory", reader)
+    monkeypatch.setattr("anaconda_harness.snapshot.read_inventory", reader)
     chat, settings = Conversation(), ChatSettings()
     confirm = Mock(return_value=True)
     first = chat.ask("Primeira pergunta?", settings, git_scope, confirm=confirm)
@@ -161,7 +161,7 @@ def test_head_changed_during_confirmation_retains_last_response(git_scope, monke
 
 def test_denied_send_and_subsequent_policy_change_discard_prior_scope(git_scope, codex):
     chat, settings = Conversation(), ChatSettings()
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask("turno recusado", settings, git_scope, confirm=lambda _: False)
     codex.assert_not_called()
     assert not git_scope.profile.exists()
@@ -384,7 +384,7 @@ def test_symbol_uses_exact_generic_file_scope(tmp_path, codex, suffix, source):
     preview, = confirm.call_args.args
     assert preview.paths == (path,) and preview.lines == ()
     assert result["selected"] == [path] and result["commit"] == preview.revision.commit == head
-    assert "Use a linguagem do arquivo alvo ao propor código." in preview.text.splitlines()[0]
+    assert preview.text.splitlines()[0].startswith("Fontes Git") and "Use " not in preview.text.splitlines()[0]  # R7
     assert json.loads(preview.text.splitlines()[-1]) == {path: source}
     prompt = codex.call_args.args[0]
     assert preview.text in prompt and "alteracao local" not in prompt and "vizinho" not in prompt
@@ -432,14 +432,22 @@ def test_repeating_subset_or_unapproved_symbols_resolves_again(repeated_symbol_s
     if approve:
         chat.ask("Confira calcular() e revisar() em src/alvo.py.", settings, scope, confirm=confirm)
     else:
-        with pytest.raises(ValueError, match="cancelado"):
+        with pytest.raises(ValueError, match="(?i)cancelado"):
             chat.ask("Confira calcular() em src/alvo.py.", settings, scope, confirm=confirm)
 
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
+    # R8 fail-soft: the ambiguous name resolves again as a question naming nothing, confirmed again.
+    if approve:
         chat.ask("E calcular()?", settings, scope, confirm=confirm)
+    else:
+        with pytest.raises(ValueError, match="(?i)cancelado"):
+            chat.ask("E calcular()?", settings, scope, confirm=confirm)
+    general = Mock(return_value=False)
+    with pytest.raises(ValueError, match="(?i)cancelado"):
+        Conversation().ask("Conte sobre o projeto.", settings, scope, confirm=general)
 
-    assert not chat.history and chat.hits == 0
-    assert confirm.call_count == 1 and codex.call_count == int(approve)
+    assert chat.hits == 0 and len(chat.history) == int(approve)  # A new target clears the history.
+    assert set(confirm.call_args.args[0].paths) == set(general.call_args.args[0].paths)
+    assert confirm.call_count == 2 and codex.call_count == 2 * int(approve)
 
 
 def test_history_uses_utf8_budget_and_omits_sensitive_responses(codex, monkeypatch):
@@ -531,7 +539,7 @@ def question_path_scope(git_scope):
 ])
 def test_question_explicit_paths_preview_exact_files_without_sending(question_path_scope, codex, question, selected):
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask(question, ChatSettings(), question_path_scope, confirm=confirm)
     confirm.assert_called_once()
     assert confirm.call_args.args[0].paths == selected
@@ -572,7 +580,7 @@ def test_question_invalid_explicit_paths_never_reach_confirmation_or_transport(q
 def test_question_explicit_current_directory_does_not_fall_back_to_basename(question_path_scope, codex):
     confirm = Mock(return_value=False)
     root_scope = replace(question_path_scope, scope=".")
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask("Explique contador.py", ChatSettings(), root_scope, confirm=confirm)
     assert confirm.call_args.args[0].paths == ("src/contador.py",)
     confirm.reset_mock()
@@ -610,7 +618,7 @@ def test_question_invalid_windows_prefix_cannot_turn_into_an_existing_path(quest
     source.write_text("value = 3\n", encoding="utf-8")
     commit(question_path_scope.location)
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask(r"Explique prefixo\unico.py", ChatSettings(), question_path_scope, confirm=confirm)
     assert confirm.call_args.args[0].paths == ("src/prefixo/unico.py",)
     confirm.reset_mock()
@@ -637,7 +645,7 @@ def test_windows_filename_punctuation_preserves_full_target(punctuation_path_sco
     literal = rf"src\notas\total{mark}abril.py"
     question = f'Leia "{literal}".' if quoted else f"Leia {literal}."
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask(question, ChatSettings(), punctuation_path_scope, confirm=confirm)
     confirm.assert_called_once()
     assert confirm.call_args.args[0].paths == (f"src/notas/total{mark}abril.py",)
@@ -662,7 +670,7 @@ def test_windows_directory_punctuation_preserves_full_target(punctuation_path_sc
     (folder / "abril.py").write_text("value = 2\n", encoding="utf-8")
     commit(punctuation_path_scope.location)
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask(rf"Leia src\caixa{mark}marco\abril.py.", ChatSettings(), punctuation_path_scope, confirm=confirm)
     assert confirm.call_args.args[0].paths == (f"src/caixa{mark}marco/abril.py",)
     codex.assert_not_called()
@@ -731,7 +739,7 @@ def test_unclosed_windows_quotes_stop_before_confirmation(comma_path_scope, code
 ])
 def test_windows_boundary_disambiguation_controls(comma_path_scope, codex, question, expected):
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask(question, ChatSettings(), comma_path_scope, confirm=confirm)
     assert confirm.call_args.args[0].paths == expected
     codex.assert_not_called()
@@ -742,7 +750,7 @@ def test_single_letter_label_needs_space_before_quoted_posix_path(comma_path_sco
     with pytest.raises(ValueError):
         Conversation().ask('Leia x:"src/notas/abril.py".', ChatSettings(), comma_path_scope, confirm=confirm)
     confirm.assert_not_called()
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask('Leia x: "src/notas/abril.py".', ChatSettings(), comma_path_scope, confirm=confirm)
     assert confirm.call_args.args[0].paths == ("src/notas/abril.py",)
     codex.assert_not_called()
@@ -750,7 +758,7 @@ def test_single_letter_label_needs_space_before_quoted_posix_path(comma_path_sco
 
 def test_posix_comma_without_space_remains_supported(question_path_scope, codex):
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask("Compare src/leste/total.py,src/oeste/total.py.", ChatSettings(), question_path_scope,
                            confirm=confirm)
     assert confirm.call_args.args[0].paths == ("src/leste/total.py", "src/oeste/total.py")
@@ -777,7 +785,7 @@ def accounting_path_scope(tmp_path):
 ])
 def test_plain_notation_keeps_selected_sources(accounting_path_scope, codex, question, selected):
     confirm = Mock(return_value=False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask(question, ChatSettings(), accounting_path_scope, confirm=confirm)
     confirm.assert_called_once()
     assert set(confirm.call_args.args[0].paths) == selected
@@ -806,7 +814,7 @@ def test_plain_notation_keeps_the_latest_explicit_context(accounting_path_scope,
     expected = ({"src/meses/abril.py", "src/meses/maio.py", "src/meses/total,abril.py"},
                 {"src/meses/abril.py"}, {"src/meses/abril.py"})
     for question, selected in zip(questions, expected):
-        with pytest.raises(ValueError, match="cancelado"):
+        with pytest.raises(ValueError, match="(?i)cancelado"):
             chat.ask(question, settings, accounting_path_scope, confirm=confirm)
         assert set(confirm.call_args.args[0].paths) == selected
     assert confirm.call_count == 3 and (chat.builds, chat.hits) == (2, 1)
@@ -839,9 +847,7 @@ def declined_context(monkeypatch):
 
 @pytest.mark.parametrize(("question", "error"), [
     ("Explique ausente.py.", "Arquivo citado"),
-    ("Explique naoexiste().", "ausente ou amb"),
     ("Explique total.py.", "Arquivo citado"),
-    ("Explique calcular().", "ausente ou amb"),
     ("Explique src/grande.py.", "or.amento"),
 ])
 def test_failed_target_does_not_poison_the_next_general_question(continuity_scope, declined_context, question, error):
@@ -851,10 +857,20 @@ def test_failed_target_does_not_poison_the_next_general_question(continuity_scop
     with pytest.raises(ValueError, match=error):
         chat.ask(question, settings, scope, confirm=declined_context)
     declined_context.assert_not_called()
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask("Conte sobre o projeto.", settings, scope, confirm=declined_context)
     assert set(declined_context.call_args.args[0].paths) == expected
     assert (chat.builds, chat.hits, chat.approved) == (1, 0, False)
+
+
+@pytest.mark.parametrize("question", ["Explique naoexiste().", "Explique calcular()."])
+def test_absent_or_ambiguous_name_sends_what_a_general_question_sends(continuity_scope, declined_context, question):
+    # R8 fail-soft: an absent or ambiguous name no longer fails; the confirmation lists the general selection.
+    scope, expected = continuity_scope
+    settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
+    with pytest.raises(ValueError, match="(?i)cancelado"):
+        Conversation().ask(question, settings, scope, confirm=declined_context)
+    assert set(declined_context.call_args.args[0].paths) == expected
 
 
 @pytest.mark.parametrize("previously_approved", [False, True])
@@ -862,7 +878,7 @@ def test_failed_target_does_not_reuse_prior_context_or_consent(continuity_scope,
     scope, expected = continuity_scope
     settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
     chat = Conversation()
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask("Explique src/bom.py.", settings, scope, confirm=declined_context)
     assert declined_context.call_args.args[0].paths == ("src/bom.py",)
     if previously_approved:
@@ -871,11 +887,11 @@ def test_failed_target_does_not_reuse_prior_context_or_consent(continuity_scope,
     with pytest.raises(ValueError, match="Arquivo citado"):
         chat.ask("Explique ausente.py.", settings, scope, confirm=declined_context)
     for question in ("Conte sobre o projeto.", "E agora?"):
-        with pytest.raises(ValueError, match="cancelado"):
+        with pytest.raises(ValueError, match="(?i)cancelado"):
             chat.ask(question, settings, scope, confirm=declined_context)
         assert set(declined_context.call_args.args[0].paths) == expected
     assert (chat.builds, chat.hits, chat.approved) == (2, 1, False)
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask("Explique src/bom.py.", settings, scope, confirm=declined_context)
     assert declined_context.call_args.args[0].paths == ("src/bom.py",)
     assert declined_context.call_count == 4 and (chat.builds, chat.hits) == (3, 1)
@@ -894,7 +910,7 @@ def test_failed_target_then_new_revision_still_asks_for_consent(continuity_scope
     else:
         scope = replace(scope, scope="src/leste")
         expected = {"src/leste/total.py"}
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask("Conte sobre o projeto.", settings, scope, confirm=declined_context)
     assert set(declined_context.call_args.args[0].paths) == expected
     assert declined_context.call_count == 1 and (chat.builds, chat.hits, chat.approved) == (1, 0, False)

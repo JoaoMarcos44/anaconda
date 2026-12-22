@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import ast
-from bisect import bisect_right
-from collections import defaultdict
+import keyword
 import re
 import unicodedata
+from bisect import bisect_right
+from collections import defaultdict
 
 from . import snapshot
-from .architecture import _aliases, _module, _relative_base
+from .architecture import _aliases, _module
 from .privacy import display_path, privacy_flags
-from .reader import _safe_line
+from .python_calls import _CallScope, _ImportIndex
+from .python_flow import _FUNCTION, _SCOPE, _function_body_nodes, _function_calls
+from .reader import LookupCache, _safe_line
 from .slicing import parse_source, physical_lines
-
 
 MAX_QUERY_CHARS = 512
 MAX_QUERY_TERMS = 32
@@ -24,10 +26,8 @@ MAX_RELATIONS = 2_048
 MAX_RELATIONS_PER_RESULT = 16
 
 _WORDS = re.compile(r"[^\W_]+(?:_[^\W_]+)*", re.UNICODE)
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
-_SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda)
-_COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_PART_BOUNDARY = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])")
+_IDENTIFIER = re.compile(r"\w+")
 
 
 def _tokens(text: str) -> set[str]:
@@ -35,156 +35,43 @@ def _tokens(text: str) -> set[str]:
     for match in _WORDS.finditer(text):
         word = match.group()
         result.add(word.casefold())
-        result.update(part.casefold() for part in _CAMEL.sub("_", word).split("_") if part)
+        result.update(part.casefold() for part in _PART_BOUNDARY.split(word) if part)
     return result
+
+
+def _first_span(line: str, terms: set[str]) -> tuple[int, int] | None:
+    """Locate a whole word or a component without offsets into case-folded text."""
+    for match in _WORDS.finditer(line):
+        word = match.group()
+        if word.casefold() in terms:
+            return match.span()
+        start = 0
+        for boundary in _PART_BOUNDARY.finditer(word):
+            if word[start:boundary.start()].casefold() in terms:
+                return match.start() + start, match.start() + boundary.start()
+            start = boundary.end()
+        if word[start:].casefold() in terms:
+            return match.start() + start, match.end()
+    return None
+
+
+def _snippet_offset(line: str, terms: set[str], exact: tuple[int, int] | None) -> int:
+    if len(line) <= MAX_SNIPPET_CHARS:
+        return 0
+    span = exact or _first_span(line, terms)
+    if span is None:
+        return 0  # A path or relation alone matched.
+    start, end = span
+    if end <= MAX_SNIPPET_CHARS:
+        return 0
+    padding = max(0, (MAX_SNIPPET_CHARS - (end - start)) // 2)
+    return min(len(line) - MAX_SNIPPET_CHARS, max(0, start - padding))
 
 
 def _safe_path(path: str) -> bool:
     return display_path(path) == path and not any(
         unicodedata.category(char) in {"Cc", "Cf"} for char in path
     )
-
-
-def _nodes_without_nested_scope(node: ast.AST, *, module_bindings=False, skip_comprehension_targets=False):
-    """Walk a scope while treating nested functions, classes and lambdas as opaque."""
-    pending = [node]
-    while pending:
-        current = pending.pop()
-        yield current
-        if current is not node and isinstance(current, _SCOPE):
-            continue
-        children = list(ast.iter_child_nodes(current))
-        if isinstance(current, ast.comprehension) and (module_bindings or skip_comprehension_targets):
-            children.remove(current.target)
-        elif module_bindings and isinstance(current, ast.AnnAssign) and current.value is None:
-            children.remove(current.target)
-        pending.extend(reversed(children))
-
-
-def _function_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_comprehension_targets=False):
-    for statement in node.body:
-        if isinstance(statement, _SCOPE):
-            yield statement
-        else:
-            yield from _nodes_without_nested_scope(statement, skip_comprehension_targets=skip_comprehension_targets)
-
-
-def _named_binding(node: ast.AST) -> str | None:
-    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-        return node.name
-    if isinstance(node, ast.MatchMapping):
-        return node.rest
-    return None
-
-
-def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    args = node.args
-    names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-    names.update(param.name for param in getattr(node, "type_params", ()))
-    if args.vararg:
-        names.add(args.vararg.arg)
-    if args.kwarg:
-        names.add(args.kwarg.arg)
-    for item in _function_body_nodes(node, skip_comprehension_targets=True):
-        if binding := _named_binding(item):
-            names.add(binding)
-        elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
-            names.add(item.id)
-        elif item is not node and isinstance(item, (*_FUNCTION, ast.ClassDef)):
-            names.add(item.name)
-        elif isinstance(item, (ast.Global, ast.Nonlocal)):
-            names.update(item.names)
-        elif isinstance(item, ast.Import):
-            names.update(alias.asname or alias.name.split(".")[0] for alias in item.names)
-        elif isinstance(item, ast.ImportFrom):
-            names.update(alias.asname or alias.name for alias in item.names)
-    return names
-
-
-def _function_calls(node: ast.FunctionDef | ast.AsyncFunctionDef, local: set[str]):
-    """Yield calls with function and comprehension bindings that shadow module names."""
-    pending = [(statement, local) for statement in reversed(node.body)]
-    while pending:
-        current, shadowed = pending.pop()
-        if isinstance(current, _SCOPE):
-            continue
-        if isinstance(current, ast.Call):
-            yield current, shadowed
-        if isinstance(current, _COMPREHENSION):
-            inner = shadowed | {item.id for generator in current.generators
-                                for item in ast.walk(generator.target)
-                                if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
-            children = []
-            for child in ast.iter_child_nodes(current):
-                if isinstance(child, ast.comprehension):
-                    children.append((child.target, inner))
-                    # Only the first iterable runs outside the comprehension's scope.
-                    children.append((child.iter, shadowed if child is current.generators[0] else inner))
-                    children.extend((condition, inner) for condition in child.ifs)
-                else:
-                    children.append((child, inner))
-        else:
-            children = [(child, shadowed) for child in ast.iter_child_nodes(current)]
-        pending.extend(reversed(children))
-
-
-def _module_bindings(path, tree, definitions, targets):
-    """Resolve simple, unique module bindings; invalid or competing bindings stay unknown."""
-    bindings = defaultdict(list)
-    module = _module(path)
-    wildcard = False
-
-    def target(name):
-        matches = targets.get(name, set())
-        return next(iter(matches)) if len(matches) == 1 else None
-
-    def add(name, value):
-        bindings[name].append(value)
-
-    for statement in tree.body:
-        if isinstance(statement, _FUNCTION):
-            add(statement.name, ("definition", path, statement.name))
-        elif isinstance(statement, ast.ClassDef):
-            add(statement.name, None)
-        elif isinstance(statement, ast.Import):
-            for alias in statement.names:
-                bound = alias.asname or alias.name.split(".")[0]
-                dest = target(alias.name) if alias.asname or "." not in alias.name else None
-                add(bound, ("module", dest, "") if dest else None)
-        elif isinstance(statement, ast.ImportFrom):
-            base = _relative_base(path, module, statement)
-            for alias in statement.names:
-                if alias.name == "*":
-                    wildcard = True
-                    continue
-                bound = alias.asname or alias.name
-                options = []
-                if base:
-                    parent = target(base)
-                    if parent and (parent, alias.name) in definitions:
-                        options.append(("definition", parent, alias.name))
-                    child = target(base + "." + alias.name)
-                    if child:
-                        options.append(("module", child, ""))
-                add(bound, options[0] if len(options) == 1 else None)
-        else:
-            for item in _nodes_without_nested_scope(statement, module_bindings=True):
-                if binding := _named_binding(item):
-                    add(binding, None)
-                elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
-                    add(item.id, None)
-                elif isinstance(item, (ast.Import, ast.ImportFrom)):
-                    for alias in item.names:
-                        if alias.name == "*":
-                            wildcard = True
-                        else:
-                            add(alias.asname or alias.name.split(".")[0], None)
-                elif isinstance(item, (*_FUNCTION, ast.ClassDef)):
-                    add(item.name, None)
-    if wildcard:
-        return {}
-    return {name: values[0] for name, values in bindings.items()
-            if len(values) == 1 and values[0] is not None}
 
 
 def _parsed_python(files, scope):
@@ -230,39 +117,13 @@ def _parsed_python(files, scope):
     for path in trees:
         for alias in _aliases(_module(path), scope_directory):
             targets[alias].add(path)
-    bindings = {path: _module_bindings(path, tree, definitions, targets)
-                for path, tree in trees.items()}
-    return functions, definitions, bindings, counts
+    imports = _ImportIndex(targets, definitions, trees.get)
+    bindings = {path: imports.bindings(path, tree) for path, tree in trees.items()}
+    return functions, definitions, bindings, imports, counts
 
 
-def search_index(index: snapshot.Inventory, query: str) -> dict:
-    """Search an already-authorized HEAD inventory without executing source code.
-
-    The caller is responsible for authorization and policy filtering when creating
-    the inventory. Files with sensitive paths or privacy flags are withheld.
-    """
-    if (not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS
-            or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)):
-        raise ValueError("Consulta inválida ou longa demais.")
-    terms = _tokens(query)
-    if not terms or len(terms) > MAX_QUERY_TERMS:
-        raise ValueError("Consulta sem termos válidos ou com termos demais.")
-
-    sized_paths = [path for path in index.entries if len(path) <= MAX_PATH_CHARS]
-    path_limit = len(index.entries) - len(sized_paths)
-    paths = sorted(path for path in sized_paths if _safe_path(path))
-    privacy_path = len(sized_paths) - len(paths)
-    batch = snapshot.read_inventory(index, paths)
-    files = {}
-    withheld = 0
-    for path, text in sorted(batch.files.items()):
-        if privacy_flags({path: text}):
-            withheld += 1
-        else:
-            files[path] = text
-
-    functions, definitions, bindings, parse_counts = _parsed_python(files, index.scope)
-    lines_by_path = {path: physical_lines(text) for path, text in files.items()}
+def _text_candidates(lines_by_path, functions, terms):
+    """Seed the ordinary hybrid search with lexical hits, excluding hits inside nested scopes."""
     candidates = {}
     seed_lines = defaultdict(list)
     for path, lines in lines_by_path.items():
@@ -299,13 +160,115 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             nested_position = bisect_right(nested_starts, number) - 1
             if nested_position < 0 or number > spans[nested_position][1]:
                 seeded.add((path, function.lineno, function.name))
+    return candidates, seeded
 
-    unresolved = 0
+
+def _named_callers(query, seeded, bindings):
+    """Only a single function name can prioritize destinations in an ordinary text search."""
+    name = query.strip().removesuffix("()")
+    if not name.isidentifier():
+        return set()
+    wanted = unicodedata.normalize("NFKC", name).casefold()
+    return {
+        (path, line, fn) for path, line, fn in seeded
+        if fn.casefold() == wanted and bindings[path].names.get(fn) == ("definition", path, fn)
+    }
+
+
+def _ordered(items, preferred):
+    """Retain path and line order within each group before any display or work limit."""
+    if not preferred:
+        return sorted(items)
+    return sorted(items, key=lambda item: (item not in preferred, item))
+
+
+def _selector(query: str) -> tuple[str | None, str, bool]:
+    """Recognize explicit call queries while leaving ordinary text searches intact."""
+    token, colon, expression = query.strip().partition(":")
+    direction = token.casefold()
+    if not colon or direction not in {"calls", "callers"}:
+        return None, query, False
+    expression = expression.strip()
+    prefix = expression.endswith("*")
+    name = expression[:-1] if prefix else expression.removesuffix("()")
+    if not name.isidentifier() or (not prefix and keyword.iskeyword(name)):
+        raise ValueError("Use a Python function name or a prefix followed by *.")
+    return direction, unicodedata.normalize("NFKC", name), prefix
+
+
+def _call_span(line: str, hit: tuple[int, int] | None) -> tuple[int, int] | None:
+    """AST columns count UTF-8 bytes. Only convert for a visible, truncated call site."""
+    if not hit or len(line) <= MAX_SNIPPET_CHARS:
+        return None
+    start, end = hit
+    # parse_source strips the BOM on the first line. physical_lines retains it for display.
+    prefix = int(line.startswith("\ufeff"))
+    raw = line[prefix:].encode("utf-8")
+    return prefix + len(raw[:start].decode("utf-8")), prefix + len(raw[:end].decode("utf-8"))
+
+
+def _search_bindings(index, files, cache):
+    if cache is None:
+        return _parsed_python(files, index.scope)
+    key = index.repo, index.commit, index.scope, MAX_AST_NODES, tuple((p, index.entries[p]) for p in files)
+    if cache.analysis is not None and cache.analysis[0] == key:
+        cache.search_hits += 1
+        return cache.analysis[1]
+    parsed = _parsed_python(files, index.scope)
+    cache.search_paths = frozenset(files)
+    cache.analysis = key, parsed
+    return parsed
+
+
+def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | None = None) -> dict:
+    """Search an already-authorized HEAD inventory without executing source code.
+
+    The caller is responsible for authorization and policy filtering when creating
+    the inventory. Files with sensitive paths or privacy flags are withheld.
+    """
+    if (not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS
+            or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)):
+        raise ValueError("Consulta inválida ou longa demais.")
+    direction, query, prefix = _selector(query)
+    terms = _tokens(query)
+    if (not direction and not terms) or len(terms) > MAX_QUERY_TERMS:
+        raise ValueError("Consulta sem termos válidos ou com termos demais.")
+
+    sized_paths = [path for path in index.entries if len(path) <= MAX_PATH_CHARS]
+    path_limit = len(index.entries) - len(sized_paths)
+    paths = sorted(path for path in sized_paths if _safe_path(path))
+    privacy_path = len(sized_paths) - len(paths)
+    batch = snapshot.read_inventory(index, paths, cache=cache.blobs if cache is not None else None)
+    files = {}
+    withheld = 0
+    for path, text in sorted(batch.files.items()):
+        if privacy_flags({path: text}):
+            withheld += 1
+        else:
+            files[path] = text
+        if cache is not None:
+            cache.keep(index, path, files.get(path))
+
+    functions, definitions, bindings, imports, parse_counts = _search_bindings(index, files, cache)
+    lines_by_path = {path: physical_lines(text) for path, text in files.items()}
+    incoming = direction == "callers"
+    if direction:
+        # The opposite end of a relation need not spell the query, especially for aliases.
+        stable = {(p, n) for p, n in definitions if bindings[p].names.get(n) == ("definition", p, n)}
+        matched = {(p, n) for p, n in stable if (n.startswith(query) if prefix else n == query)}
+        sources = stable if incoming and matched else matched
+        seeded = {(p, definitions[p, n].lineno, n) for p, n in sources}
+        candidates = {}
+    else:
+        candidates, seeded = _text_candidates(lines_by_path, functions, terms)
+
+    named = _named_callers(query, seeded, bindings) if not direction else set()
+    unresolved = unrelated = 0
     examined_calls = 0
     relation_count = 0
     relations_limited = False
     unexamined_functions = 0
-    for source, lineno, name in sorted(seeded):
+    for source, lineno, name in _ordered(seeded, named):
         if relation_count >= MAX_RELATIONS:
             unexamined_functions += 1
             relations_limited = True
@@ -313,53 +276,71 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         node = definitions.get((source, name))
         if node is None or node.lineno != lineno:
             continue
-        for item, local in _function_calls(node, _function_locals(node)):
+        priority = (source, lineno, name) in named
+        scope = _CallScope(bindings[source], source, node, imports)
+        for item, local in _function_calls(node, scope):
             if relation_count >= MAX_RELATIONS:
                 relations_limited = True
                 break
             examined_calls += 1
-            target = None
-            if isinstance(item.func, ast.Name) and item.func.id not in local:
-                binding = bindings[source].get(item.func.id)
-                if binding and binding[0] == "definition":
-                    target = (binding[1], binding[2])
-            elif (isinstance(item.func, ast.Attribute) and isinstance(item.func.value, ast.Name)
-                  and item.func.value.id not in local):
-                binding = bindings[source].get(item.func.value.id)
-                if binding and binding[0] == "module":
-                    target = (binding[1], item.func.attr)
-            if target and bindings[target[0]].get(target[1]) != ("definition", *target):
+            target = scope.function_target(item, local)
+            if target and bindings[target[0]].names.get(target[1]) != ("definition", *target):
                 target = None
             definition = definitions.get(target) if target else None
             if definition is None:
                 unresolved += 1
                 continue
+            if incoming and target not in matched:
+                unrelated += 1
+                continue
             dest = (target[0], definition.lineno)
-            row = candidates.setdefault(dest, {"lexical": 0, "relations": set()})
+            key = (source, item.lineno) if incoming else dest
+            row = candidates.setdefault(key, {"lexical": 0, "relations": set()})
+            if incoming and "span" not in row:
+                end = item.func.end_col_offset if item.func.end_lineno == item.lineno else item.col_offset
+                row["span"] = item.col_offset, end
             relation = (source, item.lineno, *dest)
             if relation not in row["relations"]:
                 row["relations"].add(relation)
+                if priority:
+                    row.setdefault("named", set()).add(relation)
                 relation_count += 1
 
-    rows = []
+    words = _IDENTIFIER.findall(query)
+    whole = words[0].casefold() if len(words) == 1 else None
+    ranked = []
     for (path, line), value in candidates.items():
-        relations = sorted(value["relations"])
-        relations = relations[:MAX_RELATIONS_PER_RESULT]
-        lexical = value["lexical"]
-        structural = len(value["relations"])
-        snippet = lines_by_path[path][line - 1]
-        rows.append({
+        exact = None
+        if value["lexical"] and whole:
+            matches = _IDENTIFIER.finditer(lines_by_path[path][line - 1])
+            exact = next((m.span() for m in matches if m.group().casefold() == whole), None)
+        score = value["lexical"] + (2 if value["relations"] else 0)
+        # Whole lexical hits still lead. A direct call from the requested function
+        # is stronger evidence than a partial name such as checkout_preview.
+        tier = 0 if exact else 1 if value.get("named") else 2
+        ranked.append((tier, -score, path, line, exact))
+
+    # Path and line uniquely identify a candidate. Materialize only the visible snippets.
+    ranked.sort()
+    returned = []
+    for tier, negative_score, path, line, exact in ranked[:MAX_RESULTS]:
+        value = candidates[path, line]
+        relations = _ordered(value["relations"], value.get("named"))[:MAX_RELATIONS_PER_RESULT]
+        source_line = lines_by_path[path][line - 1]
+        offset = _snippet_offset(source_line, terms, exact or _call_span(source_line, value.get("span")))
+        returned.append({
             "path": path, "oid": index.entries[path].oid, "start_line": line, "end_line": line,
-            "snippet": _safe_line(snippet[:MAX_SNIPPET_CHARS]),
-            "snippet_truncated": len(snippet) > MAX_SNIPPET_CHARS,
-            "score": lexical + (2 if structural else 0),
-            "signals": {"lexical": lexical, "structural": structural},
+            "snippet": _safe_line(source_line[offset:offset + MAX_SNIPPET_CHARS]),
+            "snippet_start_column": offset + 1,
+            "snippet_truncated": len(source_line) > MAX_SNIPPET_CHARS,
+            "exact_match": exact is not None,
+            **({"called_by_match": True} if tier == 1 else {}),
+            "score": -negative_score,
+            "signals": {"lexical": value["lexical"], "structural": len(value["relations"])},
             "relations": [{"kind": "calls", "source_path": src, "source_line": src_line,
                            "target_path": dest, "target_line": dest_line}
                           for src, src_line, dest, dest_line in relations],
         })
-    rows.sort(key=lambda row: (-row["score"], row["path"], row["start_line"]))
-    returned = rows[:MAX_RESULTS]
     omitted_relations = relation_count - sum(len(row["relations"]) for row in returned)
     coverage = {
         "eligible_files": len(index.entries), "read_files": len(batch.files),
@@ -371,12 +352,15 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
         **parse_counts, "seeded_functions": len(seeded), "examined_calls": examined_calls,
         "unresolved_calls": unresolved, "relations": relation_count,
         "relations_limit_reached": relations_limited, "unexamined_functions": unexamined_functions,
-        "omitted_relations": omitted_relations, "candidate_results": len(rows),
-        "returned_results": len(returned), "omitted_results": max(0, len(rows) - MAX_RESULTS),
+        "omitted_relations": omitted_relations, "candidate_results": len(ranked),
+        "returned_results": len(returned), "omitted_results": max(0, len(ranked) - MAX_RESULTS),
         "skipped": dict(sorted(batch.skipped.items())),
     }
+    if direction:
+        coverage.update(matched_functions=len(matched), unrelated_calls=unrelated)
     return {
         "mode": "offline_hybrid_search", "commit": index.commit,
+        **({"direction": direction} if direction else {}),
         "scope": index.scope if _safe_path(index.scope) else "[caminho oculto]",
         "results": returned, "coverage": coverage,
         "limits": {"query_chars": MAX_QUERY_CHARS, "query_terms": MAX_QUERY_TERMS,
@@ -391,4 +375,33 @@ def search_index(index: snapshot.Inventory, query: str) -> dict:
             "Resolução estática não prova execução; métodos, closures, imports dinâmicos e dependências externas não são modelados.",
             "O filtro de privacidade usa heurísticas e não garante a ausência de dados sensíveis.",
         ],
+    }
+
+
+def search_locations(report: dict) -> dict:
+    """Encode the ordered, already filtered hits and visible edges without copying source text."""
+    paths = {}
+    direction = report.get("direction", "text")
+    incoming = direction == "callers"
+
+    def point(path, line):
+        return [paths.setdefault(path, len(paths)), line]
+
+    results = []
+    for hit in report["results"]:
+        row = {"at": point(hit["path"], hit["start_line"])}
+        for signal in ("exact_match", "called_by_match"):
+            if hit.get(signal):
+                row[signal] = True
+        if hit["relations"]:
+            # Incoming results are call sites. Other results are destinations.
+            if incoming:
+                row["calls"] = [point(edge["target_path"], edge["target_line"]) for edge in hit["relations"]]
+            else:
+                row["callers"] = [point(edge["source_path"], edge["source_line"]) for edge in hit["relations"]]
+        results.append(row)
+    return {
+        "view": "anaconda-search-locations-v1", "commit": report["commit"], "scope": report["scope"],
+        "direction": direction, "paths": list(paths), "results": results,
+        "coverage": report["coverage"], "limits": report["limits"],
     }

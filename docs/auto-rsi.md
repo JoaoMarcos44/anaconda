@@ -1,6 +1,6 @@
 # Auto-RSI: guia do operador
 
-O auto-RSI propõe patches para o próprio ANACONDA a partir de métricas agregadas e mede cada candidato com um avaliador congelado. Uma guarda decide se o candidato supera a base. Nenhum candidato é aplicado automaticamente. O patch aceito fica `VALIDADO` no ledger e não é aplicado, commitado nem enviado. A aplicação depende sempre de revisão humana.
+O auto-RSI propõe patches para o próprio ANACONDA a partir de métricas agregadas e mede cada candidato com um avaliador congelado. Uma guarda decide se o candidato supera a base. Antes de aplicar um diff até mesmo no worktree descartável, a CLI o exibe e exige aprovação humana vinculada ao SHA-256. O patch aceito fica `VALIDADO` no ledger e não é aplicado ao repositório principal, commitado nem enviado. A aplicação final depende de uma segunda revisão humana.
 
 Este guia descreve o comportamento da CLI. Os detalhes internos, como a guarda, o orçamento e o bloqueio, estão em `anaconda_harness/rsi.py`.
 
@@ -13,15 +13,17 @@ Este guia descreve o comportamento da CLI. Os detalhes internos, como a guarda, 
 
 ### Selar o conjunto
 
-Ainda não existe subcomando para selar o conjunto. Use a função `selar_conjunto` pelo Python do ambiente virtual, sempre pelo caminho absoluto do executável:
+Ainda não existe subcomando para selar o conjunto. Use a função `seal_dataset` pelo Python do ambiente virtual, sempre pelo caminho absoluto do executável:
 
 ```powershell
-C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from anaconda_harness.rsi import selar_conjunto; print(selar_conjunto(Path(r'PASTA')))"
+C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from anaconda_harness.rsi import seal_dataset; print(seal_dataset(Path(r'PASTA')))"
 ```
 
-O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. Selar de novo reescreve o manifesto e muda o `manifesto_sha256` que o diário registra na entrada `base` de cada execução. Se a pasta for selada de novo durante uma execução, a conferência seguinte do manifesto levanta `IntegridadeViolada`, o ciclo é interrompido e o diário grava uma entrada `abortado`. Execuções feitas antes e depois de uma nova selagem não são comparáveis. Sele uma vez e não altere a pasta depois disso.
+O nome anterior `selar_conjunto` continua disponível. O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. Selar de novo reescreve o manifesto e muda o `manifesto_sha256` que o diário registra na entrada `base` de cada execução. Se a pasta for selada de novo durante uma execução, a conferência seguinte do manifesto levanta `IntegrityViolation` (alias `IntegridadeViolada`), o ciclo é interrompido e o diário grava uma entrada `abortado`. Execuções feitas antes e depois de uma nova selagem não são comparáveis. Sele uma vez e não altere a pasta depois disso.
 
 ## Rodar o ciclo
+
+Também é possível usar `anaconda rsi cycle` com as mesmas opções e confirmações de `anaconda rsi ciclo`.
 
 ```shell
 anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness --authorized
@@ -31,12 +33,12 @@ anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness 
 
 | Opção | Padrão | Efeito |
 | --- | --- | --- |
-| `--max-ciclos N` | `3` | Número máximo de ciclos. |
+| `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
-| `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
-| `--prazo S` | `7200` | Prazo total em segundos. |
-| `--usd-por-mtok USD` | estimativa conservadora de `rsi.py` | Preço por milhão de tokens usado na estimativa de custo. |
-| `--max-saida N` | `32000` (`MAX_SAIDA_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
+| `--max-cost USD` ou `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
+| `--deadline S` ou `--prazo S` | `7200` | Prazo total em segundos. |
+| `--usd-per-mtok USD` ou `--usd-por-mtok USD` | estimativa conservadora de `rsi.py` | Preço por milhão de tokens usado na estimativa de custo. |
+| `--max-output N` ou `--max-saida N` | `32000` (`MAX_OUTPUT_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
 | `--provider` | `claude-code` | Provedor do patch: `claude-code` ou `codex`. |
 | `--model ID` | modelo padrão do provedor | Modelo solicitado. |
 | `--blue` | desligado | Solicitar o programa Daybreak Blue. |
@@ -48,17 +50,18 @@ Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o 
 Digite RSI para iniciar:
 ```
 
-Qualquer outra resposta, ou a entrada fechada, cancela com código 1 e nada é enviado. Ao final, o comando mostra o motivo da parada, as métricas da base, os tokens e o custo somados e uma linha por ciclo com o ID do patch, o estado e os motivos de rejeição.
+Qualquer outra resposta, ou a entrada fechada, cancela com código 1 e nada é enviado. Depois de cada resposta válida do provedor, a CLI mostra uma representação segura do diff e seu SHA-256. O operador precisa digitar `EXECUTAR <12 primeiros caracteres do SHA-256>` para autorizar aquele conteúdo exato no worktree descartável. Uma resposta diferente recusa o candidato antes de aplicar o diff, rodar a suíte ou iniciar o avaliador. Ao final, o comando mostra o motivo da parada, as métricas da base, os tokens e o custo somados e uma linha por ciclo com o ID do patch, o estado e os motivos de rejeição.
 
 ## Consultar o diário
 
 ```shell
 anaconda rsi status --ledger-dir .anaconda
+anaconda rsi status --ledger-dir .anaconda --format json
 ```
 
 Cada execução registra entradas encadeadas por hash em `.anaconda/rsi/diario.jsonl`, dentro do diretório informado em `--ledger-dir`. O comando confere a cadeia inteira. Se ela estiver íntegra, mostra o total de entradas e as dez últimas, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
 
-Se alguma linha foi alterada, removida ou reordenada, a saída começa com `Diário RSI: ADULTERADO` e o comando termina com código 1. Nesse caso, trate as execuções registradas como não confiáveis e não aplique os patches delas sem nova validação.
+Se a sequência ou os hashes divergirem, a saída começa com `Diário RSI: ADULTERADO` e o comando termina com código 1. Em JSON, `status` vale `invalid` quando a cadeia diverge e `unreadable` quando o arquivo não pode ser lido. Em caso de sucesso, inclui `total`, as últimas entradas em `recent` e o hash da última entrada em `last_sha256`, nulo quando não há entradas. Guarde uma cópia desse hash fora do diário para comparar com uma leitura posterior da mesma execução. A cadeia por si só não detecta a perda de entradas no fim do arquivo.
 
 ## Estados do patch
 
@@ -70,7 +73,7 @@ PROPOSTO → VALIDADO → APLICADO
 ```
 
 - `PROPOSTO`: a intenção foi registrada antes de qualquer ação. Um patch que ficou nesse estado indica uma execução interrompida.
-- `REJEITADO`: o diff foi recusado pela validação, pelos testes ou pela guarda. Os motivos ficam no ledger e no diário.
+- `REJEITADO`: o diff foi recusado pela validação, pela revisão humana anterior à execução, pelos testes ou pela guarda. Os motivos ficam no ledger e no diário.
 - `VALIDADO`: o candidato passou nos testes e a guarda o aceitou. Ele fica à espera de revisão e não é aplicado, commitado nem enviado.
 - `APLICADO`: um humano aplicou o patch na árvore de trabalho, sem commit.
 - `DESCARTADO`: um humano descartou o patch validado.
@@ -95,7 +98,7 @@ anaconda aplicar patch_<32 hexadecimais> --repo . --ledger-dir .anaconda --yes-i
 
 ## Limitações
 
-Não há isolamento de rede nem de sistema de arquivos. Os testes e o avaliador executam o código do candidato na máquina local, com ambiente mínimo, diretório de trabalho num worktree descartável e prazo. Isso limita danos acidentais, mas não contém um patch malicioso.
+Não há isolamento de rede nem de sistema de arquivos. Depois da revisão e aprovação explícita do diff concreto, os testes e o avaliador executam o código do candidato na máquina local, com ambiente mínimo, diretório de trabalho num worktree descartável e prazo. Isso limita danos acidentais, mas não contém um patch malicioso que o operador aprove.
 
 O código do candidato roda no mesmo processo do avaliador. Um candidato pode, em princípio, interferir na própria medição. O hash do avaliador congelado e o selo do conjunto detectam alterações em disco, mas não em memória.
 
@@ -116,7 +119,7 @@ A revisão humana é obrigatória. A guarda aceita um candidato com base nas mé
 
 ## Módulos congelados na prática
 
-O avaliador mede, além do braço `anaconda`, três braços de referência: `arquivo_alvo`, `todos_arquivos` e `grep_janela`. Depois de medir um candidato, o ciclo compara os agregados desses braços com os da base por igualdade exata. Qualquer diferença rejeita o candidato com `REGUA_ALTERADA`. Os três braços contam e recortam linhas com `slicing.physical_lines`, então um patch que mude essa função muda a régua e é rejeitado. Na prática, ela está congelada, mesmo fora da lista de protegidos. O avaliador também importa `experiment_data.fixture_repository` para montar o repositório do braço `anaconda`. Ela não entra nos braços de referência. Se um patch a quebrar, o braço `anaconda` falha ou o avaliador nem carrega, e o candidato não supera a base.
+O avaliador mede, além do braço `anaconda`, três braços de referência: `arquivo_alvo`, `todos_arquivos` e `grep_janela`. Depois de medir um candidato, o ciclo compara os agregados desses braços com os da base por igualdade exata. Qualquer diferença rejeita o candidato com `SCALE_CHANGED` (alias `REGUA_ALTERADA`). Os três braços contam e recortam linhas com `slicing.physical_lines`, então um patch que mude essa função muda a régua e é rejeitado. Na prática, ela está congelada, mesmo fora da lista de protegidos. O avaliador também importa `experiment_data.fixture_repository` para montar o repositório do braço `anaconda`. Ela não entra nos braços de referência. Se um patch a quebrar, o braço `anaconda` falha ou o avaliador nem carrega, e o candidato não supera a base.
 
 ## Arquivos protegidos
 

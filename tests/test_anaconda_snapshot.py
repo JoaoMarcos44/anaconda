@@ -3,7 +3,6 @@
 from dataclasses import FrozenInstanceError
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import threading
 import time
@@ -11,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from anaconda_harness import executables, snapshot
+from anaconda_harness import executables, snapshot, updater
 
 
 def test_git_executable_uses_absolute_path_entries_without_cwd_or_batch_shims(
@@ -81,19 +80,21 @@ def test_git_executable_rejects_checkout_target_but_allows_external_symlink(
 
 
 def test_git_environment_overrides_repository_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
-    monkeypatch.setenv("GIT_CONFIG_KEY_2", "core.fsmonitor")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_2", "untrusted-helper")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "4")
+    monkeypatch.setenv("GIT_CONFIG_KEY_3", "core.fsmonitor")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_3", "untrusted-helper")
 
     env = snapshot._environment()
 
-    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert env["GIT_CONFIG_COUNT"] == "3"
     assert env["GIT_CONFIG_KEY_0"] == "core.fsmonitor"
     assert env["GIT_CONFIG_VALUE_0"] == "false"
     assert env["GIT_CONFIG_KEY_1"] == "core.hooksPath"
     assert env["GIT_CONFIG_VALUE_1"] == os.devnull
-    assert "GIT_CONFIG_KEY_2" not in env
-    assert "GIT_CONFIG_VALUE_2" not in env
+    assert env["GIT_CONFIG_KEY_2"] == "maintenance.auto"
+    assert env["GIT_CONFIG_VALUE_2"] == "false"
+    assert "GIT_CONFIG_KEY_3" not in env
+    assert "GIT_CONFIG_VALUE_3" not in env
 
 
 def test_snapshot_git_processes_use_the_selected_absolute_executable(
@@ -153,18 +154,23 @@ def commit(repo: Path) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for key in tuple(os.environ):
-        if key.startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
     git(repo, "config", "core.autocrlf", "false")
     return repo
+
+
+@pytest.mark.parametrize("environment", [os.environ.copy, snapshot._environment, updater._environment],
+                         ids=["fixtures", "snapshot", "updater"])
+def test_isolated_git_disables_maintenance_without_editing_config(repo, environment):
+    git(repo, "config", "--local", "maintenance.auto", "true")
+    value = subprocess.check_output(
+        ["git", "-C", str(repo), "config", "--bool", "--get", "maintenance.auto"], env=environment(),
+    )
+    assert value.strip() == b"false"
+    assert git(repo, "config", "--local", "--get", "maintenance.auto").strip() == b"true"
 
 
 def test_capture_uses_only_resolved_commit_and_preserves_utf8(repo: Path) -> None:

@@ -1,4 +1,4 @@
-"""Nomes Python que o alvo usa e o próprio arquivo não define: nome, espécie e origem do import."""
+"""Report Python names used by a target but undefined in its file."""
 
 import pytest
 
@@ -122,7 +122,7 @@ def test_unproven_target_returns_none(source):
     assert target_closure_dependencies(source, "alvo") is None
 
 
-DEPENDENCIAS = ("import math\n"
+DEPENDENCIES = ("import math\n"
                 "BASE = 2\n"
                 "LIMITE = BASE * 10\n"
                 "OUTRO = 'FORA'\n"
@@ -134,27 +134,27 @@ DEPENDENCIAS = ("import math\n"
 
 
 def test_dependency_rows_of_a_constant_closes_its_initializers():
-    rows = dependency_rows(DEPENDENCIAS, "LIMITE")
-    assert set(rows) == _lines(DEPENDENCIAS, "BASE = 2", "LIMITE = BASE * 10")
+    rows = dependency_rows(DEPENDENCIES, "LIMITE")
+    assert set(rows) == _lines(DEPENDENCIES, "BASE = 2", "LIMITE = BASE * 10")
 
 
 def test_dependency_rows_of_a_whole_class_brings_its_base():
-    rows = dependency_rows(DEPENDENCIAS, "Filho")
-    expected = _lines(DEPENDENCIAS, "class Pai:", "class Filho(Pai):", "    def medir(self):",
+    rows = dependency_rows(DEPENDENCIES, "Filho")
+    expected = _lines(DEPENDENCIES, "class Pai:", "class Filho(Pai):", "    def medir(self):",
                       "        return math.ceil(LIMITE)")
     assert expected <= rows.keys()
     assert "FORA" not in "\n".join(rows.values())
 
 
 def test_dependency_rows_of_function_and_method_use_the_target_closure():
-    assert dependency_rows(DEPENDENCIAS, "calcular") == _target_closure(DEPENDENCIAS, "calcular")[0]
-    assert dependency_rows(DEPENDENCIAS, "Filho.medir") == _target_closure(DEPENDENCIAS, "Filho.medir")[0]
-    assert dependency_rows(DEPENDENCIAS, "Filho.medir")
+    assert dependency_rows(DEPENDENCIES, "calcular") == _target_closure(DEPENDENCIES, "calcular")[0]
+    assert dependency_rows(DEPENDENCIES, "Filho.medir") == _target_closure(DEPENDENCIES, "Filho.medir")[0]
+    assert dependency_rows(DEPENDENCIES, "Filho.medir")
 
 
 @pytest.mark.parametrize("name", ["inexistente", "math", "Filho.nada", ""])
 def test_dependency_rows_is_empty_for_unknown_or_imported_names(name):
-    assert dependency_rows(DEPENDENCIAS, name) == {}
+    assert dependency_rows(DEPENDENCIES, name) == {}
 
 
 def test_dotted_module_import_resolves_the_longest_imported_path():

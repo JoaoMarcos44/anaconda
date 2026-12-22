@@ -1,282 +1,319 @@
-"""Modo implementação com patch: preparar o pedido, validar a resposta em worktree e aplicar após revisão humana."""
+"""Prepare and validate a patch, then apply it after human review."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import re
 import sys
 
 from . import claude_code, codex
-from .ledger import patch_attempt, patch_record, patches, transicionar_patch, verificar_patch
+from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .locking import audit_lock
-from .patch_prompt import PATCH_SCHEMA, RespostaPatch, extrair_resposta, montar_pedido
-from .patching import Limites, Validacao, motivos_aplicado, validar_patch
+from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
+from .patching import Limits, Validation, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
-from .sandbox_git import Desfecho, _git, aplicar_patch, com_worktree, executar
+from .sandbox_git import Outcome, _git, apply_patch, with_worktree, execute
 from .snapshot import inventory, read_inventory, repository_root
 
 
-PRAZO_TESTES_S = 300.0
-BYTES_POR_TOKEN = 4  # estimativa grosseira de custo antes do envio
-TETO_SAIDA_REGISTRO = 4000
-_ALVO_TESTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*(?:::[A-Za-z0-9_\[\]-]+)*\Z")
+TEST_TIMEOUT_S = 300.0
+BYTES_PER_TOKEN = 4  # Rough cost estimate before submission.
+RECORD_OUTPUT_LIMIT = 4000
+_TEST_TARGET = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*(?:::[A-Za-z0-9_\[\]-]+)*\Z")
 _ID = re.compile(r"patch_[0-9a-f]{32}\Z")
-_CURTO = re.compile(r"[0-9a-f]{8}\Z")
+_SHORT = re.compile(r"[0-9a-f]{8}\Z")
 
 
 @dataclass(frozen=True)
-class Preparo:
-    raiz: Path
+class Preparation:
+    root: Path
     commit: str
-    pedido: str
+    request: str
     prompt: str
-    alvos: tuple[str, ...]
-    inventario: frozenset[str]
-    politica: ScopePolicy
-    testes: tuple[str, ...]
+    targets: tuple[str, ...]
+    inventory: frozenset[str]
+    policy: ScopePolicy
+    tests: tuple[str, ...]
 
     @property
     def bytes(self) -> int:
         return len(self.prompt.encode("utf-8"))
 
     @property
-    def tokens_estimados(self) -> int:
-        return -(-self.bytes // BYTES_POR_TOKEN)
+    def estimated_tokens(self) -> int:
+        return -(-self.bytes // BYTES_PER_TOKEN)
 
 
 @dataclass(frozen=True)
-class Resultado:
+class Result:
     patch_id: str
-    estado: str
-    motivos: tuple[str, ...]
+    state: str
+    reasons: tuple[str, ...]
     diff: str
-    resposta: RespostaPatch | None
-    testes: dict | None
+    response: PatchResponse | None
+    tests: dict | None
 
 
-def _sha(texto: str) -> str:
-    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def id_curto(patch_id: str) -> str:
+def short_id(patch_id: str) -> str:
     return patch_id[len("patch_"):len("patch_") + 8]
 
 
-def _alvos_teste(testes) -> tuple[str, ...]:
-    for alvo in testes:
-        caminho = alvo.partition("::")[0]
-        if not _ALVO_TESTE.match(alvo) or ".." in caminho.split("/"):
-            raise ValueError(f"Alvo de teste inválido: {alvo[:80]!r}. Use caminhos relativos do repositório.")
-    return tuple(dict.fromkeys(testes))
+def _test_targets(tests) -> tuple[str, ...]:
+    for target in tests:
+        path = target.partition("::")[0]
+        if not _TEST_TARGET.match(target) or ".." in path.split("/"):
+            raise ValueError(f"Alvo de teste inválido: {target[:80]!r}. Use caminhos relativos do repositório.")
+    return tuple(dict.fromkeys(tests))
 
 
-def preparar(repo: Path, scope: str, data_dir: Path, pedido: str, testes=(), *,
-             include_config: bool = False) -> Preparo:
-    """Lê os alvos do inventário autorizado em HEAD e monta o prompt; nada é enviado aqui."""
-    raiz = repository_root(repo)
-    politica = policy_for(data_dir, raiz)
-    if not politica.allow_send:
+def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
+             include_config: bool = False) -> Preparation:
+    """Build a prompt from authorized targets at HEAD without sending it."""
+    root = repository_root(repo)
+    policy = policy_for(data_dir, root)
+    if not policy.allow_send:
         raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
-    if not politica.includes(scope):
+    if not policy.includes(scope):
         raise ValueError("O escopo solicitado está fora da política deste repositório.")
-    testes = _alvos_teste(testes)
-    indice = inventory(raiz, scope, permits=politica.includes, include_config=include_config)
-    alvos = read_inventory(indice, sorted(indice.entries)).files
-    if not alvos:
+    tests = _test_targets(tests)
+    index = inventory(root, scope, permits=policy.includes, include_config=include_config)
+    targets = read_inventory(index, sorted(index.entries)).files
+    if not targets:
         raise ValueError("Nenhum arquivo legível no escopo autorizado.")
-    geral = inventory(raiz, ".", permits=politica.includes, include_config=include_config)
-    if geral.commit != indice.commit:
+    overall = inventory(root, ".", permits=policy.includes, include_config=include_config)
+    if overall.commit != index.commit:
         raise ValueError("O commit mudou durante a seleção. Repita o pedido.")
-    mapa = "\n".join(sorted(geral.entries))
-    prompt = montar_pedido(pedido, alvos, {}, mapa, True)
-    return Preparo(raiz, indice.commit, pedido, prompt, tuple(sorted(alvos)), frozenset(geral.entries),
-                   politica, testes)
+    mapping = "\n".join(sorted(overall.entries))
+    prompt = build_request(request, targets, {}, mapping, True)
+    return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset(overall.entries),
+                   policy, tests)
 
 
-def enviar(prompt: str, provider: str, model: str, blue: bool) -> Reply:
-    """Mesmo transporte da conversa: Claude Code sem ferramentas ou Codex com o schema do patch."""
+def send(prompt: str, provider: str, model: str, blue: bool) -> Reply:
+    """Use the conversation transport with tools disabled in Claude Code or the patch schema in Codex."""
     if provider == "claude-code":
         reply = claude_code.complete(prompt, model, authorized=True)
     else:
-        nativo: dict = {}
-        texto, uso = codex.complete(prompt, model, blue, schema=PATCH_SCHEMA, execution=nativo)
-        reply = Reply(texto, uso, nativo)
+        native: dict = {}
+        text, usage = codex.complete(prompt, model, blue, schema=PATCH_SCHEMA, execution=native)
+        reply = Reply(text, usage, native)
     finish(reply, model)
     if reply.execution["identity_status"] == "mismatch":
         require_identity(model, reply.execution)
     return reply
 
 
-def _teste_novo(caminho: str) -> bool:
-    nome = caminho.rpartition("/")[2]
-    return nome.endswith(".py") and (nome.startswith("test_") or nome.endswith("_test.py"))
+def _new_test(path: str) -> bool:
+    name = path.rpartition("/")[2]
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
-def _motivos_escopo(validacao: Validacao, preparo: Preparo) -> list[str]:
-    motivos = []
-    for caminho in validacao.arquivos:
-        if caminho in preparo.inventario:
-            if caminho not in preparo.alvos:
-                motivos.append(f"arquivo fora dos alvos do pedido: {caminho}")
-        elif not _teste_novo(caminho):
-            motivos.append(f"arquivo novo que não é teste: {caminho}")
-    return motivos
+def _scope_reasons(validation: Validation, preparation: Preparation) -> list[str]:
+    reasons = []
+    for path in validation.files:
+        if path in preparation.inventory:
+            if path not in preparation.targets:
+                reasons.append(f"arquivo fora dos alvos do pedido: {path}")
+        elif not _new_test(path):
+            reasons.append(f"arquivo novo que não é teste: {path}")
+    return reasons
 
 
-def _desfecho(d: Desfecho, comando=None) -> dict:
-    registro = {**asdict(d), "saida": d.saida[-TETO_SAIDA_REGISTRO:]}
-    return registro if comando is None else {"comando": list(comando), **registro}
+def _outcome(d: Outcome, command=None) -> dict:
+    # Keep the field names of previously stored patch receipts.
+    record = {"codigo": d.code, "saida": d.output[-RECORD_OUTPUT_LIMIT:],
+              "tempo": d.elapsed, "estourou_prazo": d.timed_out}
+    return record if command is None else {"comando": list(command), **record}
 
 
-def _blocos_de(diff: str, caminhos) -> str:
-    """Só os blocos `diff --git` dos caminhos pedidos, com o caminho lido como em _arquivos_diff."""
-    alvo, partes, incluir = set(caminhos), [], False
-    for linha in diff.splitlines(keepends=True):
-        if linha.startswith("diff --git "):
-            cabeca = linha.rstrip("\r\n")
-            incluir = cabeca.startswith("diff --git a/") and cabeca.split(" b/", 1)[1] in alvo
-        if incluir:
-            partes.append(linha)
-    return "".join(partes)
+def _blocks_of(diff: str, paths) -> str:
+    """Select the requested diff blocks using the same path convention as _diff_files."""
+    target, parts, include = set(paths), [], False
+    for line in diff.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            head = line.rstrip("\r\n")
+            include = head.startswith("diff --git a/") and head.split(" b/", 1)[1] in target
+        if include:
+            parts.append(line)
+    return "".join(parts)
 
 
-def _red_na_base(preparo: Preparo, diff: str, testes_novos: list[str]) -> tuple[list[str], dict]:
-    """Os testes novos, sozinhos sobre o commit base, precisam falhar (código 1) ou não coletar (código 2)."""
-    comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *testes_novos]
-    with com_worktree(preparo.raiz, preparo.commit) as worktree:
-        aplicado = aplicar_patch(worktree, _blocos_de(diff, testes_novos))
-        if aplicado.codigo != 0 or aplicado.estourou_prazo:
-            return ["git apply dos testes novos falhou no worktree da base"], {"aplicacao_base": _desfecho(aplicado)}
-        base = executar(comando, worktree, PRAZO_TESTES_S)
-    extras = {"testes_base": _desfecho(base, comando)}
-    if base.estourou_prazo:
-        return [f"testes novos na base excederam o prazo de {PRAZO_TESTES_S:.0f} s"], extras
-    if base.codigo == 0:
+def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str]) -> tuple[list[str], dict]:
+    """New tests alone must fail on the baseline (exit 1) or fail collection (exit 2)."""
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *new_tests]
+    with with_worktree(root, commit) as worktree:
+        applied = apply_patch(worktree, _blocks_of(diff, new_tests))
+        if applied.code != 0 or applied.timed_out:
+            return ["git apply dos testes novos falhou no worktree da base"], {"aplicacao_base": _outcome(applied)}
+        base = execute(command, worktree, TEST_TIMEOUT_S)
+    extras = {"testes_base": _outcome(base, command)}
+    if base.timed_out:
+        return [f"testes novos na base excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
+    if base.code == 0:
         return ["teste novo não falha na base (sem RED)"], extras
-    if base.codigo not in (1, 2):
-        return [f"testes novos na base terminaram com código {base.codigo}, não com RED (1 ou 2)"], extras
+    if base.code not in (1, 2):
+        return [f"testes novos na base terminaram com código {base.code}, não com RED (1 ou 2)"], extras
     return [], extras
 
 
-def _verificar_em_worktree(preparo: Preparo, diff: str, novos: list[str]) -> tuple[list[str], dict]:
-    alvos = [*preparo.testes, *(c for c in novos if c not in preparo.testes)]
-    if not alvos:
+def _verification_targets(tests, new: list[str]) -> tuple[list[str], list[str]]:
+    targets = [*tests, *(c for c in new if c not in tests)]
+    return targets, [c for c in new if _new_test(c) and c not in tests]
+
+
+def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
+                            new: list[str]) -> tuple[list[str], dict]:
+    targets, new_tests = _verification_targets(tests, new)
+    if not targets:
         return ["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"], {}
-    testes_novos = [c for c in novos if _teste_novo(c) and c not in preparo.testes]
     extras_base: dict = {}
-    if testes_novos:
-        motivos, extras_base = _red_na_base(preparo, diff, testes_novos)
-        if motivos:
-            return motivos, extras_base
-    motivos, extras = _green_no_candidato(preparo, diff, alvos)
-    return motivos, {**extras_base, **extras}
+    if new_tests:
+        reasons, extras_base = _red_on_base(root, commit, diff, new_tests)
+        if reasons:
+            return reasons, extras_base
+    reasons, extras = _green_on_candidate(root, commit, diff, targets)
+    return reasons, {**extras_base, **extras}
 
 
-def _green_no_candidato(preparo: Preparo, diff: str, alvos: list[str]) -> tuple[list[str], dict]:
-    comando = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *alvos]
-    with com_worktree(preparo.raiz, preparo.commit) as worktree:
-        aplicado = aplicar_patch(worktree, diff)
-        if aplicado.codigo != 0 or aplicado.estourou_prazo:
-            return ["git apply --check falhou no worktree descartável"], {"aplicacao": _desfecho(aplicado)}
-        if motivos := motivos_aplicado(worktree, diff):
-            return motivos, {"aplicacao": _desfecho(aplicado)}
-        testes = executar(comando, worktree, PRAZO_TESTES_S)
-    extras = {"testes": _desfecho(testes, comando)}
-    if testes.estourou_prazo:
-        return [f"testes excederam o prazo de {PRAZO_TESTES_S:.0f} s"], extras
-    if testes.codigo != 0:
-        return [f"testes reprovados (código {testes.codigo})"], extras
+def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str]) -> tuple[list[str], dict]:
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets]
+    with with_worktree(root, commit) as worktree:
+        applied = apply_patch(worktree, diff)
+        if applied.code != 0 or applied.timed_out:
+            return ["git apply --check falhou no worktree descartável"], {"aplicacao": _outcome(applied)}
+        if reasons := applied_reasons(worktree, diff):
+            return reasons, {"aplicacao": _outcome(applied)}
+        tests = execute(command, worktree, TEST_TIMEOUT_S)
+    extras = {"testes": _outcome(tests, command)}
+    if tests.timed_out:
+        return [f"testes excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
+    if tests.code != 0:
+        return [f"testes reprovados (código {tests.code})"], extras
     return [], extras
 
 
-def _avaliar(preparo: Preparo, texto: str) -> tuple[list[str], str, RespostaPatch | None, dict]:
+def _evaluate(preparation: Preparation, text: str) -> tuple[list[str], str, PatchResponse | None, dict]:
     try:
-        resposta = extrair_resposta(texto)
+        response = extract_response(text)
     except ValueError as exc:
         return [str(exc)], "", None, {}
-    validacao = validar_patch(resposta.patch, preparo.inventario, preparo.politica, Limites())
-    motivos = [*validacao.motivos, *_motivos_escopo(validacao, preparo)]
-    if motivos:
-        return motivos, resposta.patch, resposta, {}
-    novos = [c for c in validacao.arquivos if c not in preparo.inventario]
-    motivos, extras = _verificar_em_worktree(preparo, resposta.patch, novos)
-    return motivos, resposta.patch, resposta, extras
+    validation = validate_patch(response.patch, preparation.inventory, preparation.policy, Limits())
+    reasons = [*validation.reasons, *_scope_reasons(validation, preparation)]
+    if reasons:
+        return reasons, response.patch, response, {}
+    new = [c for c in validation.files if c not in preparation.inventory]
+    targets, _ = _verification_targets(preparation.tests, new)
+    if not targets:
+        return (["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"],
+                response.patch, response, {})
+    return [], response.patch, response, {
+        "testes_solicitados": list(preparation.tests),
+        "arquivos_novos": new,
+    }
 
 
-def implementar(preparo: Preparo, *, provider: str, model: str, blue: bool, data_dir: Path) -> Resultado:
-    """Envia o pedido já confirmado, valida o patch e registra PROPOSTO→VALIDADO|REJEITADO."""
-    with audit_lock(data_dir), patch_attempt(data_dir, commit_base=preparo.commit, pedido_sha256=_sha(preparo.pedido),
-                                             arquivos=list(preparo.alvos)) as patch_id:
-        reply = enviar(preparo.prompt, provider, model, blue)
-        motivos, diff, resposta, extras = _avaliar(preparo, reply.text)
-        estado = "REJEITADO" if motivos else "VALIDADO"
-        desfechos = {"diff": diff, "motivos": motivos, "uso": reply.usage, **extras}
-        if resposta is not None:
-            desfechos["resposta"] = {"justificativa": resposta.justificativa, "testes_novos": list(resposta.testes_novos),
-                                     "riscos": list(resposta.riscos)}
-        campos = {"diff_sha256": _sha(diff)} if diff else {}
-        if estado == "VALIDADO":
-            campos["arquivos"] = _arquivos_diff(diff)
-        transicionar_patch(data_dir, patch_id, estado, recibo_provedor=reply.execution, desfechos=desfechos,
-                           motivo="; ".join(motivos)[:2000] or None, **campos)
-    return Resultado(patch_id, estado, tuple(motivos), diff, resposta, extras.get("testes"))
+def implement(preparation: Preparation, *, provider: str, model: str, blue: bool, data_dir: Path) -> Result:
+    """Send the request and validate the diff without applying or executing provider output."""
+    with audit_lock(data_dir), patch_attempt(data_dir, commit_base=preparation.commit, request_sha256=_sha(preparation.request),
+                                             files=list(preparation.targets)) as patch_id:
+        reply = send(preparation.prompt, provider, model, blue)
+        reasons, diff, response, extras = _evaluate(preparation, reply.text)
+        state = "REJEITADO" if reasons else "VALIDADO"
+        outcomes = {"diff": diff, "motivos": reasons, "uso": reply.usage, **extras}
+        if response is not None:
+            outcomes["resposta"] = {"justificativa": response.justificativa, "testes_novos": list(response.testes_novos),
+                                     "riscos": list(response.riscos)}
+        fields = {"diff_sha256": _sha(diff)} if diff else {}
+        if state == "VALIDADO":
+            fields["files"] = _diff_files(diff)
+        transition_patch(data_dir, patch_id, state, provider_receipt=reply.execution, outcomes=outcomes,
+                           reason="; ".join(reasons)[:2000] or None, **fields)
+    return Result(patch_id, state, tuple(reasons), diff, response, extras.get("testes"))
 
 
-def _arquivos_diff(diff: str) -> list[str]:
-    return [linha.split(" b/", 1)[1] for linha in diff.splitlines() if linha.startswith("diff --git a/")]
+def verify_after_review(data_dir: Path, repo: Path, patch_id: str) -> tuple[list[str], dict]:
+    """Run the candidate only after the user confirms review of this exact diff."""
+    with audit_lock(data_dir):
+        record, diff = validated_diff(data_dir, patch_id)
+        root = repository_root(repo)
+        if _head(root) != record["commit_base"]:
+            raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar.")
+        outcomes = record["desfechos"] or {}
+        # Older records already contain results from tests run during /implementar.
+        if "testes_solicitados" not in outcomes:
+            return [], {}
+        tests = outcomes.get("testes_solicitados")
+        new = outcomes.get("arquivos_novos")
+        if (not isinstance(tests, list) or not all(isinstance(c, str) for c in tests)
+                or not isinstance(new, list) or not all(isinstance(c, str) for c in new)):
+            raise ValueError("Falha de integridade: metadados de testes inválidos.")
+        reasons, extras = _verify_in_worktree(root, record["commit_base"], tests, diff, new)
+        if reasons:
+            updated = {**outcomes, **extras, "motivos": reasons}
+            transition_patch(data_dir, patch_id, "REJEITADO", expected_state="VALIDADO",
+                               outcomes=updated, reason="; ".join(reasons)[:2000])
+        return reasons, extras
 
 
-def resolver_id(data_dir: Path, texto: str) -> str:
-    if _ID.match(texto):
-        return texto
-    if not _CURTO.match(texto):
+def _diff_files(diff: str) -> list[str]:
+    return [line.split(" b/", 1)[1] for line in diff.splitlines() if line.startswith("diff --git a/")]
+
+
+def resolve_id(data_dir: Path, text: str) -> str:
+    if _ID.match(text):
+        return text
+    if not _SHORT.match(text):
         raise ValueError("Informe o ID do patch (patch_…) ou o ID curto de 8 caracteres. Consulte /patches.")
-    achados = [r["id"] for r in patches(data_dir, 1000) if id_curto(r["id"]) == texto]
-    if not achados:
+    findings = [r["id"] for r in patches(data_dir, 1000) if short_id(r["id"]) == text]
+    if not findings:
         raise ValueError("ID curto desconhecido. Consulte /patches.")
-    if len(achados) > 1:
-        raise ValueError(f"ID curto ambíguo ({len(achados)} patches). Use o ID completo.")
-    return achados[0]
+    if len(findings) > 1:
+        raise ValueError(f"ID curto ambíguo ({len(findings)} patches). Use o ID completo.")
+    return findings[0]
 
 
-def _head(raiz: Path) -> str:
-    saida = _git(raiz, ["rev-parse", "--verify", "HEAD^{commit}"])
-    if saida.codigo != 0:
+def _head(root: Path) -> str:
+    result = _git(root, ["rev-parse", "--verify", "HEAD^{commit}"])
+    if result.code != 0:
         raise ValueError("Não foi possível ler o HEAD do repositório.")
-    return saida.saida.strip()
+    return result.output.strip()
 
 
-def diff_validado(data_dir: Path, patch_id: str) -> tuple[dict, str]:
-    """Reconfere selo e sha256 do diff de um patch VALIDADO."""
-    registro = patch_record(data_dir, patch_id)
-    verificar_patch(registro)
-    if registro["estado"] != "VALIDADO":
-        raise ValueError(f"Só patches VALIDADO podem ser aplicados; este está {registro['estado']}.")
-    diff = (registro["desfechos"] or {}).get("diff")
-    if not isinstance(diff, str) or not diff or _sha(diff) != registro["diff_sha256"]:
+def validated_diff(data_dir: Path, patch_id: str) -> tuple[dict, str]:
+    """Recheck the record seal and diff SHA-256 for a validated patch."""
+    record = patch_record(data_dir, patch_id)
+    verify_patch(record)
+    if record["estado"] != "VALIDADO":
+        raise ValueError(f"Só patches VALIDADO podem ser aplicados; este está {record['estado']}.")
+    diff = (record["desfechos"] or {}).get("diff")
+    if not isinstance(diff, str) or not diff or _sha(diff) != record["diff_sha256"]:
         raise ValueError("Falha de integridade: o diff registrado diverge do sha256 validado.")
-    return registro, diff
+    return record, diff
 
 
-def _existentes_em_head(raiz: Path, arquivos: list[str]) -> list[str]:
-    if not arquivos:
+def _existing_in_head(root: Path, files: list[str]) -> list[str]:
+    if not files:
         return []
-    saida = _git(raiz, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *arquivos])
-    if saida.codigo != 0 or saida.estourou_prazo:
+    result = _git(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *files])
+    if result.code != 0 or result.timed_out:
         raise ValueError("Não foi possível listar os arquivos tocados em HEAD. Nada foi aplicado.")
-    return [c for c in saida.saida.split("\0") if c]
+    return [c for c in result.output.split("\0") if c]
 
 
-def _modo_eol(raiz: Path, existentes: list[str]) -> list[str]:
-    """Árvore CRLF sobre índice LF (core.autocrlf só no escopo system, ignorado aqui) exige autocrlf explícito."""
-    if not existentes:
+def _eol_mode(root: Path, existing: list[str]) -> list[str]:
+    """A CRLF worktree with an LF index needs explicit autocrlf when system Git settings are ignored."""
+    if not existing:
         return []
-    saida = _git(raiz, ["ls-files", "--eol", "-z", "--", *existentes])
-    if saida.codigo != 0 or saida.estourou_prazo:
+    result = _git(root, ["ls-files", "--eol", "-z", "--", *existing])
+    if result.code != 0 or result.timed_out:
         raise ValueError("Não foi possível ler os fins de linha dos arquivos tocados. Nada foi aplicado.")
-    eols = [entrada.split("\t", 1)[0].split()[:2] for entrada in saida.saida.split("\0") if entrada]
+    eols = [entry.split("\t", 1)[0].split()[:2] for entry in result.output.split("\0") if entry]
     crlf = [w == "w/crlf" for _, w in eols]
     if not any(crlf):
         return []
@@ -285,52 +322,54 @@ def _modo_eol(raiz: Path, existentes: list[str]) -> list[str]:
     return ["-c", "core.autocrlf=true"] if all(i == "i/lf" for i, _ in eols) else []
 
 
-def _conferir_arvore(raiz: Path, extra: list[str], arquivos: list[str], existentes: list[str]) -> None:
-    if existentes:
-        limpo = _git(raiz, [*extra, "diff", "--quiet", "HEAD", "--", *existentes])
-        if limpo.codigo == 1:
+def _check_tree(root: Path, extra: list[str], files: list[str], existing: list[str]) -> None:
+    if existing:
+        clean = _git(root, [*extra, "diff", "--quiet", "HEAD", "--", *existing])
+        if clean.code == 1:
             raise ValueError("Arquivos tocados pelo patch têm alterações locais; faça commit ou stash antes. "
                              "Nada foi aplicado.")
-        if limpo.codigo != 0 or limpo.estourou_prazo:
+        if clean.code != 0 or clean.timed_out:
             raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
-    if any((raiz / c).exists() for c in arquivos if c not in existentes):
+    if any((root / c).exists() for c in files if c not in existing):
         raise ValueError("Arquivos novos do patch já existem na árvore; mova-os ou remova-os antes. "
                          "Nada foi aplicado.")
 
 
-def aplicar(data_dir: Path, repo: Path, patch_id: str) -> dict:
-    """Aplica só na árvore de trabalho (git apply, sem índice, commit ou push) e marca APLICADO."""
+def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | None = None) -> dict:
+    """Apply to the working tree and record APLICADO. Leave the index and commit history unchanged."""
     with audit_lock(data_dir):
-        registro, diff = diff_validado(data_dir, patch_id)
-        raiz = repository_root(repo)
-        if _head(raiz) != registro["commit_base"]:
+        record, diff = validated_diff(data_dir, patch_id)
+        root = repository_root(repo)
+        if _head(root) != record["commit_base"]:
             raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar.")
-        arquivos = list(registro["arquivos"])
-        existentes = _existentes_em_head(raiz, arquivos)
-        extra = _modo_eol(raiz, existentes)
-        _conferir_arvore(raiz, extra, arquivos, existentes)
-        dados = diff.encode("utf-8")
+        files = list(record["arquivos"])
+        existing = _existing_in_head(root, files)
+        extra = _eol_mode(root, existing)
+        _check_tree(root, extra, files, existing)
+        data = diff.encode("utf-8")
         for args in (["apply", "--check", "-"], ["apply", "-"]):
-            feito = _git(raiz, [*extra, *args], dados)
-            if feito.codigo != 0 or feito.estourou_prazo:
-                raise ValueError("git apply recusou o patch na árvore de trabalho: " + feito.saida[-500:].strip())
+            done = _git(root, [*extra, *args], data)
+            if done.code != 0 or done.timed_out:
+                raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
         try:
-            registro = transicionar_patch(data_dir, patch_id, "APLICADO", somente_de="VALIDADO")
+            fields = ({"outcomes": {**(record["desfechos"] or {}), **verification}}
+                      if verification else {})
+            record = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
         except BaseException as exc:
-            if _git(raiz, [*extra, "apply", "-R", "-"], dados).codigo != 0:
+            if _git(root, [*extra, "apply", "-R", "-"], data).code != 0:
                 exc.add_note("A aplicação não pôde ser desfeita automaticamente; revise com git diff.")
             raise
-        if registro is None:
-            if _git(raiz, [*extra, "apply", "-R", "-"], dados).codigo != 0:
+        if record is None:
+            if _git(root, [*extra, "apply", "-R", "-"], data).code != 0:
                 raise ValueError("O estado do patch mudou durante a aplicação e desfazê-la falhou; revise com git diff.")
             raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
-        return registro
+        return record
 
 
-def descartar(data_dir: Path, patch_id: str) -> dict:
+def discard(data_dir: Path, patch_id: str) -> dict:
     with audit_lock(data_dir):
-        registro = transicionar_patch(data_dir, patch_id, "DESCARTADO", somente_de="VALIDADO")
-        if registro is None:
-            estado = patch_record(data_dir, patch_id)["estado"]
-            raise ValueError(f"Só patches VALIDADO podem ser descartados; este está {estado}.")
-    return registro
+        record = transition_patch(data_dir, patch_id, "DESCARTADO", expected_state="VALIDADO")
+        if record is None:
+            state = patch_record(data_dir, patch_id)["estado"]
+            raise ValueError(f"Só patches VALIDADO podem ser descartados; este está {state}.")
+    return record

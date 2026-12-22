@@ -1,4 +1,4 @@
-"""Modo implementação com patch: /implementar, /aplicar, /descartar, /patches e a CLI, só com transporte falso."""
+"""Check implementation, application and dismissal using synthetic patches."""
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -17,34 +17,34 @@ from anaconda_harness.snapshot import _environment, _git_executable
 
 
 CALC = "def soma(a, b):\n    return a - b\n"
-ARQUIVOS = {
+FILES = {
     "calc.py": CALC,
     "tests/test_base.py": "from calc import soma\n\n\ndef test_existe():\n    assert callable(soma)\n",
     "benchmarks/avaliador.py": "LIMIAR = 1\n",
 }
 DIFF_CALC = ("diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n"
              "@@ -1,2 +1,2 @@\n def soma(a, b):\n-    return a - b\n+    return a {op} b\n")
-DIFF_TESTE = ("diff --git a/tests/test_soma_novo.py b/tests/test_soma_novo.py\nnew file mode 100644\n"
+DIFF_TEST = ("diff --git a/tests/test_soma_novo.py b/tests/test_soma_novo.py\nnew file mode 100644\n"
               "--- /dev/null\n+++ b/tests/test_soma_novo.py\n@@ -0,0 +1,5 @@\n+from calc import soma\n+\n+\n"
               "+def test_soma():\n+    assert soma(2, 3) == 5\n")
-DIFF_PROTEGIDO = ("diff --git a/benchmarks/avaliador.py b/benchmarks/avaliador.py\n--- a/benchmarks/avaliador.py\n"
+DIFF_PROTECTED = ("diff --git a/benchmarks/avaliador.py b/benchmarks/avaliador.py\n--- a/benchmarks/avaliador.py\n"
                   "+++ b/benchmarks/avaliador.py\n@@ -1 +1 @@\n-LIMIAR = 1\n+LIMIAR = 0\n")
 
 
-def resposta(diff: str) -> str:
-    cabecalho = {"justificativa": "Corrige a soma.", "arquivos_tocados": ["calc.py"],
+def response(diff: str) -> str:
+    header = {"justificativa": "Corrige a soma.", "arquivos_tocados": ["calc.py"],
                  "testes_novos": ["tests/test_soma_novo.py"], "riscos": []}
-    return json.dumps(cabecalho) + "\n<<<PATCH\n" + diff.rstrip("\n") + "\nPATCH>>>"
+    return json.dumps(header) + "\n<<<PATCH\n" + diff.rstrip("\n") + "\nPATCH>>>"
 
 
-BOM = resposta(DIFF_CALC.format(op="+") + DIFF_TESTE)
+GOOD = response(DIFF_CALC.format(op="+") + DIFF_TEST)
 
 
 @pytest.fixture
-def ambiente(tmp_path, monkeypatch):
+def environment(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     repo = tmp_path / "repo"
-    fixture_repository(repo, ARQUIVOS, "base")
+    fixture_repository(repo, FILES, "base")
     return repo, tmp_path / "perfil"
 
 
@@ -52,238 +52,248 @@ def git(repo, *args) -> str:
     return subprocess.check_output([_git_executable(), "-C", str(repo), *args], env=_environment(), text=True)
 
 
-def rodar(args, entradas=(), *, texto=BOM, interativo=True):
-    envios, saida, erro = [], io.StringIO(), io.StringIO()
-    fila = iter(entradas)
+def run_fixture(args, entries=(), *, text=GOOD, interactive=True):
+    sends, output, error = [], io.StringIO(), io.StringIO()
+    queued = iter(entries)
 
-    def entrada(_prompt):
+    def entry(_prompt):
         try:
-            return next(fila)
+            return next(queued)
         except StopIteration:
             raise EOFError from None
 
-    def transporte(prompt, model, blue, *, schema=None, execution=None):
-        envios.append((prompt, model, schema))
-        return texto, {"input_tokens": 10, "output_tokens": 5}
+    def transport(prompt, model, blue, *, schema=None, execution=None):
+        sends.append((prompt, model, schema))
+        return text, {"input_tokens": 10, "output_tokens": 5}
 
-    with patch("builtins.input", side_effect=entrada), \
-         patch("anaconda_harness.codex.complete", side_effect=transporte), \
-         patch("anaconda_harness.patch_ui._interativo", return_value=interativo), \
-         redirect_stdout(saida), redirect_stderr(erro):
-        codigo = cli.main(list(args))
-    return codigo, saida.getvalue(), erro.getvalue(), envios
-
-
-def base(repo, perfil, *extra):
-    return ["--repo", str(repo), "--scope", ".", "--ledger-dir", str(perfil), *extra]
+    with patch("builtins.input", side_effect=entry), \
+         patch("anaconda_harness.codex.complete", side_effect=transport), \
+         patch("anaconda_harness.patch_ui._interactive", return_value=interactive), \
+         redirect_stdout(output), redirect_stderr(error):
+        code = cli.main(list(args))
+    return code, output.getvalue(), error.getvalue(), sends
 
 
-def console(repo, perfil, entradas, **kwargs):
-    return rodar(base(repo, perfil, "--console"), entradas, **kwargs)
+def base(repo, profile, *extra):
+    return ["--repo", str(repo), "--scope", ".", "--ledger-dir", str(profile), *extra]
 
 
-def unico_patch(perfil) -> dict:
-    registros = ledger.patches(perfil)
-    assert len(registros) == 1
-    return registros[0]
+def console(repo, profile, entries, **kwargs):
+    return run_fixture(base(repo, profile, "--console"), entries, **kwargs)
 
 
-def test_implementar_confirma_envia_valida_em_worktree_e_nao_toca_a_arvore(ambiente):
-    repo, perfil = ambiente
-    codigo, out, err, envios = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"])
-    assert codigo == 0, err
-    assert len(envios) == 1 and "corrigir a soma" in envios[0][0] and "ALVO: calc.py" in envios[0][0]
+def unique_patch(profile) -> dict:
+    records = ledger.patches(profile)
+    assert len(records) == 1
+    return records[0]
+
+
+def test_implement_confirms_sends_and_validates_without_execution_or_tree_changes(environment, monkeypatch):
+    repo, profile = environment
+    monkeypatch.setattr(implementation, "execute",
+                        lambda *a, **k: pytest.fail("/implementar não pode executar código do candidato"))
+    code, out, err, sends = console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"])
+    assert code == 0, err
+    assert len(sends) == 1 and "corrigir a soma" in sends[0][0] and "ALVO: calc.py" in sends[0][0]
     assert "bytes" in out and "tokens" in out and "calc.py" in out
-    registro = unico_patch(perfil)
-    assert registro["estado"] == "VALIDADO"
-    assert registro["desfechos"]["testes"]["codigo"] == 0
+    record = unique_patch(profile)
+    assert record["estado"] == "VALIDADO"
+    assert record["desfechos"]["testes_solicitados"] == []
+    assert "testes" not in record["desfechos"]
     assert "+    return a + b" in out and "VALIDADO" in out
+    assert "Nada foi aplicado ou executado" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert not (repo / "tests" / "test_soma_novo.py").exists()
     assert git(repo, "worktree", "list").count("\n") == 1
 
 
-def test_implementar_recusado_nada_envia_nem_registra(ambiente):
-    repo, perfil = ambiente
-    codigo, out, err, envios = console(repo, perfil, ["/implementar corrigir a soma", "não", "/sair"])
-    assert envios == []
+def test_declined_implementation_neither_sends_nor_records(environment):
+    repo, profile = environment
+    code, out, err, sends = console(repo, profile, ["/implementar corrigir a soma", "não", "/sair"])
+    assert sends == []
     assert "Nada foi enviado" in out
-    assert ledger.patches(perfil) == []
+    assert ledger.patches(profile) == []
 
 
-def test_politica_sem_envio_bloqueia_implementar(ambiente):
-    repo, perfil = ambiente
-    codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "--authorized", "--set-policy",
+def test_send_policy_blocks_implementation(environment):
+    repo, profile = environment
+    code, _, err, _ = run_fixture(["--repo", str(repo), "--ledger-dir", str(profile), "--authorized", "--set-policy",
                                "--allow-path", ".", "--send-mode", "deny"])
-    assert codigo == 0, err
-    _, out, _, envios = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"])
-    assert envios == [] and "bloqueia o envio" in out
+    assert code == 0, err
+    _, out, _, sends = console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"])
+    assert sends == [] and "bloqueia o envio" in out
 
 
-def test_patch_em_arquivo_protegido_e_rejeitado_de_ponta_a_ponta(ambiente):
-    repo, perfil = ambiente
-    _, out, _, envios = console(repo, perfil, ["/implementar baixar o limiar", "sim", "/sair"],
-                                texto=resposta(DIFF_PROTEGIDO + DIFF_TESTE))
-    assert len(envios) == 1
-    registro = unico_patch(perfil)
-    assert registro["estado"] == "REJEITADO"
-    assert any("arquivo protegido: benchmarks/avaliador.py" in m for m in registro["desfechos"]["motivos"])
+def test_protected_file_patch_rejected_end_to_end(environment):
+    repo, profile = environment
+    _, out, _, sends = console(repo, profile, ["/implementar baixar o limiar", "sim", "/sair"],
+                                text=response(DIFF_PROTECTED + DIFF_TEST))
+    assert len(sends) == 1
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO"
+    assert any("arquivo protegido: benchmarks/avaliador.py" in m for m in record["desfechos"]["motivos"])
     assert "arquivo protegido" in out
     assert (repo / "benchmarks" / "avaliador.py").read_text("utf-8") == "LIMIAR = 1\n"
 
 
-def test_testes_reprovados_rejeitam_o_patch(ambiente):
-    repo, perfil = ambiente
-    _, out, _, _ = console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
-                           texto=resposta(DIFF_CALC.format(op="*") + DIFF_TESTE))
-    registro = unico_patch(perfil)
-    assert registro["estado"] == "REJEITADO"
-    assert registro["desfechos"]["testes"]["codigo"] != 0
+def test_failing_tests_reject_patch(environment):
+    repo, profile = environment
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"],
+            text=response(DIFF_CALC.format(op="*") + DIFF_TEST))
+    patch_id = unique_patch(profile)["id"]
+    _, out, _, _ = console(repo, profile,
+                           [f"/aplicar {patch_id}", "sim", patch_id[6:14], "/sair"])
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO"
+    assert record["desfechos"]["testes"]["codigo"] != 0
     assert "REJEITADO" in out
 
 
-def test_resposta_malformada_rejeita(ambiente):
-    repo, perfil = ambiente
-    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"], texto="sem patch")
-    assert unico_patch(perfil)["estado"] == "REJEITADO"
+def test_malformed_response_rejected(environment):
+    repo, profile = environment
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text="sem patch")
+    assert unique_patch(profile)["estado"] == "REJEITADO"
 
 
-def test_arquivo_novo_que_nao_e_teste_e_rejeitado(ambiente):
-    repo, perfil = ambiente
-    novo = DIFF_TESTE.replace("tests/test_soma_novo.py", "tests/ajuda.py")
-    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
-            texto=resposta(DIFF_CALC.format(op="+") + novo))
-    registro = unico_patch(perfil)
-    assert registro["estado"] == "REJEITADO"
-    assert any("não é teste" in m for m in registro["desfechos"]["motivos"])
+def test_new_file_must_be_test(environment):
+    repo, profile = environment
+    new = DIFF_TEST.replace("tests/test_soma_novo.py", "tests/ajuda.py")
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"],
+            text=response(DIFF_CALC.format(op="+") + new))
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO"
+    assert any("não é teste" in m for m in record["desfechos"]["motivos"])
 
 
-def validar(repo, perfil) -> str:
-    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"])
-    registro = unico_patch(perfil)
-    assert registro["estado"] == "VALIDADO"
-    return registro["id"]
+def validate(repo, profile) -> str:
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"])
+    record = unique_patch(profile)
+    assert record["estado"] == "VALIDADO"
+    return record["id"]
 
 
-def test_aplicar_exige_dupla_confirmacao_e_aplica_so_na_arvore(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    cabeca = git(repo, "rev-parse", "HEAD")
-    _, out, err, envios = console(repo, perfil, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
-    assert envios == []
+def test_apply_requires_two_confirmations_and_changes_only_worktree(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    head = git(repo, "rev-parse", "HEAD")
+    _, out, err, sends = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
+    assert sends == []
     assert "return a + b" in (repo / "calc.py").read_text("utf-8")
     assert (repo / "tests" / "test_soma_novo.py").exists()
-    assert git(repo, "rev-parse", "HEAD") == cabeca
+    assert git(repo, "rev-parse", "HEAD") == head
     assert git(repo, "diff", "--cached", "--name-only") == ""
-    assert unico_patch(perfil)["estado"] == "APLICADO"
+    assert unique_patch(profile)["estado"] == "APLICADO"
     assert "APLICADO" in out
 
 
-def test_aplicar_por_id_curto_com_id_errado_recusa(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    _, out, _, _ = console(repo, perfil, [f"/aplicar {pid[6:14]}", "sim", "00000000", "/sair"])
+def test_apply_rejects_wrong_short_id(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    _, out, _, _ = console(repo, profile, [f"/aplicar {pid[6:14]}", "sim", "00000000", "/sair"])
     assert (repo / "calc.py").read_text("utf-8") == CALC
-    assert unico_patch(perfil)["estado"] == "VALIDADO"
-    assert "cancelada" in out
+    assert unique_patch(profile)["estado"] == "VALIDADO"
+    assert "Nada foi aplicado." in out
 
 
-def test_aplicar_recusa_se_head_mudou(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
+def test_apply_rejects_changed_head(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
     (repo / "outro.py").write_text("X = 1\n", encoding="utf-8")
     git(repo, "add", "outro.py")
     git(repo, "-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "-qm", "novo")
-    _, out, _, _ = console(repo, perfil, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
+    _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
     assert "HEAD mudou" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
-    assert unico_patch(perfil)["estado"] == "VALIDADO"
+    assert unique_patch(profile)["estado"] == "VALIDADO"
 
 
-def test_aplicar_recusa_registro_adulterado(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    registro = unico_patch(perfil)
-    desfechos = {**registro["desfechos"], "diff": registro["desfechos"]["diff"].replace("a + b", "a ** b")}
-    with sqlite3.connect(ledger._store(perfil).path) as conn:
-        conn.execute("UPDATE anaconda_patches SET desfechos=? WHERE id=?", (json.dumps(desfechos), pid))
-    _, out, _, _ = console(repo, perfil, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
+def test_apply_rejects_modified_record(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    record = unique_patch(profile)
+    outcomes = {**record["desfechos"], "diff": record["desfechos"]["diff"].replace("a + b", "a ** b")}
+    with sqlite3.connect(ledger._store(profile).path) as conn:
+        conn.execute("UPDATE anaconda_patches SET desfechos=? WHERE id=?", (json.dumps(outcomes), pid))
+    _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
     assert "integridade" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
 
 
-def test_aplicar_sem_terminal_interativo_recusa(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    _, out, _, _ = console(repo, perfil, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"], interativo=False)
+def test_apply_requires_interactive_terminal(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"], interactive=False)
     assert "--yes-i-reviewed" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
 
 
-def test_descartar_e_listar(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    _, out, _, _ = console(repo, perfil, ["/patches", f"/descartar {pid}", "/patches", f"/aplicar {pid}", "/sair"])
+def test_discard_and_list(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    _, out, _, _ = console(repo, profile, ["/patches", f"/descartar {pid}", "/patches", f"/aplicar {pid}", "/sair"])
     assert pid[6:14] in out and "DESCARTADO" in out
-    assert unico_patch(perfil)["estado"] == "DESCARTADO"
+    assert unique_patch(profile)["estado"] == "DESCARTADO"
     assert (repo / "calc.py").read_text("utf-8") == CALC
 
 
-def test_cli_implementar_sem_authorized_nada_envia(ambiente):
-    repo, perfil = ambiente
-    codigo, _, err, envios = rodar(base(repo, perfil, "implementar", "corrigir a soma"), ["sim"])
-    assert codigo != 0 and "--authorized" in err
-    assert envios == [] and ledger.patches(perfil) == []
+def test_cli_implement_without_authorization_sends_nothing(environment):
+    repo, profile = environment
+    code, _, err, sends = run_fixture(base(repo, profile, "implementar", "corrigir a soma"), ["sim"])
+    assert code != 0 and "--authorized" in err
+    assert sends == [] and ledger.patches(profile) == []
 
 
-def test_cli_implementar_authorized_e_aplicar_com_yes_i_reviewed(ambiente):
-    repo, perfil = ambiente
-    codigo, _, err, envios = rodar(base(repo, perfil, "--authorized", "--testes", "tests/test_base.py",
+def test_cli_authorized_implement_and_apply_with_review_acknowledgment(environment):
+    repo, profile = environment
+    code, _, err, sends = run_fixture(base(repo, profile, "--authorized", "--testes", "tests/test_base.py",
                                         "implementar", "corrigir a soma"))
-    assert codigo == 0, err
-    assert len(envios) == 1
-    registro = unico_patch(perfil)
-    assert registro["estado"] == "VALIDADO"
-    assert "tests/test_base.py" in registro["desfechos"]["testes"]["comando"]
-    pid = registro["id"]
-    codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "aplicar", pid], interativo=False)
-    assert codigo != 0 and "--yes-i-reviewed" in err
-    codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "--authorized", "aplicar", pid],
-                              interativo=False)
-    assert codigo != 0
-    codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "--yes-i-reviewed", pid[6:14],
-                               "aplicar", pid], interativo=False)
-    assert codigo != 0 and (repo / "calc.py").read_text("utf-8") == CALC
-    codigo, _, err, _ = rodar(["--repo", str(repo), "--ledger-dir", str(perfil), "--yes-i-reviewed", pid,
-                               "aplicar", pid], interativo=False)
-    assert codigo == 0, err
+    assert code == 0, err
+    assert len(sends) == 1
+    record = unique_patch(profile)
+    assert record["estado"] == "VALIDADO"
+    assert record["desfechos"]["testes_solicitados"] == ["tests/test_base.py"]
+    assert "testes" not in record["desfechos"]
+    pid = record["id"]
+    code, _, err, _ = run_fixture(["--repo", str(repo), "--ledger-dir", str(profile), "aplicar", pid], interactive=False)
+    assert code != 0 and "--yes-i-reviewed" in err
+    code, _, err, _ = run_fixture(["--repo", str(repo), "--ledger-dir", str(profile), "--authorized", "aplicar", pid],
+                              interactive=False)
+    assert code != 0
+    code, _, err, _ = run_fixture(["--repo", str(repo), "--ledger-dir", str(profile), "--yes-i-reviewed", pid[6:14],
+                               "aplicar", pid], interactive=False)
+    assert code != 0 and (repo / "calc.py").read_text("utf-8") == CALC
+    code, _, err, _ = run_fixture(["--repo", str(repo), "--ledger-dir", str(profile), "--yes-i-reviewed", pid,
+                               "aplicar", pid], interactive=False)
+    assert code == 0, err
     assert "return a + b" in (repo / "calc.py").read_text("utf-8")
-    assert unico_patch(perfil)["estado"] == "APLICADO"
+    record = unique_patch(profile)
+    assert record["estado"] == "APLICADO"
+    assert "tests/test_base.py" in record["desfechos"]["testes"]["comando"]
 
 
-def test_cli_opcoes_de_patch_fora_do_comando_sao_recusadas(ambiente):
-    repo, perfil = ambiente
-    codigo, _, err, _ = rodar(base(repo, perfil, "--authorized", "--yes-i-reviewed", "patch_" + "0" * 32,
+def test_cli_rejects_patch_options_on_unrelated_commands(environment):
+    repo, profile = environment
+    code, _, err, _ = run_fixture(base(repo, profile, "--authorized", "--yes-i-reviewed", "patch_" + "0" * 32,
                                    "implementar", "x"))
-    assert codigo != 0
-    codigo, _, err, _ = rodar(base(repo, perfil, "--testes", "tests", "aplicar", "patch_" + "0" * 32))
-    assert codigo != 0
+    assert code != 0
+    code, _, err, _ = run_fixture(base(repo, profile, "--testes", "tests", "aplicar", "patch_" + "0" * 32))
+    assert code != 0
 
 
-def test_claude_code_usa_o_mesmo_transporte_da_conversa(ambiente):
-    repo, perfil = ambiente
-    chamadas = []
+def test_claude_code_reuses_conversation_transport(environment):
+    repo, profile = environment
+    calls = []
 
-    def completo(prompt, model, *, authorized=False):
-        chamadas.append(authorized)
-        return Reply(BOM, None, {"requested_model": model, "reported_model": model})
+    def complete(prompt, model, *, authorized=False):
+        calls.append(authorized)
+        return Reply(GOOD, None, {"requested_model": model, "reported_model": model})
 
-    with patch("anaconda_harness.claude_code.complete", side_effect=completo):
-        codigo, _, err, envios = rodar(base(repo, perfil, "--authorized", "--provider", "claude-code",
+    with patch("anaconda_harness.claude_code.complete", side_effect=complete):
+        code, _, err, sends = run_fixture(base(repo, profile, "--authorized", "--provider", "claude-code",
                                             "--model", "fixture-model", "implementar", "corrigir a soma"))
-    assert codigo == 0, err
-    assert chamadas == [True] and envios == []
-    assert unico_patch(perfil)["recibo_provedor"]["identity_status"] == "matched"
+    assert code == 0, err
+    assert calls == [True] and sends == []
+    assert unique_patch(profile)["recibo_provedor"]["identity_status"] == "matched"
 
 
 DIFF_TRIVIAL = ("diff --git a/tests/test_trivial_novo.py b/tests/test_trivial_novo.py\nnew file mode 100644\n"
@@ -291,107 +301,112 @@ DIFF_TRIVIAL = ("diff --git a/tests/test_trivial_novo.py b/tests/test_trivial_no
                 "+def test_t():\n+    assert callable(soma)\n")
 
 
-def test_teste_novo_que_passa_na_base_e_rejeitado_sem_red(ambiente):
-    repo, perfil = ambiente
-    console(repo, perfil, ["/implementar corrigir a soma", "sim", "/sair"],
-            texto=resposta(DIFF_CALC.format(op="+") + DIFF_TRIVIAL))
-    registro = unico_patch(perfil)
-    assert registro["estado"] == "REJEITADO"
-    assert any("não falha na base" in m for m in registro["desfechos"]["motivos"])
-    assert registro["desfechos"]["testes_base"]["codigo"] == 0
+def test_new_test_passing_on_baseline_rejected(environment):
+    repo, profile = environment
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"],
+            text=response(DIFF_CALC.format(op="+") + DIFF_TRIVIAL))
+    patch_id = unique_patch(profile)["id"]
+    console(repo, profile, [f"/aplicar {patch_id}", "sim", patch_id[6:14], "/sair"])
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO"
+    assert any("não falha na base" in m for m in record["desfechos"]["motivos"])
+    assert record["desfechos"]["testes_base"]["codigo"] == 0
 
 
-def test_patch_bom_registra_red_na_base(ambiente):
-    repo, perfil = ambiente
-    validar(repo, perfil)
-    na_base = unico_patch(perfil)["desfechos"]["testes_base"]
-    assert na_base["codigo"] in (1, 2)
-    assert na_base["comando"][-1] == "tests/test_soma_novo.py"
+def test_valid_patch_records_red_baseline(environment):
+    repo, profile = environment
+    patch_id = validate(repo, profile)
+    console(repo, profile, [f"/aplicar {patch_id}", "sim", patch_id[6:14], "/sair"])
+    on_baseline = unique_patch(profile)["desfechos"]["testes_base"]
+    assert set(on_baseline) == {"codigo", "saida", "tempo", "estourou_prazo", "comando"}
+    assert on_baseline["estourou_prazo"] is False
+    assert on_baseline["codigo"] in (1, 2)
+    assert on_baseline["comando"][-1] == "tests/test_soma_novo.py"
 
 
-def _limpa(repo) -> bool:
+def _clear(repo) -> bool:
     return subprocess.run([_git_executable(), "-C", str(repo), "diff", "--quiet"], env=_environment()).returncode == 0
 
 
-def test_aplicar_em_arvore_crlf_com_indice_lf(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
+def test_apply_to_crlf_tree_with_lf_index(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
     (repo / "calc.py").write_bytes(CALC.replace("\n", "\r\n").encode("utf-8"))
-    implementation.aplicar(perfil, repo, pid)
+    implementation.apply(profile, repo, pid)
     final = (repo / "calc.py").read_bytes()
     assert b"return a + b" in final
     assert final.count(b"\r\n") == final.count(b"\n")
-    assert unico_patch(perfil)["estado"] == "APLICADO"
+    assert unique_patch(profile)["estado"] == "APLICADO"
 
 
-def test_arvore_mista_crlf_lf_e_recusada(ambiente):
-    repo, _ = ambiente
+def test_mixed_crlf_lf_tree_rejected(environment):
+    repo, _ = environment
     (repo / "calc.py").write_bytes(CALC.replace("\n", "\r\n").encode("utf-8"))
     with pytest.raises(ValueError, match="misturam CRLF e LF"):
-        implementation._modo_eol(repo, ["calc.py", "tests/test_base.py"])
+        implementation._eol_mode(repo, ["calc.py", "tests/test_base.py"])
 
 
-def test_aplicar_recusa_arquivo_tocado_com_alteracao_local(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    sujo = CALC + "\n# local\n"
-    (repo / "calc.py").write_bytes(sujo.encode("utf-8"))
+def test_apply_rejects_local_changes_to_target(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    dirty = CALC + "\n# local\n"
+    (repo / "calc.py").write_bytes(dirty.encode("utf-8"))
     with pytest.raises(ValueError, match="alterações locais"):
-        implementation.aplicar(perfil, repo, pid)
-    assert (repo / "calc.py").read_bytes() == sujo.encode("utf-8")
+        implementation.apply(profile, repo, pid)
+    assert (repo / "calc.py").read_bytes() == dirty.encode("utf-8")
     assert not (repo / "tests" / "test_soma_novo.py").exists()
-    assert unico_patch(perfil)["estado"] == "VALIDADO"
+    assert unique_patch(profile)["estado"] == "VALIDADO"
 
 
-def test_aplicar_recusa_arquivo_novo_ja_existente(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
+def test_apply_rejects_existing_new_file(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
     (repo / "tests" / "test_soma_novo.py").write_bytes(b"X = 1\n")
     with pytest.raises(ValueError, match="já existem"):
-        implementation.aplicar(perfil, repo, pid)
+        implementation.apply(profile, repo, pid)
     assert (repo / "calc.py").read_text("utf-8") == CALC
-    assert unico_patch(perfil)["estado"] == "VALIDADO"
+    assert unique_patch(profile)["estado"] == "VALIDADO"
 
 
-def test_aplicar_desfaz_quando_estado_mudou(ambiente, monkeypatch):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    monkeypatch.setattr(implementation, "transicionar_patch", lambda *a, **k: None)
+def test_apply_rolls_back_on_state_change(environment, monkeypatch):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    monkeypatch.setattr(implementation, "transition_patch", lambda *a, **k: None)
     with pytest.raises(ValueError, match="estado do patch mudou"):
-        implementation.aplicar(perfil, repo, pid)
-    assert _limpa(repo)
+        implementation.apply(profile, repo, pid)
+    assert _clear(repo)
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert not (repo / "tests" / "test_soma_novo.py").exists()
 
 
-def test_aplicar_desfaz_e_relanca_erro_do_ledger(ambiente, monkeypatch):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
+def test_apply_rolls_back_and_reraises_ledger_error(environment, monkeypatch):
+    repo, profile = environment
+    pid = validate(repo, profile)
 
-    def falha(*a, **k):
+    def failure(*a, **k):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(implementation, "transicionar_patch", falha)
+    monkeypatch.setattr(implementation, "transition_patch", failure)
     with pytest.raises(sqlite3.OperationalError, match="locked"):
-        implementation.aplicar(perfil, repo, pid)
-    assert _limpa(repo)
+        implementation.apply(profile, repo, pid)
+    assert _clear(repo)
     assert not (repo / "tests" / "test_soma_novo.py").exists()
-    assert unico_patch(perfil)["estado"] == "VALIDADO"
+    assert unique_patch(profile)["estado"] == "VALIDADO"
 
 
-def test_descartar_informa_estado_atual(ambiente):
-    repo, perfil = ambiente
-    pid = validar(repo, perfil)
-    implementation.descartar(perfil, pid)
+def test_discard_reports_current_state(environment):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    implementation.discard(profile, pid)
     with pytest.raises(ValueError, match="este está DESCARTADO"):
-        implementation.descartar(perfil, pid)
+        implementation.discard(profile, pid)
 
 
-def test_resolver_id_distingue_desconhecido_de_ambiguo(ambiente, monkeypatch):
-    _, perfil = ambiente
+def test_distinguish_unknown_and_ambiguous_ids(environment, monkeypatch):
+    _, profile = environment
     with pytest.raises(ValueError, match=r"ID curto desconhecido\. Consulte /patches\."):
-        implementation.resolver_id(perfil, "deadbeef")
-    gemeos = [{"id": "patch_deadbeef" + "0" * 24}, {"id": "patch_deadbeef" + "1" * 24}]
-    monkeypatch.setattr(implementation, "patches", lambda *a, **k: gemeos)
+        implementation.resolve_id(profile, "deadbeef")
+    twins = [{"id": "patch_deadbeef" + "0" * 24}, {"id": "patch_deadbeef" + "1" * 24}]
+    monkeypatch.setattr(implementation, "patches", lambda *a, **k: twins)
     with pytest.raises(ValueError, match=r"ambíguo \(2 patches\)"):
-        implementation.resolver_id(perfil, "deadbeef")
+        implementation.resolve_id(profile, "deadbeef")

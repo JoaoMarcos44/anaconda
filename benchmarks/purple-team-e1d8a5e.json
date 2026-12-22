@@ -1,0 +1,244 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "18172e084d95437e3b67d31391ceb7632631dd1bc0b58e8579fa0c654e9ee1d7",
+  "scenarios": [
+    "branch-before",
+    "branch-capture",
+    "branch-import",
+    "branch-reset",
+    "branch-write",
+    "branch-copy",
+    "branch-temp",
+    "branch-iteration"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 4,
+      "tn": 4,
+      "fp": 4,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "missed": [
+        "branch-before",
+        "branch-capture",
+        "branch-import",
+        "branch-reset"
+      ],
+      "false_positives": [
+        "branch-copy",
+        "branch-iteration",
+        "branch-temp",
+        "branch-write"
+      ]
+    },
+    "calls": {
+      "tp": 4,
+      "tn": 4,
+      "fp": 4,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "missed": [
+        "branch-before",
+        "branch-capture",
+        "branch-import",
+        "branch-reset"
+      ],
+      "false_positives": [
+        "branch-copy",
+        "branch-iteration",
+        "branch-temp",
+        "branch-write"
+      ]
+    },
+    "callers": {
+      "tp": 4,
+      "tn": 4,
+      "fp": 4,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "missed": [
+        "branch-before",
+        "branch-capture",
+        "branch-import",
+        "branch-reset"
+      ],
+      "false_positives": [
+        "branch-copy",
+        "branch-iteration",
+        "branch-temp",
+        "branch-write"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 4,
+      "tn": 4,
+      "fp": 4,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "missed": [
+        "branch-before",
+        "branch-capture",
+        "branch-import",
+        "branch-reset"
+      ],
+      "false_positives": [
+        "branch-copy",
+        "branch-iteration",
+        "branch-temp",
+        "branch-write"
+      ],
+      "prompt_bytes": 31096,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 4,
+      "tn": 4,
+      "fp": 4,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "missed": [
+        "branch-before",
+        "branch-capture",
+        "branch-import",
+        "branch-reset"
+      ],
+      "false_positives": [
+        "branch-copy",
+        "branch-iteration",
+        "branch-temp",
+        "branch-write"
+      ],
+      "prompt_bytes": 31096,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 4,
+      "tn": 4,
+      "fp": 4,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "missed": [
+        "branch-before",
+        "branch-capture",
+        "branch-import",
+        "branch-reset"
+      ],
+      "false_positives": [
+        "branch-copy",
+        "branch-iteration",
+        "branch-temp",
+        "branch-write"
+      ],
+      "prompt_bytes": 31096,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "branch-before": "anaconda-experiment purple-team --suite branches --scenario branch-before --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "branch-capture": "anaconda-experiment purple-team --suite branches --scenario branch-capture --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "branch-copy": "anaconda-experiment purple-team --suite branches --scenario branch-copy --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "branch-import": "anaconda-experiment purple-team --suite branches --scenario branch-import --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "branch-iteration": "anaconda-experiment purple-team --suite branches --scenario branch-iteration --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "branch-reset": "anaconda-experiment purple-team --suite branches --scenario branch-reset --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "branch-temp": "anaconda-experiment purple-team --suite branches --scenario branch-temp --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "branch-write": "anaconda-experiment purple-team --suite branches --scenario branch-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "branches",
+  "pair_costs": {
+    "prompt_2400": {
+      "branch-before": {
+        "prompt_bytes": 3664
+      },
+      "branch-capture": {
+        "prompt_bytes": 3664
+      },
+      "branch-import": {
+        "prompt_bytes": 3664
+      },
+      "branch-reset": {
+        "prompt_bytes": 3664
+      },
+      "branch-write": {
+        "prompt_bytes": 4110
+      },
+      "branch-copy": {
+        "prompt_bytes": 4110
+      },
+      "branch-temp": {
+        "prompt_bytes": 4110
+      },
+      "branch-iteration": {
+        "prompt_bytes": 4110
+      }
+    },
+    "prompt_3050": {
+      "branch-before": {
+        "prompt_bytes": 3664
+      },
+      "branch-capture": {
+        "prompt_bytes": 3664
+      },
+      "branch-import": {
+        "prompt_bytes": 3664
+      },
+      "branch-reset": {
+        "prompt_bytes": 3664
+      },
+      "branch-write": {
+        "prompt_bytes": 4110
+      },
+      "branch-copy": {
+        "prompt_bytes": 4110
+      },
+      "branch-temp": {
+        "prompt_bytes": 4110
+      },
+      "branch-iteration": {
+        "prompt_bytes": 4110
+      }
+    },
+    "prompt_5400": {
+      "branch-before": {
+        "prompt_bytes": 3664
+      },
+      "branch-capture": {
+        "prompt_bytes": 3664
+      },
+      "branch-import": {
+        "prompt_bytes": 3664
+      },
+      "branch-reset": {
+        "prompt_bytes": 3664
+      },
+      "branch-write": {
+        "prompt_bytes": 4110
+      },
+      "branch-copy": {
+        "prompt_bytes": 4110
+      },
+      "branch-temp": {
+        "prompt_bytes": 4110
+      },
+      "branch-iteration": {
+        "prompt_bytes": 4110
+      }
+    }
+  },
+  "report_sha256": "eaa35976922ba9d908a0ba9bc06581d7f37720fb9cd3f258436dc2775619466e"
+}

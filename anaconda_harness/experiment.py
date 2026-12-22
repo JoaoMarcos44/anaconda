@@ -30,6 +30,8 @@ from .bounded_io import regular_input
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
 from .provenance import Reply, begin, failure_category, finish, identity, require_identity
 from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS
+from . import purple_cli
+from .purple_scenarios import SUITE_NAMES as PURPLE_SUITES
 from .review import AUDIT_PROVIDERS, ProviderError, unique_object
 
 
@@ -434,13 +436,22 @@ def main(argv=None):
     sub.add_parser("api-catalog", help="aviso de migração do antigo inventário HTTP")
     p = sub.add_parser("offline", help="medir cinco componentes e os limites da captura sem provedor")
     p.add_argument("--source-bytes", type=int, default=320)
+    p = sub.add_parser("context-check", help="medir busca e prévia em controles pareados de chamadas Python")
+    p.add_argument("--budget-bytes", type=int, default=3200, help="orçamento por prompt UTF-8, incluindo a pergunta")
+    p.add_argument("--suite", choices=("callers", "bindings", "order"), default="callers", help="conjunto de controles")
+    p.add_argument("--count-tokens", action="store_true", help="medir tokens com cl100k_base em cache ou estimar por bytes")
+    detail = p.add_mutually_exclusive_group()
+    detail.add_argument("--list-pairs", action="store_true", help="listar os pares disponíveis sem executar a medição")
+    detail.add_argument("--pair", metavar="ID", help="repetir um par e mostrar fontes, relações e linhas da prévia")
+    detail.add_argument("--summary", action="store_true", help="omitir casos individuais e preservar métricas e falhas")
+    purple_cli.add_parser(sub, PURPLE_SUITES)
     p = sub.add_parser("audit-fixture", help="criar revisões sintéticas para a auditoria normal")
     p.add_argument("--output", type=Path, required=True, help="novo diretório do repositório Git")
     p = sub.add_parser("audit-evaluate", help="consolidar julgamentos vinculados a auditorias do perfil")
     p.add_argument("--profile", type=Path, required=True, help="diretório do Ledger")
     p.add_argument("--input", type=Path, required=True, help="arquivo JSON de julgamentos e tentativas")
-    args = parser.parse_args(argv)
     try:
+        args = parser.parse_args(argv)
         if args.operation == "verify":
             value = verify_journal(args.journal, args.expected_root, max_bytes=args.max_bytes)
         elif args.operation == "audit-fixture":
@@ -449,6 +460,19 @@ def main(argv=None):
             value = evaluate_audits(args.profile, args.input)
         elif args.operation == "api-catalog":
             value = api_inventory()
+        elif args.operation == "purple-team":
+            return purple_cli.run(args)
+        elif args.operation == "context-check":
+            from .experiment_calls import check_callers, list_pairs
+
+            if args.list_pairs:
+                value = list_pairs(args.suite)
+            else:
+                with tempfile.TemporaryDirectory(prefix="anaconda-context-") as tmp:
+                    value = check_callers(Path(tmp), args.budget_bytes, suite=args.suite,
+                                          count_tokens=args.count_tokens, pair=args.pair)
+                if args.summary:
+                    del value["cases"]
         elif args.operation == "offline":
             if args.source_bytes < 0:
                 raise ValueError("O orçamento deve ser não negativo.")

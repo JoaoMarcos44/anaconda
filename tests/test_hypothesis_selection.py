@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 
@@ -21,13 +20,7 @@ def git(repo: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for key in tuple(os.environ):
-        if key.upper().startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repo(tmp_path: Path) -> Path:
     path = tmp_path / "repo"
     path.mkdir()
     git(path, "init", "-q")
@@ -303,3 +296,26 @@ def test_explicit_targets_must_exist_and_use_the_authorized_policy(repo, tmp_pat
     set_policy(tmp_path / "restricted", repo, ["."], ["src/discount.py"], False)
     with pytest.raises(ValueError, match="política"):
         selection_context(repo, index, ["src/discount.py"], [], tmp_path / "restricted", 10_000, render)
+
+
+@pytest.mark.parametrize("statement", ["from . import taxa", "from .taxa import calcular"])
+@pytest.mark.parametrize("local", [False, True])
+def test_relative_import_never_spends_budget_on_another_source_root(repo, tmp_path, statement, local):
+    from anaconda_harness.hypothesis import selection_context
+
+    target = "loja/pedido.py"
+    files = {target: statement + "\n", "limite.json": '{"máximo": 10}\n'}
+    if local:
+        files["loja/taxa.py"] = "def calcular(): return 2\n"
+    for path, text in files.items():
+        write(repo, path, text)
+    write(repo, "src/loja/taxa.py", "taxa = 9\n")
+    commit(repo)
+    budget = len(render(files).encode("utf-8"))
+    selected, meta = selection_context(repo, snapshot.inventory(repo, "."), [target], ["limite.json"],
+                                       tmp_path / "profile", budget, render)
+    assert selected == files
+    assert meta["prompt_reserve_bytes"] == budget
+    assert meta["read_count"] == len(files)
+    assert meta["analysis"]["unresolved_imports"] == int(not local)
+    assert meta["analysis"]["ambiguous_imports"] == 0

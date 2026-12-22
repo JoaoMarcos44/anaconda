@@ -237,14 +237,12 @@ def test_repository_policy_files_are_never_loaded(tmp_path: Path) -> None:
 def test_tracked_ledger_cannot_supply_or_update_a_policy(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     profile = repo / "local-ledger"
     set_policy(profile, repo, ["src"], [], False)
     subprocess.run(
         ["git", "-C", str(repo), "add", "-f", "local-ledger/review-ledger.sqlite3"],
-        check=True, env=env,
+        check=True,
     )
 
     with pytest.raises(ValueError, match="tracked"):
@@ -256,13 +254,11 @@ def test_tracked_ledger_cannot_supply_or_update_a_policy(tmp_path: Path) -> None
 def test_hardlinked_ledger_cannot_supply_or_update_a_policy(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     profile = tmp_path / "profile"
     set_policy(profile, repo, ["src"], [], False)
     os.link(profile / "review-ledger.sqlite3", repo / "tracked.sqlite3")
-    subprocess.run(["git", "-C", str(repo), "add", "tracked.sqlite3"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.sqlite3"], check=True)
 
     with pytest.raises(ValueError, match="hard-linked"):
         policy_for(profile, repo)
@@ -275,19 +271,17 @@ def test_ledger_tracked_in_head_is_rejected_even_if_removed_from_index(
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     profile = repo / "local-ledger"
     set_policy(profile, repo, ["src"], [], False)
-    subprocess.run(["git", "-C", str(repo), "add", "-f", "local-ledger/review-ledger.sqlite3"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "local-ledger/review-ledger.sqlite3"], check=True)
     subprocess.run([
         "git", "-C", str(repo), "-c", "user.name=Synthetic Test",
         "-c", "user.email=synthetic@example.invalid", "commit", "-qm", "test ledger",
-    ], check=True, env=env)
+    ], check=True)
     subprocess.run([
         "git", "-C", str(repo), "update-index", "--force-remove", "local-ledger/review-ledger.sqlite3",
-    ], check=True, env=env)
+    ], check=True)
 
     with pytest.raises(ValueError, match="tracked"):
         policy_for(profile, repo)
@@ -303,19 +297,17 @@ def test_tracked_ledger_name_with_different_case_is_rejected_on_windows(
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     profile = repo / folder
     set_policy(profile, repo, ["src"], [], False)
     oid = subprocess.run(
         ["git", "-C", str(repo), "hash-object", "-w", f"{folder}/review-ledger.sqlite3"],
-        check=True, env=env, stdout=subprocess.PIPE,
+        check=True, stdout=subprocess.PIPE,
     ).stdout.decode("ascii").strip()
     subprocess.run([
         "git", "-C", str(repo), "update-index", "--add", "--cacheinfo",
         f"100644,{oid},{tracked_folder}/REVIEW-LEDGER.SQLITE3",
-    ], check=True, env=env)
+    ], check=True)
 
     with pytest.raises(ValueError, match="tracked"):
         policy_for(profile, repo)
@@ -323,10 +315,10 @@ def test_tracked_ledger_name_with_different_case_is_rejected_on_windows(
     subprocess.run([
         "git", "-C", str(repo), "-c", "user.name=Synthetic Test",
         "-c", "user.email=synthetic@example.invalid", "commit", "-qm", "test ledger",
-    ], check=True, env=env)
+    ], check=True)
     subprocess.run([
         "git", "-C", str(repo), "update-index", "--force-remove", f"{tracked_folder}/REVIEW-LEDGER.SQLITE3",
-    ], check=True, env=env)
+    ], check=True)
     with pytest.raises(ValueError, match="tracked"):
         policy_for(profile, repo)
 
@@ -337,14 +329,12 @@ def test_windows_tracked_inventory_rejects_an_excessive_tree(
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     profile = repo / "local-ledger"
     set_policy(profile, repo, ["src"], [], False)
     (repo / "one.py").write_text("one", encoding="utf-8")
     (repo / "two.py").write_text("two", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "one.py", "two.py"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "add", "one.py", "two.py"], check=True)
     monkeypatch.setattr(policy_module, "MAX_TREE_ENTRIES", 1)
 
     with pytest.raises(ValueError, match="could not verify"):

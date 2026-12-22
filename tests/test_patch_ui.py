@@ -1,4 +1,4 @@
-"""Console de patches: /aplicar falha cedo se o HEAD mudou e /patches mostra o ID completo. Sem provedor, sem rede."""
+"""Reject changes to HEAD before confirmation and show full patch identifiers."""
 from __future__ import annotations
 
 import hashlib
@@ -20,66 +20,104 @@ def git(repo, *args) -> str:
 
 
 @pytest.fixture
-def ambiente(tmp_path):
+def environment(tmp_path):
     repo = tmp_path / "repo"
     fixture_repository(repo, {"calc.py": "def soma(a, b):\n    return a - b\n"}, "base")
-    perfil = tmp_path / "perfil"
+    profile = tmp_path / "perfil"
     commit = git(repo, "rev-parse", "HEAD").strip()
-    with ledger.patch_attempt(perfil, commit_base=commit,
-                              pedido_sha256=hashlib.sha256(b"pedido").hexdigest()) as patch_id:
-        ledger.transicionar_patch(perfil, patch_id, "VALIDADO", diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest(),
-                                  arquivos=["calc.py"], desfechos={"diff": DIFF})
-    implementation.diff_validado(perfil, patch_id)  # selo e sha256 conferem
-    session = SimpleNamespace(data_dir=perfil, repo=repo, revisado=None)
+    with ledger.patch_attempt(profile, commit_base=commit,
+                              request_sha256=hashlib.sha256(b"pedido").hexdigest()) as patch_id:
+        ledger.transition_patch(profile, patch_id, "VALIDADO", diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest(),
+                                  files=["calc.py"], outcomes={"diff": DIFF})
+    implementation.validated_diff(profile, patch_id)  # The seal and SHA-256 match.
+    session = SimpleNamespace(data_dir=profile, repo=repo, reviewed=None)
     return session, patch_id
 
 
-def contar_inputs(monkeypatch, respostas=()):
-    chamadas = []
-    fila = iter(respostas)
+def count_inputs(monkeypatch, responses=()):
+    calls = []
+    queued = iter(responses)
 
-    def entrada(prompt):
-        chamadas.append(prompt)
-        return next(fila)
+    def entry(prompt):
+        calls.append(prompt)
+        return next(queued)
 
-    monkeypatch.setattr("builtins.input", entrada)
-    monkeypatch.setattr(patch_ui, "_interativo", lambda: True)
-    return chamadas
+    monkeypatch.setattr("builtins.input", entry)
+    monkeypatch.setattr(patch_ui, "_interactive", lambda: True)
+    return calls
 
 
-def test_aplicar_com_head_mudado_falha_antes_de_qualquer_confirmacao(ambiente, monkeypatch):
-    session, patch_id = ambiente
+def test_changed_head_fails_before_confirmation(environment, monkeypatch):
+    session, patch_id = environment
     (session.repo / "outro.txt").write_text("x\n", encoding="utf-8")
     git(session.repo, "add", "outro.txt")
     git(session.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "-q", "-m", "segundo")
-    chamadas = contar_inputs(monkeypatch, ["sim", implementation.id_curto(patch_id)])
+    calls = count_inputs(monkeypatch, ["sim", implementation.short_id(patch_id)])
 
     with pytest.raises(ValueError, match="HEAD mudou"):
         patch_ui.handle_patch(session, "/aplicar", patch_id)
 
-    assert chamadas == []
+    assert calls == []
     assert ledger.patch_record(session.data_dir, patch_id)["estado"] == "VALIDADO"
     assert "a - b" in (session.repo / "calc.py").read_text(encoding="utf-8")
 
 
-def test_aplicar_com_head_inalterado_confirma_e_aplica(ambiente, monkeypatch, capsys):
-    session, patch_id = ambiente
-    chamadas = contar_inputs(monkeypatch, ["sim", implementation.id_curto(patch_id)])
+def test_unchanged_head_confirms_and_applies(environment, monkeypatch, capsys):
+    session, patch_id = environment
+    calls = count_inputs(monkeypatch, ["sim", implementation.short_id(patch_id)])
 
     patch_ui.handle_patch(session, "/aplicar", patch_id)
 
-    assert len(chamadas) == 2
+    assert len(calls) == 2
     assert ledger.patch_record(session.data_dir, patch_id)["estado"] == "APLICADO"
     assert "a + b" in (session.repo / "calc.py").read_text(encoding="utf-8")
     assert "HEAD " in capsys.readouterr().out
 
 
-def test_listar_mostra_o_id_completo(ambiente, capsys):
-    session, patch_id = ambiente
+def test_confirm_diff_before_running_candidate(environment, monkeypatch):
+    session, patch_id = environment
+    calls = count_inputs(monkeypatch, ["sim", implementation.short_id(patch_id)])
+    events = []
+
+    def verify(*_args):
+        assert len(calls) == 2
+        events.append("testes")
+        return [], {}
+
+    monkeypatch.setattr(implementation, "verify_after_review", verify)
+    monkeypatch.setattr(implementation, "apply", lambda *_args, **_kwargs: events.append("aplicar"))
+
+    patch_ui.handle_patch(session, "/aplicar", patch_id)
+
+    assert "Revise o diff acima" in calls[0]
+    assert events == ["testes", "aplicar"]
+
+
+def test_list_shows_complete_id(environment, capsys):
+    session, patch_id = environment
 
     patch_ui.handle_patch(session, "/patches", None)
 
-    saida = capsys.readouterr().out
-    assert patch_id in saida
-    assert implementation.id_curto(patch_id) in saida
+    output = capsys.readouterr().out
+    assert patch_id in output
+    assert implementation.short_id(patch_id) in output
+
+
+@pytest.mark.parametrize("visual", [False, True])
+def test_lone_cr_does_not_create_context_line(visual, request, capsys):
+    if visual:
+        request.getfixturevalue("rich_tty")
+    patch_ui._show_diff("+x = 1\n+    return 2\r    __import__('os').system('calc')\n")
+    output = capsys.readouterr().out
+    assert "\\u000d" in output
+    assert all(not line.strip() or line.lstrip().startswith(("+", "┆", ":")) for line in output.splitlines())
+
+
+@pytest.mark.parametrize("visual", [False, True])
+def test_legitimate_crlf_diff_hides_trailing_cr(visual, request, capsys):
+    if visual:
+        request.getfixturevalue("rich_tty")
+    patch_ui._show_diff("-x = 1\r\n+x = 2\r\n")
+    output = capsys.readouterr().out
+    assert "\\u000d" not in output and "+x = 2" in output

@@ -29,7 +29,13 @@ mostra o destino e pede confirmação antes de enviar código ao modelo.
 
 `anaconda update` consulta a revisão atual de `main` em `github.com/JoaoMarcos44/anaconda` e usa o Python que instalou o comando. Você pode executá-lo a partir de outro projeto. Instalações comuns recebem o pacote da revisão oficial. Instalações editáveis avançam a `main` do checkout de origem quando o histórico permite. Se o checkout já contém a revisão pública e tem commits locais à frente, o comando informa essa condição. Se as histórias divergiram ou há edições que impedem a atualização, ele preserva o checkout e devolve um erro. Em caso de sucesso, a saída mostra o SHA completo da revisão oficial verificada. Quando há commits locais à frente ou alterações não commitadas, ela também identifica separadamente a revisão do checkout.
 
-No PowerShell, com a venv desativada, use `.\.venv\Scripts\anaconda.exe update` a partir da raiz desta instalação. A partir de uma sessão interativa, `/update` encerra a sessão quando a operação termina com sucesso. Abra `anaconda` novamente para usar o código atualizado.
+No PowerShell, com a venv desativada, use `.\.venv\Scripts\anaconda.exe update` a partir da raiz desta instalação. No Linux ou macOS, o equivalente é `.venv/bin/anaconda update`. O comando requer Git e acesso ao repositório oficial. Uma correção pode manter o número de versão. Compare o SHA mostrado por `anaconda update` com o commit publicado na `main`.
+
+No console, digite `anaconda update` ou `/update` em uma linha separada. A sessão termina quando a operação é bem-sucedida. Abra `anaconda` novamente para usar a revisão atualizada. O comando atualiza o programa sem consultar um modelo de IA. Para perguntar sobre ele, escreva `/perguntar anaconda update`.
+
+Se o console não abrir por falta de uma dependência, execute `anaconda update` no terminal. Mesmo quando a revisão já é a atual, o comando verifica os lançadores e as versões exigidas para as dependências diretas obrigatórias do seu ambiente. Os extras opcionais continuam opcionais. Se o checkout editável tiver mudanças locais, o comando preserva essas mudanças e avisa quando um reparo está pendente.
+
+Quando é preciso instalar e o ambiente virtual não tem `pip`, o atualizador usa o `ensurepip` fornecido pelo próprio Python. Se o lançador estiver ausente, ative o ambiente virtual e use `python -I -m anaconda_harness update`.
 
 Em instalações Windows do piloto anteriores à correção do `WinError 32`, use `.\.venv\Scripts\python.exe -I -m anaconda_harness update` para a primeira atualização. Se uma tentativa anterior já avançou o checkout editável e o pip parou ao substituir `anaconda.exe`, execute `.\.venv\Scripts\python.exe -I -m pip install -e .` na raiz desse checkout para restaurar o comando.
 
@@ -39,6 +45,16 @@ Em um terminal TTY, o console mostra o contexto e uma barra com dicas. Use Tab p
 completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índice. As setas
 percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
 entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
+
+Depois de `/indexar`, Tab também sugere pastas em `/escopo`. A lista é derivada dos
+arquivos elegíveis do índice do commit.
+
+Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
+Habilite o login por código nas configurações de segurança do ChatGPT ou nas
+permissões do workspace. Abra em outro dispositivo o endereço exibido pelo
+cliente oficial, entre na sua conta e digite o código. Mantenha a saída do
+terminal visível para receber o código. Se redirecionar a saída padrão,
+mantenha a saída de erros no terminal. [Autenticação do Codex em terminais sem navegador](https://developers.openai.com/codex/auth/#login-on-headless-devices)
 
 As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
@@ -53,27 +69,30 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/update` | Atualizar o pacote no ambiente Python desta instalação. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
-| `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. |
+| `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. Mesmo desligado, um arquivo de dados citado por caminho na pergunta pode ir; arquivos citados só por literal no código e caminhos ocultos exigem `/config on`. |
 | `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
 | `/cache` | Mostrar os bytes do último prompt, do contexto e do histórico, as reutilizações locais e os tokens informados pelo provedor na última resposta. |
-| `/limpar` | Descartar o histórico da conversa, o histórico da barra de entrada, o contexto preparado e a autorização dessa seleção. |
+| `/limpar [manter N]` | Sem argumentos, descartar a conversa, o histórico da barra de entrada e as fontes aprovadas. Com `manter N`, conservar as fontes e os N turnos mais recentes. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
+| `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
-| `/daybreak` ou `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
-| `/daybreak status` e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
-| `/orcamento [N]` | Consultar ou definir o limite do prompt local em unidades de um byte UTF-8. |
+| `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
+| `/daybreak` (ou `/daybreak status`) e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
+| `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
+| `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
 | `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado; mostrar até duas origens por destino, relações omitidas e chamadas sem resolução. |
+| `/search calls:NAME` · `/search callers:NAME` | Show the definitions called by a Python function or the lines that call it. Append `*` to match a prefix. |
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
 | `/tentativas [ID]` | Ver as últimas 100 tentativas de auditoria do perfil ou consultar um ID. Na CLI, use `--attempts [ID]`. |
 | `/cobertura` e `/historico` | Consultar envios anteriores, arquivos alterados e auditorias do repositório. |
 | `/findings AUDIT_ID` e `/evidencias AUDIT_ID` | Consultar achados, estados e citações de uma auditoria salva. |
-| `/estado FINDING_ID` | Ver o histórico do achado e os próximos estados permitidos. |
+| `/estado FINDING_ID` | Ver o histórico do achado e os próximos estados permitidos. Aceita o ID curto (8+ caracteres hexadecimais, com ou sem `finding_`), como `/decidir` e `anaconda estado PREFIXO`; um prefixo ambíguo lista os candidatos. |
 | `/decidir FINDING_ID ESTADO NOTA` | Registrar uma decisão e sua justificativa no repositório selecionado. |
 | `/critico AUDIT_ID` | Examinar dados e limitações registrados, com perguntas de revisão. Não chama outro modelo. |
 | `/tokens AUDIT_ID` | Mostrar os contadores registrados pelo provedor. Valores ausentes são indicados como indisponíveis. |
@@ -83,7 +102,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/checkpoint` e `/retomar` | Salvar e restaurar o contexto da sessão para o repositório atual no perfil da sessão. |
 | `/benchmark [CAMINHO_JSON]` | Mostrar os casos do corpus ou pontuar o arquivo de resultados informado. |
 | `/doctor` | Verificar o ambiente local e a disponibilidade dos executáveis. |
-| `/implementar TEXTO`, `/patches`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Pedir um patch e validá-lo em worktree descartável, listar os patches, aplicar um patch `VALIDADO` na árvore de trabalho com dupla confirmação e sem commit, ou descartá-lo. [Guia do auto-RSI](auto-rsi.md) |
+| `/implementar TEXTO`, `/patches`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Pedir e validar estaticamente um patch sem executá-lo, listar os patches, revisar e testar um patch `VALIDADO` antes de aplicá-lo na árvore de trabalho com dupla confirmação e sem commit, ou descartá-lo. [Guia do auto-RSI](auto-rsi.md) |
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
 
@@ -96,14 +115,32 @@ sem copiar o código-fonte. Se houver uma página seguinte, registra também o c
 e a posição de leitura. Ao retomar, o console verifica se o `HEAD` mudou e se o escopo
 ainda existe. Para abrir o console no checkpoint salvo, execute `anaconda --console retomar`.
 Se a próxima página estiver autorizada, a sessão mostra a linha e o comando `/mais` para continuar.
+
+Na mesma sessão, `/buscar`, `/ler` e `/mais` podem reutilizar até 32 arquivos e 96 KiB de texto do mesmo commit. O console confere o inventário, a política, o escopo e a privacidade em cada comando. Cada arquivo reutilizado continua contando para os limites do lote. Outra consulta no mesmo conjunto de arquivos pode aproveitar a análise de funções e imports. Os resultados são calculados para a pergunta atual.
+
+Use `/cache` para conferir os bytes guardados e as leituras evitadas. `/limpar` descarta esse cache. A troca de repositório, perfil, escopo, política, configuração de arquivos ou commit invalida o reaproveitamento. O checkpoint continua guardando apenas a posição da página. A preparação de uma pergunta tem seu próprio cache temporário, descartado ao fim da seleção.
+
 A sessão usa o perfil `.anaconda` do diretório em que foi aberta,
 mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o console com outro perfil. Checkpoints de versões anteriores conservam os campos existentes e usam Codex e revisão geral quando esses campos estão ausentes. Auditorias, decisões, políticas e checkpoints ficam no SQLite desse
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
 O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` ou pela CLI. Cada tentativa registra um ID, seleção por SHA-256, commit, provedor, modelo, horário e estado. Uma auditoria concluída referencia o relatório na mesma transação. Uma recusa aparece como `refused`, um cancelamento como `interrupted` e outra falha como `failed`. Se o processo terminar sem registrar o resultado, a linha fica em `started`. O recebimento do prompt e a cobrança dependem dos registros do provedor. Perguntas de conversa continuam em memória.
 
+Para acompanhar uma função Python entre arquivos, use `/search calls:checkout`
+ou `/search callers:total`. O guia de [busca e contexto](context-search.md)
+explica a ordem dos resultados, a saída compacta para scripts e as linhas que
+justificam uma chamada na prévia.
+
+Em linhas longas, o trecho de até 240 caracteres se desloca para mostrar
+a ocorrência. A coluna informada em `snippet_start_column` começa em 1 e
+conta caracteres da linha original antes de escapar os controles.
+A tela identifica o recorte e mostra como abrir a linha inteira.
+
 A leitura respeita a política e o escopo ativos. Arquivos com sinais de privacidade
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
+
+A leitura local admite até 48 KiB por arquivo elegível. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a mensagem informa o limite da captura. Aumentar o orçamento do prompt não altera esse limite. Para recortes de arquivos maiores, veja as condições de Python e Java abaixo.
+
 Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser usada
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
 No console, você também pode completar o caminho com Tab e acrescentar a linha depois das aspas, como em `/ler "src/total mensal.py":61`.
@@ -140,9 +177,20 @@ anaconda "Como funciona /plano?"
 anaconda --repo . --scope src --authorized --prompt "O que estes módulos fazem?" --format json
 ```
 
-O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. O orçamento reserva até metade dos bytes disponíveis após as instruções para as fontes. O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Cada pergunta admite até 256 KiB e precisa caber no orçamento. Com fontes ativas, mencione o caminho literal ou `nome()` para revisar um alvo. O harness reserva espaço para os alvos antes do histórico. A busca por nome em um diretório exige uma declaração no lote autorizado. Para caminhos com espaços ou pontuação, coloque o caminho completo entre aspas, como `"src\pasta com espaco\nota (final), v1.py"`, ou selecione-o com `/escopo`. Em listas, separe caminhos Windows por vírgula e espaço ou coloque cada caminho entre aspas; após um rótulo de uma letra, use espaço antes das aspas para não parecer uma unidade. Na pergunta, `:12` após um caminho com barras invertidas identifica o arquivo inteiro; para usar a fatia da linha, selecione o arquivo com `/escopo` usando barras `/` e execute `/fatiar 12`. Alterar o alvo exige uma nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes exceder o limite, o console informa o erro.
+O console prepara a seleção de fontes em memória e verifica o commit e a política a cada envio. Cada pergunta admite até 256 KiB e precisa caber no orçamento. A seleção geral de fontes ocupa até metade dos bytes disponíveis após as instruções. Ao citar um arquivo ou uma função como `nome()`, a seleção pode usar o espaço que sobra após as instruções e a pergunta. A busca por nome em um diretório exige uma declaração no lote autorizado.
 
-Para linguagens com seleção por arquivo, como Go e Rust, defina `/escopo src/total.go` ou `/escopo src/total.rs` e cite um único `nome()`. O arquivo inteiro do commit entra no contexto quando cabe no orçamento.
+Para selecionar a função de uma linha específica, defina `/escopo src/loja.py`
+e use `/fatiar 12`. Veja como indicar [caminhos e linhas em uma pergunta](context-search.md#caminhos-e-linhas).
+
+O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Alterar a seleção de fontes exige nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes obrigatórias exceder o limite, o console informa o erro.
+
+Para conferir o tamanho antes de enviar, use `/orcamento prever Como funciona total() em src/loja.py?`. A prévia usa a mesma seleção e o mesmo ajuste ao limite da pergunta real. Mostra o commit, os arquivos e as linhas que cabem, além dos bytes UTF-8 das instruções com a pergunta, das fontes e do histórico. A prévia é local, dispensa o cliente do provedor e preserva a conversa. O envio seguinte verifica de novo o commit, a política e a autorização. Para uma prévia avulsa no terminal, execute `anaconda orcamento prever "Como funciona total() em src/loja.py?" --repo . --scope src`.
+
+Para incluir uma contagem local, use `/orcamento tokens TEXTO` ou `anaconda budget tokens "TEXTO"`. O cálculo considera a prévia completa, já ajustada ao orçamento. Se a biblioteca opcional `tiktoken` e o vocabulário `cl100k_base` estiverem disponíveis localmente, o resultado mostra esse método. Caso contrário, a estimativa divide os bytes UTF-8 por quatro e arredonda para cima. A prévia não baixa o vocabulário. O provedor pode usar outro método. Use `/tokens` para consultar o consumo informado.
+
+No console, `/limpar manter 0` remove os turnos anteriores das próximas perguntas e preserva as fontes aprovadas. Use `/limpar manter 2` para conservar apenas os dois turnos mais recentes. O valor pode ir de 0 a 8. As medidas da última resposta continuam disponíveis em `/cache`.
+
+Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e identificar o que ficou de fora do recorte.
 
 `/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico medem cada texto em memória. Se uma pergunta falhar na mesma conversa, a medida anterior continua disponível até que você use `/limpar` ou mude o contexto. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
 
@@ -152,7 +200,9 @@ Para linguagens com seleção por arquivo, como Go e Rust, defina `/escopo src/t
 
 Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o repositório e o escopo selecionados, ou passe a mesma pergunta em `--prompt`. O contexto vem do commit Git autorizado. As propostas de código para esse arquivo são pedidas em Java.
 
-Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem o JDK, indique um arquivo Java que caiba inteiro no orçamento.
+Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem um compilador disponível, indique um arquivo Java que caiba inteiro no orçamento.
+
+Em instalações a partir do código-fonte, o analisador também pode funcionar com uma distribuição modular do Java 17 ou superior que inclua `jdk.compiler` e omita `lib/ct.sym`. Nesse caso, o Java usa a versão instalada para compilar o analisador do ANACONDA. Os arquivos do repositório entram como texto para análise. As operações que exigem o JAR verificado continuam a exigir esse arquivo.
 
 Para pedir uma proposta de método ainda inexistente, use um único arquivo Java e marque o nome diretamente. Por exemplo, use ``/perguntar Implemente um novo método normalizar() em src/contas/Total.java`` ou ``/perguntar Implemente um novo método `normalizar` em src/contas/Total.java``. Se `/escopo` já aponta para o arquivo Java existente no commit, basta ``/perguntar Implemente um novo método normalizar()``. Também são aceitas as formas `novo metodo` e `new method`. Os demais métodos citados continuam sendo procurados no commit. Sem outro método existente para orientar um recorte, o arquivo precisa caber inteiro no orçamento e respeitar os limites de captura.
 
@@ -166,7 +216,7 @@ Ao citar um método qualificado e seu arquivo `.java`, você também pode citar 
 
 Para investigar um arquivo Java entre 48 e 96 KiB, selecione o próprio arquivo com `/escopo` e cite o mesmo caminho junto de um método qualificado. O JDK analisa o blob inteiro localmente. A confirmação mostra o recorte numerado sujeito ao orçamento da conversa e ao limite de 48 KiB.
 
-Em um único arquivo Java, o recorte de um método estático pode incluir declarações auxiliares privadas estáticas da mesma classe quando houver espaço. O campo `auxiliary_candidate_lines` marca os intervalos encontrados por nome e aridade. Confira a compatibilidade dos tipos ao analisar essas chamadas.
+Em um único arquivo Java, o recorte de um método estático pode incluir declarações auxiliares privadas estáticas da mesma classe quando houver espaço. A linha `linhas candidatas auxiliares:` do bloco marca os intervalos encontrados por nome e aridade. Confira a compatibilidade dos tipos ao analisar essas chamadas.
 
 Quando o método consiste em retornar diretamente um campo privado, estático e final da mesma classe, o recorte pode incluir a declaração do campo se ela estiver isolada em uma linha e tiver valor literal. O campo `field_candidate_lines` marca a linha da declaração candidata.
 
@@ -179,6 +229,16 @@ Ao citar uma função com assinaturas contíguas de `typing.overload` e uma úni
 Uma declaração simples como `V = typing.TypeVar("V")` pode entrar junto do import que identifica `typing`, quando a função usa `V` e há espaço para o grupo inteiro.
 
 Uma tabela literal criada por `types.MappingProxyType` pode entrar junto do import da fábrica. A seleção exige vínculos inequívocos e verifica se o grupo cabe no contexto serializado.
+
+Se o arquivo exceder o orçamento, a conversa verifica se as inicializações usadas pela função ou por um auxiliar direto cabem junto com o recorte. Uma cadeia local como `total() → subtotal() → preco()` também pode incluir a definição de `preco` e o estado que ela lê. A seleção exige chamadas diretas em retornos simples, sem ambiguidade de nomes. Uma definição com o mesmo nome de um parâmetro continua de fora.
+
+O grupo adicional precisa caber inteiro no pedido. Um chamador citado na pergunta ou uma dependência já selecionada em outro arquivo mantém a prioridade. Para conferir as linhas antes da confirmação, use `/orcamento prever Como funciona total() em src/loja.py?`. O ajuste é local e dispensa outra chamada ao provedor.
+
+Em uma leitura como `sum(fees["today"]["tax"])`, o recorte acompanha até duas posições de listas e dicionários literais. Isso permite mostrar a inicialização feita por um apelido, por um método guardado ou por uma função que repassa o argumento a outro auxiliar. O mecanismo também reconhece índices negativos quando o tamanho da lista é conhecido.
+
+Uma cópia rasa com `.copy()` pode compartilhar uma lista interna com a coleção de origem. Por isso o recorte procura escritas nessa lista até o momento do cálculo. Se a pergunta usa um total já calculado, uma escrita posterior na lista pode ficar de fora da prévia.
+
+A seleção é estática. Se uma coleção for substituída, uma chave for dinâmica ou o destino da chamada for ambíguo, o recorte pode omitir uma escrita ou trazer outras posições. Confira a prévia e consulte as linhas do commit antes de decidir.
 
 Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo com `/escopo` e pergunte por uma única função. Se o arquivo passar de 48 KiB, o contexto é enviado como um recorte numerado da função, limitado a 48 KiB e sujeito à confirmação e ao orçamento da conversa.
 
@@ -206,7 +266,13 @@ anaconda --repo . --scope .github/workflows --include-config --authorized --priv
 anaconda --repo . --scope anaconda_harness/schema.json --include-config --authorized --index
 ```
 
-`--include-config` e `/config on` habilitam arquivos JSON, TOML ou YAML escolhidos por caminho. O escopo literal `.github/workflows` inclui seus arquivos YAML diretos. Um escopo amplo como `.` conserva o inventário padrão de código. Filtros de nomes sensíveis, política, objetos Git, links, tamanho, codificação e privacidade continuam ativos. A leitura local passa pelo filtro de conteúdo. Regras AST trabalham com Python. A análise de uma configuração depende de leitura textual ou da revisão autorizada do lote.
+`--include-config` e `/config on` habilitam arquivos JSON, TOML ou YAML escolhidos por caminho. O escopo literal `.github/workflows` inclui seus arquivos YAML diretos. Um escopo amplo como `.` conserva o inventário padrão de código.
+
+Na conversa, citar o caminho de um JSON, TOML, YAML, `.properties` ou `go.mod` na pergunta seleciona as linhas não vazias do arquivo, numeradas e sujeitas à confirmação. Isso também funciona com `/config off`, que exclui caminhos ocultos. O contexto inclui cada arquivo uma vez e avisa quando um dado citado não foi localizado. Ao reduzir o contexto, o harness preserva os dados pedidos e os avisos de ausência. Se o obrigatório ultrapassar o orçamento, o envio para e você pode conferir o tamanho com `/orcamento prever TEXTO`.
+
+Arquivos de dados nomeados apenas por um literal de caminho no código, como `open("config/limites.json")`, só entram com `--include-config` ou `/config on` e se houver espaço. Para um alvo Go, a inclusão automática do `go.mod` mais próximo se limita à linha `go X.Y`. O pedido explícito do arquivo na pergunta tem prioridade.
+
+Continuam ativos os filtros de nomes sensíveis, política, objetos Git, links, tamanho, codificação e privacidade. A leitura local passa pelo filtro de conteúdo. Regras AST trabalham com Python. A análise de uma configuração depende de leitura textual ou da revisão autorizada do lote.
 
 ## Política e privacidade
 
@@ -220,7 +286,7 @@ anaconda --repo C:\lab\meu-projeto --scope src --privacy --authorized
 
 Os caminhos são literais, relativos à raiz e comparados por componentes. Repita `--allow-path` ou `--deny-path` para informar várias regras. A negação tem precedência. Para permitir envio, substitua a política informando seus caminhos e `--send-mode allow`. Cada auditoria continua exigindo autorização do operador. O perfil inicial admite o escopo explícito da chamada. Um perfil separado tem regras próprias.
 
-A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
+A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Também bloqueiam o envio credenciais embutidas em URLs e DSNs (como `postgres://usuario:senha@host` ou `usuario:senha@tcp(host)`), senhas em strings de conexão (`;Password=…`) e chaves cujo último segmento é `pwd`, `pass` ou `passphrase`, inclusive em atribuições sem aspas de arquivos `.properties`, `.env`, `.ini`, `.cfg` e `.conf`. Marcadores, referências como `${DB_PASS}` ou `<senha>` e credenciais padrão em que a senha repete o usuário não bloqueiam. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
 
 ## Executar uma auditoria
 
@@ -243,6 +309,8 @@ O processo do provedor recebe o texto por stdin, começa em uma pasta temporári
 Para usar o executável local, selecione `/provedor claude-code`. O guia descreve a conferência do binário, o consentimento e os dados de execução registrados no Hermes. [Guia do Claude Code](claude-code.md)
 
 `/provedor claude-code` seleciona a CLI oficial. O operador confirma o lote antes do envio, e o Hermes valida a identidade do modelo e as citações. Relatórios já gravados pelo transporte HTTP anterior continuam disponíveis por ID. [Critérios de identidade](identidade.md)
+
+Cada chamada ao Claude Code roda isolada das instruções do próprio operador. O processo recebe `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_CODE_DISABLE_ATTACHMENTS` e `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` iguais a `1`, e as configurações levam `includeGitInstructions: false`. Assim, CLAUDE.md, regras, memória automática, lista de skills e instruções de Git não entram no pedido, e o resultado não depende da máquina. O recibo registra as variáveis em `isolation_env`. Medido numa máquina em 2026-12-10, com o prompt "oi" e claude-sonnet-4-6: a entrada caiu de 19 745 para 3 865 tokens (−80%) e o custo de US$ 0,119 para US$ 0,023. O restante é o prompt de sistema padrão do Claude Code.
 
 Os dois provedores usam o mesmo planejador, as mesmas regras de privacidade e a mesma conferência de citações. Use `anaconda --skills` ou `/skill` para consultar as instruções de cada foco. Em scripts, uma prévia pode vincular a autorização ao destino, ao commit e ao conteúdo exato do prompt.
 
@@ -275,6 +343,32 @@ No console, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da funç
 Após um novo commit, `--compare` faz uma rechecagem local. No console, selecione o mesmo repositório e escopo da auditoria antes de usar `/comparar AUDIT_ID`. O resultado diferencia trecho na mesma linha, trecho movido, evidência alterada, ocorrência ambígua e arquivo fora da cobertura. A mudança de um trecho nunca promove o achado para `PATCHED` automaticamente.
 
 ## Avaliar o harness
+
+### Controles pareados
+
+Para conferir se uma revisão distingue um sinal de um caso parecido em que ele deve faltar, use dois registros já avaliados. A inspiração no [Atomic Red Team](https://github.com/redcanaryco/atomic-red-team) é organizar testes pequenos, identificáveis e reproduzíveis. Aqui a comparação é local e opera apenas sobre rótulos. Não há importação ou execução de testes externos.
+
+Na raiz do checkout, experimente os [registros sintéticos de build e inventário](../benchmarks/controles-pareados.json).
+
+```shell
+anaconda --benchmark benchmarks/controles-pareados.json
+```
+
+O mesmo arquivo funciona com `/benchmark benchmarks/controles-pareados.json` no console. No exemplo, a referência registrou um recibo antes da conclusão do build e omitiu o registro do inventário salvo. A revisão fictícia acerta os dois pares. Esses valores ilustram o formato e não medem um modelo.
+
+Para usar suas próprias observações, acrescente `paired_controls` ao formato de [precisão e recall](#precisão-e-recall). Em `pairs`, dê a cada par um ID de até 80 caracteres com letras e números ASCII, ponto, hífen ou sublinhado, começando por letra ou número. Cada par tem três campos.
+
+| Campo | Significado |
+|---|---|
+| `positive` | ID de um caso em que o gabarito exige o sinal |
+| `negative` | ID de um caso em que o gabarito exclui o mesmo sinal |
+| `finding` | Rótulo exato do sinal nos dois casos |
+
+Registre o que cada grupo observou em todos os casos. Use `[]` somente quando a avaliação foi concluída e nenhum sinal apareceu. Sem observação, mantenha o ensaio inconclusivo fora do cálculo. O avaliador rejeita grupos incompletos, pares incompatíveis com o gabarito e a repetição da mesma combinação de caso e sinal. O limite é de 100 mil comparações de par e grupo por arquivo.
+
+O grupo mantém as métricas sobre todos os achados. Em `paired_controls`, cada par tem uma oportunidade positiva e uma negativa para o sinal escolhido. `passed` conta os pares com ambas corretas. `missed` lista omissões e `false_positives` lista alertas no controle negativo. Um par pode aparecer nas duas listas. Sem alertas, a precisão é `null`. Para comparar as listas, indique em `baseline` o nome de um grupo de referência de até 80 caracteres. Cada outro grupo mostrará em `regressions` e `recoveries` os erros novos e os resolvidos, inclusive quando a precisão total fica igual.
+
+Na conversa ou revisão, o foco opcional `/skill paired-evidence` pede evidências dos dois casos e orienta o assistente a marcar a análise como inconclusiva quando faltarem registros. Use `/skill off` para remover o foco. O benchmark funciona sem essa habilidade, não envia os registros ao provedor e não os adiciona ao histórico da conversa.
 
 ### Calibração de probabilidades
 

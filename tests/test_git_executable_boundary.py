@@ -1,11 +1,14 @@
 """Exercise Git selection with inert paths and mocked process starts."""
 
+import os
 from pathlib import Path
+import shlex
 from types import SimpleNamespace
 
 import pytest
 
 from anaconda_harness import executables, policy, sandbox_git, snapshot
+from anaconda_harness.experiment_data import fixture_repository
 
 
 @pytest.fixture
@@ -78,15 +81,18 @@ def test_patch_git_excludes_repository_before_start(target, tmp_path, monkeypatc
     monkeypatch.setattr(sandbox_git.subprocess, "run", run)
 
     result = sandbox_git._git(target / "src", ["status"])
-    assert result.saida == "safe output"
+    assert result.output == "safe output"
     assert selections == [target / "src"]
     assert launches[0][0] == str(trusted)
 
 
-def test_worktree_reuses_target_selected_git(target, tmp_path, monkeypatch):
-    trusted = tmp_path / "trusted" / "git.exe"
+def test_worktree_reuses_target_selected_git(tmp_path, monkeypatch):
+    target = tmp_path / "repository"
+    commit = fixture_repository(target, {"value.py": "VALUE = 1\n"}, "base")
+    trusted = snapshot._git_executable(target)
     selections = []
     launches = []
+    real_run = sandbox_git.subprocess.run
 
     def select(repo):
         selections.append(repo)
@@ -94,22 +100,64 @@ def test_worktree_reuses_target_selected_git(target, tmp_path, monkeypatch):
 
     def run(command, **options):
         launches.append(command)
-        return SimpleNamespace(returncode=0, stdout=b"")
+        return real_run(command, **options)
 
     monkeypatch.setattr(sandbox_git, "_git_executable", select)
     monkeypatch.setattr(sandbox_git.subprocess, "run", run)
 
-    with sandbox_git.com_worktree(target, "a" * 40) as worktree:
-        applied = sandbox_git.aplicar_patch(worktree, "diff")
+    patch = "--- a/value.py\n+++ b/value.py\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n"
+    with sandbox_git.with_worktree(target, commit) as worktree:
+        applied = sandbox_git.apply_patch(worktree, patch)
+        assert (worktree / "value.py").read_text() == "VALUE = 2\n"
 
     operations = [command[5:] for command in launches]
-    assert applied.codigo == 0
+    assert applied.code == 0
     assert selections == [target]
     assert all(command[0] == str(trusted) for command in launches)
     assert ["apply", "--check", "-"] in operations
     assert ["apply", "-"] in operations
     assert ["worktree", "remove", "--force", str(worktree)] in operations
     assert ["worktree", "prune"] in operations
+    assert (target / "value.py").read_text() == "VALUE = 1\n"
+    sandbox_git._git(target, ["status", "--porcelain"])
+    assert selections == [target, target]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX inert shell fixture; selector checks cover Windows separately")
+def test_patch_git_skips_real_target_path_candidate(target, tmp_path, monkeypatch):
+    candidate_dir = target / "bin"
+    candidate_dir.mkdir()
+    marker = tmp_path / "untrusted-git-ran"
+    candidate = candidate_dir / "git"
+    candidate.write_text("#!/bin/sh\nprintf invoked > " + shlex.quote(str(marker)) + "\nexit 0\n")
+    candidate.chmod(0o700)
+    monkeypatch.setenv("PATH", str(candidate_dir) + os.pathsep + os.environ.get("PATH", ""))
+
+    result = sandbox_git._git(target / "src", ["--version"])
+
+    assert result.code == 0 and result.output.startswith("git version")
+    assert not marker.exists()
+
+
+def test_patch_git_fails_closed_without_external_git(target, monkeypatch):
+    monkeypatch.setattr(snapshot, "select_executable", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sandbox_git.subprocess, "run", lambda *args, **kwargs: pytest.fail("unexpected process start"))
+    with pytest.raises(ValueError, match="Git"):
+        sandbox_git._git(target / "src", ["status"])
+
+
+def test_failed_worktree_resets_pinned_git(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    selected = []
+    monkeypatch.setattr(sandbox_git, "_git_executable", lambda path: selected.append(path) or "external-git")
+    monkeypatch.setattr(sandbox_git, "_scan_orphans", lambda path: (_ for _ in ()).throw(OSError("scan failed")))
+    with pytest.raises(OSError, match="scan failed"):
+        with sandbox_git.with_worktree(repo, "HEAD"):
+            pytest.fail("worktree was not created")
+    monkeypatch.setattr(sandbox_git.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b""))
+    sandbox_git._git(repo, ["status"])
+    assert selected == [repo, repo]
 
 
 def test_tree_probe_uses_same_repository_boundary(target, tmp_path, monkeypatch):

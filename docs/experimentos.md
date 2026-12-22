@@ -67,6 +67,73 @@ A taxa de citações literais confere caminho, linha e texto integral visíveis 
 
 Tokens vêm dos contadores devolvidos pelo provedor. O Codex já inclui leituras de cache na entrada. No Claude Code, a entrada total soma entrada sem cache, leitura e criação de cache. O total de tokens acrescenta a saída à entrada total. Campos ausentes permanecem `null`. O diário conserva a soma observada e a quantidade de chamadas que informaram cada campo. Contadores extraídos apenas da mensagem do assistente entram na soma observada, e o total exige contadores completos em todas as chamadas planejadas. O custo estimado informado pelo provedor, em USD, tem seu próprio agregado. O plano selado identifica a versão dessas métricas para permitir a verificação de diários anteriores. Tempo de preparação e latência da resposta são medidos separadamente. As amostras locais incluem tempo, pico de alocações Python e pico residente cumulativo do processo do harness. A RAM do serviço remoto e do subprocesso Codex fica fora dessa medição.
 
+## Chamadores Python na busca e na prévia
+
+Use `anaconda-experiment context-check` para medir a seleção de chamadores Python sem consultar provedores. O comando cria 20 commits Git sintéticos temporários, sem importar ou executar as fontes. Cada um dos [dez pares](../anaconda_harness/experiment_calls.py) mantém a pergunta e o alvo. O que muda é o vínculo da chamada, por exemplo um parâmetro que passa a ocupar o lugar do nome importado.
+
+O grupo `search` verifica se a busca ligou a linha da chamada à definição correta. O grupo `prompt` verifica se a prévia incluiu a linha da chamada e o corpo do alvo. A falta do alvo ou uma captura incompleta interrompe a medição. Um orçamento menor pode excluir um chamador e contar como omissão. Para experimentar, use `anaconda-experiment context-check --budget-bytes 1960`. O limite padrão de 3.200 bytes cobre o prompt serializado inteiro, incluindo pergunta e instruções.
+
+Cada resultado traz o commit por caso e as [métricas pareadas](anaconda.md#controles-pareados). Na rodada local com o limite padrão, os mesmos 20 commits produziram os números abaixo. A referência usou a seleção de `bcc3133` com o mesmo medidor. A revisão passou a resolver imports diretos dentro de funções e conferir o pacote completo de cada import.
+
+| Grupo | Versão | Acertos positivos | Falsos positivos | Omissões | Precisão | Recall |
+|---|---|---:|---:|---:|---:|---:|
+| Busca | Referência | 6 | 2 | 4 | 75% | 60% |
+| Busca | Revisão | 10 | 0 | 0 | 100% | 100% |
+| Prévia | Referência | 10 | 2 | 0 | 83,3% | 100% |
+| Prévia | Revisão | 10 | 0 | 0 | 100% | 100% |
+
+As prévias somaram 39.455 bytes UTF-8 na referência e 39.057 na revisão. Com as instruções padrão dessa rodada, 2.075 bytes por pergunta preservaram os dez chamadores. Com 2.074 bytes, a prévia perdeu o chamador do par `order`. Para uma pergunta real, use `/orcamento prever TEXTO` para conferir o que cabe.
+
+Os casos foram usados no desenvolvimento da correção. A medição se restringe à seleção local nessas entradas e não estima a qualidade de respostas ou o custo cobrado por um provedor.
+
+### Controles independentes de vínculos Python
+
+Execute `anaconda-experiment context-check --suite bindings` para medir o protocolo `anaconda-python-bindings-v1`. Cada par muda apenas a forma como um nome aponta para a função. Os dez pares cobrem leitura global, anotação de atributo, anotação local, dois tipos de import repetido, compreensão assíncrona, captura em `match`, remoção de atributo, módulos irmãos e expressão de atribuição.
+
+Além da busca comum e da prévia, os grupos `calls` e `callers` conferem a origem e o destino exatos da relação nas duas direções. Uma chamada a outra função de mesmo nome conta como uma relação diferente. O experimento usa repositórios temporários e não executa os exemplos.
+
+Com o orçamento de 3.200 bytes, os quatro grupos passaram de 6 para 10 acertos positivos e de 4 para 0 omissões nos mesmos 20 commits sintéticos. Cada grupo manteve 10 negativos corretos e nenhum falso positivo. A soma das prévias passou de 38.209 para 39.117 bytes. Só mudaram as quatro prévias que recuperaram a chamada. Esses resultados descrevem este conjunto de controle.
+
+Com `--count-tokens`, cada caso informa `prompt_tokens` para o texto completo da prévia, após o ajuste ao orçamento. O total aparece na raiz do relatório. O campo `token_method` distingue o vocabulário local `tiktoken:cl100k_base` da estimativa `bytes/4`. Sem a biblioteca opcional ou sem um vocabulário válido no cache, `tokens_estimated` fica verdadeiro e cada caso usa o arredondamento para cima. O comando não baixa nem altera o vocabulário.
+
+```sh
+anaconda-experiment context-check --suite bindings --count-tokens
+```
+
+Com `cl100k_base`, os mesmos 20 prompts passaram de 12.448 para 12.756 tokens. O aumento corresponde aos quatro chamadores recuperados. Essa contagem permite comparar as prévias com o mesmo vocabulário. A cobrança do provedor depende do modelo e dos dados de uso que ele devolve.
+
+### Como repetir um par e localizar uma omissão
+
+O protocolo `anaconda-python-order-v1` testa a ordem de avaliação de chamadas e alterações de atributos. Ele usa seis pares com atribuição, remoção, leitura no lado direito, anotação, desempacotamento e alvo de laço. Com a pergunta e a definição fixas, um caso chama a função original e o outro usa a substituta. A troca pode ocorrer por outro nome do mesmo módulo.
+
+A organização segue o [modelo de cenários do Atomic Red Team](https://github.com/redcanaryco/atomic-red-team/blob/master/atomic_red_team/models.py) para identificar casos, explicitar os pré-requisitos e permitir uma repetição isolada. Basta ter o pacote instalado e Git local. O experimento cria repositórios temporários, analisa os exemplos estáticos e remove as pastas ao terminar. Não há leitura do projeto do usuário, execução dos exemplos nem chamadas a provedores.
+
+```sh
+anaconda-experiment context-check --suite order --list-pairs
+anaconda-experiment context-check --suite order --summary --budget-bytes 1960
+anaconda-experiment context-check --suite order --pair reassignment --budget-bytes 1960
+anaconda-experiment context-check --suite order --pair reassignment --count-tokens
+```
+
+1. Liste os identificadores sem criar repositórios. As opções de saída também funcionam com `callers` e `bindings`.
+2. No resumo, compare `groups.calls.paired_controls` e `groups.prompt.paired_controls`. O resumo conserva as métricas, os identificadores em `missed` e `false_positives` e os totais de bytes e tokens solicitados. Ele omite os casos individuais.
+3. Use `--pair` com um desses identificadores e o mesmo orçamento. Confira se os dois commits coincidem com os da execução completa. Em cada caso, `expected` indica se o vínculo deveria existir. Em `evidence`, compare o trecho de `files` indicado por `checked_relation` com os destinos encontrados em `destinations` e as linhas da prévia em `selected_lines`. Uma lista de destinos vazia indica que a busca não resolveu a chamada naquela consulta. Um arquivo com valor `null` na prévia entrou inteiro.
+4. Repita com os 3.200 bytes padrão. No par `reassignment`, o caso positivo mantém a relação de busca nos dois orçamentos. A prévia recupera a chamada no orçamento maior. Se a análise atingir o limite de relações, a medição fica inconclusiva e termina sem pontuação.
+
+## Purple Team para investigar a seleção de contexto
+
+O [guia do Purple Team local](purple-team.md) reúne os exemplos sintéticos, os controles por cenário e a medição offline de custos. Use `anaconda-experiment purple-team --suite all --list --format text` para conhecer os pares sem criar repositórios. Para medir outra vez os cenários de uma execução anterior, consulte [como repetir uma seleção e isolar as falhas](purple-team.md#medir-de-novo-os-mesmos-pares).
+
+- <a name="repetir-regressões-históricas"></a>[Repetir regressões históricas](purple-team.md#repetir-regressões-históricas)
+- <a name="como-ler-e-repetir-um-resultado"></a>[Como ler e repetir um resultado](purple-team.md#como-ler-e-repetir-um-resultado)
+- <a name="comparar-versões"></a>[Comparar versões](purple-team.md#comparar-versões)
+- <a name="cópias-de-funções-e-módulos"></a>[Cópias de funções e módulos](purple-scenarios.md#cópias-de-funções-e-módulos)
+- <a name="nomes-publicados-pelo-pacote"></a>[Nomes publicados pelo pacote](purple-scenarios.md#nomes-publicados-pelo-pacote)
+- <a name="linhas-necessárias-e-dispensáveis"></a>[Linhas necessárias e dispensáveis](purple-scenarios.md#linhas-necessárias-e-dispensáveis)
+- <a name="limites-de-custo-por-orçamento"></a>[Limites de custo por orçamento](purple-team.md#limites-de-custo-por-orçamento)
+- [Nomes temporários](purple-scenarios.md#nomes-temporários)
+- [Custo de cada par](purple-team.md#custo-de-cada-par)
+
 ## Resultados históricos do desenho anterior
 
 Foram três observações por condição sobre os seis casos de desenvolvimento, com rotação da ordem. Com o orçamento de 320 bytes, os seis prompts somaram **6.076 bytes** com arquivos inteiros e **5.296 bytes** com fatiamento, uma redução de **12,84%**. As seis linhas de referência permaneceram visíveis. Os seis hashes de prompt da seleção ponderada coincidiram com os da alfabética quando ambas usaram fatias. Nessa amostra, o planejamento acrescentou custo de preparação sem alterar o texto enviado. [Amostras e configuração](../benchmarks/resultados-1.3/offline.json)
@@ -236,6 +303,10 @@ Os hashes SHA-256 dos logs do checkout foram `7d2933cbc11ba14d5d25424be77916498b
 Esses recibos históricos acompanharam os módulos selecionados e os identificadores com falha. O comparador atual pode exibir seus totais sem `--oracle`, com retorno 2. Para certificar a resolução por item, é preciso executar as revisões com o coletor.
 
 Na rodada sobre `2d9196c`, os dois comparadores leram os mesmos recibos e logs de testes sintéticos executados por pytest 9.0.2 no Windows, com Python 3.14.1. Foram 13 comparações. O anterior aprovou quatro alterações que exigiam investigação: omissão de um parâmetro anteriormente aprovado, omissão de um parâmetro anteriormente falho, falha transformada em skip e alteração de uma asserção com o mesmo identificador. O novo comparador classificou as quatro como inconclusivas. Ambos reconheceram a correção efetiva e a nova falha do parâmetro. O novo também distinguiu erros de preparação e de desmontagem e verificou o reaparecimento de um subteste anteriormente falho. Os cenários são reproduzíveis em `tests/test_benchmark_suite_comparison.py` com `-k real_pytest`.
+
+Os ciclos RSI de precisão da seleção de lentes (`b9fa7ef` a `5a3d64b`) estão registrados em [Precisão das lentes](experiments/lentes-precisao.md). O registro cobre os conjuntos de desenvolvimento, de treino, cego e selado, a comparação entre ganho em desenvolvimento e ganho cego, o desenho em duas etapas com o verificador por lente e a medição final no conjunto C.
+
+A generalização do construtor de contexto em conjuntos cegos novos (G e H, 2026-12-11) está em [Generalização do contexto](experiments/contexto-generalizacao.md): a queda de recall fora de A e B, o efeito do PR comparado com a base `07548e4`, o diagnóstico do G e as decisões de política pendentes.
 
 ## Custo da exportação do caso
 

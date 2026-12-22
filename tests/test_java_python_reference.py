@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from anaconda_harness import conversation, terminal
+from anaconda_harness import conversation, envelope, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.snapshot import MAX_FILE_BYTES
@@ -52,10 +52,11 @@ def test_mixed_reference_preview_and_exact_utf8_budget(mixed_repo, monkeypatch, 
     assert preview.revision.commit == commit
     assert preview.paths == (JAVA_PATH, PYTHON_PATH)
     assert preview.reference_paths == (PYTHON_PATH,)
-    assert preview.lines == (1, 2, 3, 4)  # C4: a `}` sozinha não vai
-    assert objects == [{"path": JAVA_PATH, "lines": [[n, JAVA.splitlines()[n - 1]] for n in (1, 2, 3, 4)],
-                        "omitted": "restante do arquivo"}, {PYTHON_PATH: PYTHON}]
-    assert "Use Java nas propostas de código." in preview.text
+    assert preview.lines == (1, 2, 3, 4)  # C4 omits standalone closing braces.
+    assert objects == [{PYTHON_PATH: PYTHON}]
+    assert envelope.blocks(preview.text, (JAVA_PATH,))[JAVA_PATH].rows == {
+        n: JAVA.splitlines()[n - 1] for n in (1, 2, 3, 4)}
+    assert preview.text.startswith(envelope.legend(preview.text.partition("\n")[2]) + "\n@@ " + JAVA_PATH + " (alvo)")
     assert "referência" in preview.text.casefold() and "referência" in capsys.readouterr().out.casefold()
     assert "int outra()" not in preview.text
     assert result["selected"] == [JAVA_PATH, PYTHON_PATH]
@@ -77,7 +78,7 @@ def test_mixed_reference_decline_sends_nothing(mixed_repo):
     repo, profile, _commit, sent = mixed_repo
     chat = conversation.Conversation()
     previews = []
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         chat.ask(QUESTION, conversation.ChatSettings(), conversation.GitScope(repo, "src", profile),
                  confirm=lambda context: previews.append(context) or False)
     assert previews[0].paths == (JAVA_PATH, PYTHON_PATH)
@@ -90,7 +91,7 @@ def test_mixed_capture_does_not_expand_java_file_limit(tmp_path, monkeypatch):
     oversized = JAVA + "//" + "a" * (MAX_FILE_BYTES - len(JAVA.encode("utf-8"))) + "\n"
     assert MAX_FILE_BYTES < len(oversized.encode("utf-8")) < 96 * 1024
     fixture_repository(repo, {JAVA_PATH: oversized, PYTHON_PATH: PYTHON}, "Mixed capture limit")
-    monkeypatch.setattr(conversation, "find_methods", lambda *_: pytest.fail("Arquivo excessivo não deve ser analisado"))
+    monkeypatch.setattr("anaconda_harness.java_context.find_methods", lambda *_: pytest.fail("Arquivo excessivo não deve ser analisado"))
     previews = []
     with pytest.raises(ValueError, match="Arquivo citado ausente"):
         conversation.Conversation().ask(QUESTION, conversation.ChatSettings(budget=200_000),

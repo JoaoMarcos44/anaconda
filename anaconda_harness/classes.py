@@ -1,7 +1,5 @@
-"""Classes de falha (CWE, CAPEC, VRT): consulta ao catálogo, resolução da lente e cobertura.
-
-Somente leitura do catalog-v1.json empacotado; nada aqui lê o repositório nem usa a rede.
-"""
+"""Look up failure classes (CWE, CAPEC and VRT), resolve lenses and report coverage using the bundled
+catalog only."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,95 +10,95 @@ import re
 
 from . import lenses
 
-CATALOGO = Path(__file__).with_name("catalog-v1.json").resolve()
-ESQUEMAS = ("cwe", "capec", "vrt")
-BUCKETS_COM_LENTE = ("estatico", "config")
-BUCKETS_HUMANOS = ("dinamico", "nao_aplicavel")
-_NUMERADA = re.compile(r"(CWE|CAPEC)-?([1-9][0-9]{0,5})", re.IGNORECASE)
+CATALOG = Path(__file__).with_name("catalog-v1.json").resolve()
+SCHEMAS = ("cwe", "capec", "vrt")
+BUCKETS_WITH_LENS = ("estatico", "config")
+HUMAN_BUCKETS = ("dinamico", "nao_aplicavel")
+_NUMBERED = re.compile(r"(CWE|CAPEC)-?([1-9][0-9]{0,5})", re.IGNORECASE)
 _VRT = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 
 
 @dataclass(frozen=True)
-class Resolucao:
-    alvo: str
-    lente: lenses.Lente | None
-    entrada: dict | None
-    familia: str | None
+class Resolution:
+    target: str
+    lens: lenses.Lens | None
+    entry: dict | None
+    family: str | None
 
     @property
-    def humana(self) -> bool:
-        return self.entrada is not None and self.entrada["bucket"] in BUCKETS_HUMANOS
+    def human(self) -> bool:
+        return self.entry is not None and self.entry["bucket"] in HUMAN_BUCKETS
 
 
 @lru_cache(maxsize=1)
-def _entradas() -> dict[str, dict]:
-    return {e["id"]: e for e in json.loads(CATALOGO.read_text(encoding="utf-8"))["entradas"]}
+def _entries() -> dict[str, dict]:
+    return {e["id"]: e for e in json.loads(CATALOG.read_text(encoding="utf-8"))["entradas"]}
 
 
-def _familias() -> set[str]:
-    return {e["familia"] for e in _entradas().values() if e["familia"]}
+def _families() -> set[str]:
+    return {e["familia"] for e in _entries().values() if e["familia"]}
 
 
-def normalizar(classe: str, esquema: str | None = None) -> tuple[str, str]:
+def normalize(class_name: str, schema: str | None = None) -> tuple[str, str]:
     """Return (scheme, catalog id) for 'CWE-89', '89' with scheme 'cwe', 'capec-66' or a dotted VRT id."""
-    if not isinstance(classe, str) or not classe.strip() or len(classe) > 256:
+    if not isinstance(class_name, str) or not class_name.strip() or len(class_name) > 256:
         raise ValueError("Informe uma classe CWE-n, CAPEC-n ou um identificador VRT.")
-    if esquema is not None and esquema not in ESQUEMAS:
+    if schema is not None and schema not in SCHEMAS:
         raise ValueError("Esquema de classe deve ser cwe, capec ou vrt.")
-    texto = classe.strip()
-    if esquema in ("cwe", "capec") and texto.isascii() and texto.isdecimal():
-        texto = f"{esquema}-{texto}"
-    numerada = _NUMERADA.fullmatch(texto)
-    if numerada:
-        lido, ident = numerada.group(1).lower(), f"{numerada.group(1).upper()}-{int(numerada.group(2))}"
-    elif _VRT.fullmatch(texto.lower()):
-        lido, ident = "vrt", texto.lower()
+    text = class_name.strip()
+    if schema in ("cwe", "capec") and text.isascii() and text.isdecimal():
+        text = f"{schema}-{text}"
+    numbered = _NUMBERED.fullmatch(text)
+    if numbered:
+        parsed, ident = numbered.group(1).lower(), f"{numbered.group(1).upper()}-{int(numbered.group(2))}"
+    elif _VRT.fullmatch(text.lower()):
+        parsed, ident = "vrt", text.lower()
     else:
-        raise ValueError(f"Classe fora do catálogo: {texto[:80]}")
-    entrada = _entradas().get(ident)
-    if entrada is None or entrada["fonte"] != lido or (esquema is not None and esquema != lido):
+        raise ValueError(f"Classe fora do catálogo: {text[:80]}")
+    entry = _entries().get(ident)
+    if entry is None or entry["fonte"] != parsed or (schema is not None and schema != parsed):
         raise ValueError(f"Classe fora do catálogo: {ident[:80]}")
-    return lido, ident
+    return parsed, ident
 
 
-def lente_da_entrada(entrada: dict) -> lenses.Lente | None:
+def entry_lens(entry: dict) -> lenses.Lens | None:
     """A CWE listed by a lens uses it; otherwise only static/config entries of a lens family do."""
-    if entrada["fonte"] == "cwe":
+    if entry["fonte"] == "cwe":
         try:
-            return lenses.lente(entrada["id"])
+            return lenses.lens(entry["id"])
         except KeyError:
             pass
-    if entrada["bucket"] in BUCKETS_COM_LENTE and entrada["familia"]:
+    if entry["bucket"] in BUCKETS_WITH_LENS and entry["familia"]:
         try:
-            return lenses.lente(entrada["familia"])
+            return lenses.lens(entry["familia"])
         except KeyError:
             return None
     return None
 
 
-def resolver(alvo: str) -> Resolucao:
+def resolver(target: str) -> Resolution:
     """Resolve a lens id/family name or a catalog class to its lens, when one exists."""
-    texto = alvo.strip() if isinstance(alvo, str) else ""
-    if texto.casefold() in _familias():
-        familia = texto.casefold()
+    text = target.strip() if isinstance(target, str) else ""
+    if text.casefold() in _families():
+        family = text.casefold()
         try:
-            return Resolucao(familia, lenses.lente(familia), None, familia)
+            return Resolution(family, lenses.lens(family), None, family)
         except KeyError:
-            return Resolucao(familia, None, None, familia)
-    _, ident = normalizar(texto)
-    entrada = _entradas()[ident]
-    return Resolucao(ident, lente_da_entrada(entrada), entrada, entrada["familia"] or None)
+            return Resolution(family, None, None, family)
+    _, ident = normalize(text)
+    entry = _entries()[ident]
+    return Resolution(ident, entry_lens(entry), entry, entry["familia"] or None)
 
 
-def cobertura() -> list[dict]:
+def coverage() -> list[dict]:
     """Per family: static/config catalog entries that resolve to a lens versus their total."""
-    linhas = {}
-    for entrada in _entradas().values():
-        if not entrada["familia"] or entrada["bucket"] not in BUCKETS_COM_LENTE:
+    lines = {}
+    for entry in _entries().values():
+        if not entry["familia"] or entry["bucket"] not in BUCKETS_WITH_LENS:
             continue
-        linha = linhas.setdefault(entrada["familia"], {"familia": entrada["familia"], "total": 0, "com_lente": 0})
-        linha["total"] += 1
-        linha["com_lente"] += lente_da_entrada(entrada) is not None
-    ids = {l.id for l in lenses.carregar()}
-    return [{**linha, "lente": linha["familia"] if linha["familia"] in ids else None}
-            for _, linha in sorted(linhas.items())]
+        line = lines.setdefault(entry["familia"], {"familia": entry["familia"], "total": 0, "com_lente": 0})
+        line["total"] += 1
+        line["com_lente"] += entry_lens(entry) is not None
+    ids = {l.id for l in lenses.load()}
+    return [{**line, "lente": line["familia"] if line["familia"] in ids else None}
+            for _, line in sorted(lines.items())]

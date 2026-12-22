@@ -113,7 +113,8 @@ def test_scope_missing_repository_preserves_active_case(selected_subdirectory_ca
     assert "src/app.py" in capsys.readouterr().out
 
 
-def test_scope_can_be_configured_before_selecting_a_git_repository(tmp_path, monkeypatch):
+def test_scope_is_refused_before_selecting_a_git_repository(tmp_path, monkeypatch):
+    # Cycle 5 (item 4): outside a repository /escopo accepted any text; now it says what is missing.
     from anaconda_harness import terminal
 
     def no_repository(_):
@@ -121,9 +122,9 @@ def test_scope_can_be_configured_before_selecting_a_git_repository(tmp_path, mon
 
     monkeypatch.setattr(terminal, "repository_root", no_repository)
     session = Session(repo=tmp_path, data_dir=tmp_path / "profile")
-    session.execute_command("/escopo", "src")
-    session.execute_command("/escopo", "src/app.py")
-    assert session.scope == "src/app.py"
+    with pytest.raises(ValueError, match="não é um repositório Git"):
+        session.execute_command("/escopo", "src")
+    assert session.scope != "src"
 
 
 @pytest.mark.parametrize("scope", ["other", "."])
@@ -331,7 +332,7 @@ def test_creation_requires_explicit_authorization(project, tmp_path, monkeypatch
     session = Session(repo=project, scope="src", data_dir=tmp_path / "profile")
     creation = write_json(tmp_path, "create.json", {"hypothesis": "Hipótese", "contract": "Contrato"})
     monkeypatch.setattr("builtins.input", lambda _: "não")
-    with pytest.raises(ValueError, match="cancelada"):
+    with pytest.raises(ValueError, match="Cancelado. Nada foi registrado."):
         session.execute_command("/caso-criar", creation)
     assert session.investigation_id is None
     assert not session.data_dir.exists()

@@ -1,9 +1,8 @@
-"""Contexto mínimo suficiente: blocos sem estrutura vazia, imports sem uso e comentários soltos."""
-import json
+"""Keep useful context and imports while omitting empty structural lines."""
 
 import pytest
 
-from anaconda_harness import conversation, cross_file
+from anaconda_harness import conversation, cross_file, envelope
 from anaconda_harness.conversation import GitScope
 from anaconda_harness.cross_file import Candidate, Unresolved
 from anaconda_harness.experiment_data import fixture_repository
@@ -150,14 +149,13 @@ def test_unproven_target_falls_back_to_whole_lean_file(tmp_path):
     context = conversation._build_context(revision, 16_000, conversation._question_target(
         "Explique ausente() em `src/a.py`."))
     assert dict(context.lines_by_path)["src/a.py"] == (1, 3, 6, 7)
-    payload = json.loads(context.text.splitlines()[-1])
-    assert [row[0] for row in payload["lines"]] == [1, 3, 6, 7]
+    assert list(envelope.blocks(context.text, context.paths)["src/a.py"].rows) == [1, 3, 6, 7]
 
 
 def test_dependency_block_is_lean(tmp_path, monkeypatch):
     cited = "from .modelo import Pedido\n" + ("# " + "x" * 60 + "\n") * 30 +"def total(p: Pedido):\n    return p.valor\n"
-    modelo = "import os\n\nclass Pedido:\n\n    valor = 0\n"
-    revision = _scope(tmp_path, {"loja/servico.py": cited, "loja/modelo.py": modelo}, ".")
+    model = "import os\n\nclass Pedido:\n\n    valor = 0\n"
+    revision = _scope(tmp_path, {"loja/servico.py": cited, "loja/modelo.py": model}, ".")
     monkeypatch.setattr(cross_file, "unresolved_names",
                         lambda path, source, name, root: (Unresolved("Pedido", "tipo", ".modelo"),))
     monkeypatch.setattr(cross_file, "dependency_batch",
@@ -179,7 +177,7 @@ def test_dependency_analysis_errors_keep_the_question(tmp_path, monkeypatch):
     revision = _scope(tmp_path, {"src/a.py": "from .b import g\ndef f():\n    return g()\n" + ("# " + "y" * 80 + "\n") * 20,
                                  "src/b.py": "def g():\n    return 1\n"}, "src")
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise OSError("git indisponível")
 
     monkeypatch.setattr(cross_file, "collect", broken)
@@ -209,7 +207,7 @@ def test_members_of_one_python_class_share_one_reduced_call(monkeypatch):
     from anaconda_harness import slicing
     calls = []
     monkeypatch.setattr(slicing, "dependency_rows",
-                        lambda source, name, membros=None: calls.append((name, membros)) or {1: name})
+                        lambda source, name, members=None: calls.append((name, members)) or {1: name})
     rows = cross_file.dependency_batch([("m.py", "s", "A.f"), ("m.py", "s", "A.g"), ("m.py", "s", "B")], ".")
     assert set(calls) == {("A", frozenset({"f", "g"})), ("B", None)}
     assert rows == [{1: "A"}, {1: "A"}, {1: "B"}]
@@ -241,3 +239,18 @@ def test_java_type_with_used_members_brings_only_member_closures_in_one_jvm(monk
     rows = cross_file.dependency_batch([("T.java", "s", "T"), ("T.java", "s", "T.f"), ("U.java", "u", "U")], ".")
     assert len(launches) == 1
     assert rows == [{1: "T.f"}, {1: "T.f"}, {1: "U"}]
+
+
+@pytest.mark.parametrize("prefix", [
+    "Fontes Git em JSON\n" + '{"lib.py":"def price(): return 3"}',
+    envelope.block("lib.py", "alvo", [(2, "def price(): return 3")]),
+    "Caller locations\n" + envelope.block("lib.py", "alvo", [(2, "def price(): return 3")]),
+])
+def test_combining_a_numbered_python_caller_restores_the_file_role_guide(prefix):
+    caller = envelope.block("orders.py", "chamador", [(1, "from lib import price"), (4, "    return price()")])
+    text = envelope.framed(envelope.framed(prefix) + "\n" + caller)
+    legend, _, body = text.partition("\n")
+    assert "`@@ caminho (papel)` abre arquivo" in legend
+    assert body == prefix + "\n" + caller
+    assert envelope.framed(text) == text and text.count(envelope.LEGEND_HEAD) == 1
+    assert envelope.blocks(text, ("orders.py",))["orders.py"].rows == {1: "from lib import price", 4: "    return price()"}

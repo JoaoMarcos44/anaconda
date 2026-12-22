@@ -94,7 +94,6 @@ def test_imported_coverage_mentions_additional_citations_without_changing_histor
 
     profile, report = audit
     graph = claim_graph(profile, report["audit_id"])
-    fid = report["findings"][0]["finding_id"]
     source_nodes = {node["id"]: node for node in graph["nodes"] if node["kind"] == "source_quote"}
     coverage_nodes = {node["id"]: node for node in graph["nodes"] if node["kind"] == "imported_test_coverage"}
     covered = [(coverage_nodes[edge["from"]], source_nodes[edge["to"]])

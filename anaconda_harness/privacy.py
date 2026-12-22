@@ -8,6 +8,14 @@ import tomllib
 from .integrity import unique_object
 
 
+# Stable rule IDs shared by serialized reports and display labels.
+SENSITIVE_PATH_RULE = "sensitive_path"
+PRIVATE_KEY_HEADER_RULE = "private_key_header"
+RECOGNIZED_TOKEN_RULE = "recognized_token"
+SENSITIVE_ASSIGNMENT_RULE = "sensitive_assignment"
+CREDENTIAL_URL_RULE = "credential_url"
+INVALID_CONFIGURATION_RULE = "invalid_configuration"
+
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP|ED25519) )?"
     r"PRIVATE KEY(?: BLOCK)?-----"
@@ -43,6 +51,23 @@ _YAML_ASSIGNMENT = re.compile(
     r"(?:^\s*(?:-\s+)?|[,{]\s*)(?P<quote>['\"]?)(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})"
     r"(?P=quote)\s*:\s*(?P<value>\$\{\{[^}\r\n]+\}\}|[^,'\"#{}\[\]\r\n]+)"
 )
+_CONFIG_ASSIGNMENT = re.compile(
+    r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})"
+    r"\s*[=:]\s*(?P<value>[^\s;'\"#]+)"
+)
+_CONFIG_SUFFIXES = (".properties", ".env", ".ini", ".cfg", ".conf")
+_CREDENTIAL_URL = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://(?P<user>[^/\s:@'\"?#]*):(?P<password>[^/\s@'\"?#]+)@"
+)
+_SCHEMELESS_DSN = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?P<user>[A-Za-z0-9_.-]+):(?P<password>[^@\s'\"]+)@(?:tcp|udp|unix)\("
+)
+_CONNECTION_PASSWORD = re.compile(
+    r"[;'\"`]\s*(?:password|pwd)\s*=\s*(?P<value>[^;'\"`\r\n]*)", re.IGNORECASE
+)
+_URL_PASSWORD_WORDS ={"password", "pass", "pwd", "secret", "senha"}
+_NAME_SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_PASSWORD_SEGMENTS = {"pwd", "pass", "passphrase"}
 _PLACEHOLDER_PART = re.compile(
     r"^(?:(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-(?:proj-)?|"
     r"(?:sk|rk)_(?:live|test)_))?(?:your|replace|placeholder|example|dummy|"
@@ -76,7 +101,23 @@ def _normalize_name(text: str) -> str:
 
 
 def _sensitive(name: str) -> bool:
-    return _normalize_name(name).endswith(_SENSITIVE_SUFFIXES)
+    if _normalize_name(name).endswith(_SENSITIVE_SUFFIXES):
+        return True
+    segments = _NAME_SEGMENT.findall(name)  # by segment, so bypass and compass stay apart from db_pass
+    return bool(segments) and segments[-1].lower() in _PASSWORD_SEGMENTS
+
+
+def _has_credential_url(line: str) -> bool:
+    if "@" not in line:
+        return False
+    patterns = (_CREDENTIAL_URL,) if "://" in line else ()
+    patterns += (_SCHEMELESS_DSN,) if "(" in line else ()
+    for pattern in patterns:
+        for match in pattern.finditer(line):
+            user, password = match.group("user"), match.group("password")
+            if not (_placeholder(password) or password.lower() in _URL_PASSWORD_WORDS or password == user):
+                return True
+    return False
 
 
 def _has_token(line: str) -> bool:
@@ -95,9 +136,19 @@ def _has_assignment(line: str, path: str) -> bool:
     if ":" not in line and "=" not in line:
         return False
     normalized = _normalize_name(line)
-    if not any(suffix in normalized for suffix in _SENSITIVE_SUFFIXES):
+    if not any(suffix in normalized for suffix in _SENSITIVE_SUFFIXES) and "pwd" not in normalized \
+            and "pass" not in normalized:
         return False
+    if any(not _placeholder(match.group("value")) for match in _CONNECTION_PASSWORD.finditer(line)):
+        return True
     path = path.lower()
+    name = re.split(r"[\\/]", path)[-1]
+    if path.endswith(_CONFIG_SUFFIXES) or name.startswith(".env."):
+        match = _CONFIG_ASSIGNMENT.match(line)
+        if match and _sensitive(match.group("name")):
+            value = match.group("value")
+            if not value.startswith(("$", "`")) and not _placeholder(value):
+                return True
     shell = path.endswith((".sh", ".bash")) or line.lstrip().startswith("export ")
     for match in _ASSIGNMENT.finditer(line):
         if shell and match.group("quote") == "`":
@@ -124,7 +175,7 @@ def _config_flag(path, source):
     try:
         root = json.loads(source, object_pairs_hook=unique_object) if path.casefold().endswith(".json") else tomllib.loads(source)
     except (ValueError, RecursionError, OverflowError):
-        return "invalid_configuration"
+        return INVALID_CONFIGURATION_RULE
     pending = [(root, False)]
     while pending:
         item, sensitive = pending.pop()
@@ -134,7 +185,7 @@ def _config_flag(path, source):
             for name, value in item.items():
                 pending.append((value, _sensitive(name)))
         elif isinstance(item, str) and sensitive and not _placeholder(item):
-            return "sensitive_assignment"
+            return SENSITIVE_ASSIGNMENT_RULE
     return None
 
 
@@ -156,16 +207,18 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
     for path in sorted(files):
         shown = display_path(path)
         if shown != path:
-            flags.append({"path": shown, "line": None, "rule": "sensitive_path"})
+            flags.append({"path": shown, "line": None, "rule": SENSITIVE_PATH_RULE})
             continue
         previous = len(flags)
         for number, line in enumerate(files[path].splitlines(), 1):
             if _PRIVATE_KEY.search(line):
-                flags.append({"path": path, "line": number, "rule": "private_key_header"})
+                flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
             if _has_token(line):
-                flags.append({"path": path, "line": number, "rule": "recognized_token"})
+                flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
             if _has_assignment(line, path):
-                flags.append({"path": path, "line": number, "rule": "sensitive_assignment"})
+                flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
+            if _has_credential_url(line):
+                flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
         if len(flags) == previous and (rule := _config_flag(path, files[path])):
             flags.append({"path": shown, "line": None, "rule": rule})
     return flags

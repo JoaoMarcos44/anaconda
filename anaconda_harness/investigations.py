@@ -12,7 +12,7 @@ import re
 import unicodedata
 from uuid import uuid4
 
-from . import policy, session_state, snapshot
+from . import hypothesis, policy, session_state, snapshot
 from .inspection import check_report_paths
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .privacy import display_path, privacy_flags
@@ -182,8 +182,10 @@ def _fields(fields, state, root, current_policy, env, deadline):
         elif name == "budgets":
             result[name] = _budgets(value)
         elif name in {"targets", "configs"}:
-            if not isinstance(value, list) or len(value) > MAX_ITEMS:
-                raise ValueError(f"invalid {name}")
+            # A saved case must fit the same path limits when the audit resumes.
+            limit = hypothesis.MAX_TARGETS if name == "targets" else hypothesis.MAX_CONFIGS
+            if not isinstance(value, list) or len(value) > limit:
+                raise ValueError(f"invalid {name}: expected a list of at most {limit} paths")
             checked = []
             for item in value:
                 path = _path(item, state, current_policy, code=name == "targets")
@@ -451,8 +453,9 @@ def list_for_repo(data_dir, repo, limit=50):
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_investigations"):
                 return []
-            rows = conn.execute("SELECT state_json FROM anaconda_investigations WHERE repository=? ORDER BY rowid DESC LIMIT 1000",
-                                (policy._repository(root),)).fetchall()
+            # Stream newest first. Cases outside this directory must not consume the result limit.
+            rows = conn.execute("SELECT state_json FROM anaconda_investigations WHERE repository=? ORDER BY rowid DESC",
+                                (policy._repository(root),))
             result = []
             for row in rows:
                 state = json.loads(row[0])

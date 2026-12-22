@@ -1,0 +1,213 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "7b25b1dc61cb2fb454098dec479a1c2d56bfa852c3c741fc8639ea9b2fa43e1b",
+  "scenarios": [
+    "retired-import",
+    "retired-namespace",
+    "capture-before-release",
+    "retired-write",
+    "reused-module-name",
+    "later-client-import"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "capture-before-release",
+        "later-client-import",
+        "retired-import",
+        "retired-namespace"
+      ],
+      "false_positives": [
+        "retired-write",
+        "reused-module-name"
+      ]
+    },
+    "calls": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "capture-before-release",
+        "later-client-import",
+        "retired-import",
+        "retired-namespace"
+      ],
+      "false_positives": [
+        "retired-write",
+        "reused-module-name"
+      ]
+    },
+    "callers": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "capture-before-release",
+        "later-client-import",
+        "retired-import",
+        "retired-namespace"
+      ],
+      "false_positives": [
+        "retired-write",
+        "reused-module-name"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "capture-before-release",
+        "later-client-import",
+        "retired-import",
+        "retired-namespace"
+      ],
+      "false_positives": [
+        "retired-write",
+        "reused-module-name"
+      ],
+      "prompt_bytes": 23144,
+      "incomplete_evidence": [],
+      "extra_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "capture-before-release",
+        "later-client-import",
+        "retired-import",
+        "retired-namespace"
+      ],
+      "false_positives": [
+        "retired-write",
+        "reused-module-name"
+      ],
+      "prompt_bytes": 23144,
+      "incomplete_evidence": [],
+      "extra_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 2,
+      "tn": 4,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "missed": [
+        "capture-before-release",
+        "later-client-import",
+        "retired-import",
+        "retired-namespace"
+      ],
+      "false_positives": [
+        "retired-write",
+        "reused-module-name"
+      ],
+      "prompt_bytes": 23144,
+      "incomplete_evidence": [],
+      "extra_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "capture-before-release": "anaconda-experiment purple-team --suite lifetime --scenario capture-before-release --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "later-client-import": "anaconda-experiment purple-team --suite lifetime --scenario later-client-import --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "retired-import": "anaconda-experiment purple-team --suite lifetime --scenario retired-import --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "retired-namespace": "anaconda-experiment purple-team --suite lifetime --scenario retired-namespace --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "retired-write": "anaconda-experiment purple-team --suite lifetime --scenario retired-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "reused-module-name": "anaconda-experiment purple-team --suite lifetime --scenario reused-module-name --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "lifetime",
+  "pair_costs": {
+    "prompt_2400": {
+      "retired-import": {
+        "prompt_bytes": 3664
+      },
+      "retired-namespace": {
+        "prompt_bytes": 3664
+      },
+      "capture-before-release": {
+        "prompt_bytes": 3664
+      },
+      "retired-write": {
+        "prompt_bytes": 4244
+      },
+      "reused-module-name": {
+        "prompt_bytes": 4244
+      },
+      "later-client-import": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_3050": {
+      "retired-import": {
+        "prompt_bytes": 3664
+      },
+      "retired-namespace": {
+        "prompt_bytes": 3664
+      },
+      "capture-before-release": {
+        "prompt_bytes": 3664
+      },
+      "retired-write": {
+        "prompt_bytes": 4244
+      },
+      "reused-module-name": {
+        "prompt_bytes": 4244
+      },
+      "later-client-import": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_5400": {
+      "retired-import": {
+        "prompt_bytes": 3664
+      },
+      "retired-namespace": {
+        "prompt_bytes": 3664
+      },
+      "capture-before-release": {
+        "prompt_bytes": 3664
+      },
+      "retired-write": {
+        "prompt_bytes": 4244
+      },
+      "reused-module-name": {
+        "prompt_bytes": 4244
+      },
+      "later-client-import": {
+        "prompt_bytes": 3664
+      }
+    }
+  },
+  "report_sha256": "d9a55c9ef3b0df3a639681da9cf5c28783de05841a95af82e437335ef0a2867d"
+}

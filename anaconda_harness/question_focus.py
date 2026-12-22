@@ -1,16 +1,19 @@
-"""Foco da pergunta: fatia lexical do corpo do alvo e poda dos membros que nenhuma linha mantida usa."""
+"""Slice the target body by question focus and prune members unused by retained lines."""
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass
 from functools import lru_cache
-import io
 from pathlib import PurePosixPath
-import re
-import tokenize
-import unicodedata
 
-from .cross_file import _C_LIKE, _PARSE_ERRORS, _layout, _normalized, _open_literal, _skip_literal, lean_rows
+from .slicing import parse_source
+from .source_layout import _PARSE_ERRORS, _layout, _masked, _normalized, lean_rows
+from .caller_evidence import CallSite as CallSite, PythonTargets as PythonTargets, call_rows as call_rows
+from .question_mentions import (
+    Definition as Definition, _ascii, changed_mentions as changed_mentions, definitions as definitions,
+    enclosing as enclosing, mentions_code as mentions_code, named_definitions as named_definitions,
+)
 
 _FOCUS_MIN_RATIO = 0.30
 _FOCUS_KEYWORDS = frozenset("""
@@ -54,10 +57,6 @@ _MEMBER_WRITE = re.compile(r"^\s*(?:(?:this|self)\s*\.\s*)?((?:[^\W\d]|\$)[\w$]*
 _PACKAGE = re.compile(r"^\s*package\b")
 
 
-def _ascii(text):
-    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
-
-
 def _stem(word):
     for suffix in ("coes", "cao", "oes", "ing", "es", "s"):
         if word.endswith(suffix) and len(word) - len(suffix) >= 3:
@@ -91,59 +90,6 @@ def _mentions_focus(identifier, terms):
 
 def _words(text):
     return frozenset(_CODE_WORD.findall(text))
-
-
-def _python_masked(source):
-    lines = _normalized(source).split("\n")
-    try:
-        tokens = list(tokenize.generate_tokens(io.StringIO("\n".join(lines)).readline))
-    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
-        return None
-    blank = {tokenize.STRING, tokenize.COMMENT} | {getattr(tokenize, kind) for kind in
-                                                   ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, kind)}
-    chars = [list(line) for line in lines]
-    for token in tokens:
-        if token.type not in blank:
-            continue
-        (first, start), (last, end) = token.start, token.end
-        for row in range(first, min(last, len(chars)) + 1):
-            line = chars[row - 1]
-            for column in range(start if row == first else 0, min(end if row == last else len(line), len(line))):
-                line[column] = " "
-    return ["".join(line) for line in chars]
-
-
-def _c_like_masked(source, suffix):
-    """Lines with literals and comments blanked; None when a literal or block comment never closes."""
-    state, masked = None, []
-    for line in _normalized(source).split("\n"):
-        chars, index = list(line), 0
-        while index < len(line):
-            start = index
-            if state == "block":
-                end = line.find("*/", index)
-                index, state = (len(line), state) if end < 0 else (end + 2, None)
-            elif state is not None:
-                index, state = _skip_literal(line, index, state)
-            elif line.startswith("//", index):
-                index = len(line)
-            elif line.startswith("/*", index):
-                index, state = index + 2, "block"
-            else:
-                index, state = _open_literal(line, index, suffix)
-                if state is None and index - start == 1:
-                    continue
-            chars[start:index] = " " * (index - start)
-        if state is not None and state != "block" and state[0] in ("'", '"') and suffix != ".rs":
-            state = None
-        masked.append("".join(chars))
-    return None if state is not None else masked
-
-
-def _masked(suffix, source):
-    if suffix == ".py":
-        return _python_masked(source)
-    return _c_like_masked(source, suffix) if suffix in _C_LIKE else None
 
 
 @dataclass(frozen=True)
@@ -451,7 +397,7 @@ def _target_units(suffix, source, masked, rows, leaf):
     start = found[0]
     if suffix == ".py":
         try:
-            tree = ast.parse(_normalized(source))
+            tree = parse_source(_normalized(source))
         except _PARSE_ERRORS:
             return None
         nodes = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -534,7 +480,7 @@ class _Block:
 
 def _python_blocks(source, rows, skip):
     try:
-        tree = ast.parse(_normalized(source))
+        tree = parse_source(_normalized(source))
     except _PARSE_ERRORS:
         return None
     blocks, lines = [], _normalized(source).split("\n")

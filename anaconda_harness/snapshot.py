@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable
-from contextlib import closing
-from dataclasses import dataclass
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 import ntpath
 import os
 from os.path import abspath
@@ -27,6 +28,8 @@ SOURCE_EXTENSIONS = frozenset({
     ".sql", ".svelte", ".swift", ".ts", ".tsx", ".vue", ".zig",
 })
 CONFIG_EXTENSIONS = frozenset({".json", ".toml", ".yaml", ".yml"})
+# Conversations only: data files (plus go.mod) admitted when the question cites them by path. Never in audits.
+CITED_DATA_EXTENSIONS = CONFIG_EXTENSIONS | {".properties"}
 MAX_FILE_BYTES = 48 * 1024
 MAX_EXACT_PYTHON_BYTES = 64 * 1024
 MAX_EXACT_JAVA_BYTES = 96 * 1024
@@ -36,6 +39,7 @@ MAX_TREE_ENTRIES = 50_000
 MAX_TREE_BYTES = 16 * 1024 * 1024
 TIMEOUT_SECONDS = 30
 
+SECRET_NAME_SKIP = "secret"
 _SECRET_NAMES = frozenset({
     "access_token", "api_key", "apikey", "client-secret", "client_secret",
     "credential", "credentials", "id_dsa", "id_ecdsa", "id_ed25519", "id_rsa",
@@ -69,6 +73,52 @@ class Inventory:
     scope: str
     entries: dict[str, Entry]
     skipped: dict[str, int]
+    # Keep only the applicable ceiling for otherwise eligible files omitted by size.
+    # They participate in path disambiguation but can never be passed to read_inventory.
+    size_limits: dict[str, int] = field(default_factory=dict, repr=False)
+
+    @property
+    def resolution_paths(self):
+        return self.entries.keys() | self.size_limits.keys() if self.size_limits else self.entries.keys()
+
+
+class BlobCache:
+    """One batch worth of committed text. Every hit still consumes its capture budget."""
+
+    def __init__(self):
+        self.files = OrderedDict()
+        self.size_bytes = self.hits = 0
+
+    def available(self, index):
+        return {path: text for (root, commit, path, entry), text in self.files.items()
+                if root == index.repo and commit == index.commit and index.entries.get(path) == entry}
+
+    def keep(self, index, path, text):
+        entry = index.entries[path]
+        key = index.repo, index.commit, path, entry
+        if self.files.pop(key, None) is not None:
+            self.size_bytes -= entry.size
+        if text is not None:
+            self.files[key] = text
+            self.size_bytes += entry.size
+        while self.size_bytes > MAX_TOTAL_BYTES or len(self.files) > MAX_FILES:
+            old, _ = self.files.popitem(last=False)
+            self.size_bytes -= old[-1].size
+
+
+_QUESTION_BLOBS = ContextVar("anaconda_question_blobs", default=None)
+
+
+@contextmanager
+def reuse_question_blobs():
+    """Release the temporary source texts even on interruption or in a copied context."""
+    cache = BlobCache()
+    token = _QUESTION_BLOBS.set(lambda: cache)
+    try:
+        yield
+    finally:
+        _QUESTION_BLOBS.reset(token)
+        cache = None
 
 
 def _scope(value: str) -> str:
@@ -98,11 +148,13 @@ def _environment() -> dict[str, str]:
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_COUNT": "3",
         "GIT_CONFIG_KEY_0": "core.fsmonitor",
         "GIT_CONFIG_VALUE_0": "false",
         "GIT_CONFIG_KEY_1": "core.hooksPath",
         "GIT_CONFIG_VALUE_1": os.devnull,
+        "GIT_CONFIG_KEY_2": "maintenance.auto",
+        "GIT_CONFIG_VALUE_2": "false",
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_OPTIONAL_LOCKS": "0",
@@ -257,8 +309,21 @@ def _config_path(path: str, parts: list[str], scope: str) -> bool:
     return scope == path and all(not part.startswith(".") for part in parts)
 
 
+def _cited_data_path(path: str, parts: list[str], scope: str) -> bool:
+    """A data file a conversation question cited by path: the scope is that file, never hidden or secret-labelled."""
+    name = parts[-1]
+    if scope != path or any(part.startswith(".") for part in parts):
+        return False
+    if Path(name).suffix.casefold() not in CITED_DATA_EXTENSIONS and name != "go.mod":
+        return False
+    labels = set(re.split(r"[^a-z0-9]+", Path(name).stem.casefold()))
+    return not labels & {"auth", "credential", "credentials", "key", "passwd", "password", "secret", "secrets",
+                         "token", "tokens"}
+
+
 def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float,
-                missing_ok: bool, permits: Callable[[str], bool] | None, include_config: bool):
+                missing_ok: bool, permits: Callable[[str], bool] | None, include_config: bool,
+                cited_data: bool = False):
     scope_bytes = scope.encode("utf-8")
     found = scope == "."
     skipped: Counter[str] = Counter()
@@ -284,7 +349,8 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
                 skipped["path_encoding"] += 1
                 continue
             parts = path.split("/")
-            config = include_config and _config_path(path, parts, scope)
+            config = (include_config and _config_path(path, parts, scope)
+                      or cited_data and _cited_data_path(path, parts, scope))
             if any(part in ("", ".", "..") for part in parts) or "\\" in path:
                 skipped["invalid_path"] += 1
             elif permits is not None and not permits(path):
@@ -292,7 +358,7 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
             elif not config and any(part.startswith(".") for part in parts):
                 skipped["hidden"] += 1
             elif _secret(parts):
-                skipped["secret"] += 1
+                skipped[SECRET_NAME_SKIP] += 1
             elif mode == b"120000":
                 skipped["symlink"] += 1
             elif mode == b"160000" or kind == b"commit":
@@ -306,7 +372,7 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
     if not found:
         if missing_ok:
             return [], Counter({"scope_absent": 1})
-        raise ValueError("scope is absent from HEAD")
+        raise ValueError("A pasta ou arquivo do escopo não existe no último commit (HEAD).")
     return candidates, skipped
 
 
@@ -325,29 +391,31 @@ def _file_limit(path: str, exact_path: str | None) -> int:
 
 
 def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[str],
-              env: dict[str, str], deadline: float, exact_path: str | None = None) -> dict[str, Entry]:
+              env: dict[str, str], deadline: float, exact_path: str | None = None) -> tuple[dict[str, Entry], dict[str, int]]:
     if not candidates:
-        return {}
+        return {}, {}
     request = b"".join(oid + b"\n" for _, oid in candidates)
     response = _run(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], env, deadline, request)
     lines = response.splitlines()
     if len(lines) != len(candidates):
         raise ValueError("Git objects could not be inspected")
-    entries = {}
+    entries, size_limits = {}, {}
     for (path, oid), line in zip(candidates, lines):
         fields = line.split(b" ")
         if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
             raise ValueError("invalid Git blob metadata")
         size = int(fields[2])
-        if size > _file_limit(path, exact_path):
+        limit = _file_limit(path, exact_path)
+        if size > limit:
             skipped["file_size"] += 1
+            size_limits[path] = limit
         else:
             entries[path] = Entry(oid.decode("ascii"), size)
-    return entries
+    return entries, size_limits
 
 
 def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counter[str],
-                env: dict[str, str], deadline: float, exact_path: str | None = None) -> dict[str, str]:
+                env: dict[str, str], deadline: float, exact_path: str | None = None, *, known=None) -> dict[str, str]:
     selected: list[tuple[str, bytes, int]] = []
     total = 0
     for path, entry in candidates:
@@ -361,13 +429,14 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
         else:
             selected.append((path, entry.oid.encode("ascii"), size))
             total += size
-    if not selected:
-        return {}
-    request = b"".join(oid + b"\n" for _, oid, _ in selected)
+    files = {p: known[p] for p, _, _ in selected if known and p in known}
+    missing = [row for row in selected if row[0] not in files]
+    if not missing:
+        return files
+    request = b"".join(oid + b"\n" for _, oid, _ in missing)
     response = _run(repo, ["cat-file", "--batch"], env, deadline, request)
-    files: dict[str, str] = {}
     offset = 0
-    for path, oid, size in selected:
+    for path, oid, size in missing:
         end = response.find(b"\n", offset)
         if end < 0 or response[offset:end] != oid + b" blob " + str(size).encode("ascii"):
             raise ValueError("invalid Git blob response")
@@ -386,7 +455,7 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
             skipped["encoding"] += 1
     if offset != len(response):
         raise ValueError("invalid Git blob response")
-    return files
+    return {p: files[p] for p, _, _ in selected if p in files}
 
 
 def _repository_location(repo: Path) -> Path:
@@ -454,9 +523,41 @@ def repository_revision(repo: Path) -> tuple[Path, str]:
     return root, _head(root, env, deadline)
 
 
+def repository_state(path: Path) -> str | None:
+    """"repo", "empty" (no commit yet), "none" (not a Git folder) or None (Git itself failed): read only."""
+    try:
+        root = repository_root(Path(path))
+    except ValueError as exc:
+        return "none" if str(exc) == "Git command failed" else None
+    try:
+        _head(root, _environment(), time.monotonic() + TIMEOUT_SECONDS)
+    except ValueError as exc:
+        return "empty" if str(exc) == "Git command failed" else None
+    return "repo"
+
+
+class NoCommits(ValueError):
+    """The repository exists but HEAD has no commit yet."""
+
+
+def head_kind(root: Path, scope: str) -> str | None:
+    """Git object type of ``scope`` in HEAD ("tree", "blob", ...), None when absent; NoCommits without HEAD."""
+    env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
+    try:
+        _head(root, env, deadline)
+    except ValueError:
+        raise NoCommits("O repositório ainda não tem commits; faça um commit antes de escolher a pasta.") from None
+    if scope == ".":
+        return "tree"
+    try:
+        return _run(root, ["cat-file", "-t", f"HEAD:{scope}"], env, deadline).strip().decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,
                env: dict[str, str], deadline: float, include_config: bool = False,
-               exact_python: bool = False, exact_java: bool = False) -> Inventory:
+               exact_python: bool = False, exact_java: bool = False, cited_data: bool = False) -> Inventory:
     normalized = _scope(scope)
     if permits is not None and not callable(permits):
         raise TypeError("permits must be callable")
@@ -470,21 +571,27 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
     if direct is None:
         commit = _head(root, env, deadline)
-    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config)
-    entries = _metadata(root, candidates, skipped, env, deadline, _exact_scope(normalized, exact_python, exact_java))
-    return Inventory(root, commit, normalized, entries, dict(skipped))
+    candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config,
+                                      cited_data)
+    exact = _exact_scope(normalized, exact_python, exact_java)
+    entries, size_limits = _metadata(root, candidates, skipped, env, deadline, exact)
+    return Inventory(root, commit, normalized, entries, dict(skipped), size_limits)
 
 
 def inventory(repo: Path, scope: str, *, missing_ok: bool = False,
               permits: Callable[[str], bool] | None = None, include_config: bool = False,
-              exact_python: bool = False, exact_java: bool = False) -> Inventory:
-    """Index eligible HEAD blobs by object ID and size without reading contents."""
+              exact_python: bool = False, exact_java: bool = False, cited_data: bool = False) -> Inventory:
+    """Index eligible HEAD blobs by object ID and size without reading contents.
+
+    `cited_data` (conversations only) admits the scope itself when it is a data file the question cited by path;
+    hidden paths, secret names and labels stay excluded.
+    """
     return _inventory(repo, scope, missing_ok, permits, _environment(), time.monotonic() + TIMEOUT_SECONDS,
-                      include_config, exact_python, exact_java)
+                      include_config, exact_python, exact_java, cited_data)
 
 
 def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], deadline: float,
-                    exact_python: bool = False, exact_java: bool = False) -> Snapshot:
+                    exact_python: bool = False, exact_java: bool = False, *, cache=None) -> Snapshot:
     if not isinstance(paths, list) or any(not isinstance(path, str) for path in paths):
         raise ValueError("paths must be a list of inventory paths")
     if len(paths) != len(set(paths)):
@@ -493,14 +600,26 @@ def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], dea
         raise ValueError("unknown inventory path")
     skipped = Counter(index.skipped)
     exact_path = _exact_scope(index.scope, exact_python, exact_java) if paths == [index.scope] else None
-    files = _read_files(index.repo, [(path, index.entries[path]) for path in paths], skipped, env, deadline, exact_path)
+    known = cache.available(index) if cache is not None else None
+    files = _read_files(index.repo, [(path, index.entries[path]) for path in paths], skipped, env, deadline,
+                        exact_path, known=known)
+    if known:
+        cache.hits += len(known.keys() & files.keys())
     return Snapshot(index.repo, index.commit, index.scope, files, dict(skipped))
 
 
 def read_inventory(index: Inventory, paths: list[str], *, exact_python: bool = False,
-                   exact_java: bool = False) -> Snapshot:
+                   exact_java: bool = False, cache: BlobCache | None = None) -> Snapshot:
     """Read requested inventoried blobs in order within the capture limits."""
-    return _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS, exact_python, exact_java)
+    current = _QUESTION_BLOBS.get()
+    transient = current() if current and cache is None else None
+    result = _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS, exact_python, exact_java,
+                             cache=transient or cache)
+    # A session cache retains only texts that passed the caller's privacy check.
+    if transient is not None:
+        for path, text in result.files.items():
+            transient.keep(index, path, text)
+    return result
 
 
 def capture(repo: Path, scope: str, *, missing_ok: bool = False, include_config: bool = False) -> Snapshot:

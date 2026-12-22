@@ -1,7 +1,6 @@
 """Read only bounded, authorized committed source from synthetic repositories."""
 
 import json
-import os
 from pathlib import Path
 import re
 import socket
@@ -14,6 +13,17 @@ from prompt_toolkit.document import Document
 
 from anaconda_harness import cli, console_ui, investigations, reader, snapshot, terminal
 from anaconda_harness.policy import set_policy
+
+
+def test_package_python_sources_fit_the_regular_reader_limit():
+    """The reader checks a committed blob's size before it can paginate the file."""
+    oversized = {}
+    for root in (Path(reader.__file__).resolve().parent, Path(__file__).resolve().parent):
+        for path in root.rglob("*.py"):
+            size = path.stat().st_size
+            if size > snapshot.MAX_FILE_BYTES:
+                oversized[path.relative_to(root.parent).as_posix()] = size
+    assert not oversized, f"Python modules above the {snapshot.MAX_FILE_BYTES}-byte source limit: {oversized}"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -37,13 +47,7 @@ def commit(repo: Path) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for key in tuple(os.environ):
-        if key.upper().startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repo(tmp_path: Path) -> Path:
     directory = tmp_path / "repo"
     directory.mkdir()
     git(directory, "init", "-q")
@@ -313,6 +317,37 @@ def test_quoted_read_references_keep_existing_forms_and_reject_invalid_lines(rep
         session.execute('/escopo "src":61')
 
 
+def test_one_shot_reader_offers_a_continuation_in_the_shell(repo, tmp_path, capsys):
+    path = "src/total mensal.py"
+    write(repo, path, "".join(f"parcela{i:03} = {i}\n" for i in range(1, 131)))
+    commit(repo)
+    options = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile")]
+
+    assert cli.main(["ler", path, *options]) == 0
+    page = capsys.readouterr().out
+    assert '/mais' not in page
+    assert 'anaconda ler "src/total mensal.py:61"' in page and "mesmas opções" in page
+    assert cli.main(["ler", path + ":61", *options]) == 0
+    next_page = capsys.readouterr().out
+    assert "parcela060" not in next_page and "parcela061" in next_page
+
+
+@pytest.mark.parametrize("mistyped", ["src/inexistente.py", "src/curto.py:400"])
+def test_a_failed_new_read_preserves_pending_navigation(repo, tmp_path, capsys, mistyped):
+    write(repo, "src/long.py", "".join(f"linha_{number:03} = {number}\n" for number in range(1, 131)))
+    write(repo, "src/curto.py", "valor = 1\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+
+    session.execute("/ler src/long.py")
+    capsys.readouterr()
+    with pytest.raises(ValueError):
+        session.execute(f"/ler {mistyped}")
+
+    session.execute("/mais")
+    assert "linha_061 = 61" in capsys.readouterr().out
+
+
 def test_literal_posix_colons_in_git_paths_survive_line_references(repo, tmp_path, capsys):
     write(repo, "src/ordinary.py", "value = 1\n")
     commit(repo)
@@ -410,3 +445,321 @@ def test_citations_keep_privacy_scope_policy_and_head_checks(repo, tmp_path, cap
     session.execute("/mais")
     changed = capsys.readouterr().out
     assert "O commit mudou" in changed and "alteracao_publicada" not in changed
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, ValueError])
+def test_interrupted_next_page_can_be_retried_without_storing_the_source(repo, tmp_path, monkeypatch, capsys, failure):
+    path = "src/long.py"
+    write(repo, path, "".join(f"registro_{i:03} = {i}\n" for i in range(1, 126)))
+    revision = commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+    session.execute("/ler " + path)
+    capsys.readouterr()
+
+    def interrupted(*args, **kwargs):
+        raise failure("Git operation timed out")
+
+    with monkeypatch.context() as pause:
+        pause.setattr(terminal, "read_source", interrupted)
+        if failure is KeyboardInterrupt:
+            session.execute("/mais")
+        else:
+            with pytest.raises(ValueError, match="timed out"):
+                session.execute("/mais")
+    assert session.page == {"commit": revision, "path": path, "next_line": 61}
+    session.execute("/mais")
+    page = capsys.readouterr().out
+    assert "registro_061 = 61" in page and "registro_060 = 60" not in page
+    assert session.page == {"commit": revision, "path": path, "next_line": 121}
+    session.execute("/mais")
+    assert session.page is None
+
+
+def test_next_page_discards_previous_position_after_commit_change(repo, tmp_path, capsys):
+    path = "src/long.py"
+    write(repo, path, "registro = 1\n" * 125)
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+    session.execute("/ler " + path)
+    capsys.readouterr()
+    write(repo, path, "registro = 2\n" * 125)
+    commit(repo)
+    session.execute("/mais")
+    assert "O commit mudou" in capsys.readouterr().out
+    assert session.page is None
+    session.execute("/mais")
+    assert "Nenhuma página seguinte" in capsys.readouterr().out
+
+
+def _blob_reads(monkeypatch):
+    requests = []
+    run = snapshot._run
+
+    def watch(path, args, env, deadline, data=None):
+        if args == ["cat-file", "--batch"]:
+            requests.append(tuple(data.decode("ascii").splitlines()))
+        return run(path, args, env, deadline, data)
+
+    monkeypatch.setattr(snapshot, "_run", watch)
+    return requests
+
+
+@pytest.mark.parametrize("first", ["read", "search"])
+def test_navigation_reads_each_authorized_blob_once_for_one_revision(repo, tmp_path, monkeypatch, capsys, first):
+    write(repo, "src/prices.py", "def total(): return 42\n" + "".join(f"value_{n} = {n}\n" for n in range(1, 126)))
+    write(repo, "src/order.py", "from .prices import total\ndef checkout(): return total()\n")
+    commit(repo)
+    prices = git(repo, "rev-parse", "HEAD:src/prices.py")
+    order = git(repo, "rev-parse", "HEAD:src/order.py")
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    pages = ["/ler src/prices.py", "/mais", "/mais"]
+    searches = ["/buscar callers:total", "/buscar calls:checkout", "/buscar total"]
+    for query in (pages + searches if first == "read" else searches + pages):
+        session.execute(query)
+    output = capsys.readouterr().out
+    assert "value_60 = 60" in output and "value_125 = 125" in output
+    assert "src/order.py" in output and "src/prices.py" in output
+    assert sorted(oid for req in requests for oid in req) == sorted([prices, order])
+    assert session.page is None
+    assert "value_125 = 125" not in repr(session)
+
+
+@pytest.mark.parametrize("event", ["clear", "profile", "scope", "policy", "change", "other_session"])
+def test_navigation_revalidates_boundaries_before_reuse(repo, tmp_path, monkeypatch, capsys, event):
+    write(repo, "src/invoice.py", "base_amount = 23\n")
+    commit(repo)
+    profile = tmp_path / "ledger"
+    session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    requests = _blob_reads(monkeypatch)
+    session.execute("/ler src/invoice.py")
+    session.execute("/ler src/invoice.py")
+    assert len(requests) == 1
+    capsys.readouterr()
+    if event == "clear":
+        session.execute("/limpar")
+    elif event == "profile":
+        session.data_dir = tmp_path / "second"
+    elif event == "scope":
+        session.apply_scope(".")
+    elif event == "policy":
+        set_policy(profile, repo, ["src"], [], False)
+    elif event == "change":
+        write(repo, "src/invoice.py", "base_amount = 49\n")
+        commit(repo)
+    else:
+        session = terminal.Session(repo=repo, scope="src", data_dir=profile)
+    session.execute("/ler src/invoice.py")
+    assert len(requests) == 2
+    output = capsys.readouterr().out
+    if event == "change":
+        assert "base_amount = 49" in output and "base_amount = 23" not in output
+    else:
+        assert "base_amount = 23" in output
+
+
+def test_new_policy_cannot_reveal_a_previously_visible_page_or_search(repo, tmp_path, monkeypatch, capsys):
+    write(repo, "src/invoice.py", "base_amount = 23\n" * 70)
+    write(repo, "src/shipping.py", "tax_amount = 15\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    session.execute("/buscar base_amount")
+    session.execute("/ler src/invoice.py")
+    assert len(requests) == 1 and session.page["next_line"] == 61
+    capsys.readouterr()
+    set_policy(session.data_dir, repo, ["src"], ["src/invoice.py"], False)
+    with pytest.raises(ValueError):
+        session.execute("/mais")
+    session.execute("/buscar base_amount")
+    assert "base_amount = 23" not in capsys.readouterr().out
+
+
+def test_cache_refuses_changed_privacy_and_drops_the_rejected_text(repo, tmp_path, monkeypatch, capsys):
+    write(repo, "src/invoice.py", "base_amount = 23\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    session.execute("/ler src/invoice.py")
+    capsys.readouterr()
+    with monkeypatch.context() as changed:
+        changed.setattr(reader, "privacy_flags", lambda files: [{"line": 1, "rule": "fixture"}])
+        session.execute("/ler src/invoice.py")
+    assert "base_amount = 23" not in capsys.readouterr().out
+    assert len(requests) == 1
+    session.execute("/ler src/invoice.py")
+    assert "base_amount = 23" in capsys.readouterr().out and len(requests) == 2
+
+
+@pytest.mark.parametrize("ceiling", ["MAX_TOTAL_BYTES", "MAX_FILES"])
+def test_cache_hits_still_consume_the_git_capture_budget(repo, tmp_path, monkeypatch, capsys, ceiling):
+    write(repo, "src/a.py", "first = 10\n")
+    write(repo, "src/b.py", "total = 24\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    session.execute("/ler src/a.py")
+    session.execute("/ler src/b.py")
+    capsys.readouterr()
+    monkeypatch.setattr(snapshot, ceiling, 12 if ceiling == "MAX_TOTAL_BYTES" else 1)
+    session.execute("/buscar total")
+    output = capsys.readouterr().out
+    assert "total = 24" not in output
+    assert len(requests) == 2
+
+
+def test_navigation_reuses_only_eligible_and_privacy_checked_sources(repo, tmp_path, monkeypatch, capsys):
+    from anaconda_harness import retrieval
+
+    write(repo, "src/a.py", "def base_fee(): return 1234\n")
+    write(repo, "src/b.py", "def tax_fee(): return 5555\n")
+    commit(repo)
+    private = git(repo, "rev-parse", "HEAD:src/b.py")
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    original = retrieval.privacy_flags
+    with monkeypatch.context() as changed:
+        changed.setattr(retrieval, "privacy_flags", lambda files: ["private"] if "src/b.py" in files else original(files))
+        for _ in range(2):
+            session.execute("/buscar fee")
+            assert "5555" not in capsys.readouterr().out
+    session.execute("/buscar fee")
+    assert "5555" in capsys.readouterr().out
+    assert requests[1:] == [(private,), (private,)]
+
+
+def test_navigation_cache_has_a_file_limit_and_recent_reads_win(repo, tmp_path, monkeypatch, capsys):
+    for letter in "abc":
+        write(repo, f"src/{letter}.py", f"{letter} = 3\n")
+    commit(repo)
+    monkeypatch.setattr(snapshot, "MAX_FILES", 2)
+    requests = _blob_reads(monkeypatch)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    for letter in "abacab":
+        session.execute(f"/ler src/{letter}.py")
+    assert len(requests) == 4
+    assert requests[1] == requests[3]
+
+
+def test_reader_reuse_is_reported_separately_and_cleared(repo, tmp_path, capsys):
+    source = "def charge(): return 19  # café\n"
+    write(repo, "src/invoice.py", source)
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    session.execute("/ler src/invoice.py")
+    session.execute("/buscar charge")
+    session.execute("/buscar calls:charge")
+    capsys.readouterr()
+    session.execute("/cache")
+    message = capsys.readouterr().out
+    assert "Cache de leitura e busca" in message and f"{len(source.encode())} bytes UTF-8" in message
+    assert "2 leituras evitadas" in message and "1 reutilização da análise de busca" in message
+    assert "def charge()" not in message
+    session.execute("/limpar")
+    session.execute("/cache")
+    assert "Cache de leitura e busca" not in capsys.readouterr().out
+
+
+def test_alternating_reader_and_search_keep_the_file_order_and_binary_coverage(repo, tmp_path, monkeypatch):
+    from anaconda_harness.retrieval import search_index
+
+    for name, content in [("a.py", "rate = 5\n"), ("b.py", b"not text\0"), ("c.py", "rate = 4\n")]:
+        write(repo, "src/" + name, content)
+    commit(repo)
+    gold = search_index(snapshot.inventory(repo, "src"), "rate")
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    session.execute("/ler src/c.py")
+    for _ in range(2):
+        result = session.run_cli([f"--repo={repo}", "--scope=src", "--authorized", "--search=rate"])
+        assert result == gold
+        assert result["coverage"]["skipped"]["binary"] == 1
+    assert [len(r) for r in requests] == [1, 2, 1]
+
+
+def test_session_entries_obey_the_total_byte_limit(repo, tmp_path, monkeypatch):
+    for letter in "ab":
+        write(repo, f"src/{letter}.py", f"{letter} = 'ação'\n")
+    commit(repo)
+    monkeypatch.setattr(snapshot, "MAX_TOTAL_BYTES", 24)
+    requests = _blob_reads(monkeypatch)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    for letter in "aabbab":
+        session.execute(f"/ler src/{letter}.py")
+    assert len(requests) == 4
+    assert requests[0] == requests[2] and requests[1] == requests[3]
+
+
+def test_checkpoint_retains_the_cursor_but_no_text_cache(repo, tmp_path, monkeypatch, capsys):
+    write(repo, "src/amounts.py", "amount_row = 412\n" * 70)
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    session.execute("/ler src/amounts.py")
+    session.execute("/checkpoint")
+    session.execute("/retomar")
+    capsys.readouterr()
+    session.execute("/mais")
+    assert "61 │ amount_row = 412" in capsys.readouterr().out
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("command", ["/ler src/invoice.py", "/buscar charge"])
+def test_policy_denial_drops_the_previous_navigation_cache(repo, tmp_path, command, capsys, monkeypatch):
+    write(repo, "src/invoice.py", "def charge(): return 17\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    set_policy(session.data_dir, repo, ["src"], [], False)
+    requests = _blob_reads(monkeypatch)
+    session.execute("/buscar charge")
+    capsys.readouterr()
+    set_policy(session.data_dir, repo, ["other"], [], False)
+    with pytest.raises(ValueError):
+        session.execute(command)
+    session.execute("/cache")
+    output = capsys.readouterr().out
+    assert "Cache de leitura e busca" not in output and "return 17" not in output
+    set_policy(session.data_dir, repo, ["src"], [], False)
+    session.execute("/buscar charge")
+    assert "charge" in capsys.readouterr().out and len(requests) == 2
+
+
+def test_hit_count_uses_the_batch_before_replacing_older_entries(repo, tmp_path, monkeypatch, capsys):
+    for name in "abc":
+        write(repo, f"src/{name}.py", f"charge_{name} = 5\n")
+    commit(repo)
+    monkeypatch.setattr(snapshot, "MAX_FILES", 2)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    session.execute("/ler src/b.py")
+    session.execute("/ler src/c.py")
+    session.execute("/buscar charge")
+    assert [len(batch) for batch in requests] == [1, 1, 1]
+    capsys.readouterr()
+    session.execute("/cache")
+    assert "1 leitura evitada" in capsys.readouterr().out
+
+
+def test_navigation_keeps_the_session_constructor_position_for_the_conversation(tmp_path):
+    original = terminal.Session(repo=tmp_path)
+    copy = terminal.Session(
+        original.repo, original.scope, original.model, original.budget, original.data_dir,
+        original.paths, original.page, original.audit_id, original.investigation_id, original.blue,
+        original.provider, original.skill, original.lenses, original.use_sources, original.include_config,
+        original.slice_line, original.ast_cache, original.chat,
+    )
+    assert copy.chat is original.chat
+
+
+def test_copying_session_settings_does_not_copy_cached_source(repo, tmp_path, monkeypatch, capsys):
+    from dataclasses import replace
+
+    write(repo, "src/bill.py", "total = 11\n")
+    commit(repo)
+    original = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    requests = _blob_reads(monkeypatch)
+    original.execute("/ler src/bill.py")
+    independent = replace(original, page=None)
+    independent.execute("/ler src/bill.py")
+    assert capsys.readouterr().out.count("total = 11") == 2
+    assert len(requests) == 2

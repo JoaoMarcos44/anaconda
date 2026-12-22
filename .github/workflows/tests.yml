@@ -1,6 +1,6 @@
 name: Testes
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -11,6 +11,7 @@ concurrency:
 
 jobs:
   wheel:
+    if: github.event_name != 'workflow_dispatch' || github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -25,7 +26,7 @@ jobs:
           python-version: "3.14"
       - name: Compilar o parser Java para o wheel
         shell: python
-        run: |
+        run: &compile_java |
           import hashlib
           import json
           from pathlib import Path
@@ -50,11 +51,11 @@ jobs:
                   for name, data in classes.items():
                       archive.writestr(name, data)
       - name: Construir o wheel da revisão
-        run: python -m pip wheel --no-deps --wheel-dir dist .
+        run: &build_wheel python -m pip wheel --no-deps --wheel-dir dist .
       - name: Registrar a revisão e o SHA-256 do wheel
         id: manifesto
         shell: python
-        run: |
+        run: &wheel_manifest |
           import hashlib
           import json
           import os
@@ -69,6 +70,7 @@ jobs:
               print(f"artifact=wheel-candidato-{commit}-{os.environ['GITHUB_RUN_ATTEMPT']}", file=outputs)
               print(f"sha256={sha}", file=outputs)
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'workflow_dispatch'
         with:
           name: ${{ steps.manifesto.outputs.artifact }}
           path: dist/
@@ -79,11 +81,12 @@ jobs:
     needs: wheel
     strategy:
       fail-fast: false
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && 1 || 9 }}
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
         python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && matrix.os == 'windows-latest' && 90 || 45 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,16 +94,38 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
+          cache: ${{ github.event_name != 'workflow_dispatch' && 'pip' || '' }}
           cache-dependency-path: pyproject.toml
+      # Manual public runs use only runner-local files and never upload artifacts or caches.
+      - name: Compile the parser locally
+        if: github.event_name == 'workflow_dispatch'
+        shell: python
+        run: *compile_java
+      - name: Build the checked-out revision
+        if: github.event_name == 'workflow_dispatch'
+        run: *build_wheel
+      - name: Record the local wheel digest
+        if: github.event_name == 'workflow_dispatch'
+        id: local_manifest
+        shell: python
+        run: *wheel_manifest
+      - name: Move the wheel outside the checkout
+        if: github.event_name == 'workflow_dispatch'
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import shutil
+          shutil.move("dist", Path(os.environ["RUNNER_TEMP"]) / "anaconda-wheel")
       - uses: actions/download-artifact@v8
+        if: github.event_name != 'workflow_dispatch'
         with:
           name: ${{ needs.wheel.outputs.artifact }}
           path: ${{ runner.temp }}/anaconda-wheel
       - name: Conferir e instalar o mesmo wheel em toda a matriz
         working-directory: ${{ runner.temp }}/anaconda-wheel
         env:
-          EXPECTED_SHA256: ${{ needs.wheel.outputs.sha256 }}
+          EXPECTED_SHA256: ${{ steps.local_manifest.outputs.sha256 || needs.wheel.outputs.sha256 }}
         shell: python
         run: |
           import hashlib
@@ -135,7 +160,23 @@ jobs:
           expected = {"Probe.java": {"sample": [(1, 1)], "-": [(1, 1)]}}
           if find_methods(sources, {"sample"}, Path.cwd(), require_bundle=True) != expected:
               raise SystemExit("O JAR verificado do wheel não encontrou o método de prova com o JDK disponível.")
+      - name: Test installed modules in sequential batches
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: ${{ runner.temp }}
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          tests = sorted((Path(os.environ["GITHUB_WORKSPACE"]) / "tests").glob("test_*.py"))
+          if not tests:
+              raise SystemExit("No test modules found.")
+          for start in range(0, len(tests), 3):
+              subprocess.run([sys.executable, "-m", "pytest", "-q", "--import-mode=importlib",
+                              "-p", "no:cacheprovider", *tests[start:start + 3]], check=True)
       - name: Testar o pacote instalado
+        if: github.event_name != 'workflow_dispatch'
         working-directory: ${{ runner.temp }}
         run: python -m pytest -q --import-mode=importlib --durations=25 --durations-min=1.0 -p no:cacheprovider "${{ github.workspace }}/tests"
       - name: Conferir a instalação fora do checkout
@@ -151,6 +192,7 @@ jobs:
           TYPESCRIPT_TEST: ${{ github.workspace }}/tests/test_typescript_context.py
           GO_TEST: ${{ github.workspace }}/tests/test_go_context.py
           RUST_TEST: ${{ github.workspace }}/tests/test_rust_context.py
+          ROUTING_TEST: ${{ github.workspace }}/tests/test_question_routing_r5.py
         shell: python
         run: |
           import os
@@ -172,7 +214,8 @@ jobs:
               subprocess.run(
                   [sys.executable, "-I", "-B", "-m", "pytest", "-q", "--import-mode=importlib",
                    "-p", "no:cacheprovider", "--basetemp", str(Path(temporary) / "pytest"),
-                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"], os.environ["RUST_TEST"]],
+                   f"--junitxml={report}", os.environ["TYPESCRIPT_TEST"], os.environ["GO_TEST"], os.environ["RUST_TEST"],
+                   os.environ["ROUTING_TEST"]],
                   cwd=temporary, check=True,
               )
               cases = list(ElementTree.parse(report).iter("testcase"))
@@ -181,6 +224,7 @@ jobs:
                   raise SystemExit(f"Testes TypeScript, Go e Rust coletados: {len(cases)}. Pulados: {skipped}.")
 
   guardar:
+    if: github.event_name != 'workflow_dispatch'
     name: Guardar wheel aprovado
     needs: [wheel, testes]
     runs-on: ubuntu-latest

@@ -1,9 +1,6 @@
 """Question focus: the cited target body is sliced around the statements the question points at."""
-import json
 
-import pytest
-
-from anaconda_harness import conversation, question_focus
+from anaconda_harness import conversation, envelope, question_focus
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.conversation import GitScope
 
@@ -218,10 +215,10 @@ def test_dependency_files_keep_only_members_used_by_kept_lines():
     source = ("from .regras import aplicar, rotular\n\n"
               "def preco(item):\n    nome = rotular(item)\n    registrar(nome)\n    base = item.valor\n"
               "    final = aplicar(base)\n    return final\n")
-    regras = "def aplicar(valor):\n    return valor * 2\n\ndef rotular(item):\n    return str(item)\n"
+    rules = "def aplicar(valor):\n    return valor * 2\n\ndef rotular(item):\n    return str(item)\n"
     unused = "def registrar(texto):\n    return texto\n"
     focus = _focus("loja/p.py", source, "preco", "Por que o valor final dobra?",
-                   {"loja/regras.py": (regras, _rows(regras)), "loja/log.py": (unused, _rows(unused))})
+                   {"loja/regras.py": (rules, _rows(rules)), "loja/log.py": (unused, _rows(unused))})
     assert set(focus.rows["loja/regras.py"]) == {1, 2}
     assert "loja/log.py" not in focus.rows
     assert _line(source, "nome = rotular") not in focus.rows["loja/p.py"]
@@ -243,17 +240,14 @@ def test_context_reflects_focus_and_tells_the_model(tmp_path, monkeypatch):
                       "src")
     question = "Por que o desconto em relatorio() de `src/r.py` sai errado?"
     target = conversation._question_target(question)
-    monkeypatch.setattr(conversation, "FOCO_PERGUNTA", True)  # padrão é False (C5 rejeitado no A/B)
+    monkeypatch.setattr(conversation, "QUESTION_FOCUS", True)  # Default to False following the C5 comparison.
     focused = conversation._build_context(revision, 16_000, target, question=question)
     lines = dict(focused.lines_by_path)["src/r.py"]
     assert _line(PYTHON, "titulo =") not in lines and _line(PYTHON, "desconto = calcular(") in lines
     assert focused.lines == lines
     assert "linhas omitidas 2–5, 14–15" in focused.text
-    payload = json.loads(focused.text.splitlines()[-1])
-    shown = [n for first, value in payload["lines"]
-             for n in (range(first, first + len(value)) if isinstance(value, list) else [first])]
-    assert tuple(shown) == lines
-    monkeypatch.setattr(conversation, "FOCO_PERGUNTA", False)
+    assert tuple(envelope.blocks(focused.text, focused.paths)["src/r.py"].rows) == lines
+    monkeypatch.setattr(conversation, "QUESTION_FOCUS", False)
     plain = conversation._build_context(revision, 16_000, target, question=question)
     assert _line(PYTHON, "titulo =") in dict(plain.lines_by_path)["src/r.py"]
-    assert "linhas omitidas" not in plain.text
+    assert "Corpo do alvo recortado" not in plain.text

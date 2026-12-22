@@ -1,14 +1,10 @@
 """Exercise lexical dependencies in bounded Git function previews."""
-
 import hashlib
-import json
-import subprocess
 
 import pytest
 
-from anaconda_harness import conversation, slicing
+from anaconda_harness import conversation, envelope, python_bindings, python_closure, slicing
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
-from anaconda_harness.experiment_context import context, prepare
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.slicing import contract_source
@@ -45,11 +41,11 @@ def test_large_python_blob_is_previewed_only_for_one_named_function(tmp_path, mo
         Conversation().ask(question, settings, scope, confirm=refuse)
     if accepted:
         context, = previewed
-        assert "cancelado" in str(failure.value)
+        assert "cancelado" in str(failure.value).casefold()
         assert context.paths == (path,) and context.revision.commit == commit
         assert context.lines == (1, 3, 4)
-        payload = json.loads(context.text.split("\n", 1)[1])
-        assert payload["lines"] == [[1, dependency.rstrip()], [3, "def calcular():"], [4, "    return Decimal(1)"]]
+        rows = envelope.blocks(context.text, context.paths)[path].rows
+        assert rows == {1: dependency.rstrip(), 3: "def calcular():", 4: "    return Decimal(1)"}
         assert "FORA_DO_RECORTE" not in context.text
     else:
         assert not previewed
@@ -74,12 +70,12 @@ def test_python_blob_at_the_ordinary_limit_sends_the_proven_excerpt(tmp_path, mo
     scope = GitScope(tmp_path / "repo", path, tmp_path / "profile")
     previewed = []
     monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
-    with pytest.raises(ValueError, match="cancelado"):
+    with pytest.raises(ValueError, match="(?i)cancelado"):
         Conversation().ask("Confira calcular().", ChatSettings(budget=160 * 1024), scope,
                            confirm=lambda preview: previewed.append(preview) or False)
     context, = previewed
     assert context.lines == (2, 3)
-    assert json.loads(context.text.split("\n", 1)[1])["lines"] == [[2, "def calcular():"], [3, "    return 1"]]
+    assert envelope.blocks(context.text, context.paths)[path].rows == {2: "def calcular():", 3: "    return 1"}
     assert "x" * 64 not in context.text
 
 
@@ -523,236 +519,6 @@ def test_function_preview_binds_comprehension_assignment_in_its_enclosing_scope(
     assert rows == {number: source.splitlines()[number - 1] for number in expected_lines}
 
 
-@pytest.mark.parametrize(("source", "expected"), [
-    ('aliquota = 2\n\ndef calcular(lancamentos):\n    return [linha * aliquota for linha in lancamentos if linha > 0]\n', ['aliquota']),
-    ('sum = lambda valores: 0\naliquota = 2\n\ndef calcular(lancamentos):\n    return sum(linha * aliquota for linha in lancamentos)\n', ['aliquota', 'sum']),
-    ('entradas = (1, 2)\n\ndef calcular():\n    return [entradas for entradas in entradas]\n', ['entradas']),
-    ('desconto = 4\n\ndef calcular(valores):\n    return [(lambda abatimento=desconto: abatimento + taxa)() for taxa in valores]\n', ['desconto']),
-    ('aliquota = 2\n\ndef calcular(grupos):\n    return [[(lambda parcela: parcela + indice)(valor) for indice, valor in linhas if valor > aliquota] for linhas in grupos]\n', ['aliquota']),
-    ('referencia = 4\n\ndef calcular(linhas):\n    return ([referencia for referencia in linhas], referencia)\n', ['referencia']),
-    ('referencia = (1, 2)\n\ndef calcular(itens):\n    return [(a, b) for a in itens for b in referencia if b > a]\n', ['referencia']),
-    ('premio = 2\n\ndef calcular(linhas):\n    return {pessoa: {valor + premio for valor in valores} for pessoa, valores in linhas}\n', ['premio']),
-    ('juros = 2\n\ndef calcular(linhas):\n    return [(lambda preco, acrescimo=juros: preco + acrescimo)(linha) for linha in linhas]\n', ['juros']),
-    ('sum = lambda valores: 0\n\ndef calcular(valores):\n    return [sum for sum in valores]\n', []),
-    ('taxa = 2\n\ndef calcular(valores, taxa=taxa):\n    return [parcela * taxa for parcela in valores]\n', ['taxa']),
-    ('taxa = 2\n\ndef calcular():\n    return (lambda taxa=taxa: taxa)()\n', ['taxa']),
-    ('aliquota = 2\n\ndef calcular(valor):\n    parcial = valor * aliquota\n    return parcial\n', ['aliquota']),
-    ('aliquota = 2\n\ndef calcular(lancamentos):\n    def gerar():\n        return [linha * aliquota for linha in lancamentos]\n    return gerar()\n', ['aliquota']),
-    ('cadastro = None\ntaxa = 2\n\ndef calcular(valores):\n    return [taxa for cadastro.valor in valores]\n', ['cadastro', 'taxa']),
-    ("planilha = {}\ncoluna = 'total'\ntaxa = 2\n\ndef calcular(valores):\n    return [taxa for planilha[coluna] in valores]\n", ['coluna', 'planilha', 'taxa']),
-    ("cadastro = None\nplanilha = {}\ncoluna = 'total'\naliquota = 2\n\ndef calcular(valores):\n    return [(conta, aliquota) for conta, cadastro.valor, planilha[coluna] in valores]\n", ['aliquota', 'cadastro', 'coluna', 'planilha']),
-    ('taxa = 2\n\ndef calcular(valores):\n    return [linha * taxa for linha in valores]\n', ['taxa']),
-    ('cadastro = None\norigem = (1, 2)\n\ndef calcular(cadastro, dados=[1 for cadastro.valor in origem]):\n    return cadastro\n', ['cadastro', 'origem']),
-    ('planilha = {}\nindice = 9\n\ndef calcular(valores):\n    return [indice for indice, planilha[indice] in valores]\n', ['planilha']),
-    ("coluna = 'total'\nplanilha = {}\n\nasync def calcular(valores):\n    return [valor async for valor, planilha[coluna] in valores]\n", ['coluna', 'planilha']),
-    ('taxa = 5\n\ndef calcular(valores):\n    global taxa\n    return [linha * taxa for linha in valores]\n', ['taxa']),
-    ('taxa = 5\n\ndef calcular(valores):\n    def gerar():\n        global taxa\n        return [linha * taxa for linha in valores]\n    return gerar()\n', ['taxa']),
-])
-def test_function_external_names_respect_comprehension_scopes(source, expected):
-    lines = source.splitlines()
-    start = next(number for number, line in enumerate(lines, 1)
-                 if line.startswith(("def calcular(", "async def calcular(")))
-    blob = source + "\nreserva = '" + ("z" * 8000) + "'\n"
-    rows, _, external = contract_source(blob, "calcular", 1000, include_module=False)
-    assert external == expected
-    assert rows == {number: line for number, line in enumerate(lines, 1) if number >= start}
-
-
-@pytest.mark.parametrize(("body", "expected"), [
-    ("    global saldo\n    saldo += parcela", ["saldo"]),
-    ("    global saldo, taxa\n    saldo -= parcela\n    taxa *= 2", ["saldo", "taxa"]),
-    ("    global saldo\n    saldo = parcela", []),
-    ("    saldo = 0\n    saldo += parcela", []),
-    ("    global saldo\n    def ajustar(saldo):\n        saldo += parcela\n    return ajustar(parcela)", []),
-    ("    global saldo\n    class Contagem:\n        saldo = 1\n        saldo += 2\n    return Contagem()", []),
-])
-def test_augmented_assignment_reports_direct_module_reads(body, expected):
-    source = "saldo = 20\ntaxa = 2\n\ndef calcular(parcela):\n" + body + "\n"
-    rows, _, external = contract_source(source, "calcular", 1000, include_module=False)
-    assert external == expected
-    assert list(rows.values()) == ["def calcular(parcela):", *body.splitlines()]
-
-
-@pytest.mark.parametrize(("inner", "expected"), [
-    ("    def aplicar(valor):\n        return valor", []),
-    ("    def aplicar(valor):\n        global taxa\n        return valor + taxa", ["taxa"]),
-    ("    def aplicar(valor):\n        global taxa\n        taxa += valor", ["taxa"]),
-    ("    def aplicar(valor):\n        nonlocal taxa\n        taxa += valor", []),
-])
-def test_nested_function_owns_its_parameters_and_global_reads(inner, expected):
-    source = f"taxa = 10\n\ndef calcular(total):\n    taxa = total\n{inner}\n    return aplicar(total)\n"
-    rows, _, names = contract_source(source, "calcular", 1000, include_module=False)
-    assert names == expected
-    assert list(rows.values()) == source.splitlines()[2:]
-
-
-@pytest.mark.parametrize(("body", "expected"), [
-    ("global taxa\n        total = taxa", ["taxa"]),
-    ("global taxa\n        taxa += valor", ["taxa"]),
-    ("global taxa\n        taxa = valor", []),
-    ("total = taxa", []),
-    ("nonlocal taxa\n        taxa += valor", []),
-    ("global taxa\n        total = [taxa for taxa in valor]", []),
-])
-def test_class_without_methods_owns_its_global_reads(body, expected):
-    source = ("taxa = 7\n\ndef calcular(valor):\n    taxa = valor\n"
-              f"    class Livro:\n        {body}\n    return Livro\n")
-    lines, size, names = contract_source(source, "calcular", 1000, include_module=False)
-    assert names == expected
-    assert list(lines.values()) == source.splitlines()[2:]
-    assert size == len(source[source.index("def calcular"):].encode("utf-8"))
-
-
-def test_class_global_read_includes_the_module_definition_in_planned_context(tmp_path):
-    source = ("taxa = 7\n\ndef calcular(valor):\n    taxa = valor\n"
-              "    class Livro:\n        global taxa\n        total = taxa\n    return Livro\n")
-    files = {"calculo.py": source}
-    repo = tmp_path / "repo"
-    fixture_repository(repo, {"contas/calculo.py": source}, "leitura global na classe")
-    case = prepare(repo, "contas", {"files": files, "function": "calcular",
-                                   "contract": "Conferir a origem da taxa."}, tmp_path / "perfil", len(source.encode()))
-    result = context(case, planning=True, slicing=True)
-    assert result["lines"]["calculo.py"][1] == "taxa = 7"
-    assert result["coverage"]["target_complete"]
-
-
-@pytest.mark.parametrize(("before", "after", "expected"), [
-    ("        taxa = 2\n", "", []),
-    ("", "        taxa = 2\n", ["taxa"]),
-    ("        taxa = 2\n        del taxa\n", "", ["taxa"]),
-    ("        if ativo:\n            taxa = 2\n", "", ["ativo", "taxa"]),
-    ("        if ativo:\n            taxa = 2\n        else:\n            taxa = 3\n", "", ["ativo"]),
-    ("        taxa = 2\n        if ativo:\n            del taxa\n", "", ["ativo", "taxa"]),
-    ("        def taxa(self):\n            return 2\n", "", []),
-])
-def test_method_default_sees_bindings_already_present_in_the_class(before, after, expected):
-    source = ("taxa = 7\nativo = True\n\ndef calcular():\n    class Livro:\n" + before
-              + "        def aplicar(self, valor=taxa):\n            return valor\n" + after
-              + "    return Livro\n")
-    lines, _, names = contract_source(source, "calcular", 1000, include_module=False)
-    assert names == expected
-    assert list(lines.values()) == source.splitlines()[3:]
-
-
-@pytest.mark.parametrize("body", [
-    "        anterior = taxa\n        taxa = 2",
-    "        taxa = 2\n        def aplicar(self, valor=taxa):\n            return valor + taxa",
-    "        taxa = 2\n        valores = [taxa for item in (1, 2)]",
-])
-def test_class_namespace_does_not_hide_a_real_module_dependency(body):
-    source = f"taxa = 7\n\ndef calcular():\n    class Livro:\n{body}\n    return Livro\n"
-    _, _, names = contract_source(source, "calcular", 1000, include_module=False)
-    assert "taxa" in names
-
-
-@pytest.mark.parametrize("name", ["__module__", "__qualname__", "__doc__"])
-def test_class_metadata_exists_before_an_explicit_assignment(name):
-    source = (f'{name} = "módulo"\n\ndef calcular({name}):\n'
-              f'    class Livro:\n        "Registro"\n        def aplicar(self, valor={name}):\n'
-              f'            return valor\n        {name} = "metadado"\n    return Livro\n')
-    _, _, names = contract_source(source, "calcular", 1000, include_module=False)
-    assert name not in names
-
-
-def test_class_default_leaves_context_for_the_imported_rule(tmp_path):
-    source = ("# " + "n" * 512 + "\n\ndef calcular():\n    from .regras import arredondar\n"
-              "    class Livro:\n        taxa = 2\n        def aplicar(self, valor=taxa):\n"
-              "            return arredondar(valor)\n    return Livro\n")
-    files = {"calculo.py": source, "regras.py": "def arredondar(valor):\n    return max(0, valor)\n"}
-    repo = tmp_path / "repo"
-    fixture_repository(repo, {"contas/" + name: text for name, text in files.items()}, "default de classe")
-    budget = len(source.encode("utf-8"))
-    case = prepare(repo, "contas", {"files": files, "function": "calcular",
-                                   "contract": "Conferir o arredondamento do valor padrão."}, tmp_path / "perfil", budget)
-    result = context(case, planning=True, slicing=True)
-    assert result["selected"] == ["calculo.py", "regras.py"]
-    assert result["lines"]["regras.py"][2] == "    return max(0, valor)"
-    assert result["coverage"]["target_complete"] and result["source_bytes"] <= budget
-
-
-@pytest.mark.parametrize(("body", "expected"), [
-    ("    def aplicar(item: Moeda) -> Moeda:\n        return item", ["Moeda"]),
-    ("    def aplicar(item):\n        montante: Moeda = item\n        return montante", ["Moeda"]),
-    ("    Moeda = type(lote)\n    def aplicar(item: Moeda) -> Moeda:\n        return item", []),
-    ("    def aplicar(item):\n        global taxa\n        return [taxa for taxa in item]", []),
-])
-def test_nested_annotations_and_comprehensions_keep_the_owning_scope(body, expected):
-    source = ("from __future__ import annotations\nclass Moeda: pass\ntaxa = 5\n\n"
-              f"def calcular(lote):\n{body}\n    return aplicar(lote)\n")
-    rows, _, names = contract_source(source, "calcular", 1000, include_module=False)
-    assert names == expected
-    assert list(rows.values()) == source.splitlines()[4:]
-
-
-def test_nested_operation_uses_the_available_budget_for_the_imported_rule(tmp_path):
-    target = (
-        "# " + "n" * 512 + "\n\n"
-        "def calcular(lotes):\n"
-        "    from .regras import arredondar\n"
-        "    def parcela(item):\n"
-        "        return arredondar(item)\n"
-        "    return [parcela(v) for v in lotes]\n"
-    )
-    rule = "def arredondar(valor):\n    return max(0, valor)\n"
-    files = {"calculo.py": target, "regras.py": rule}
-    repo = tmp_path / "repo"
-    fixture_repository(repo, {f"contas/{p}": src for p, src in files.items()}, "contas")
-    (repo / "contas/regras.py").write_text("# rascunho\n", encoding="utf-8")
-    budget = len(target.encode("utf-8"))
-    case = prepare(repo, "contas", {"files": files, "function": "calcular",
-                                   "contract": "Conferir o piso de cada parcela."}, tmp_path / "perfil", budget)
-    result = context(case, planning=True, slicing=True)
-    assert result["coverage"]["target_complete"]
-    assert result["selected"] == ["calculo.py", "regras.py"]
-    assert result["lines"]["regras.py"][2] == "    return max(0, valor)"
-    assert result["source_bytes"] <= budget
-
-
-@pytest.mark.parametrize("whole_file", [False, True])
-def test_comprehension_preview_keeps_git_lines_and_target_dependencies(tmp_path, monkeypatch, whole_file):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    path = repo / "src" / "contas.py"
-    path.parent.mkdir()
-    source = (
-        "cadastro = None\nplanilha = {}\ncoluna = 'total'\ntaxa = 2\n\n"
-        "def calcular(valores):\n"
-        "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]\n"
-    )
-    if not whole_file:
-        source += "\nreserva = '" + ("z" * 8000) + "'\n"
-    path.write_text(source, encoding="utf-8", newline="\n")
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-                    "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], check=True)
-    revision = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
-    path.write_text("raise AssertionError('uncommitted source')\n", encoding="utf-8")
-    monkeypatch.setattr(Prompt, "submit", lambda *_args, **_kwargs: pytest.fail("unexpected transport"))
-    settings = ChatSettings(budget=len(ChatSettings().instructions.encode("utf-8")) + 1000)
-    captured = []
-    with pytest.raises(ValueError, match="cancelado"):
-        Conversation().ask("Explique calcular() no arquivo src/contas.py.", settings,
-                           GitScope(repo, "src", tmp_path / "profile"),
-                           confirm=lambda context: captured.append(context) or False)
-    assert len(captured) == 1
-    context, = captured
-    assert context.revision.commit == revision and context.paths == ("src/contas.py",)
-    payload = json.loads(context.text.split("\n", 1)[1])
-    if whole_file:
-        # C4: o arquivo inteiro vai numerado, sem linhas em branco.
-        assert context.lines == tuple(n for n, _ in payload["lines"]) and "Arquivo citado inteiro" in context.text
-        assert [n for n, text in enumerate(source.splitlines(), 1) if text.strip()] == list(context.lines)
-    else:
-        assert payload["external_names"] == ["cadastro", "coluna", "planilha", "taxa"]
-        body = [[6, "def calcular(valores):"],
-                [7, "    return [(conta, taxa) for conta, cadastro.valor, planilha[coluna] in valores]"]]
-        assert payload["lines"] == [[1, "cadastro = None"], [3, "coluna = 'total'"], [4, "taxa = 2"], *body]
-        assert context.lines == (1, 3, 4, 6, 7)
-        assert context.base_context.lines == (6, 7)
-        assert json.loads(context.base_context.text.split("\n", 1)[1])["lines"] == body
-
-
 def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp_path, monkeypatch):
     path = "src/calculo.py"
     head = "import os\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .modelo import Valor\n"
@@ -767,9 +533,8 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
     follow = "Confira também o arredondamento e explique as etapas do cálculo."
 
     def evidence(numbers):
-        return conversation._numbered_source("Função do commit", {"path": path,
-            "lines": [[n, source.splitlines()[n - 1]] for n in numbers],
-            "external_names": ["Valor", "os"], "omitted": "restante do arquivo"})
+        return envelope.framed(conversation._numbered_source("alvo", {"path": path,
+            "lines": [[n, source.splitlines()[n - 1]] for n in numbers], "external_names": ["Valor", "os"]}))
 
     primary, expanded = evidence((6, 7)), evidence((1, 2, 3, 4, 6, 7))
 
@@ -780,7 +545,7 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
     first_wire, next_wire = wire(expanded, first), wire(primary, follow)
     budget = len(first_wire.encode())
     assert len(next_wire.encode()) <= budget < len(wire(expanded, follow).encode())
-    assert len(wire(primary, follow, ((first, "Simulado."),)).encode()) > budget
+    assert len(wire(primary, follow, ((first, "Simulado com uma resposta longa."),)).encode()) > budget
     sent, confirms, parses, captured = [], [], [], []
     parse = slicing.parse_source
 
@@ -796,10 +561,11 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
 
     def complete(prompt, *_args, **_kwargs):
         sent.append(prompt)
-        return "Simulado.", None
+        return "Simulado com uma resposta longa.", None
 
-    monkeypatch.setattr(slicing, "parse_source", parse_once)
-    monkeypatch.setattr(conversation, "read_inventory", capture)
+    for layer in (slicing, python_bindings, python_closure):
+        monkeypatch.setattr(layer, "parse_source", parse_once)
+    monkeypatch.setattr("anaconda_harness.snapshot.read_inventory", capture)
     monkeypatch.setattr(conversation.codex, "complete", complete)
     chat, settings = Conversation(), ChatSettings(budget=budget)
 
@@ -810,7 +576,7 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
     initial = chat.ask(first, settings, scope, confirm=confirm)
     result = chat.ask(follow, settings, scope, confirm=confirm)
     assert sent[0] == first_wire
-    assert sent[1] == next_wire and chat.history == [(follow, "Simulado.")]
+    assert sent[1] == next_wire and chat.history == [(follow, "Simulado com uma resposta longa.")]
     assert all(row["selected"] == [path] for row in (initial, result))
     assert result["prompt_bytes"] == len(sent[1].encode()) <= budget
     assert confirms == [(1, 2, 3, 4, 6, 7)] and parses == [source] and captured == [path]

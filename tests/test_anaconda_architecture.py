@@ -1,5 +1,4 @@
 """Offline architecture inventory and imports from synthetic Git repositories."""
-import os
 import subprocess
 
 import pytest
@@ -29,13 +28,7 @@ def commit(repo):
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
-    for key in tuple(os.environ):
-        if key.upper().startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -178,3 +171,11 @@ def test_graph_is_pinned_to_one_commit_if_head_moves(repo, tmp_path, monkeypatch
     assert result["commit"] == first
     assert {"source": "src/a.py", "target": "src/b.py"} in result["edges"]
     assert git(repo, "rev-parse", "HEAD") != first
+
+
+def test_relative_parent_import_stays_in_package_while_absolute_aliases_remain_ambiguous():
+    files = {"loja/sub/a.py": "from ..taxa import valor\nimport loja.taxa\n",
+             "loja/taxa.py": "valor = 1\n", "src/loja/taxa.py": "valor = 2\n"}
+    graph = architecture.analyze_imports(list(files), files, ".")
+    assert [(edge["source"], edge["target"]) for edge in graph["edges"]] == [("loja/sub/a.py", "loja/taxa.py")]
+    assert graph["coverage"]["ambiguous_imports"] == 1

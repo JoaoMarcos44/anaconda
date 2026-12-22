@@ -1,7 +1,8 @@
-"""Worktree descartável, aplicação de patch e execução com prazo e ambiente sem credenciais."""
+"""Exercise disposable worktrees, patch application, timeouts and minimal environments."""
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -12,12 +13,12 @@ import pytest
 from anaconda_harness import sandbox_git
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.sandbox_git import (
-    TETO_SAIDA, Desfecho, ambiente_minimo, aplicar_patch, com_worktree, executar,
+    OUTPUT_LIMIT, Outcome, minimal_environment, apply_patch, with_worktree, execute,
 )
 from anaconda_harness.snapshot import _environment, _git_executable
 
 
-PATCH_VALIDO = (
+PATCH_VALID = (
     "diff --git a/valor.py b/valor.py\n"
     "--- a/valor.py\n"
     "+++ b/valor.py\n"
@@ -25,64 +26,95 @@ PATCH_VALIDO = (
     "-VALOR = 1\n"
     "+VALOR = 2\n"
 )
-PATCH_INVALIDO = PATCH_VALIDO.replace("-VALOR = 1", "-VALOR = 99")
+PATCH_INVALID = PATCH_VALID.replace("-VALOR = 1", "-VALOR = 99")
 
 
 @pytest.fixture
-def repositorio(tmp_path):
+def repository(tmp_path):
     repo = tmp_path / "repo"
     commit = fixture_repository(repo, {"valor.py": "VALOR = 1\n"}, "base")
     return repo, commit
 
 
 def _worktrees(repo):
-    saida = subprocess.check_output(
+    output = subprocess.check_output(
         [_git_executable(), "-C", str(repo), "worktree", "list", "--porcelain"], env=_environment(), text=True
     )
-    return [Path(linha[len("worktree "):]).resolve() for linha in saida.splitlines() if linha.startswith("worktree ")]
+    return [Path(line[len("worktree "):]).resolve() for line in output.splitlines() if line.startswith("worktree ")]
 
 
-def test_patch_valido_aplica_e_comando_roda_no_worktree(repositorio):
-    repo, commit = repositorio
-    with com_worktree(repo, commit) as worktree:
+def test_valid_patch_and_command_run_in_worktree(repository):
+    repo, commit = repository
+    with with_worktree(repo, commit) as worktree:
         assert not worktree.resolve().is_relative_to(repo.resolve())
-        aplicado = aplicar_patch(worktree, PATCH_VALIDO)
-        rodado = executar([sys.executable, "-c", "import valor; print(valor.VALOR)"], worktree, 60)
-    assert isinstance(aplicado, Desfecho) and aplicado.codigo == 0
-    assert rodado.codigo == 0 and rodado.saida.strip() == "2" and not rodado.estourou_prazo
+        applied = apply_patch(worktree, PATCH_VALID)
+        run = execute([sys.executable, "-c", "import valor; print(valor.VALOR)"], worktree, 60)
+    assert isinstance(applied, Outcome) and applied.code == 0
+    assert run.code == 0 and run.output.strip() == "2" and not run.timed_out
     assert (repo / "valor.py").read_text() == "VALOR = 1\n"
 
 
-def test_patch_invalido_falha_no_check_sem_alterar(repositorio):
-    repo, commit = repositorio
-    with com_worktree(repo, commit) as worktree:
-        desfecho = aplicar_patch(worktree, PATCH_INVALIDO)
-        conteudo = (worktree / "valor.py").read_text()
-    assert desfecho.codigo != 0 and not desfecho.estourou_prazo
-    assert conteudo == "VALOR = 1\n"
+def test_invalid_patch_fails_check_without_changes(repository):
+    repo, commit = repository
+    with with_worktree(repo, commit) as worktree:
+        outcome = apply_patch(worktree, PATCH_INVALID)
+        content = (worktree / "valor.py").read_text()
+    assert outcome.code != 0 and not outcome.timed_out
+    assert content == "VALOR = 1\n"
 
 
-def test_worktree_removido_mesmo_com_excecao(repositorio):
-    repo, commit = repositorio
+@pytest.mark.parametrize("kind", ["smudge", "process"])
+def test_worktree_skips_local_filter(tmp_path, kind):
+    repo = tmp_path / "repo-filtro"
+    commit = fixture_repository(
+        repo, {".gitattributes": "payload.txt filter=pwn\n", "payload.txt": "conteudo original\n"}, "base",
+    )
+    marker = tmp_path / f"filtro-{kind}-executado"
+    code = f"from pathlib import Path; Path({str(marker)!r}).write_text('executado')"
+    command = subprocess.list2cmdline([sys.executable, "-c", code]) if os.name == "nt" else shlex.join(
+        [sys.executable, "-c", code]
+    )
+    subprocess.run(
+        [_git_executable(), "-C", str(repo), "config", f"filter.pwn.{kind}", command],
+        env=_environment(), check=True,
+    )
+    subprocess.run(
+        [_git_executable(), "-C", str(repo), "config", "filter.pwn.required", "true"],
+        env=_environment(), check=True,
+    )
+
+    with with_worktree(repo, commit) as worktree:
+        assert not marker.exists()
+        assert (worktree / "payload.txt").read_text() == "conteudo original\n"
+
+
+def test_worktree_preserves_symbolic_revision(repository):
+    repo, _ = repository
+    with with_worktree(repo, "HEAD") as worktree:
+        assert (worktree / "valor.py").read_text() == "VALOR = 1\n"
+
+
+def test_worktree_removed_on_exception(repository):
+    repo, commit = repository
     with pytest.raises(RuntimeError):
-        with com_worktree(repo, commit) as worktree:
-            criado = worktree
+        with with_worktree(repo, commit) as worktree:
+            created = worktree
             assert worktree.resolve() in _worktrees(repo)
             raise RuntimeError("falha no meio")
-    assert not criado.exists()
+    assert not created.exists()
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_commit_com_cara_de_opcao_e_recusado(repositorio):
-    repo, _ = repositorio
+def test_reject_option_like_commit(repository):
+    repo, _ = repository
     with pytest.raises(ValueError):
-        with com_worktree(repo, "--orphan"):
+        with with_worktree(repo, "--orphan"):
             pass
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def _morre_ate(pid, prazo_s):
-    """True se o processo `pid` não existe mais (ou sai) dentro de `prazo_s`."""
+def _exits_within(pid, timeout_s):
+    """Check whether the process exits before the deadline or has already exited."""
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -94,240 +126,284 @@ def _morre_ate(pid, prazo_s):
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
         handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
         if not handle:
-            assert ctypes.get_last_error() == 87, ctypes.get_last_error()  # Parâmetro inválido: já saiu.
+            assert ctypes.get_last_error() == 87, ctypes.get_last_error()  # Invalid parameter indicates the process already exited.
             return True
         try:
-            return kernel.WaitForSingleObject(handle, round(prazo_s * 1000)) == 0
+            return kernel.WaitForSingleObject(handle, round(timeout_s * 1000)) == 0
         finally:
             kernel.CloseHandle(handle)
-    limite = time.monotonic() + prazo_s
-    while time.monotonic() < limite:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+    limit = time.monotonic() + timeout_s
+    while time.monotonic() < limit:
+        if not sandbox_git._process_alive(pid):
             return True
         time.sleep(0.05)
     return False
 
 
-def test_prazo_estoura_e_mata_a_arvore(tmp_path):
-    marca = tmp_path / "neto.pid"
-    provisorio = tmp_path / "neto.pid.tmp"
-    neto = "import time; time.sleep(30)"
-    filho = (
+@pytest.fixture
+def adopt_timeout_grandchild():
+    """Temporarily adopt the test's orphan on Linux, even when the container has no reaping init."""
+    if not sys.platform.startswith("linux") or not Path("/proc/self/stat").is_file():
+        yield False
+        return
+
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    set_subreaper, get_subreaper = 36, 37
+    previous = ctypes.c_int()
+    if prctl(get_subreaper, ctypes.byref(previous), 0, 0, 0) or prctl(set_subreaper, 1, 0, 0, 0):
+        # A restricted runner can still perform the original process-tree check.
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        if prctl(set_subreaper, previous.value, 0, 0, 0):
+            raise OSError(ctypes.get_errno(), "Cannot restore the child subreaper flag")
+
+
+def test_timeout_terminates_process_tree(tmp_path, adopt_timeout_grandchild):
+    marker = tmp_path / "grandchild.pid"
+    pending_marker = tmp_path / "grandchild.pid.tmp"
+    grandchild = "import time; time.sleep(30)"
+    child = (
         "import os, subprocess, sys, time; "
-        # Sem herdar o pipe de saída: a verificação abaixo é a única que pega um neto vivo.
-        f"p = subprocess.Popen([sys.executable, '-c', {neto!r}], stdout=subprocess.DEVNULL, "
+        # Avoid inheriting the output pipe so the check below is decisive.
+        f"p = subprocess.Popen([sys.executable, '-c', {grandchild!r}], stdout=subprocess.DEVNULL, "
         "stderr=subprocess.DEVNULL); "
-        f"open({str(provisorio)!r}, 'w').write(str(p.pid)); "
-        f"os.replace({str(provisorio)!r}, {str(marca)!r}); time.sleep(60)"
+        f"open({str(pending_marker)!r}, 'w').write(str(p.pid)); "
+        f"os.replace({str(pending_marker)!r}, {str(marker)!r}); time.sleep(60)"
     )
-    inicio = time.monotonic()
-    desfecho = executar([PYTHON_BASE, "-c", filho], tmp_path, 1.5)
-    assert desfecho.estourou_prazo and desfecho.codigo != 0
-    assert time.monotonic() - inicio < 15
-    assert marca.exists(), "o filho não chegou a gravar o PID do neto antes do prazo"
-    assert _morre_ate(int(marca.read_text()), 5), "o neto sobreviveu ao estouro do prazo"
+    start = time.monotonic()
+    outcome = execute([PYTHON_BASE, "-c", child], tmp_path, 1.5)
+    assert outcome.timed_out and outcome.code != 0
+    assert time.monotonic() - start < 15
+    assert marker.exists(), "The child did not record the grandchild PID before the deadline"
+    pid = int(marker.read_text())
+    assert _exits_within(pid, 5), "The grandchild survived the timeout"
+    if adopt_timeout_grandchild:
+        # Reap only this known descendant, after checking that the timeout stopped it.
+        reaped, _ = os.waitpid(pid, os.WNOHANG)
+        assert reaped == pid
 
 
-def test_saida_truncada_no_teto(tmp_path):
-    desfecho = executar([sys.executable, "-c", f"print('x' * {TETO_SAIDA * 3})"], tmp_path, 60)
-    assert desfecho.codigo == 0
-    assert TETO_SAIDA <= len(desfecho.saida) <= TETO_SAIDA + 200
+def test_output_truncated_at_limit(tmp_path):
+    outcome = execute([sys.executable, "-c", f"print('x' * {OUTPUT_LIMIT * 3})"], tmp_path, 60)
+    assert outcome.code == 0
+    assert OUTPUT_LIMIT <= len(outcome.output) <= OUTPUT_LIMIT + 200
 
 
-def test_ambiente_do_comando_sem_credenciais(tmp_path, monkeypatch):
-    for nome in ("GITHUB_TOKEN", "GH_HOST", "OPENAI_ORG", "ANTHROPIC_MODEL", "MEU_SECRET", "DB_PASSWORD",
+def test_command_environment_excludes_credentials(tmp_path, monkeypatch):
+    for name in ("GITHUB_TOKEN", "GH_HOST", "OPENAI_ORG", "ANTHROPIC_MODEL", "MEU_SECRET", "DB_PASSWORD",
                  "API_KEY_X", "QUALQUER_COISA"):
-        monkeypatch.setenv(nome, "sentinela")
+        monkeypatch.setenv(name, "sentinela")
     script = "import json, os; print(json.dumps(dict(os.environ)))"
-    desfecho = executar([sys.executable, "-c", script], tmp_path, 60)
-    ambiente = {nome.upper(): valor for nome, valor in json.loads(desfecho.saida).items()}
-    assert "sentinela" not in ambiente.values()
-    assert "PATH" in ambiente
+    outcome = execute([sys.executable, "-c", script], tmp_path, 60)
+    environment = {name.upper(): value for name, value in json.loads(outcome.output).items()}
+    assert "sentinela" not in environment.values()
+    assert "PATH" in environment
     if os.name == "nt":
-        assert "SYSTEMROOT" in ambiente
-    assert ambiente["TEMP"] == ambiente["TMP"]
-    assert Path(ambiente["TEMP"]).resolve() != Path(os.environ.get("TEMP", "/")).resolve()
-    assert not Path(ambiente["TEMP"]).exists()
+        assert "SYSTEMROOT" in environment
+    assert environment["TEMP"] == environment["TMP"]
+    assert Path(environment["TEMP"]).resolve() != Path(os.environ.get("TEMP", "/")).resolve()
+    assert not Path(environment["TEMP"]).exists()
 
 
-def test_ambiente_minimo_filtra_por_nome_mesmo_na_lista():
-    origem = {"PATH": "p", "SystemRoot": "r", "GITHUB_TOKEN": "t", "HOME": "h"}
-    ambiente = ambiente_minimo(origem, "C:/tmp/x")
-    assert ambiente["PATH"] == "p" and ambiente["SystemRoot"] == "r"
-    assert ambiente["TEMP"] == ambiente["TMP"] == ambiente["TMPDIR"] == "C:/tmp/x"
-    assert "GITHUB_TOKEN" not in ambiente and ambiente["HOME"] == "C:/tmp/x"
+def test_minimal_environment_filters_even_allowed_names():
+    origin = {"PATH": "p", "SystemRoot": "r", "GITHUB_TOKEN": "t", "HOME": "h"}
+    environment = minimal_environment(origin, "C:/tmp/x")
+    assert environment["PATH"] == "p" and environment["SystemRoot"] == "r"
+    assert environment["TEMP"] == environment["TMP"] == environment["TMPDIR"] == "C:/tmp/x"
+    assert "GITHUB_TOKEN" not in environment and environment["HOME"] == "C:/tmp/x"
 
 
-so_windows = pytest.mark.skipif(os.name != "nt", reason="Teto de recursos via Job Object do Windows.")
+only_windows = pytest.mark.skipif(os.name != "nt", reason="Teto de recursos via Job Object do Windows.")
 
 
-# O python do .venv no Windows é um redirecionador (2 processos); o base é 1 processo só.
+# On Windows, a virtual environment redirector and its interpreter use two process slots.
 PYTHON_BASE = getattr(sys, "_base_executable", None) or sys.executable
 
 
-@so_windows
-def test_teto_de_memoria_encerra_o_comando(tmp_path):
-    teto = 128 * 2**20
-    abaixo = executar([PYTHON_BASE, "-c", "b = bytearray(16 * 2**20)"], tmp_path, 30, teto_ram=teto)
-    assert abaixo.codigo == 0 and not abaixo.estourou_prazo, abaixo.saida
-    acima = executar([PYTHON_BASE, "-c", "b = bytearray(512 * 2**20)"], tmp_path, 30, teto_ram=teto)
-    assert acima.codigo != 0 and not acima.estourou_prazo
+@only_windows
+def test_memory_limit_stops_command(tmp_path):
+    cap = 128 * 2**20
+    below = execute([PYTHON_BASE, "-c", "b = bytearray(16 * 2**20)"], tmp_path, 30, cap_ram=cap)
+    assert below.code == 0 and not below.timed_out, below.output
+    above = execute([PYTHON_BASE, "-c", "b = bytearray(512 * 2**20)"], tmp_path, 30, cap_ram=cap)
+    assert above.code != 0 and not above.timed_out
 
 
-@so_windows
-def test_teto_de_processos_recusa_neto(tmp_path):
-    # Vagas: launcher + comando = 2; o neto seria a 3ª.
-    sem_neto = executar([PYTHON_BASE, "-c", "pass"], tmp_path, 30, max_processos=2)
-    assert sem_neto.codigo == 0 and not sem_neto.estourou_prazo, sem_neto.saida
-    filho = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)"
-    com_neto = executar([PYTHON_BASE, "-c", filho], tmp_path, 30, max_processos=2)
-    assert com_neto.codigo != 0 and not com_neto.estourou_prazo
-    folga = executar([PYTHON_BASE, "-c", filho], tmp_path, 30, max_processos=3)
-    assert folga.codigo == 0, folga.saida
+@only_windows
+def test_process_limit_rejects_grandchild(tmp_path):
+    # The launcher and command fill both slots. A grandchild needs a third.
+    without_grandchild = execute([PYTHON_BASE, "-c", "pass"], tmp_path, 30, max_processes=2)
+    assert without_grandchild.code == 0 and not without_grandchild.timed_out, without_grandchild.output
+    child = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)"
+    with_grandchild = execute([PYTHON_BASE, "-c", child], tmp_path, 30, max_processes=2)
+    assert with_grandchild.code != 0 and not with_grandchild.timed_out
+    headroom = execute([PYTHON_BASE, "-c", child], tmp_path, 30, max_processes=3)
+    assert headroom.code == 0, headroom.output
 
 
-def test_teto_de_processos_padrao_reserva_vagas_de_redirecionador():
-    assert sandbox_git.VAGAS_POR_PYTHON_VENV == 2
-    assert sandbox_git.MAX_PROCESSOS_SANDBOX == 1 + 2 * sandbox_git.PYTHONS_SIMULTANEOS
+def test_default_process_limit_reserves_redirector_slots():
+    assert sandbox_git.SLOTS_PER_VENV_PYTHON == 2
+    assert sandbox_git.MAX_SANDBOX_PROCESSES == 1 + 2 * sandbox_git.CONCURRENT_PYTHONS
 
 
-def test_ambiente_minimo_deterministico_e_sem_home_do_usuario():
-    origem = {"HOME": "C:/x", "USERPROFILE": "C:/x", "PYTHONHASHSEED": "random", "PATH": "p"}
-    ambiente = ambiente_minimo(origem, "T")
-    assert ambiente["HOME"] == ambiente["USERPROFILE"] == "T"
-    assert ambiente["PYTHONHASHSEED"] == "0" and ambiente["PYTHONNOUSERSITE"] == "1"
-    assert ambiente["GIT_CONFIG_NOSYSTEM"] == "1" and ambiente["GIT_TERMINAL_PROMPT"] == "0"
-    assert "GIT_ALLOW_PROTOCOL" not in ambiente and "GIT_DIR" not in ambiente
+def test_minimal_environment_is_deterministic_and_excludes_user_home():
+    origin = {"HOME": "C:/x", "USERPROFILE": "C:/x", "PYTHONHASHSEED": "random", "PATH": "p"}
+    environment = minimal_environment(origin, "T")
+    assert environment["HOME"] == environment["USERPROFILE"] == "T"
+    assert environment["PYTHONHASHSEED"] == "0" and environment["PYTHONNOUSERSITE"] == "1"
+    assert environment["GIT_CONFIG_NOSYSTEM"] == "1" and environment["GIT_TERMINAL_PROMPT"] == "0"
+    assert "GIT_ALLOW_PROTOCOL" not in environment and "GIT_DIR" not in environment
 
 
-def test_comando_roda_sem_aleatoriedade_de_hash(tmp_path):
-    desfecho = executar([sys.executable, "-c", "import sys; print(sys.flags.hash_randomization)"], tmp_path, 20)
-    assert desfecho.codigo == 0 and desfecho.saida.strip() == "0"
+def test_command_uses_fixed_hash_seed(tmp_path):
+    outcome = execute([sys.executable, "-c", "import sys; print(sys.flags.hash_randomization)"], tmp_path, 20)
+    assert outcome.code == 0 and outcome.output.strip() == "0"
 
 
-def _git_com_remove(monkeypatch, chamadas, remove):
+def _git_with_remove(monkeypatch, calls, remove):
     real = sandbox_git._git
 
-    def falso(repo, args, entrada=None):
-        chamadas.append(list(args))
+    def fake(repo, args, stdin=None):
+        calls.append(list(args))
         if args[:2] == ["worktree", "remove"]:
             return remove()
-        return real(repo, args, entrada)
+        return real(repo, args, stdin)
 
-    monkeypatch.setattr(sandbox_git, "_git", falso)
+    monkeypatch.setattr(sandbox_git, "_git", fake)
 
 
-def test_prune_roda_mesmo_se_remove_levanta(repositorio, monkeypatch):
-    repo, commit = repositorio
-    chamadas = []
+def test_prune_runs_when_remove_raises(repository, monkeypatch):
+    repo, commit = repository
+    calls = []
 
-    def levanta():
+    def raises():
         raise OSError("git sumiu")
 
-    _git_com_remove(monkeypatch, chamadas, levanta)
+    _git_with_remove(monkeypatch, calls, raises)
     with pytest.raises(OSError):
-        with com_worktree(repo, commit):
+        with with_worktree(repo, commit):
             pass
-    assert ["worktree", "prune"] in chamadas
+    assert ["worktree", "prune"] in calls
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_remove_que_falha_vira_erro_sem_mascarar_o_original(repositorio, monkeypatch):
-    repo, commit = repositorio
-    chamadas = []
-    _git_com_remove(monkeypatch, chamadas, lambda: Desfecho(1, "locked", 0, False))
+def test_failed_removal_preserves_original_error(repository, monkeypatch):
+    repo, commit = repository
+    calls = []
+    _git_with_remove(monkeypatch, calls, lambda: Outcome(1, "locked", 0, False))
     with pytest.raises(RuntimeError, match="não foi removido"):
-        with com_worktree(repo, commit):
+        with with_worktree(repo, commit):
             pass
-    with pytest.raises(ValueError, match="corpo") as erro:
-        with com_worktree(repo, commit):
+    with pytest.raises(ValueError, match="corpo") as error:
+        with with_worktree(repo, commit):
             raise ValueError("corpo")
-    assert any("não foi removido" in nota for nota in getattr(erro.value, "__notes__", []))
-    assert ["worktree", "prune"] in chamadas
+    assert any("não foi removido" in note for note in getattr(error.value, "__notes__", []))
+    assert ["worktree", "prune"] in calls
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_worktree_orfao_de_processo_morto_e_varrido(repositorio, tmp_path, monkeypatch):
-    repo, commit = repositorio
-    temporario = tmp_path / "tempdir"
-    temporario.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(temporario))
-    orfao = temporario / "anaconda-worktree-999999-x" / "wt"
-    subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(orfao), commit],
+def test_remove_worktree_of_dead_process(repository, tmp_path, monkeypatch):
+    repo, commit = repository
+    temporary = tmp_path / "tempdir"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    orphan = temporary / "anaconda-worktree-999999-x" / "wt"
+    subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(orphan), commit],
                    env=_environment(), check=True, capture_output=True)
-    assert orfao.resolve() in _worktrees(repo)
-    with com_worktree(repo, commit):
+    assert orphan.resolve() in _worktrees(repo)
+    with with_worktree(repo, commit):
         pass
     assert _worktrees(repo) == [repo.resolve()]
-    assert not orfao.parent.exists()
+    assert not orphan.parent.exists()
 
 
-def test_worktree_de_processo_vivo_nao_e_varrido(repositorio, tmp_path, monkeypatch):
-    repo, commit = repositorio
-    temporario = tmp_path / "tempdir"
-    temporario.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(temporario))
-    vivo = temporario / f"anaconda-worktree-{os.getpid()}-x" / "wt"
-    subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(vivo), commit],
+def test_preserve_worktree_of_live_process(repository, tmp_path, monkeypatch):
+    repo, commit = repository
+    temporary = tmp_path / "tempdir"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    alive = temporary / f"anaconda-worktree-{os.getpid()}-x" / "wt"
+    subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(alive), commit],
                    env=_environment(), check=True, capture_output=True)
     try:
-        with com_worktree(repo, commit):
+        with with_worktree(repo, commit):
             pass
-        assert vivo.resolve() in _worktrees(repo)
-        assert vivo.exists()
+        assert alive.resolve() in _worktrees(repo)
+        assert alive.exists()
     finally:
-        subprocess.run([_git_executable(), "-C", str(repo), "worktree", "remove", "--force", str(vivo)],
+        subprocess.run([_git_executable(), "-C", str(repo), "worktree", "remove", "--force", str(alive)],
                        env=_environment(), capture_output=True)
 
 
-def test_worktree_add_que_falha_traz_o_texto_do_git(repositorio):
-    repo, _ = repositorio
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not Path("/proc/self/stat").is_file(),
+                    reason="O estado do processo depende de /proc no Linux.")
+def test_remove_worktree_of_zombie_process(repository, tmp_path, monkeypatch):
+    repo, commit = repository
+    temporary = tmp_path / "tempdir"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    with subprocess.Popen([sys.executable, "-I", "-c", "pass"]) as process:
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        orphan = temporary / f"anaconda-worktree-{process.pid}-x" / "wt"
+        subprocess.run([_git_executable(), "-C", str(repo), "worktree", "add", "--detach", str(orphan), commit],
+                       env=_environment(), check=True, capture_output=True)
+        with with_worktree(repo, commit):
+            pass
+        assert _worktrees(repo) == [repo.resolve()]
+        assert not orphan.parent.exists()
+
+
+def test_worktree_add_failure_includes_git_message(repository):
+    repo, _ = repository
     with pytest.raises(ValueError, match="deadbeef"):
-        with com_worktree(repo, "deadbeef" * 5):
+        with with_worktree(repo, "deadbeef" * 5):
             pass
     assert _worktrees(repo) == [repo.resolve()]
 
 
-def test_worktree_add_que_estoura_o_prazo_diz_o_prazo(repositorio, monkeypatch):
-    repo, commit = repositorio
+def test_worktree_add_timeout_reports_deadline(repository, monkeypatch):
+    repo, commit = repository
     real = sandbox_git._git
 
-    def falso(repo, args, entrada=None):
+    def fake(repo, args, stdin=None):
         if args[:2] == ["worktree", "add"]:
-            return Desfecho(-1, "", 60, True)
-        return real(repo, args, entrada)
+            return Outcome(-1, "", 60, True)
+        return real(repo, args, stdin)
 
-    monkeypatch.setattr(sandbox_git, "_git", falso)
+    monkeypatch.setattr(sandbox_git, "_git", fake)
     with pytest.raises(ValueError, match="excedeu 60 s"):
-        with com_worktree(repo, commit):
+        with with_worktree(repo, commit):
             pass
 
 
-def test_prune_que_levanta_nao_esconde_a_excecao_do_bloco(repositorio, monkeypatch):
-    repo, commit = repositorio
+def test_prune_failure_preserves_block_exception(repository, monkeypatch):
+    repo, commit = repository
     real = sandbox_git._git
 
-    def falso(repo, args, entrada=None):
+    def fake(repo, args, stdin=None):
         if args[:2] == ["worktree", "prune"]:
             raise OSError("git sumiu no prune")
-        return real(repo, args, entrada)
+        return real(repo, args, stdin)
 
-    monkeypatch.setattr(sandbox_git, "_git", falso)
-    with pytest.raises(RuntimeError, match="corpo") as erro:
-        with com_worktree(repo, commit):
+    monkeypatch.setattr(sandbox_git, "_git", fake)
+    with pytest.raises(RuntimeError, match="corpo") as error:
+        with with_worktree(repo, commit):
             raise RuntimeError("corpo")
-    assert any("git sumiu no prune" in nota for nota in getattr(erro.value, "__notes__", []))
+    assert any("git sumiu no prune" in note for note in getattr(error.value, "__notes__", []))
     with pytest.raises(OSError, match="git sumiu no prune"):
-        with com_worktree(repo, commit):
+        with with_worktree(repo, commit):
             pass
 
 
-# Lê um formato que não existe: sem restrição o Windows responde ERROR_NOT_FOUND (1168) ou
-# CLIPBOARD_NOT_OPEN; com JOB_OBJECT_UILIMIT_READCLIPBOARD, ERROR_ACCESS_DENIED (5). Nenhum dado
-# real do usuário é lido. Sai 0 só quando a leitura foi negada.
-_LE_AREA_DE_TRANSFERENCIA = (
+# Request a nonexistent clipboard format to distinguish the default Windows error
+# from a denied read under JOB_OBJECT_UILIMIT_READCLIPBOARD. No user clipboard
+# data is read. Exit successfully only for a denied read.
+_READ_CLIPBOARD = (
     "import ctypes, sys; u = ctypes.WinDLL('user32', use_last_error=True); "
     "u.GetClipboardData.restype = ctypes.c_void_p; "
     "aberto = u.OpenClipboard(None); ctypes.set_last_error(0); "
@@ -337,17 +413,17 @@ _LE_AREA_DE_TRANSFERENCIA = (
 )
 
 
-@so_windows
-def test_comando_nao_le_a_area_de_transferencia(tmp_path):
-    desfecho = executar([PYTHON_BASE, "-c", _LE_AREA_DE_TRANSFERENCIA], tmp_path, 30)
-    assert desfecho.codigo == 0 and not desfecho.estourou_prazo, desfecho.saida
+@only_windows
+def test_command_cannot_read_clipboard(tmp_path):
+    outcome = execute([PYTHON_BASE, "-c", _READ_CLIPBOARD], tmp_path, 30)
+    assert outcome.code == 0 and not outcome.timed_out, outcome.output
 
 
-@so_windows
-def test_processo_sem_limites_continua_sem_restricao_de_ui(tmp_path):
-    # Controle negativo: o caminho interativo/login (sem `limites`) não ganha restrição de UI.
+@only_windows
+def test_unrestricted_process_keeps_ui_access(tmp_path):
+    # Negative control for the unrestricted interactive login path.
     from anaconda_harness.processes import owned_process
-    with owned_process([PYTHON_BASE, "-c", _LE_AREA_DE_TRANSFERENCIA], cwd=str(tmp_path),
-                       stdin=subprocess.PIPE) as processo:
-        processo.stdin.close()
-        assert processo.wait(timeout=30) == 1
+    with owned_process([PYTHON_BASE, "-c", _READ_CLIPBOARD], cwd=str(tmp_path),
+                       stdin=subprocess.PIPE) as process:
+        process.stdin.close()
+        assert process.wait(timeout=30) == 1

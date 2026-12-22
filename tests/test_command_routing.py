@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from anaconda_harness import cli, codex
+from anaconda_harness import cli, codex, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.locking import audit_lock
 
@@ -44,6 +44,21 @@ def test_explicit_questions_and_multiword_prose_reach_only_chat(monkeypatch, cap
         assert cli.main(args) == 0
         assert "Recebido" in capsys.readouterr().out
     assert texts == ["/ajuda", "Como funciona o cache?", "/sair"]
+
+
+@pytest.mark.parametrize("subcommand", ["status", "ciclo"])
+def test_shell_only_rsi_commands_never_fall_through_to_conversation(subcommand, tmp_path, monkeypatch, capsys):
+    def no_send(*args, **kwargs):
+        pytest.fail("RSI command sent to model")
+
+    monkeypatch.setattr(cli.Conversation, "ask", no_send)
+    profile = tmp_path / "profile"
+    assert cli.main(["--ledger-dir", str(profile), "rsi", subcommand]) == 1
+    assert f"anaconda rsi {subcommand}" in capsys.readouterr().err
+    for command in (f"rsi {subcommand}", f"/rsi {subcommand}", f"anaconda rsi {subcommand}"):
+        with pytest.raises(ValueError, match=f"anaconda rsi {subcommand}"):
+            terminal.Session(data_dir=profile).execute(command)
+    assert not profile.exists()
 
 
 def test_nested_repo_limits_command_reads_and_paths_with_spaces(repo, tmp_path, capsys):
@@ -149,7 +164,7 @@ def test_console_recovers_from_unknown_command_without_provider(repo, tmp_path, 
     assert "saldo = 17" in captured.out
 
 
-def test_analisar_relative_path_enforces_selected_scope(repo, tmp_path, capsys):
+def test_analyze_relative_path_enforces_selected_scope(repo, tmp_path, capsys):
     opts = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "ledger")]
     assert cli.main(["analisar", "src/um arquivo.py", *opts]) == 0
     assert "audit_" in capsys.readouterr().out
@@ -170,7 +185,7 @@ def test_one_shot_question_consent_and_json_do_not_grant_the_next_turn(repo, tmp
     assert json.loads(capsys.readouterr().out)["selected"] == ["src/um arquivo.py"]
     monkeypatch.setattr(sys, "stdin", io.StringIO("Segunda pergunta?\nnão\n/sair\n"))
     assert cli.main(["--console", *opts, "Pergunta inicial?"]) == 0
-    assert submit.call_count == 2 and "cancelado" in capsys.readouterr().out
+    assert submit.call_count == 2 and "Cancelado" in capsys.readouterr().out
     assert cli.main(["auditar", "--authorized", "--repo", str(repo)]) == 1
     assert "--scope" in capsys.readouterr().err
 
@@ -199,3 +214,54 @@ def test_initial_console_question_cannot_preauthorize_implicit_sources(repo, tmp
     assert cli.main(["--console", "perguntar", "Pergunta inicial?", "--authorized", *source_flags,
                      "--ledger-dir", str(tmp_path / "ledger")]) == 1
     assert "--repo e --scope" in capsys.readouterr().err and not (tmp_path / "ledger").exists()
+
+
+@pytest.mark.parametrize("line", ["anaconda update", " ANACONDA   UPDATE ", "anaconda\tupdate", "update", "/update"])
+def test_explicit_update_in_the_console_never_starts_a_conversation(monkeypatch, tmp_path, line):
+    from anaconda_harness import updater
+
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    monkeypatch.setattr(updater, "update_package", lambda: calls.append("update") or 0)
+    state = terminal.Session(model="keep-this-model", blue=True)
+    monkeypatch.setattr(state, "ask", lambda *a, **kw: pytest.fail("package command sent to a provider"))
+    assert state.execute(line) is False
+    assert calls == ["update"] and state.commands_run == 1
+    assert state.model == "keep-this-model" and state.blue
+    assert not state.data_dir.exists()
+
+
+@pytest.mark.parametrize(("line", "question"), [
+    ("Como usar anaconda update?", "Como usar anaconda update?"),
+    ("anaconda update?", "anaconda update?"),
+    ("anaconda update funciona no Windows?", "anaconda update funciona no Windows?"),
+    ("/perguntar anaconda update", "anaconda update"),
+    ("/ask anaconda update", "anaconda update"),
+])
+def test_discussing_updates_does_not_modify_the_installation(monkeypatch, tmp_path, line, question):
+    from anaconda_harness import updater
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(updater, "update_package", lambda: pytest.fail("question triggered update"))
+    messages = []
+    state = terminal.Session()
+    monkeypatch.setattr(state, "ask", lambda value, **kw: messages.append(value))
+    assert state.execute(line) is None
+    assert messages == [question]
+
+
+def test_console_can_retry_a_failed_explicit_package_update(monkeypatch, tmp_path):
+    from anaconda_harness import updater
+
+    monkeypatch.chdir(tmp_path)
+    state = terminal.Session()
+    monkeypatch.setattr(state, "ask", lambda *a, **kw: pytest.fail("update sent a prompt"))
+
+    def unavailable():
+        raise updater.UpdateError("offline")
+
+    monkeypatch.setattr(updater, "update_package", unavailable)
+    with pytest.raises(updater.UpdateError, match="offline"):
+        state.execute("anaconda update")
+    monkeypatch.setattr(updater, "update_package", lambda: 0)
+    assert state.execute("anaconda update") is False

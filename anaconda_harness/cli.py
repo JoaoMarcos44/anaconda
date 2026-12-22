@@ -1,49 +1,57 @@
 """Command-line orchestration, evidence checks and report export."""
 from __future__ import annotations
 
-import argparse
+import json
+import re
+import sys
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from functools import partial
-import json
 from pathlib import Path, PurePosixPath
-import re
-import sys
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, lenses, sarif
+from . import claude_code, cli_views, sarif, theme
 from .claims import claim_graph
-from .integrity import verify_seal
-from .slicing import committed_slice, physical_lines
-from .static_rules import BY_ID, catalog
-from .triage import analyze
-from .validation import minimize, ochiai
 from .codex import review
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
-from .display import print_answer, safe_text
+from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
+from .inspection import audit_markdown
+from .integrity import verify_seal
 from .ledger import audit_attempt, load, recent_attempts, save
+from .local_tools import _read_json, benchmark, benchmark_cases, doctor
 from .locking import audit_lock
-from .local_tools import _read_json, benchmark, benchmark_cases, doctor, package_version
 from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
 from .privacy import display_path, privacy_flags
-from .inspection import audit_markdown
-from .reporting import compare_evidence
-from .retrieval import search_index
 from .provenance import digest, finish, require_identity
-from .review import AUDIT_PROVIDERS, DEFAULT_MODELS, SKILLS, TIMEOUT_SECONDS, ProviderError, render_prompt, unique_object, validate_settings
+from .reporting import compare_evidence
+from .retrieval import search_index, search_locations
+from .review import (
+    AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, TIMEOUT_SECONDS, render_prompt,
+    unique_object, validate_settings,
+)
+from .slicing import committed_slice, physical_lines
 from .snapshot import _scope, inventory, read_inventory, repository_root
+from .static_rules import catalog
+from .triage import analyze
+from .validation import minimize, ochiai
 from .workflow import prior_coverage, prior_git_blobs, status, transition
 
+from .cli_arguments import (
+    DEFAULT_MODEL as DEFAULT_MODEL, TYPO_CUTOFF as TYPO_CUTOFF, TYPO_MAX_WORDS as TYPO_MAX_WORDS,
+    _AUTHORIZE_ANALYSIS, _CommandTypo, _build_parser, _cli_alias, _command_help, _msys_name as _msys_name,
+    _reject_typo, _undo_msys_words,
+)
 
-DEFAULT_MODEL = DEFAULT_MODELS["codex"]
 
-
-class _Parser(argparse.ArgumentParser):
-    def error(self, message):
-        super().error(safe_text(message))
+def _fail(text: str) -> None:
+    """Runtime error line on stderr: the legacy text in plain mode, a red mark in rich mode."""
+    if theme.mode(sys.stderr).rich:
+        theme.emit(theme.Note(text, kind="error"), stream=sys.stderr)
+    else:
+        print(text, file=sys.stderr)
 
 
 def _text(value, max_chars):
@@ -136,30 +144,39 @@ def _select_review(repo, data_dir, index, targets, configs, budget, render):
 
 
 def _lens_ids(values) -> list[str]:
+    if not values:
+        return []
+    from . import lenses  # lazy: the lens catalog is large and most commands never read it
     try:
-        return list(dict.fromkeys(lenses.lente(value).id for value in values or ()))
+        return list(dict.fromkeys(lenses.lens(value).id for value in values or ()))
     except KeyError as exc:
         raise ValueError(exc.args[0]) from None
 
 
 def _lens_selection(index) -> tuple[list[str], dict, bool]:
     """Run lens selection over the already authorized inventory, read locally from HEAD."""
-    escolha = lenses.selecionar(read_inventory(index, list(index.entries)).files)
-    shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.caminho}:{s.linha} ({s.papel})"
-                                                     for s in escolha.sinais_por_lente[item.id]]}
-                        for item in escolha.lentes],
-             "omitidas": list(escolha.omitidas), "indice": escolha.indice}
-    return [item.id for item in escolha.lentes], shown, escolha.indice
+    from . import lenses
+    choice = lenses.select(read_inventory(index, list(index.entries)).files)
+    shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.path}:{s.line} ({s.role})"
+                                                     for s in choice.signals_by_lens[item.id]]}
+                        for item in choice.lenses],
+             "omitidas": list(choice.omitted), "indice": choice.index}
+    return [item.id for item in choice.lenses], shown, choice.index
 
 
 def _prompt_focus(case_focus, lens_ids, use_index):
-    text = lenses.foco([lenses.lente(i) for i in lens_ids], indice=use_index)
+    text = ""
+    if lens_ids or use_index:
+        from . import lenses
+        text = lenses.focus([lenses.lens(i) for i in lens_ids], index=use_index)
     focus = {**(case_focus or {}), **({"lentes": text} if text else {})}
     return focus or None
 
 
 def _repository_action(args):
     if not args.authorized:
+        if args.analyze:
+            raise ValueError(_AUTHORIZE_ANALYSIS)
         raise ValueError("Informe --authorized para usar o repositório indicado.")
     root = repository_root(args.repo)
     if args.set_policy:
@@ -211,6 +228,8 @@ def _repository_action(args):
         if not scope:
             raise ValueError("Informe --scope para selecionar arquivos do commit.")
         if not policy.includes(scope):
+            if args.lookup_cache is not None:
+                args.lookup_cache.clear()
             raise ValueError("O escopo solicitado está fora da política deste repositório.")
         include_config = original.get("include_config", False) if original is not None else args.include_config
         index = inventory(authorized_repo, scope, missing_ok=original is not None, permits=policy.includes,
@@ -218,7 +237,10 @@ def _repository_action(args):
         if index.repo != root:
             raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
         if args.search is not None:
-            return search_index(index, args.search)
+            if args.lookup_cache is not None:
+                args.lookup_cache.bind(index, authorized_repo, index.scope, args.ledger_dir, policy, include_config)
+            result = search_index(index, args.search, cache=args.lookup_cache)
+            return search_locations(result) if args.format == "compact" else result
         stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
         if case is not None:
             if case["commit"] != index.commit:
@@ -283,11 +305,11 @@ def _repository_action(args):
         exhausted = []
         if case is not None:
             planned_bytes = {"source_bytes": source_bytes, "prompt_bytes": selection["planning"]["prompt_reserve_bytes"]}
-            for metric, status in case["budget_status"].items():
-                if status["limit"] is None or metric == "analyzed_bytes":
+            for metric, budget_state in case["budget_status"].items():
+                if budget_state["limit"] is None or metric == "analyzed_bytes":
                     continue
                 required = planned_bytes.get(metric, 1)
-                if status["remaining"] is None or status["remaining"] < required:
+                if budget_state["remaining"] is None or budget_state["remaining"] < required:
                     exhausted.append(metric)
             base["investigation_budget"] = case["budget_status"]
         if args.plan:
@@ -354,6 +376,17 @@ def _repository_action(args):
         return report
 
 
+def _sent_summary(result: dict, provider: str) -> str:
+    """``enviado ao Codex CLI: 2 arquivos · 4,2 KB · commit abc123def456`` (the prompt size, as sent)."""
+    count = len(result["selected"])
+    parts = [f"{count} {'arquivo' if count == 1 else 'arquivos'}"]
+    if isinstance(result.get("prompt_bytes"), int):
+        parts.append(kilobytes(result["prompt_bytes"]))
+    if result.get("commit"):
+        parts.append(f"commit {safe_text(result['commit'][:12])}")
+    return f"enviado ao {DESTINATIONS.get(provider, provider)}: " + " · ".join(parts)
+
+
 def _patch_command(args, command):
     """Gates of the patch commands: nothing is sent without --authorized, apply never uses it."""
     name = command[0] if command else None
@@ -365,13 +398,15 @@ def _patch_command(args, command):
     if name == "/implementar" and not args.console:
         if not args.authorized or args.repo is None or not args.scope:
             raise ValueError("Para pedir um patch pela CLI, informe --repo, --scope e --authorized. Nada foi enviado.")
-        prefixo = " ".join(f"--testes={alvo}" for alvo in args.testes or ())
-        return name, f"{prefixo} {command[1]}".strip()
+        prefix = " ".join(f"--testes={target}" for target in args.testes or ())
+        return name, f"{prefix} {command[1]}".strip()
     return command
 
 
-def main(argv=None, *, ast_cache=None, on_json=None) -> int:
-    if argv is None:
+def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
+    if argv is None:  # a real start (launcher, ``-m``, ``cli:main``): fix Git Bash pipes once, here
+        from .launcher import utf8_for_msys
+        utf8_for_msys()
         argv = sys.argv[1:]
     if not argv:
         from .terminal import session
@@ -381,82 +416,15 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         from .rsi import main_cli
         return main_cli(argv[1:])
 
-    parser = _Parser(
-        prog="anaconda", allow_abbrev=False,
-        description="Abra o console com anaconda ou execute um comando diretamente, como anaconda /ajuda.",
-        epilog="Primeiros comandos: anaconda update  |  anaconda analisar .  |  anaconda ajuda analisar  |  "
-               "anaconda --console \"Como funciona o cache?\"",
-    )
-    parser.add_argument("--version", action="version", version="%(prog)s " + (package_version() or "(checkout local)"))
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--console", action="store_true", help="abrir uma sessão e aplicar um comando inicial opcional")
-    mode.add_argument("--doctor", action="store_true", help="conferir a instalação local")
-    mode.add_argument("--skills", action="store_true", help="listar os focos de revisão disponíveis")
-    mode.add_argument("--benchmark", type=Path, metavar="RESULTADOS_JSON", help="pontuar resultados offline")
-    mode.add_argument("--benchmark-cases", action="store_true", help="mostrar os casos do corpus sem o gabarito")
-    parser.add_argument("--repo", type=Path, help="repositório Git da operação ou do console")
-    mode.add_argument("--attempts", nargs="?", const="", metavar="ATTEMPT_ID",
-                      help="consultar as últimas 100 tentativas de auditoria e recibos de conversa do perfil ou um ID")
-    mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
-    mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
-    mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
-    mode.add_argument("--rules", action="store_true", help="listar regras AST locais")
-    mode.add_argument("--minimize", type=Path, metavar="JSON", help="reduzir um caso com resultados registrados")
-    mode.add_argument("--ochiai", type=Path, metavar="JSON", help="classificar linhas pela cobertura importada")
-    mode.add_argument("--claims", metavar="AUDIT_ID", help="consultar o grafo de hipóteses e evidências")
-    mode.add_argument("--verify-evidence", metavar="AUDIT_ID", help="verificar a integridade do relatório")
-    parser.add_argument("--evidence-file", type=Path, help="incluir registros de evidência em --claims")
-    parser.add_argument("--expected-root", help="comparar a raiz Merkle com uma cópia independente")
-    parser.add_argument("--slice", type=int, metavar="LINHA", help="isolar o contexto de uma linha Python ou Java no escopo")
-    parser.add_argument("--review-bytes", type=int, help="orçamento em bytes de fonte da análise AST")
-    parser.add_argument("--rule", choices=BY_ID, action="append", help="restringir regras da análise, repetível")
-    parser.add_argument("--test-results", type=Path, help="usar cobertura de testes do mesmo commit na análise")
-    action = parser.add_mutually_exclusive_group()
-    action.add_argument("--search", metavar="CONSULTA", help="buscar texto e definições relacionadas no commit local")
-    action.add_argument("--analyze", action="store_true", help="registrar uma análise AST local pelo catálogo de regras")
-    action.add_argument("--index", action="store_true", help="listar o inventário autorizado sem ler o conteúdo")
-    action.add_argument("--privacy", action="store_true", help="avaliar localmente o lote que seria enviado")
-    action.add_argument("--policy", action="store_true", help="consultar política de escopo do perfil")
-    action.add_argument("--set-policy", action="store_true", help="substituir política de escopo do repositório")
-    action.add_argument("--plan", action="store_true", help="planejar em modo offline")
-    action.add_argument("--compare", metavar="AUDIT_ID", help="conferir citações salvas contra HEAD")
-    action.add_argument("--prompt", metavar="TEXTO", help="enviar uma pergunta e imprimir a resposta")
-    parser.add_argument("words", nargs="*", metavar="TEXTO", help="comando da sessão ou pergunta ao modelo")
-    parser.add_argument("--include-config", action="store_true", help="incluir uma configuração explícita de HEAD ou .github/workflows")
-    parser.add_argument("--scope", help="arquivo ou diretório relativo ao repositório em HEAD")
-    parser.add_argument("--target", action="append", metavar="CAMINHO", help="priorizar um arquivo da hipótese e suas dependências locais")
-    parser.add_argument("--config-path", action="append", metavar="CAMINHO", help="acrescentar uma configuração literal à seleção do commit")
-    parser.add_argument("--case-id", help="usar o contexto e o orçamento de uma investigação persistida")
-    parser.add_argument("--allow-path", action="append", help="caminho relativo permitido na política, repetível")
-    parser.add_argument("--deny-path", action="append", help="caminho relativo excluído da política, repetível")
-    parser.add_argument("--send-mode", choices=("allow", "deny"), help="política de envio ao provedor")
-    parser.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", help="provedor da revisão (padrão codex)")
-    parser.add_argument("--model", help="modelo solicitado ao provedor")
-    parser.add_argument("--skill", choices=SKILLS, help="foco aplicado à revisão")
-    parser.add_argument("--lente", action="append", metavar="ID",
-                        help="aplicar a lente de uma família ou CWE à revisão, repetível")
-    parser.add_argument("--lentes-auto", action="store_true",
-                        help="selecionar lentes pelos sinais do inventário autorizado")
-    parser.add_argument("--cobertura", action="store_true", help="com lentes: mostrar a cobertura do catálogo")
-    parser.add_argument("--budget-bytes", "--budget-tokens", dest="budget_tokens", metavar="BYTES", type=int, default=32_000,
-                        help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
-    parser.add_argument("--blue", action="store_true", help="solicitar o programa oficial Daybreak Blue")
-    parser.add_argument("--authorized", action="store_true",
-                        help="confirmar autorização do escopo e, na auditoria online, do envio ao provedor")
-    parser.add_argument("--testes", action="append", metavar="CAMINHO",
-                        help="com implementar: alvo pytest extra a rodar no worktree descartável, repetível")
-    parser.add_argument("--yes-i-reviewed", metavar="PATCH_ID",
-                        help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
-    parser.add_argument("--expect-selection", metavar="SHA256",
-                        help="enviar somente o lote e destino identificados pela prévia --privacy")
-    parser.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"),
-                        help="diretório de dados do Ledger (padrão: .anaconda no diretório atual)")
-    parser.add_argument("--to", metavar="STATE", help="estado solicitado pelo operador")
-    parser.add_argument("--note", help="justificativa da transição")
-    parser.add_argument("--format", choices=("json", "markdown", "text", "sarif"), help="formato de saída")
+    argv = _command_help(list(argv))
+    parser = _build_parser()
     args = parser.parse_intermixed_args(argv)
     try:
+        args.words = _cli_alias(_undo_msys_words(args.words))
         args.ast_cache = ast_cache
+        args.lookup_cache = lookup_cache
+        if args.format == "compact" and args.search is None:
+            raise ValueError("O formato compact exige --search.")
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
             raise ValueError("--rule, --review-bytes e --test-results exigem --analyze.")
         if args.review_bytes is not None and args.review_bytes < 0:
@@ -507,6 +475,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             if not command[1].strip():
                 raise ValueError("Use /perguntar TEXTO.")
             question, command = command[1], None
+            args.prompt = question  # Explicit questions may discuss a misspelled command.
         command = _patch_command(args, command)
         if args.console or command is not None:
             if (other_mode or repo_action
@@ -523,6 +492,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                 if args.authorized and (args.repo is not None or args.scope is not None) and (
                         args.repo is None or not args.scope):
                     raise ValueError("Para autorizar a pergunta inicial com fontes, informe --repo e --scope.")
+                _reject_typo(args, question)
                 command = ("/perguntar", question)
             if command is not None and command[0] == "/auditar" and args.authorized and (args.repo is None or not (args.scope or args.case_id)):
                 raise ValueError("Para dispensar a confirmação de envio, informe --repo e --scope ou --case-id.")
@@ -531,18 +501,22 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                            skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
                            command=command, keep_open=args.console, authorized=args.authorized,
                            include_config=args.include_config, case_id=args.case_id,
-                           revisado=args.yes_i_reviewed)
+                           reviewed=args.yes_i_reviewed)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
             if args.provider == "claude-code" and not args.authorized:
                 raise ValueError("Para enviar uma pergunta ao Claude Code, informe --authorized.")
-            if args.repo is not None and (not args.authorized or not args.scope):
-                raise ValueError("Para incluir fontes na pergunta, informe --repo, --scope e --authorized.")
+            if args.repo is not None and not args.authorized:
+                raise ValueError("Para incluir o código do repositório na pergunta, acrescente --authorized "
+                                 "(confirma que você pode ler esse código).")
+            if args.repo is not None and not args.scope:
+                raise ValueError("Para incluir fontes na pergunta, informe também --scope.")
             if args.scope is not None and args.repo is None:
                 raise ValueError("Um escopo de fontes exige --repo e --authorized.")
         elif args.repo is None and not other_mode:
             raise ValueError("Informe uma pergunta ou escolha uma operação em --help.")
+        human_view = args.format is None and on_json is None and theme.mode().rich
         if args.format is None:
             args.format = "text" if question is not None else "json"
         if args.format == "text" and question is None:
@@ -564,6 +538,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             args.model = DEFAULT_MODELS[args.provider]
         validate_settings(args.provider, args.model, args.blue, args.skill)
         if question is not None:
+            _reject_typo(args, question)
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
             source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice, args.include_config) if args.repo is not None else None
             result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized, data_dir=args.ledger_dir)
@@ -604,19 +579,36 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         elif args.format == "text":
             if result.get("provider_execution", {}).get("evaluation_status") == "inconclusive":
                 print("ANACONDA: identidade do modelo inconclusiva nesta resposta de conversa.", file=sys.stderr)
+            if args.authorized and result.get("selected"):  # what left the machine, for people (stdout unchanged)
+                print("ANACONDA: " + _sent_summary(result, args.provider), file=sys.stderr)
             print_answer(result["answer"])
         elif args.format == "markdown":
             print(audit_markdown(args.ledger_dir, result))
         elif on_json is not None:
             on_json(result)
+        elif args.format == "compact":
+            print(json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False))
         else:
             if args.index or args.plan or args.policy or args.set_policy:
                 result = _public_preview(result)
-            print(json.dumps(result, ensure_ascii=True, indent=2))
+            if not human_view:
+                print(json.dumps(result, ensure_ascii=True, indent=2))
+            elif args.doctor:
+                cli_views.print_doctor(result)
+            elif args.skills:
+                cli_views.print_skills(result)
+            elif args.rules:
+                cli_views.print_rules(result["rules"])
+            else:
+                cli_views.print_json(result)
         return 0
+    except _CommandTypo as exc:
+        _fail(f"ANACONDA: {safe_text(exc)}")
+        return 2  # a usage error, like argparse's
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-        print(f"ANACONDA: {safe_text(exc)}", file=sys.stderr)
+        text = safe_text(exc)
+        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, context=ErrorContext.of(exc))}")
         return 1
     except KeyboardInterrupt:
-        print("ANACONDA: revisão interrompida.", file=sys.stderr)
+        _fail("ANACONDA: revisão interrompida.")
         return 130

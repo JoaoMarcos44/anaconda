@@ -24,7 +24,7 @@ anaconda --claims AUDIT_ID
 anaconda --verify-evidence AUDIT_ID
 ```
 
-No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A saída contém o ID da auditoria e a raiz Merkle. `/findings`, `/estado`, `/decidir`, `/relatorio` e `/exportar` usam as identidades e transições do Ledger. A cobertura local fica em `coverage.scanned`. A contagem de arquivos enviados ao provedor fica em `coverage.submitted`.
+No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A saída contém o ID da análise; a raiz Merkle fica no relatório (`/relatorio`). `/findings`, `/estado`, `/decidir`, `/relatorio` e `/exportar` usam as identidades e transições do Ledger. A cobertura local fica em `coverage.scanned`. A contagem de arquivos enviados ao provedor fica em `coverage.submitted`.
 
 `/critico AUDIT_ID` mostra a contagem de arquivos e os bytes analisados localmente, além do estado da seleção, quando esses dados foram registrados. A contagem de arquivos enviados é separada. Campos ausentes aparecem como indisponíveis; a consulta usa o relatório salvo sem reler as fontes.
 
@@ -32,18 +32,42 @@ No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A
 | --- | --- | --- |
 | ANA101 | Coleção mutável literal ou compreensão em valor padrão de função | O contrato permite compartilhar o objeto entre chamadas? |
 | ANA102 | `except:` com um único `pass` | Que falhas o componente precisa tratar ou propagar? |
-| ANA103 | Comparação de identidade com número, texto ou bytes literais | A condição deveria comparar valores? |
+| ANA103 | Comparação de identidade com número literal, inclusive com sinal, texto ou bytes literais | A condição deveria comparar valores? |
 | ANA104 | `assert` em arquivo fora das convenções de testes, exceto quando a condição é um literal verdadeiro ou o nome `__debug__` | A verificação precisa funcionar com Python otimizado? |
 
 A captura lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. Resultados Ochiai do mesmo commit priorizam a leitura antes desses limites. Arquivos com sinais de segredo ou sintaxe ilegível são omitidos. O relatório contabiliza omissões de captura, orçamento e achados além do limite de 128. Cada citação conserva até 480 caracteres da linha original. As colunas no relatório e no SARIF contam caracteres Unicode a partir de 1. Edições locais sem commit ficam fora da captura.
+
+### Conferir o motivo do achado
+
+As regras ignoram o ramo que uma condição literal descarta e os operandos que um `and` ou `or` deixa de avaliar após um literal decisivo. Também ignoram o corpo de um `for` sobre uma lista, tupla, sequência de bytes, string ou dicionário literal vazio. Em compreensões, um filtro literalmente falso interrompe a análise das cláusulas seguintes e do resultado. O iterável e os filtros anteriores ainda podem gerar achados. Quando a decisão depende de um parâmetro ou de uma chamada, os dois caminhos continuam em revisão. O planejador usa os mesmos ramos para contar os tipos de regra possíveis. A análise continua sem executar as fontes.
+
+Depois de um `return`, `raise`, `break` ou `continue`, as próximas instruções do mesmo bloco ficam fora da análise. O valor de retorno e a expressão da exceção continuam em revisão. Um `yield` permite continuar. Os blocos de tratamento e `finally` são avaliados separadamente. O planejamento e a verificação compartilham o percurso da árvore para as regras habilitadas naquele pedido.
+
+A análise também reconhece saídas diretas em todos os ramos de `if` e `elif`, ou de `match` com uma última alternativa incondicional. Uma saída direta no `finally` encerra o bloco que contém o `try`. Em um `for` sobre uma lista ou tupla literal com pelo menos um item garantido, isso vale se a primeira instrução for `return` ou `raise`. Quando o iterável pode estar vazio ou um caso pode continuar, a análise mantém as linhas seguintes.
+
+As funções e classes declaradas diretamente no módulo continuam disponíveis para revisão mesmo depois de uma exceção que impediria importar o arquivo. A análise dessas definições também ignora instruções após uma saída no próprio corpo.
+
+Um achado de várias linhas pode incluir até oito citações adicionais em `references`. Por exemplo, a ANA102 mostra o `except:` e cita o `pass` que justifica o alerta. Em uma comparação longa da ANA103, o recorte prioriza a operação de identidade. Na ANA104, confira as linhas da condição. O relatório, o Markdown e o grafo de evidências conservam as referências no mesmo commit. Em SARIF, procure as posições em `relatedLocations`.
+
+Se uma linha for truncada ou uma citação adicional ficar de fora, `partial_evidence` vale `true`. Confira o trecho completo em `/ler CAMINHO:LINHA` no mesmo commit. As referências participam da identidade do achado. Uma mudança nas linhas citadas pode gerar um novo ID, inclusive ao comparar com uma auditoria antiga que só citava a primeira linha. O histórico da auditoria anterior fica preservado.
 
 ## Grafo e planejamento por cobertura
 
 ### Buscar no commit
 
+For direct Python calls, use `anaconda search calls:checkout --repo . --scope src` to list the definitions that `checkout` calls. Use `/search callers:total` to see the lines that call `total`, including calls through resolved aliases. The same queries work with `--search` for JSON. Quote wildcard selectors in the shell, for example `anaconda search "calls:checkout_*" --repo . --scope src`.
+
+Names are case-sensitive. An exact name selects all unambiguous module-level definitions with that name in the batch. Check the paths if more than one file defines it. For incoming calls, `unresolved_calls` counts uncertain calls across the batch and `unrelated_calls` counts calls resolved to other functions. The same source line and destination count once. A missing link cannot establish that a function never runs. The result still has a 20-line limit and reports omitted links.
+
 Use `anaconda buscar "calcular_total" --repo . --scope src` no shell ou `/buscar calcular_total` no console. Para obter JSON com o OID e as linhas do commit, execute `anaconda --repo . --scope src --authorized --search calcular_total`.
 
 A busca combina palavras na linha e no caminho com definições chamadas por uma função Python encontrada. Ela segue chamadas diretas no mesmo módulo e imports locais com uma resolução única. O resultado informa os sinais usados na pontuação e as linhas das chamadas. A busca devolve até 20 resultados no lote de até 32 arquivos. `coverage` distingue arquivos elegíveis, lidos e pesquisados, além das omissões por privacidade e limites da captura.
+
+Com `import loja.preco`, a busca e a conversa reconhecem `loja.preco.total()`. O mesmo vale para `from loja.preco import total`. A seleção verifica o caminho completo do módulo, inclusive os pacotes intermediários. Um parâmetro que substitua `loja` ou uma atribuição a `loja.preco.total` impede que a chamada seja atribuída à definição original.
+
+Um import direto dentro da função também pode resolver a chamada. Ele precisa aparecer antes dela, mesmo quando as duas instruções ocupam a mesma linha. Um import condicional ou uma atribuição concorrente deixa a relação incerta. O [ensaio local de chamadores](experimentos.md#chamadores-python-na-busca-e-na-prévia) permite medir a seleção sem enviar código.
+
+Quando dois nomes importam o mesmo módulo, a busca e a prévia verificam alterações no atributo pelos dois nomes. Um import direto de uma função conserva o objeto que estava disponível no momento do import. A análise considera atribuições e remoções visíveis no módulo e na própria função. Não acompanha modificações dinâmicas nem deduz a ordem de execução de outras funções.
 
 ### Complexidade das funções
 

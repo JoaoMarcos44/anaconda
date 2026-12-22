@@ -51,6 +51,7 @@ def _environment() -> dict[str, str]:
             continue
     env["PATH"] = os.pathsep.join(paths)
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",
                GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     return env
 
@@ -85,14 +86,18 @@ def _git(git: str, cwd: Path, env: dict[str, str], *args: str,
                 allow_failure=allow_failure)
 
 
-def _distribution() -> metadata.Distribution:
+def _site_paths() -> list[str]:
     paths = {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}
     if site.ENABLE_USER_SITE:
         paths.add(site.getusersitepackages())
     # Follow Python's site directory precedence without inspecting the caller's cwd.
     search = [entry for entry in sys.path if entry and entry in paths]
     search.extend(path for path in paths if path and path not in search)
-    for dist in metadata.distributions(path=search):
+    return search
+
+
+def _distribution() -> metadata.Distribution:
+    for dist in metadata.distributions(path=_site_paths()):
         name = dist.metadata.get("Name", "")
         if re.sub(r"[-_.]+", "-", name).casefold() == DISTRIBUTION:
             return dist
@@ -177,6 +182,49 @@ def _scripts_present(dist: metadata.Distribution) -> bool:
         return False
 
 
+# Run checks in the installed interpreter, outside the caller's project. Older
+# editable installations may only have the copy of packaging shipped with pip.
+_PACKAGING_IMPORTS = """\
+import json, sys
+try:
+    from packaging.markers import Marker
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.utils import canonicalize_name
+except ModuleNotFoundError:
+    from pip._vendor.packaging.markers import Marker
+    from pip._vendor.packaging.requirements import Requirement
+    from pip._vendor.packaging.specifiers import SpecifierSet
+    from pip._vendor.packaging.utils import canonicalize_name
+"""
+
+
+def _ready(dist: metadata.Distribution, scratch: Path, env: dict[str, str]) -> bool:
+    """A matching revision can still have missing or incompatible runtime dependencies."""
+    if not _scripts_present(dist):
+        return False
+    requirements = getattr(dist, "requires", None)
+    if not requirements:
+        return True
+    paths = _site_paths()
+    paths.extend(path for path in site.getsitepackages() if path in sys.path and path not in paths)
+    data = json.dumps([requirements, paths])
+    code = _PACKAGING_IMPORTS + """\
+from importlib import metadata
+requirements, paths = json.loads(sys.argv[1])
+for text in requirements:
+    req = Requirement(text)
+    if req.marker and not req.marker.evaluate({"extra": ""}):
+        continue
+    installed = next(metadata.distributions(name=req.name, path=paths), None)
+    if installed is None or not req.specifier.contains(installed.version, prereleases=True):
+        sys.exit(1)
+"""
+    result = _run([sys.executable, "-I", "-c", code, data], cwd=scratch, env=env,
+                  description="conferir as dependências da instalação", allow_failure=True)
+    return result.returncode == 0
+
+
 def _metadata_matches(dist: metadata.Distribution, project: dict, scratch: Path,
                       env: dict[str, str]) -> bool:
     if not isinstance(project.get("version"), str) or dist.version != project["version"]:
@@ -201,12 +249,7 @@ def _metadata_matches(dist: metadata.Distribution, project: dict, scratch: Path,
                        "installed_extras": dist.metadata.get_all("Provides-Extra", []),
                        "python": project.get("requires-python"),
                        "installed_python": dist.metadata.get("Requires-Python", "")})
-    code = (
-        "import json, sys\n"
-        "from pip._vendor.packaging.markers import Marker\n"
-        "from pip._vendor.packaging.requirements import Requirement\n"
-        "from pip._vendor.packaging.specifiers import SpecifierSet\n"
-        "from pip._vendor.packaging.utils import canonicalize_name\n"
+    code = _PACKAGING_IMPORTS + (
         "d = json.loads(sys.argv[1])\n"
         "def requirement(value):\n"
         "    result = Requirement(value)\n"
@@ -248,6 +291,15 @@ def _release_windows_launcher() -> None:
 
 
 def _install(source: str, scratch: Path, env: dict[str, str], *, editable: bool) -> None:
+    if sys.prefix != sys.base_prefix:
+        # Some virtual environments are created without pip. Use the interpreter's
+        # bundled installer only when a repair or a new installation is necessary.
+        bootstrap = ("import importlib.util\n"
+                     "if importlib.util.find_spec('pip') is None:\n"
+                     "    import ensurepip\n"
+                     "    ensurepip.bootstrap(default_pip=True)\n")
+        _run([sys.executable, "-I", "-c", bootstrap], cwd=scratch, env=env,
+             description="preparar o pip com ensurepip no ambiente virtual")
     command = [sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
                "--no-input", "--no-cache-dir", "install", "--upgrade"]
     if editable:
@@ -259,7 +311,7 @@ def _install(source: str, scratch: Path, env: dict[str, str], *, editable: bool)
 
 def _verify_editable(checkout: Path, project: dict, scratch: Path, env: dict[str, str]) -> None:
     installed = _distribution()
-    if (_editable_checkout(_direct_url(installed)) != checkout or not _scripts_present(installed)
+    if (_editable_checkout(_direct_url(installed)) != checkout or not _ready(installed, scratch, env)
             or not _metadata_matches(installed, project, scratch, env)):
         raise UpdateError("A instalação editável está incompleta; não foi possível confirmar os metadados e comandos.")
 
@@ -295,13 +347,13 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
     dirty = bool(_git(git, checkout, env, "status", "--porcelain", "--untracked-files=normal").stdout)
     if head == commit:
         if dirty:
-            if not _scripts_present(dist):
+            if not _ready(dist, scratch, env):
                 raise UpdateError("A instalação está incompleta e o checkout tem alterações locais; preserve-as antes de reparar.")
             print("Nenhuma nova revisão oficial; o checkout contém alterações locais.")
             _print_revision(commit, head=head, dirty=True)
             return 0
         project = _checkout_project(git, checkout, env, head)
-        if _metadata_matches(dist, project, scratch, env) and _scripts_present(dist):
+        if _metadata_matches(dist, project, scratch, env) and _ready(dist, scratch, env):
             print("ANACONDA já está atualizado na revisão oficial.")
             _print_revision(commit)
             return 0
@@ -311,7 +363,7 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
         _print_revision(commit)
         return 0
     if _git(git, checkout, env, "merge-base", "--is-ancestor", commit, head, allow_failure=True).returncode == 0:
-        if not _scripts_present(dist):
+        if not _ready(dist, scratch, env):
             raise UpdateError("A instalação está incompleta e o checkout contém commits locais; preserve-os antes de reparar.")
         print("A instalação editável está à frente da revisão publicada. Os commits locais foram preservados.")
         _print_revision(commit, head=head, dirty=dirty)
@@ -348,13 +400,13 @@ def update_package() -> int:
         commit = _upstream(git, scratch, env)
         if checkout is not None:
             return _update_editable(dist, checkout, commit, git, scratch, env)
-        if _same_commit(direct, commit) and _scripts_present(dist):
+        if _same_commit(direct, commit) and _ready(dist, scratch, env):
             print("ANACONDA já está atualizado na revisão oficial.")
             _print_revision(commit)
             return 0
         _install(f"git+{OFFICIAL_REPOSITORY}@{commit}", scratch, env, editable=False)
         installed = _distribution()
-        if not _same_commit(_direct_url(installed), commit) or not _scripts_present(installed):
+        if not _same_commit(_direct_url(installed), commit) or not _ready(installed, scratch, env):
             # pip may keep an installed release with the same version at an older commit.
             _release_windows_launcher()
             _run([sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
@@ -362,8 +414,8 @@ def update_package() -> int:
                   f"git+{OFFICIAL_REPOSITORY}@{commit}"], cwd=scratch, env=env,
                  description="instalar a revisão oficial no Python atual", timeout=600)
         installed = _distribution()
-        if not _same_commit(_direct_url(installed), commit) or not _scripts_present(installed):
-            raise UpdateError("A instalação está incompleta; não foi possível confirmar a revisão oficial e os comandos.")
+        if not _same_commit(_direct_url(installed), commit) or not _ready(installed, scratch, env):
+            raise UpdateError("A instalação está incompleta. Confira a revisão, as dependências e os comandos.")
         print("ANACONDA atualizado a partir da revisão oficial.")
         _print_revision(commit)
         return 0

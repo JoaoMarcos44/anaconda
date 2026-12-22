@@ -1,4 +1,4 @@
-"""Gera anaconda_harness/catalog-v1.json a partir da lista CWE/CAPEC/VRT em Markdown (sem rede)."""
+"""Generate catalog-v1.json offline from the CWE, CAPEC and VRT Markdown source."""
 from __future__ import annotations
 
 import argparse
@@ -8,12 +8,12 @@ import re
 from pathlib import Path
 
 
-SAIDA_PADRAO = Path(__file__).resolve().parents[1] / "anaconda_harness" / "catalog-v1.json"
-ORDEM_FONTES = {"cwe": 0, "capec": 1, "vrt": 2}
-DESCONTINUADOS = {"Deprecated", "Obsolete"}
+DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "anaconda_harness" / "catalog-v1.json"
+ORDER_SOURCES = {"cwe": 0, "capec": 1, "vrt": 2}
+DEPRECATED = {"Deprecated", "Obsolete"}
 
-# Categorias VRT cujo bucket é decidido pela própria categoria (antes de qualquer regex).
-BUCKET_POR_CATEGORIA_VRT = {
+# VRT categories with a fixed bucket take precedence over regular expressions.
+BUCKET_BY_CATEGORY_VRT = {
     "active_directory": "dinamico",
     "algorithmic_biases": "nao_aplicavel",
     "automotive_security_misconfiguration": "nao_aplicavel",
@@ -27,9 +27,9 @@ BUCKET_POR_CATEGORIA_VRT = {
     "societal_biases": "nao_aplicavel",
 }
 
-# Triagem por bucket, nesta ordem, sobre o nome oficial em inglês (no VRT, o caminho sem a categoria):
-# d -> b -> c -> a. d: fora do alcance de revisão de software (hardware, físico, humano, malware, cadeia).
-NAO_APLICAVEL = (
+# Classify the official English name or the VRT path without its category.
+# Test buckets in order d, b, c, a. Bucket d covers topics outside software review.
+NOT_APPLICABLE = (
     r"\bhardware\b", r"\bchip\b", r"\bSoC\b", r"silicon", r"\bfuses?\b", r"\bJTAG\b", r"debug and test",
     r"\bvoltage\b", r"\bclock\b", r"power (state|management|consumption|supply|-?on)", r"physical",
     r"processor", r"microarchitectur", r"speculative", r"transient (execution|instruction)",
@@ -46,7 +46,7 @@ NAO_APLICAVEL = (
     r"development environment", r"(design|documentation|development) alteration", r"during distribution",
     r"squatting", r"\bbias\b", r"misinformation", r"insider", r"\bterminal emulat",
 )
-# b: configuração, segredos armazenados e dependências (arquivos de configuração e manifestos).
+# Bucket b covers configuration, stored secrets and dependency manifests.
 CONFIG = (
     r"configuration", r"misconfiguration", r"\bconfig\b", r"hard-?coded", r"(?<!non-)\bdefault\b",
     r"password (in|aging|requirements|policy)", r"(storage|storing|stored|recoverable format).*passwords?",
@@ -61,8 +61,8 @@ CONFIG = (
     r"\bHSTS\b", r"\bDNS\b.*\b(record|zone|takeover)", r"subdomain takeover", r"subresource integrity",
     r"\bbucket\b", r"\bdeployment\b", r"\bmanifest\b",
 )
-# c: só observável em execução (abuso de volume, rede, tempo, reconhecimento ativo).
-DINAMICO = (
+# Bucket c covers runtime observations.
+DYNAMIC = (
     r"brute[- ]?forc", r"\bflood", r"\bfuzz", r"sniff", r"spoof", r"man[- ]in[- ]the[- ]middle",
     r"adversary in the middle", r"\breplay\b", r"\btiming\b", r"rate limit", r"\bfootprint",
     r"fingerprint", r"\bscan", r"\bprob(e|ing)\b", r"enumerat", r"\bexhaust", r"denial[- ]of[- ]service",
@@ -75,8 +75,8 @@ DINAMICO = (
     r"\bdiscovery\b", r"detect unpublicized", r"forceful browsing", r"\bexcavation\b",
 )
 
-# Famílias por regex sobre o nome em inglês, em ordem de prioridade (a primeira que casar vence).
-FAMILIAS = (
+# Match families against English names in priority order. First match wins.
+FAMILIES = (
     ("xss", (r"cross[- ]site scripting", r"\bXSS\b", r"web page generation", r"script-related html",
              r"\bscript\b.*\b(tag|attribute|element|embedded|injection)", r"\bHTML\b.*injection",
              r"embedding scripts", r"\bDOM\b", r"cross[- ]?(zone|frame) scripting", r"cross[- ]site (tracing|flashing)")),
@@ -157,123 +157,123 @@ FAMILIAS = (
                      r"\bdebug\b", r"\bheaders?\b", r"\bdeployment", r"\bversion\b", r"\bupdate\b", r"\bpatch",
                      r"obsolete function", r"non-ubiquitous", r"\bSPF\b", r"\bDMARC\b", r"\bDKIM\b")),
 )
-# Sinais fracos de injeção: só valem quando nenhuma família anterior casou.
-INJECAO_FRACA = (
+# Only consider weak signals after all higher-priority families.
+INJECTION_WEAK = (
     r"\bcommand\b", r"\bescap", r"\bdelimiter", r"\beval\b", r"code generation", r"dynamic(ally)?[- ]evaluated",
     r"\btemplate", r"expression language", r"\bCRLF\b", r"\bargument", r"\bparameter", r"\bencoding",
     r"\bdecoding", r"\bunicode", r"\bcanonical", r"\bcase sensitivity", r"\binput\b", r"\bvalidat",
     r"\bmetacharacter", r"\binterpret", r"\bquery", r"\bprompt", r"code execution", r"\bRCE\b",
 )
 
-PADRAO_VERSAO = re.compile(r"^\| (CWE|CAPEC|Bugcrowd VRT) \| ([0-9.]+),", re.M)
-PADRAO_CWE = re.compile(
+PATTERN_VERSION = re.compile(r"^\| (CWE|CAPEC|Bugcrowd VRT) \| ([0-9.]+),", re.M)
+PATTERN_CWE = re.compile(
     r"^### (CWE-\d+) — (.+?)\n+- Nome oficial: (.+?)\n- Nível: (\w+); estrutura: \w+; status: (\w+)\.", re.M)
-PADRAO_CAPEC = re.compile(r"^- \*\*(CAPEC-\d+)\*\* — (.+)\. Nível: (\w+); status: (\w+)\. \[Fonte\]", re.M)
-PADRAO_VRT = re.compile(
+PATTERN_CAPEC = re.compile(r"^- \*\*(CAPEC-\d+)\*\* — (.+)\. Nível: (\w+); status: (\w+)\. \[Fonte\]", re.M)
+PATTERN_VRT = re.compile(
     r"^- \*\*([a-z0-9_]+(?:\.[a-z0-9_]+)*)\*\* — (.+)\. Tipo: (\w+); (folha|nó organizacional); prioridade: (.+)\.$",
     re.M)
-PRIORIDADES_VRT = {"não aplicável — nó organizacional": "nao_aplicavel", "varia conforme o contexto": "variavel"}
+PRIORITIES_VRT = {"não aplicável — nó organizacional": "nao_aplicavel", "varia conforme o contexto": "variavel"}
 
 
-def _compilar(padroes: tuple[str, ...]) -> re.Pattern[str]:
-    return re.compile("|".join(f"(?:{padrao})" for padrao in padroes), re.I)
+def _compile(patterns: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile("|".join(f"(?:{pattern})" for pattern in patterns), re.I)
 
 
-_NAO_APLICAVEL = _compilar(NAO_APLICAVEL)
-_CONFIG = _compilar(CONFIG)
-_DINAMICO = _compilar(DINAMICO)
-_FAMILIAS = tuple((nome, _compilar(padroes)) for nome, padroes in FAMILIAS)
-_INJECAO_FRACA = _compilar(INJECAO_FRACA)
+_NOT_APPLICABLE = _compile(NOT_APPLICABLE)
+_CONFIG = _compile(CONFIG)
+_DYNAMIC = _compile(DYNAMIC)
+_FAMILIES = tuple((name, _compile(patterns)) for name, patterns in FAMILIES)
+_INJECTION_WEAK = _compile(INJECTION_WEAK)
 
 
-def familia_de(nome: str) -> str:
-    familia = next((familia for familia, padrao in _FAMILIAS if padrao.search(nome)), None)
-    if familia:
-        return familia
-    return "injecao" if _INJECAO_FRACA.search(nome) else "outros"
+def family_of(name: str) -> str:
+    family = next((family for family, pattern in _FAMILIES if pattern.search(name)), None)
+    if family:
+        return family
+    return "injecao" if _INJECTION_WEAK.search(name) else "outros"
 
 
-def _texto_de_triagem(fonte: str, nome: str) -> str:
-    if fonte != "vrt" or " > " not in nome:
-        return nome
-    return nome.split(" > ", 1)[1]
+def _triage_text(source: str, name: str) -> str:
+    if source != "vrt" or " > " not in name:
+        return name
+    return name.split(" > ", 1)[1]
 
 
-def bucket_de(fonte: str, nome: str, status: str, ident: str = "") -> str:
-    if fonte == "vrt" and status == "organizacional":
+def bucket_for(source: str, name: str, status: str, ident: str = "") -> str:
+    if source == "vrt" and status == "organizacional":
         return "organizacional"
-    if status in DESCONTINUADOS:
+    if status in DEPRECATED:
         return "nao_aplicavel"
-    if fonte == "vrt" and ident.split(".")[0] in BUCKET_POR_CATEGORIA_VRT:
-        return BUCKET_POR_CATEGORIA_VRT[ident.split(".")[0]]
-    texto = _texto_de_triagem(fonte, nome)
-    for bucket, padrao in (("nao_aplicavel", _NAO_APLICAVEL), ("config", _CONFIG), ("dinamico", _DINAMICO)):
-        if padrao.search(texto):
+    if source == "vrt" and ident.split(".")[0] in BUCKET_BY_CATEGORY_VRT:
+        return BUCKET_BY_CATEGORY_VRT[ident.split(".")[0]]
+    text = _triage_text(source, name)
+    for bucket, pattern in (("nao_aplicavel", _NOT_APPLICABLE), ("config", _CONFIG), ("dinamico", _DYNAMIC)):
+        if pattern.search(text):
             return bucket
     return "estatico"
 
 
-def triar(fonte: str, nome: str, nivel: str, status: str, ident: str = "") -> tuple[str, str]:
-    bucket = bucket_de(fonte, nome, status, ident)
+def triage(source: str, name: str, level: str, status: str, ident: str = "") -> tuple[str, str]:
+    bucket = bucket_for(source, name, status, ident)
     if bucket in {"nao_aplicavel", "organizacional"}:
         return bucket, ""
-    return bucket, familia_de(_texto_de_familia(fonte, nome))
+    return bucket, family_of(_family_text(source, name))
 
 
-def _texto_de_familia(fonte: str, nome: str) -> str:
-    categoria = nome.split(" > ", 1)[0]
-    return _texto_de_triagem(fonte, nome) if "Misconfiguration" in categoria else nome
+def _family_text(source: str, name: str) -> str:
+    category = name.split(" > ", 1)[0]
+    return _triage_text(source, name) if "Misconfiguration" in category else name
 
 
-def _entrada(ident: str, fonte: str, nome: str, titulo_pt: str | None, nivel: str, status: str) -> dict:
-    bucket, familia = triar(fonte, nome, nivel, status, ident)
-    return {"id": ident, "fonte": fonte, "nome": nome, "titulo_pt": titulo_pt, "nivel": nivel,
-            "status": status, "bucket": bucket, "familia": familia}
+def _entry(ident: str, source: str, name: str, title_pt: str | None, level: str, status: str) -> dict:
+    bucket, family = triage(source, name, level, status, ident)
+    return {"id": ident, "fonte": source, "nome": name, "titulo_pt": title_pt, "nivel": level,
+            "status": status, "bucket": bucket, "familia": family}
 
 
-def _entradas_vrt(texto: str) -> list[dict]:
-    entradas = []
-    for ident, caminho, tipo, papel, prioridade in PADRAO_VRT.findall(texto):
-        status = "organizacional" if papel == "nó organizacional" else "folha"
-        entrada = _entrada(ident, "vrt", caminho, None, tipo, status)
-        entradas.append({**entrada, "prioridade": PRIORIDADES_VRT.get(prioridade, prioridade)})
-    return entradas
+def _entries_vrt(text: str) -> list[dict]:
+    entries = []
+    for ident, path, kind, role, priority in PATTERN_VRT.findall(text):
+        status = "organizacional" if role == "nó organizacional" else "folha"
+        entry = _entry(ident, "vrt", path, None, kind, status)
+        entries.append({**entry, "prioridade": PRIORITIES_VRT.get(priority, priority)})
+    return entries
 
 
-def extrair_entradas(texto: str) -> list[dict]:
-    cwe = [_entrada(i, "cwe", nome, pt, nivel, st) for i, pt, nome, nivel, st in PADRAO_CWE.findall(texto)]
-    capec = [_entrada(i, "capec", nome, None, nivel, st) for i, nome, nivel, st in PADRAO_CAPEC.findall(texto)]
-    return sorted(cwe + capec + _entradas_vrt(texto), key=lambda e: chave_ordenacao((e["fonte"], e["id"])))
+def extract_entries(text: str) -> list[dict]:
+    cwe = [_entry(i, "cwe", name, pt, level, st) for i, pt, name, level, st in PATTERN_CWE.findall(text)]
+    capec = [_entry(i, "capec", name, None, level, st) for i, name, level, st in PATTERN_CAPEC.findall(text)]
+    return sorted(cwe + capec + _entries_vrt(text), key=lambda e: sort_key((e["fonte"], e["id"])))
 
 
-def chave_ordenacao(par: tuple[str, str]) -> tuple[int, int, str]:
-    fonte, ident = par
-    numero = int(ident.split("-")[1]) if fonte in {"cwe", "capec"} else 0
-    return ORDEM_FONTES[fonte], numero, ident
+def sort_key(pair: tuple[str, str]) -> tuple[int, int, str]:
+    source, ident = pair
+    number = int(ident.split("-")[1]) if source in {"cwe", "capec"} else 0
+    return ORDER_SOURCES[source], number, ident
 
 
-def _versoes(texto: str) -> dict[str, str]:
-    chaves = {"CWE": "cwe", "CAPEC": "capec", "Bugcrowd VRT": "vrt"}
-    return {chaves[fonte]: versao for fonte, versao in PADRAO_VERSAO.findall(texto)}
+def _versions(text: str) -> dict[str, str]:
+    keys = {"CWE": "cwe", "CAPEC": "capec", "Bugcrowd VRT": "vrt"}
+    return {keys[source]: version for source, version in PATTERN_VERSION.findall(text)}
 
 
-def montar_catalogo(bruto: bytes) -> dict:
-    texto = bruto.decode("utf-8").replace("\r\n", "\n")
-    fontes = {**_versoes(texto), "md_sha256": hashlib.sha256(bruto).hexdigest()}
-    return {"versao": 1, "fontes": fontes, "entradas": extrair_entradas(texto)}
+def build_catalog(raw: bytes) -> dict:
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    sources = {**_versions(text), "md_sha256": hashlib.sha256(raw).hexdigest()}
+    return {"versao": 1, "fontes": sources, "entradas": extract_entries(text)}
 
 
-def gerar_json(fonte_md: Path) -> str:
-    catalogo = montar_catalogo(Path(fonte_md).read_bytes())
-    return json.dumps(catalogo, ensure_ascii=False, separators=(",", ":")) + "\n"
+def generate_json(source_md: Path) -> str:
+    catalog = build_catalog(Path(source_md).read_bytes())
+    return json.dumps(catalog, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fonte_md", type=Path)
-    parser.add_argument("--saida", type=Path, default=SAIDA_PADRAO)
+    parser.add_argument("source_md", type=Path)
+    parser.add_argument("--output", "--saida", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)
-    args.saida.write_text(gerar_json(args.fonte_md), encoding="utf-8", newline="\n")
+    args.output.write_text(generate_json(args.source_md), encoding="utf-8", newline="\n")
     return 0
 
 

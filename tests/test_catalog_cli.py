@@ -14,14 +14,14 @@ import unittest
 from unittest.mock import patch
 
 from anaconda_harness import cli, lens_ui
-from anaconda_harness.ledger import classes_do_achado
+from anaconda_harness.ledger import finding_classes
 from anaconda_harness.provenance import Reply
 
 
-FONTE = "import subprocess\n\n\ndef rodar(cmd):\n    return subprocess.run(cmd, shell=True)\n"
+SOURCE = "import subprocess\n\n\ndef rodar(cmd):\n    return subprocess.run(cmd, shell=True)\n"
 
 
-class CatalogoCliTests(unittest.TestCase):
+class CatalogCliTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="catalogo-cli-", dir=Path.cwd())
         self.addCleanup(self.temp.cleanup)
@@ -33,10 +33,10 @@ class CatalogoCliTests(unittest.TestCase):
                                           "GIT_TERMINAL_PROMPT": "0"})
         git_env.start()
         self.addCleanup(git_env.stop)
-        self.repo = self.repository({"src/app.py": FONTE, "src/estilo.css": "texto livre\n",
+        self.repo = self.repository({"src/app.py": SOURCE, "src/estilo.css": "texto livre\n",
                                      "fora/b.py": "subprocess.run(x, shell=True)\n"})
         self.data = self.root / "perfil"
-        self.envios = []
+        self.sends = []
 
     def repository(self, files):
         repo = self.root / "repo"
@@ -56,8 +56,8 @@ class CatalogoCliTests(unittest.TestCase):
             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "-qm", "fixture")
         return repo
 
-    def falso(self, selected, model, _blue, *, skill=None, case_focus=None):
-        self.envios.append((dict(selected), case_focus))
+    def fake(self, selected, model, _blue, *, skill=None, case_focus=None):
+        self.sends.append((dict(selected), case_focus))
         answer = {"summary": "Revisão sintética.", "limitations": [], "findings": [
             {"path": "src/app.py", "line": 5, "quote": "return subprocess.run(cmd, shell=True)",
              "observation": "Hipótese sintética.", "recommendation": "Conferir."}]}
@@ -65,7 +65,7 @@ class CatalogoCliTests(unittest.TestCase):
 
     def cli(self, args):
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.object(cli, "review", side_effect=self.falso), \
+        with patch.object(cli, "review", side_effect=self.fake), \
              patch("anaconda_harness.codex.require_identity_transport"), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli.main(list(args))
@@ -83,7 +83,7 @@ class CatalogoCliTests(unittest.TestCase):
 
         transport = patch("anaconda_harness.codex.require_identity_transport") if reviewer else nullcontext()
         with transport, patch("builtins.input", side_effect=read_input), \
-             patch.object(cli, "review", side_effect=self.falso), \
+             patch.object(cli, "review", side_effect=self.fake), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli.main(["--console", "--ledger-dir", str(self.data)])
         return code, stdout.getvalue(), stderr.getvalue()
@@ -92,8 +92,8 @@ class CatalogoCliTests(unittest.TestCase):
         return ["--repo", str(self.repo), "--scope", "src", "--ledger-dir", str(self.data),
                 "--model", "fixture-model", *extra]
 
-    # Subcomando e listagem
-    def test_subcomando_lentes_lista_lentes_e_cobertura(self):
+    # Subcommand and listing
+    def test_lenses_subcommand_lists_lenses_and_coverage(self):
         code, out, err = self.cli(["lentes"])
         self.assertEqual(code, 0, err)
         for ident in ("injecao", "caminho", "desserializacao", "ssrf_xxe_redirect", "segredos"):
@@ -103,24 +103,24 @@ class CatalogoCliTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertRegex(out, r"injecao\s.*\d+/\d+")
         self.assertRegex(out, r"xss\s.*0/\d+")
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
 
-    def test_cobertura_fora_de_lentes_e_rejeitada(self):
+    def test_coverage_rejected_outside_lenses(self):
         code, _, err = self.cli(["ajuda", "--cobertura"])
         self.assertEqual(code, 1)
         self.assertIn("--cobertura", err)
 
     # Gates
-    def test_lente_sem_authorized_nao_envia_nada(self):
+    def test_unauthorized_lens_sends_nothing(self):
         for extra in (["--lente", "injecao"], ["--lentes-auto"], ["--lente", "CWE-89", "--plan"]):
             with self.subTest(extra=extra):
                 code, _, err = self.cli(self.base(*extra))
                 self.assertEqual(code, 1)
                 self.assertIn("--authorized", err)
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
         self.assertFalse(self.data.exists())
 
-    def test_lente_exige_operacao_compativel(self):
+    def test_lens_requires_compatible_operation(self):
         for extra in (["--analyze"], ["--index"], ["--search", "x"], ["--policy"]):
             with self.subTest(extra=extra):
                 code, _, err = self.cli(self.base("--authorized", "--lente", "injecao", *extra))
@@ -131,22 +131,22 @@ class CatalogoCliTests(unittest.TestCase):
         code, _, err = self.cli(self.base("--authorized", "--lente", "inexistente", "--plan"))
         self.assertEqual(code, 1)
         self.assertIn("Lente desconhecida", err)
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
 
-    def test_politica_que_bloqueia_envio_vale_com_lente(self):
+    def test_send_policy_also_applies_with_lens(self):
         code, _, err = self.cli(["--repo", str(self.repo), "--ledger-dir", str(self.data), "--authorized",
                                  "--set-policy", "--allow-path", "src", "--send-mode", "deny"])
         self.assertEqual(code, 0, err)
         code, _, err = self.cli(self.base("--authorized", "--lente", "injecao"))
         self.assertEqual(code, 1)
         self.assertIn("bloqueia o envio", err)
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
 
-    # Foco da lente pelo case_focus
-    def test_lente_explicita_entra_no_prompt_e_no_registro(self):
+    # Send lens focus through case_focus.
+    def test_explicit_lens_in_prompt_and_record(self):
         code, out, err = self.cli(self.base("--authorized", "--lente", "CWE-89"))
         self.assertEqual(code, 0, err)
-        (selected, focus), = self.envios
+        (selected, focus), = self.sends
         self.assertEqual(set(selected), {"src/app.py", "src/estilo.css"})
         self.assertIn("[injecao]", focus["lentes"])
         self.assertNotIn("hypothesis", focus)
@@ -154,39 +154,39 @@ class CatalogoCliTests(unittest.TestCase):
         self.assertEqual(report["lenses"], ["injecao"])
         self.assertNotIn("investigation_focus", report)
 
-    def test_lentes_auto_seleciona_no_inventario_autorizado(self):
+    def test_auto_selects_from_authorized_inventory(self):
         code, out, err = self.cli(self.base("--authorized", "--lentes-auto", "--plan"))
         self.assertEqual(code, 0, err)
         plan = json.loads(out)
-        selecao = plan["lens_selection"]
-        self.assertEqual([item["lente"] for item in selecao["lentes"]], ["injecao"])
-        self.assertIn("src/app.py:5 (sink)", selecao["lentes"][0]["sinais"])
-        self.assertIn("src/estilo.css", selecao["omitidas"])
+        selection = plan["lens_selection"]
+        self.assertEqual([item["lente"] for item in selection["lentes"]], ["injecao"])
+        self.assertIn("src/app.py:5 (sink)", selection["lentes"][0]["sinais"])
+        self.assertIn("src/estilo.css", selection["omitidas"])
         self.assertNotIn("fora/b.py", out)
         self.assertEqual(plan["lenses"], ["injecao"])
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
 
-    def test_previa_de_privacidade_vincula_a_lente(self):
-        sem = json.loads(self.cli(self.base("--authorized", "--privacy"))[1])
-        com = json.loads(self.cli(self.base("--authorized", "--privacy", "--lente", "injecao"))[1])
-        self.assertNotEqual(sem["selection_id"], com["selection_id"])
+    def test_privacy_preview_binds_lens(self):
+        without_lens = json.loads(self.cli(self.base("--authorized", "--privacy"))[1])
+        with_lens = json.loads(self.cli(self.base("--authorized", "--privacy", "--lente", "injecao"))[1])
+        self.assertNotEqual(without_lens["selection_id"], with_lens["selection_id"])
         code, _, err = self.cli(self.base("--authorized", "--lente", "caminho",
-                                          f"--expect-selection={com['selection_id']}"))
+                                          f"--expect-selection={with_lens['selection_id']}"))
         self.assertEqual(code, 1)
         self.assertIn("mudou", err)
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
 
     # Console
-    def test_console_investigar_classe_com_lente_e_auditar_com_confirmacao(self):
+    def test_console_investigates_class_with_lens_and_confirms_review(self):
         code, out, err = self.console([f'/repo "{self.repo}"', "/escopo src", "/investigar CWE-89",
                                        "/auditar", "não", "/auditar", "sim", "/sair"])
         self.assertEqual(code, 0, err)
-        self.assertIn("[injecao]", out)
-        self.assertIn("cancelada", out)
-        (selected, focus), = self.envios
+        self.assertIn("Lente injecao ativada", out)  # summary on screen; the lens text stays in the prompt below
+        self.assertIn("Cancelado. Nada foi enviado.", out)
+        (selected, focus), = self.sends
         self.assertIn("[injecao]", focus["lentes"])
 
-    def test_console_classe_sem_lente_e_hipotese_humana(self):
+    def test_class_without_lens_is_human_hypothesis(self):
         code, out, err = self.console([f'/repo "{self.repo}"', "/escopo src", "/investigar CWE-79",
                                        "/investigar CWE-208", "/investigar CWE-208 criar", "não",
                                        "/investigar CWE-208 criar", "sim", "/caso", "/sair"])
@@ -195,32 +195,32 @@ class CatalogoCliTests(unittest.TestCase):
         self.assertIn("estatico", out)
         self.assertIn("sem lente", out)
         self.assertIn("verificação humana", out)
-        self.assertIn("cancelada", out)
+        self.assertIn("Cancelado. Nada foi registrado.", out)
         self.assertRegex(out, r"investigation_[0-9a-f]{32}")
         self.assertIn("CWE-208", out.split("/caso")[-1] if "/caso" in out else out)
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
 
-    def test_investigar_criar_em_classe_com_lente_e_rejeitado_sem_mudar_lentes(self):
-        session = SimpleNamespace(lentes=())
+    def test_create_for_class_with_lens_rejected_without_changing_selection(self):
+        session = SimpleNamespace(lenses=())
         with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "tem lente"):
             lens_ui.handle_investigate(session, "CWE-89 criar")
-        self.assertEqual(session.lentes, ())
+        self.assertEqual(session.lenses, ())
 
-    def test_investigar_classe_estatica_sem_lente_mostra_cobertura_e_indice(self):
-        session = SimpleNamespace(lentes=("caminho",))
-        saida = io.StringIO()
-        with redirect_stdout(saida):
+    def test_static_class_without_lens_shows_coverage_and_index(self):
+        session = SimpleNamespace(lenses=("caminho",))
+        output = io.StringIO()
+        with redirect_stdout(output):
             lens_ui.handle_investigate(session, "CWE-862")
-        out = saida.getvalue()
+        out = output.getvalue()
         self.assertIn("sem lente nesta versão", out)
         self.assertIn("Índice de lentes", out)
         self.assertIn("authz 0/", out)
-        self.assertEqual(session.lentes, ("caminho",))
+        self.assertEqual(session.lenses, ("caminho",))
         with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "Somente classes dinâmicas"):
             lens_ui.handle_investigate(session, "CWE-862 criar")
-        self.assertEqual(session.lentes, ("caminho",))
+        self.assertEqual(session.lenses, ("caminho",))
 
-    def test_console_lentes_auto_e_off(self):
+    def test_console_lenses_auto_and_off(self):
         code, out, err = self.console([f'/repo "{self.repo}"', "/escopo src", "/lentes auto", "/lentes",
                                        "/lentes off", "/lentes", "/lentes cobertura", "/sair"])
         self.assertEqual(code, 0, err)
@@ -228,9 +228,9 @@ class CatalogoCliTests(unittest.TestCase):
         self.assertIn("src/estilo.css", out)
         self.assertIn("Lentes ativas: injecao", out)
         self.assertIn("Lentes ativas: nenhuma", out)
-        self.assertEqual(self.envios, [])
+        self.assertEqual(self.sends, [])
 
-    def test_console_classificar_achado(self):
+    def test_console_classifies_finding(self):
         code, out, err = self.console([f'/repo "{self.repo}"', "/escopo src", "/auditar", "sim", "/sair"])
         self.assertEqual(code, 0, err)
         finding_id = "finding_" + re.search(r"finding\\?_([0-9a-f]{64})", out).group(1)
@@ -239,7 +239,7 @@ class CatalogoCliTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("CWE-78", out)
         self.assertIn("fora do catálogo", out)
-        self.assertEqual([c["class_id"] for c in classes_do_achado(self.data, finding_id)], ["CWE-78"])
+        self.assertEqual([c["class_id"] for c in finding_classes(self.data, finding_id)], ["CWE-78"])
 
 
 if __name__ == "__main__":

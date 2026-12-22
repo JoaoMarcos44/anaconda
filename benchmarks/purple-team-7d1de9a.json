@@ -1,0 +1,210 @@
+{
+  "protocol": "anaconda-python-purple-v1",
+  "mode": "offline_context",
+  "synthetic": true,
+  "model_calls": 0,
+  "inputs_sha256": "20d0148ed09c74e32f91a79c78dda45b5a0c496fa62a7d6d6c23d9079d400323",
+  "scenarios": [
+    "chain-local",
+    "chain-module",
+    "chain-source",
+    "chain-capture",
+    "chain-write",
+    "chain-export"
+  ],
+  "budgets": [
+    2400,
+    3050,
+    5400
+  ],
+  "groups": {
+    "search": {
+      "tp": 1,
+      "tn": 5,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.5,
+      "recall": 0.16666666666666666,
+      "missed": [
+        "chain-capture",
+        "chain-export",
+        "chain-local",
+        "chain-module",
+        "chain-source"
+      ],
+      "false_positives": [
+        "chain-write"
+      ]
+    },
+    "calls": {
+      "tp": 1,
+      "tn": 5,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.5,
+      "recall": 0.16666666666666666,
+      "missed": [
+        "chain-capture",
+        "chain-export",
+        "chain-local",
+        "chain-module",
+        "chain-source"
+      ],
+      "false_positives": [
+        "chain-write"
+      ]
+    },
+    "callers": {
+      "tp": 1,
+      "tn": 5,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.5,
+      "recall": 0.16666666666666666,
+      "missed": [
+        "chain-capture",
+        "chain-export",
+        "chain-local",
+        "chain-module",
+        "chain-source"
+      ],
+      "false_positives": [
+        "chain-write"
+      ]
+    },
+    "prompt_2400": {
+      "tp": 1,
+      "tn": 5,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.5,
+      "recall": 0.16666666666666666,
+      "missed": [
+        "chain-capture",
+        "chain-export",
+        "chain-local",
+        "chain-module",
+        "chain-source"
+      ],
+      "false_positives": [
+        "chain-write"
+      ],
+      "prompt_bytes": 22454,
+      "incomplete_evidence": []
+    },
+    "prompt_3050": {
+      "tp": 1,
+      "tn": 5,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.5,
+      "recall": 0.16666666666666666,
+      "missed": [
+        "chain-capture",
+        "chain-export",
+        "chain-local",
+        "chain-module",
+        "chain-source"
+      ],
+      "false_positives": [
+        "chain-write"
+      ],
+      "prompt_bytes": 22454,
+      "incomplete_evidence": []
+    },
+    "prompt_5400": {
+      "tp": 1,
+      "tn": 5,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.5,
+      "recall": 0.16666666666666666,
+      "missed": [
+        "chain-capture",
+        "chain-export",
+        "chain-local",
+        "chain-module",
+        "chain-source"
+      ],
+      "false_positives": [
+        "chain-write"
+      ],
+      "prompt_bytes": 22454,
+      "incomplete_evidence": []
+    }
+  },
+  "budget_changes": [],
+  "status": "failed",
+  "replay": {
+    "chain-capture": "anaconda-experiment purple-team --suite chains --scenario chain-capture --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "chain-export": "anaconda-experiment purple-team --suite chains --scenario chain-export --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "chain-local": "anaconda-experiment purple-team --suite chains --scenario chain-local --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "chain-module": "anaconda-experiment purple-team --suite chains --scenario chain-module --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "chain-source": "anaconda-experiment purple-team --suite chains --scenario chain-source --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown",
+    "chain-write": "anaconda-experiment purple-team --suite chains --scenario chain-write --budget-bytes 2400 --budget-bytes 3050 --budget-bytes 5400 --breakdown"
+  },
+  "suite": "chains",
+  "pair_costs": {
+    "prompt_2400": {
+      "chain-local": {
+        "prompt_bytes": 3664
+      },
+      "chain-module": {
+        "prompt_bytes": 3664
+      },
+      "chain-source": {
+        "prompt_bytes": 3664
+      },
+      "chain-capture": {
+        "prompt_bytes": 3664
+      },
+      "chain-write": {
+        "prompt_bytes": 4134
+      },
+      "chain-export": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_3050": {
+      "chain-local": {
+        "prompt_bytes": 3664
+      },
+      "chain-module": {
+        "prompt_bytes": 3664
+      },
+      "chain-source": {
+        "prompt_bytes": 3664
+      },
+      "chain-capture": {
+        "prompt_bytes": 3664
+      },
+      "chain-write": {
+        "prompt_bytes": 4134
+      },
+      "chain-export": {
+        "prompt_bytes": 3664
+      }
+    },
+    "prompt_5400": {
+      "chain-local": {
+        "prompt_bytes": 3664
+      },
+      "chain-module": {
+        "prompt_bytes": 3664
+      },
+      "chain-source": {
+        "prompt_bytes": 3664
+      },
+      "chain-capture": {
+        "prompt_bytes": 3664
+      },
+      "chain-write": {
+        "prompt_bytes": 4134
+      },
+      "chain-export": {
+        "prompt_bytes": 3664
+      }
+    }
+  },
+  "report_sha256": "6953c1658e986118966b7487d49da737c7e0294881110d818a6107d34f8fbbdb"
+}

@@ -1,16 +1,4 @@
-"""Fuzzer do fatiador com oráculo dinâmico de dependência de dados (ferramenta de validação).
-
-Gera funções pequenas (atribuições, laços com break/continue/else, try/except/else/finally, match com
-capturas e guardas, walrus, compreensões) e as executa sob rastreamento por opcode. Cada STORE_FAST
-registra a linha que definiu a variável e as linhas de que aquele valor dependeu; cada LOAD_FAST
-acumula essas dependências na instrução em execução. A fatia dinâmica de dados de uma linha é a união,
-sobre todas as execuções, das linhas de que os valores lidos por ela dependeram.
-
-Verdade independente do fatiador: toda linha da fatia dinâmica de L é uma dependência real de L em
-alguma execução, logo tem de estar na fatia estática de L. FN = linha dinâmica ausente da estática.
-O oráculo só subestima: caminhos não executados e dependências de controle ficam de fora.
-Uso: python -P fuzz_fatias.py SAIDA.json [--n 2000] [--seed 1] [--sem match,try] [--extras curto,with,del]
-Os extras ficam fora do fluxo padrão para que a mesma semente gere os mesmos programas entre rodadas.
+"""Compare program slices with a dynamic data dependency oracle.
 """
 from __future__ import annotations
 
@@ -34,7 +22,7 @@ EXTRA: set[str] = set()
 
 
 class CM:
-    """Gerenciador de contexto dos programas gerados; swallow=True suprime exceções comuns do corpo."""
+    """Provide a context manager for generated programs, optionally suppressing exceptions."""
 
     def __init__(self, value, swallow):
         self.value, self.swallow = value, swallow
@@ -46,8 +34,8 @@ class CM:
         return bool(self.swallow and kind is not None and issubclass(kind, Exception))
 
 
-class Limite(BaseException):
-    """Interrompe execuções longas demais sem ser capturada pelos except gerados."""
+class Limit(BaseException):
+    """Stop long runs without being caught by ordinary exception handlers."""
 
 
 def atom(r):
@@ -119,7 +107,7 @@ def statement(r, depth, loop, off, calm):
             lines += ["else:", *indent(block(r, depth + 1, loop, off, calm))]
         return lines
     if kind == "while":
-        # O contador próprio sobe antes de qualquer continue: o laço sempre termina.
+        # Increment before continue so the generated loop stays bounded.
         lines = [f"w{depth} = 0", f"while w{depth} < 3:", *indent([f"w{depth} += 1", *block(r, depth + 1, True, off, calm)])]
         if r.random() < 0.3:
             lines += ["else:", *indent(block(r, depth + 1, loop, off, calm))]
@@ -169,7 +157,7 @@ def program(r, off):
 
 
 def trace(func, args, case_parent, dyn, unknown):
-    """Executa func(*args) acumulando em dyn[linha] as linhas de que seus valores lidos dependeram."""
+    """Run the generated function and accumulate observed dependencies for each line."""
     code = func.__code__
     table = {ins.offset: ins for ins in dis.get_instructions(code)}
     last: dict[str, frozenset] = {}
@@ -190,7 +178,7 @@ def trace(func, args, case_parent, dyn, unknown):
             return tracer
         state["steps"] += 1
         if state["steps"] > MAX_STEPS:
-            raise Limite
+            raise Limit
         ins = table.get(frame.f_lasti)
         if ins is None:
             return tracer
@@ -199,7 +187,7 @@ def trace(func, args, case_parent, dyn, unknown):
             close()
             state["line"], state["acc"] = line, set()
             if line in case_parent:
-                # A captura recebe o valor do sujeito, avaliado na linha do match.
+                # The capture receives the subject evaluated on the match line.
                 state["acc"] |= match_deps.get(case_parent[line], frozenset()) | {case_parent[line]}
         acc, name = state["acc"], ins.opname
         names = ins.argval if isinstance(ins.argval, tuple) else (ins.argval,)
@@ -208,7 +196,7 @@ def trace(func, args, case_parent, dyn, unknown):
         elif name == "FOR_ITER":
             acc |= iter_deps.get(line, frozenset())
         elif name == "LOAD_FAST_AND_CLEAR":
-            pass  # guarda o vínculo externo do alvo de uma compreensão embutida; não é leitura
+            pass  # Preserve the outer binding of an inlined comprehension target.
         elif name == "STORE_FAST_LOAD_FAST":
             last[names[0]] = frozenset(acc | {line})
             acc |= last.get(names[1], frozenset())
@@ -228,7 +216,7 @@ def trace(func, args, case_parent, dyn, unknown):
     try:
         func(*args)
         outcome = "ok"
-    except Limite:
+    except Limit:
         outcome = "limite"
     except Exception as error:
         outcome = type(error).__name__
@@ -239,7 +227,7 @@ def trace(func, args, case_parent, dyn, unknown):
 
 
 def structure(source):
-    """Mapas próprios do programa: linha do case -> linha do match; linha -> caminho de blocos."""
+    """Map case lines to match lines and collect program-specific bindings."""
     tree = ast.parse(source)
     case_parent, path = {}, {}
 

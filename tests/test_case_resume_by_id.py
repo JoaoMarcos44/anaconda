@@ -266,7 +266,7 @@ def test_first_case_keeps_explicit_report_through_checkpoint(case_audits, tmp_pa
     assert restored.audit_id == audit_id
     capsys.readouterr()
     restored.execute("/relatorio")
-    assert f"ID da auditoria: {audit_id}" in capsys.readouterr().out
+    assert f"Relatório da análise {audit_id}" in capsys.readouterr().out
     state = investigations.get(profile, case_id)
     assert state["audits"] == [] and state["unlinked_audits"] == []
 
@@ -291,7 +291,7 @@ def test_switching_cases_clears_unrelated_implicit_audit(case_audits, tmp_path, 
     else:
         session.execute(f"/{form} {case_b}")
     assert session.investigation_id != case_a
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
 
 
@@ -299,11 +299,11 @@ def test_explicit_audit_request_remains_available_after_switch(case_audits, caps
     _, _, _, case_b, audit_a, _ = case_audits
     session = session_with_report(case_audits)
     session.execute(f"/caso {case_b}")
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
     session.execute(f"/relatorio {audit_a}")
     session.execute("/relatorio")
-    assert capsys.readouterr().out.count(f"ID da auditoria: {audit_a}") == 3
+    assert capsys.readouterr().out.count(f"Relatório da análise {audit_a}") == 3
 
 
 def test_switch_preserves_audit_linked_to_both_cases(case_audits, capsys):
@@ -314,7 +314,7 @@ def test_switch_preserves_audit_linked_to_both_cases(case_audits, capsys):
     session = session_with_report(case_audits, shared)
     session.execute(f"/caso {case_b}")
     session.execute("/relatorio")
-    assert capsys.readouterr().out.count(f"ID da auditoria: {shared}") == 2
+    assert capsys.readouterr().out.count(f"Relatório da análise {shared}") == 2
 
 
 def test_inspecting_case_preserves_a_selected_qualified_pending_audit(case_audits, capsys):
@@ -325,7 +325,7 @@ def test_inspecting_case_preserves_a_selected_qualified_pending_audit(case_audit
     session.execute("/relatorio")
     state = investigations.get(profile, case_b)
     assert pending in state["unlinked_audits"] and not state["audits"]
-    assert capsys.readouterr().out.count(f"ID da auditoria: {pending}") == 2
+    assert capsys.readouterr().out.count(f"Relatório da análise {pending}") == 2
 
 
 @pytest.mark.parametrize("already_active", [False, True])
@@ -340,7 +340,7 @@ def test_resume_recovers_selected_pending_audit_before_preserving_it(case_audits
     state = investigations.get(profile, case_b)
     assert not state["unlinked_audits"]
     assert [link["audit_id"] for link in state["audits"]] == [pending]
-    assert capsys.readouterr().out.count(f"ID da auditoria: {pending}") == 2
+    assert capsys.readouterr().out.count(f"Relatório da análise {pending}") == 2
 
 
 @pytest.mark.parametrize("problem", ["other-case", "scope", "commit", "policy"])
@@ -355,7 +355,7 @@ def test_switch_clears_pending_audit_that_does_not_qualify(case_audits, problem)
     session = session_with_report(case_audits, candidate)
     session.execute(f"/caso {case_b}")
     assert session.investigation_id == case_b and case_a != case_b
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
 
 
@@ -366,7 +366,7 @@ def test_switch_does_not_automatically_choose_between_pending_audits(case_audits
     session = Session(repo=repo, scope="src", data_dir=profile)
     session.execute(f"/caso {case_a}")
     session.execute(f"/caso {case_b}")
-    with pytest.raises(ValueError, match="/relatorio AUDIT_ID"):
+    with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
         session.execute("/relatorio")
 
 
@@ -383,7 +383,7 @@ def test_repeat_off_checkpoint_and_failed_switch_preserve_selection(case_audits,
     assert restored.investigation_id == case_a
     restored.execute("/caso off")
     restored.execute("/relatorio")
-    assert f"ID da auditoria: {audit_a}" in capsys.readouterr().out
+    assert f"Relatório da análise {audit_a}" in capsys.readouterr().out
 
 
 def test_stale_case_can_show_original_selected_report_but_blocks_new_plan(tmp_path, monkeypatch, capsys):
@@ -409,6 +409,6 @@ def test_stale_case_can_show_original_selected_report_but_blocks_new_plan(tmp_pa
     assert "stale: True" in capsys.readouterr().out
     session.execute("/relatorio")
     output = capsys.readouterr().out
-    assert f"ID da auditoria: {audit_b}" in output and original in output
+    assert f"Relatório da análise {audit_b}" in output and original in output
     with pytest.raises(ValueError, match="stale investigation"):
         session.execute("/plano")

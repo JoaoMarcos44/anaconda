@@ -2,39 +2,40 @@
 from __future__ import annotations
 
 import os
+from pathlib import PurePosixPath
 import re
 import sys
 from collections import deque
-from collections.abc import Iterable
+from contextlib import contextmanager
+from collections.abc import Iterable, Iterator
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import History
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
-from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
+import time
+
+from . import motion, theme
+from ._version import package_version
 from .display import safe_text as _safe
-from .commands import COMMANDS, HELP_GROUPS, command_name, start_actions
+from .commands import (COMMANDS, ENGLISH_COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name,
+                       english_alias, first_steps, parse_command, rsi_shell_action, shown_description,
+                       shown_param)
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
 
-_STYLE = Style.from_dict({
-    "brand": "bold #d7ffe2",
-    "context": "#a6b9aa",
-    "prompt": "bold #8de5a6",
-    "hint": "#7f9785",
-    "frame.border": "#48855d",
-    "bottom-toolbar": "#b4cdb9 bg:#1b2b20",
-    "completion-menu.completion": "#d8e9db bg:#1b2b20",
-    "completion-menu.completion.current": "#ffffff bg:#377a50",
-    "completion-menu.meta.completion": "#a5bdaa bg:#263b2b",
-    "completion-menu.meta.completion.current": "#ffffff bg:#377a50",
-})
+_RULE_CELLS = 64
+_SUBTITLE = "revisão defensiva de código"
+_PLACEHOLDER = "Digite um comando ou uma pergunta"
+_PLACEHOLDER_SHORT = "Comando ou pergunta"
+_PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler", "/fatiar"})
 
 
 def _fit(text: str, width: int) -> str:
@@ -56,6 +57,78 @@ def _fit(text: str, width: int) -> str:
     return "".join(result) + "…"
 
 
+def _fit_fragments(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
+    """Fit one line of styled, already-safe fragments to ``width`` cells, ending in ``…``."""
+    if get_cwidth("".join(text for _, text in fragments)) <= width:
+        return list(fragments)
+    result, used = [], 0
+    for style, text in fragments:
+        cells = get_cwidth(text)
+        if used + cells <= width - 1:
+            result.append((style, text))
+            used += cells
+            continue
+        result.append((style, _fit(text + "…", width - used)))
+        break
+    return result
+
+
+def _fit_left(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
+    """Fit one line of styled, already-safe fragments, cutting from the left behind ``…``."""
+    if get_cwidth("".join(text for _, text in fragments)) <= width:
+        return list(fragments)
+    result, used = [], 1
+    for style, text in reversed(fragments):
+        kept = ""
+        for char in reversed(text):
+            if used + get_cwidth(char) > width:
+                break
+            kept, used = char + kept, used + get_cwidth(char)
+        if kept:
+            result.insert(0, (style, kept))
+        if kept != text:
+            break
+    return [("class:muted", "…"), *result]
+
+
+def _cut_right(text: str, room: int, *, left: bool = False) -> str:
+    """``text`` within ``room`` cells, cut at the end (or at the start with ``left``) behind ``…``."""
+    if get_cwidth(text) <= room:
+        return text
+    chars = reversed(text) if left else iter(text)
+    kept = ""
+    for char in chars:
+        if get_cwidth(kept + char) > room - 1:
+            break
+        kept = char + kept if left else kept + char
+    return "…" + kept if left else kept + "…"
+
+
+def _basename(path: str) -> str:
+    return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
+
+
+def _bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[tuple[str, str]]:
+    """Join toolbar segments ``(priority, fragments)``; drop the lowest priorities first to fit."""
+    segments = list(segments)
+
+    def join(items):
+        parts = [("", " ")]
+        for index, (priority, fragments) in enumerate(items):
+            if index:
+                gap = " · " if items[index - 1][0] == priority else "   "
+                parts.append(("class:bottom-toolbar.muted", gap))
+            parts += fragments
+        return parts + [("", " ")]
+
+    while len({priority for priority, _ in segments}) > 1:
+        if get_cwidth("".join(text for _, text in join(segments))) <= width:
+            break
+        lowest = min(priority for priority, _ in segments)
+        segments.pop(next(i for i, (priority, _) in enumerate(segments) if priority == lowest))
+    return _fit_fragments(join(segments), width)
+
+
 class _ConsoleCompleter(Completer):
     """Complete command names and only caller-supplied inventory paths."""
 
@@ -72,6 +145,9 @@ class _ConsoleCompleter(Completer):
             for name, description in self.commands.items():
                 candidate = name if slash else name[1:]
                 if candidate.casefold().startswith(token.casefold()):
+                    # English verbs with arguments need a slash to distinguish them from prose.
+                    if name in ENGLISH_COMMANDS:
+                        candidate = name
                     yield Completion(candidate, start_position=-len(token),
                                      display=_safe(candidate), display_meta=_safe(description))
             return
@@ -90,6 +166,9 @@ class _ConsoleCompleter(Completer):
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or command_name(match.group(1)) not in self.commands:
             return
+        alias = english_alias(match.group(1))
+        if alias and not text.lstrip().startswith("/"):
+            return
         command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
         if command == "ajuda":
@@ -97,6 +176,8 @@ class _ConsoleCompleter(Completer):
                 candidate = name if argument.startswith("/") else name[1:]
                 if candidate.startswith(argument.casefold()):
                     yield Completion(candidate, start_position=-len(argument), display_meta=_safe(description))
+            if "english".startswith(argument.casefold()):
+                yield Completion("english", start_position=-len(argument), display_meta="English shortcuts")
             groups = set()
             for topic, group in HELP_GROUPS.items():
                 if topic.startswith(argument.casefold()) and group not in groups:
@@ -106,49 +187,98 @@ class _ConsoleCompleter(Completer):
         if command == "login":
             codex_arg = re.fullmatch(r"codex\s+(\S*)", argument, flags=re.IGNORECASE)
             prefix = codex_arg.group(1) if codex_arg else argument
-            options = ("entrar",) if codex_arg else ("entrar", "codex", "claude-code")
+            options = ("entrar", "dispositivo") if codex_arg else ("entrar", "dispositivo", "codex", "claude-code")
             for option in options:
                 if option.startswith(prefix.casefold()):
                     yield Completion(option, start_position=-len(prefix))
             return
+        if command == "investigar" and re.fullmatch(r"\S+\s+\S*", argument):  # after CLASSE
+            command, argument = "investigar CLASSE", argument.split(maxsplit=1)[1] if len(argument.split()) > 1 else ""
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
-                   "contexto": ("on", "off")}
+                   "contexto": ("on", "off"), "config": ("on", "off"), "lentes": ("auto", "off", "cobertura"),
+                   "orcamento": ("prever", "tokens"), "limpar": ("manter",), "checkpoint": ("objetivo", "sem-objetivo"),
+                   "fatiar": ("off",), "caso": ("off",), "investigar": ("off",),
+                   "investigar CLASSE": ("criar", "detalhes")}
+        if alias:
+            choices.update(orcamento=("preview", "tokens"), limpar=("keep",), lentes=("auto", "off", "coverage"))
+            choices["investigar CLASSE"] = ("create", "details")
         if command in choices:
             for option in choices[command]:
                 if option.startswith(argument.casefold()):
                     yield Completion(option, start_position=-len(argument))
-            return
-        if command not in {"analisar", "escopo", "ler"}:
+        if "/" + command not in _PATH_COMMANDS:
             return
         quote = argument[0] if argument.startswith(('"', "'")) else ""
-        prefix = argument[1:] if quote else argument
+        argument_path, suffix = argument, ":" if command == "fatiar" else ""
+        if command in {"ler", "fatiar"}:
+            reference_text = argument[:-1] if quote and argument.endswith(quote) else argument
+            if reference := re.fullmatch(r"(.+)(:[0-9]*)", reference_text):
+                argument_path, suffix = reference.groups()
+        prefix = argument_path[1:] if quote else argument_path
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").casefold()
-        count = 0
-        for path in self.paths:
-            if display_path(path) != path or _safe(path) != path or not path.replace("\\", "/").casefold().startswith(prefix):
-                continue
-            candidate = f"{quote}{path}{quote}"
-            yield Completion(candidate, start_position=-len(argument), display=_safe(candidate))
-            count += 1
+        for count, (path, kind) in enumerate(self._path_candidates(command, prefix), 1):
+            candidate = f"{quote}{path}{quote}{suffix}"
+            yield Completion(candidate, start_position=-len(argument), display=_safe(candidate),
+                             display_meta=kind)
             if count == 100:
                 break
 
+    def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
+        seen_folders = set()
+        for path in self.paths:
+            if not path.replace("\\", "/").casefold().startswith(prefix):
+                continue
+            if command == "fatiar" and not path.casefold().endswith((".py", ".java")):
+                continue
+            if display_path(path) != path or _safe(path) != path:
+                continue
+            if command == "escopo":
+                for parent in reversed(PurePosixPath(path).parents[:-1]):
+                    folder = str(parent)
+                    if not folder.casefold().startswith(prefix) or folder in seen_folders:
+                        continue
+                    if display_path(folder) == folder and _safe(folder) == folder:
+                        seen_folders.add(folder)
+                        yield folder, "pasta"
+            yield path, ""
+
+
+# Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
+# Never questions, searches, patches, decisions, login or anything else that may carry text or a secret.
+_HISTORY_WITH_ARGUMENTS = frozenset({
+    "/analisar", "/escopo", "/ler", "/lentes", "/investigar", "/ajuda", "/repo", "/relatorio", "/findings",
+    "/fatiar", "/indexar", "/plano", "/privacidade", "/arquitetura", "/historico"})
+_HISTORY_MAX_CHARS = 120
+
+
+def _history_line(string: str) -> str | None:
+    """The line kept in arrow history, or None: a command alone, or a safe command with its arguments."""
+    line = string.strip()
+    if not line or len(line) > _HISTORY_MAX_CHARS or "\n" in line or "\r" in line:
+        return None
+    words = line.split(maxsplit=1)
+    if len(words) == 1:
+        return line if len(line) <= 40 and command_name(line) in COMMANDS else None
+    try:
+        parsed = parse_command(line)
+    except ValueError:
+        return None
+    return line if parsed is not None and parsed[0] in _HISTORY_WITH_ARGUMENTS else None
+
 
 class _CommandHistory(History):
-    """One bounded navigation buffer. Questions and command arguments stay out of arrow history."""
+    """One bounded navigation buffer. Questions and arguments of other commands stay out of arrow history."""
 
     def __init__(self):
         super().__init__()
         self._commands = deque(maxlen=64)
 
     def store_string(self, string):
-        if len(string) > 40:
-            return
-        word = string.strip()
-        if command_name(word) in COMMANDS and (not self._commands or self._commands[-1] != word):
-            self._commands.append(word)
+        line = _history_line(string)
+        if line is not None and (not self._commands or self._commands[-1] != line):
+            self._commands.append(line)
 
     def append_string(self, string):
         self.store_string(string)
@@ -164,81 +294,218 @@ class _CommandHistory(History):
             yield command
 
 
+CTRL_C_WINDOW = 2.0  # seconds between two Ctrl+C on an empty prompt that end the session
+_CTRL_C_HINT = "Ctrl+C de novo em seguida, ou Ctrl+D, encerra a sessão."  # no deadline promised
+
+
+class _CtrlC:
+    """Ctrl+C clears typed text; on an empty prompt the first touch warns and a second one in time exits."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self.armed_at: float | None = None
+
+    def press(self, *, has_text: bool) -> str:
+        if has_text:
+            self.armed_at = None
+            return "clear"
+        now = self._clock()
+        if self.armed_at is not None and now - self.armed_at <= CTRL_C_WINDOW:
+            self.armed_at = None
+            return "exit"
+        self.armed_at = now
+        return "warn"
+
+    def disarm(self, *_):
+        self.armed_at = None
+
+
+def _ctrl_c_bindings(ctrl_c: _CtrlC) -> KeyBindings:
+    bindings = KeyBindings()
+
+    @bindings.add("c-c")
+    def _(event):
+        buffer = event.app.current_buffer
+        action = ctrl_c.press(has_text=bool(buffer.text))
+        if action == "clear":
+            buffer.reset()
+        elif action == "exit":
+            event.app.exit(exception=KeyboardInterrupt())
+        else:
+            event.app.invalidate()  # the empty prompt shows the hint
+
+    return bindings
+
+
 class _ConsoleUI:
-    def __init__(self, commands: dict[str, str], *, input=None, output=None):
+    def __init__(self, commands: dict[str, str], *, input=None, output=None, clock=time.monotonic):
         self._output = output if output is not None else get_app_session().output
         self._color_depth = ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else None
+        self._style = theme.style_for(self._color_depth is not None)
         self._completer = _ConsoleCompleter(commands)
         self._context: tuple[object, object, object] = ("", "", "")
         self._destination = "codex"
         self._sources = False
+        self._failed = False
+        self._intro_played = False
+        self._ctrl_c = _CtrlC(clock)
         self._session = PromptSession(
             message=self._message,
             completer=self._completer,
             complete_while_typing=False,
             history=_CommandHistory(),
-            style=_STYLE,
+            style=self._style,
             color_depth=self._color_depth,
             show_frame=True,
-            placeholder=[("class:hint", "Digite um comando ou uma pergunta")],
+            placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
+            key_bindings=_ctrl_c_bindings(self._ctrl_c),
             input=input,
             output=self._output,
         )
+        self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
 
     def _width(self) -> int:
         return max(1, self._output.get_size().columns)
 
+    def _mode(self) -> theme.Mode:
+        return theme.Mode(rich=True, width=max(theme.MIN_WIDTH, min(self._width(), theme.MAX_WIDTH)))
+
     def _message(self):
+        """One context line above the prompt: ``repo · escopo · modelo``.
+
+        When it does not fit, the model is cut first, then the scope (from the left); the repository
+        name stays whole unless it alone is wider than the line.
+        """
         width = max(1, self._width() - 4)
         repo, scope, model = self._context
-        lines = (f"Repositório: {_safe(repo)}", f"Escopo: {_safe(scope)}",
-                 f"Modelo: {_safe(model)}")
-        combined = "  |  ".join(lines)
-        if get_cwidth(combined) <= width:
-            lines = (combined,)
-        return [("class:context", _fit(line, width) + "\n") for line in lines] + [
-            ("class:prompt", "› ")
-        ]
+        scope, model = _safe(scope), _safe(model)
+        separator = ("class:muted", " · ")
+        avail = max(1, width - 2)
+        name = _safe(_basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
+        room = avail - get_cwidth(name) - 3 - get_cwidth(scope) - 3
+        line = [("", name), separator, ("", _cut_right(scope, avail - get_cwidth(name) - 3, left=True))]
+        if room >= 2 or room >= get_cwidth(model):
+            line += [separator, ("class:muted", _cut_right(model, room))]
+        if avail - get_cwidth(name) - 3 < 2:
+            line = line[:1]
+        mark = [("class:accent", theme.glyph("diamond", self._mode()) + " ")]
+        # after a failure: a glyph as well as the colour (NO_COLOR, colour blindness)
+        prompt = ("class:warn", "! › ") if self._failed else ("class:prompt", "› ")
+        return [*mark, *_fit_left(line, max(1, width - 2)), ("", "\n"), prompt]
+
+    def _placeholder(self):
+        """The long hint when it fits inside the frame (borders and ``› ``), else a short one."""
+        if self._ctrl_c.armed_at is not None:
+            return [("class:muted", _CTRL_C_HINT)]
+        text = _PLACEHOLDER if get_cwidth(_PLACEHOLDER) + 6 <= self._width() else _PLACEHOLDER_SHORT
+        return [("class:muted", text)]
+
+    def mark_error(self, failed: bool = True) -> None:
+        """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
+        self._failed = failed
 
     def _toolbar(self):
-        hint = f" Fontes Git {'on' if self._sources else 'off'} · {self._destination}  |  Tab completar  ·  /ajuda "
+        sep = ("class:bottom-toolbar.muted", " · ")
+        state = "ativas" if self._sources else "desativadas"
+        parts = _bar([(1, [("class:bottom-toolbar.value", self._destination)]),
+                      (1, [("", "fontes Git " + state)]),
+                      (2, [("class:bottom-toolbar.key", "Tab"), ("", " completar")]),
+                      (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
         text = self._session.default_buffer.text[:128].lstrip()
         if text:
-            name = command_name(text.split(maxsplit=1)[0])
-            if name in COMMANDS:
-                param, description = COMMANDS[name]
-                hint = f" {name} {param}".rstrip() + f"  ·  {description}"
+            words = text.split(maxsplit=1)
+            name = command_name(words[0])
+            alias = english_alias(words[0])
+            if alias and parse_command(text) is None:
+                name = alias = None
+            if alias:
+                _, param, description = ENGLISH_COMMANDS[alias]
+                parts = [("", " "), ("class:bottom-toolbar.key", alias), ("", f" {param}"), sep, ("", description)]
+            elif name in _PATH_COMMANDS and not self._completer.paths and " " in text:
+                parts = [("", " "), ("class:bottom-toolbar.key", _safe(name)), ("", " " + _safe(shown_param(name))),
+                         sep, ("", "Tab completa caminhos depois de /indexar ")]
+            elif name in COMMANDS:
+                param, description = shown_param(name), shown_description(name)
+                parts = [("", " "), ("class:bottom-toolbar.key", _safe(PORTUGUESE_NAMES.get(name, name)))]
+                if param:
+                    parts.append(("", " " + _safe(param)))
+                parts += [sep, ("", _safe(description) + " ")]
             elif text.casefold().lstrip("/").split()[:2] == ["codex", "login"]:
-                hint = " codex login [status] · iniciar login ou consultar autenticação"
+                parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
+                         ("", "iniciar login ou consultar autenticação ")]
+            elif action := rsi_shell_action(name, words[1] if len(words) == 2 else ""):
+                parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
+                         ("", "execute no terminal ")]
             elif text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
-                hint = (" Tab completar  ·  " + "  ".join(matches[:4]) if matches
-                        else " Comando local desconhecido · /ajuda")
+                if matches:
+                    parts = [("", " "), ("class:bottom-toolbar.key", "Tab"), ("", " completar"), sep,
+                             ("", _safe("  ".join(matches[:4])) + " ")]
+                else:
+                    parts = [("", " Comando local desconhecido"), sep,
+                             ("class:bottom-toolbar.key", "/ajuda"), ("", " ")]
             else:
-                hint = f" Pergunta para {self._destination} · Fontes Git {'on' if self._sources else 'off'}"
-        return [("class:hint", _fit(hint, self._width()))]
+                parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
+                         ("", "fontes Git " + state + " ")]
+        return _fit_fragments(parts, self._width())
 
-    def _print(self, text):
-        print_formatted_text(text, output=self._output, style=_STYLE,
+    def _print(self, text, end="\n"):
+        print_formatted_text(text, end=end, output=self._output, style=self._style,
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
 
+    def _wordmark(self, width: int) -> list[tuple[str, str]]:
+        version = package_version()
+        tail = [("class:muted", _SUBTITLE)] + ([("class:muted", f"  v{_safe(version)}")] if version else [])
+        tail_text = "".join(text for _, text in tail)
+        brand = [(f"class:scale.{index * 4 // 7} bold", letter) for index, letter in enumerate("ANACONDA")]
+        if get_cwidth("ANACONDA  " + tail_text) <= width:
+            head = [*brand, ("", "  "), *tail, ("", "\n")]
+        else:
+            head = [*brand, ("", "\n")]
+            head += theme.render([theme.Line(tail_text, "muted")], self._mode())
+        rule = theme.glyph("rule", self._mode()) * min(width, _RULE_CELLS)
+        return head + [("class:muted", rule), ("", "\n")]
+
     def welcome(self, repo, scope, model, *, provider: str = "codex") -> None:
-        width = self._width()
-        actions = start_actions(provider)
-        column = max(18, max(get_cwidth(command) + 2 for command, _ in actions))
-        banner = [("class:brand", _fit("ANACONDA · Revisão defensiva", width) + "\n")]
-        for label, value in (("Repositório", display_path(str(repo))), ("Escopo", display_path(str(scope))), ("Modelo", model)):
-            banner.append(("class:context", _fit(f"{label}: {_safe(value)}", width) + "\n"))
-        for command, purpose in actions:
-            if width >= 54:
-                label = command + " " * (column - get_cwidth(command))
-                banner.extend([("class:prompt", label), ("class:hint", _fit(purpose, width - column) + "\n")])
-            else:
-                banner.append(("class:prompt", _fit(command, width) + "\n"))
-        self._print(FormattedText(banner))
+        mode = self._mode()
+        model_label = f"{_safe(model)} {theme.glyph('dot', mode)} {_safe(provider)}"
+        blocks = [
+            theme.Field("Repositório", display_path(str(repo)), indent="  "),
+            theme.Field("Escopo", display_path(str(scope)), indent="  "),
+            theme.Field("Modelo", model_label, indent="  "),
+            theme.Title("Para começar"),
+            theme.Commands(first_steps(provider), column=20),
+        ]
+        wordmark = self._wordmark(mode.width)
+        live = theme.mode()
+        if not self._intro_played and motion.intro_allowed(live):
+            self._intro_played = True
+            self._print(FormattedText(wordmark[:-2]), end="")  # everything but the rule and its newline
+            self._play_intro(live)
+            wordmark = wordmark[-1:]
+        elif motion.reduced_motion():  # the snake at rest: no animation, still a greeting
+            still = theme.glyph("diamond", mode) + motion.BODY_ASCII + " sem animação"
+            wordmark = wordmark + theme.render([theme.Line(still, "muted")], mode)
+        self._print(FormattedText(wordmark + theme.render(blocks, mode)))
+
+    def _play_intro(self, m: theme.Mode) -> None:
+        """Draw the rule with the snake; Ctrl+C jumps to the final frame. Ends on the static rule."""
+        frames = motion.intro_frames(m.width, m)
+        try:
+            for frame in frames[:-1]:
+                self._output.write_raw("\r")
+                self._output.erase_end_of_line()
+                self._print(FormattedText(frame), end="")
+                time.sleep(motion.INTRO_INTERVAL)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._output.write_raw("\r")
+            self._output.erase_end_of_line()
+            self._print(FormattedText(frames[-1]), end="")
 
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False) -> str:
@@ -246,7 +513,28 @@ class _ConsoleUI:
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._completer.paths = tuple(paths)
+        self._ctrl_c.disarm()
         return self._session.prompt()
+
+    def confirm(self, prompt: str) -> str:
+        """A one-line answer read like the command prompt (native keys); Ctrl+C cancels with ``""``.
+
+        ``input()`` after a prompt_toolkit session could leave Ctrl+C as a literal ``^C`` in the
+        Windows console and keep collecting lines; this reader never does.
+        """
+        bindings = KeyBindings()
+
+        @bindings.add("c-c")
+        def _(event):
+            event.app.exit(exception=KeyboardInterrupt())
+
+        session = PromptSession(key_bindings=bindings, input=self._session.input, output=self._output,
+                                style=self._style, color_depth=self._color_depth)
+        try:
+            return session.prompt(_safe(prompt))
+        except KeyboardInterrupt:
+            self._print(FormattedText([("class:muted", "^C")]))
+            return ""
 
     def clear_history(self) -> None:
         self._session.history = _CommandHistory()
@@ -257,6 +545,48 @@ class _ConsoleUI:
         self._print(_safe(text, keep_newlines=True))
 
 
+def _console_input():
+    """On Windows, read decoded key records (``ReadConsoleInputW``), never VT text.
+
+    Windows Terminal/ConPTY may encode keys in win32-input-mode
+    (``CSI Vk;Sc;Uc;Kd;Cs;Rc _``). prompt_toolkit's VT reader does not decode that,
+    so typed text and Enter reached the prompt as ``[65;30;97;1;32;1_``. The native
+    reader gets the console's own key records in every mode. Elsewhere: the default.
+    """
+    if sys.platform != "win32":
+        return None
+    from prompt_toolkit.input.win32 import ConsoleInputReader, Win32Input, _Win32InputBase
+
+    class _NativeWin32Input(Win32Input):
+        def __init__(self) -> None:
+            _Win32InputBase.__init__(self)  # skip Win32Input's VT probe and VT reader
+            self._use_virtual_terminal_input = False  # raw_mode must not enable VT input
+            self.console_input_reader = ConsoleInputReader()
+
+    return _NativeWin32Input()
+
+
+_ACTIVE: _ConsoleUI | None = None
+
+
+@contextmanager
+def active(console: _ConsoleUI | None):
+    """Route consent prompts (``ask``) through ``console`` while it runs the session."""
+    global _ACTIVE
+    previous, _ACTIVE = _ACTIVE, console
+    try:
+        yield console
+    finally:
+        _ACTIVE = previous
+
+
+def ask(prompt: str) -> str:
+    """Read a confirmation: through the running console, else ``input()`` (scripts, pipes, tests)."""
+    if _ACTIVE is not None:
+        return _ACTIVE.confirm(prompt)
+    return input(prompt)
+
+
 def interactive_console(commands: dict[str, str]) -> _ConsoleUI | None:
     """Create a visual prompt only when both streams support interaction."""
     try:
@@ -265,4 +595,4 @@ def interactive_console(commands: dict[str, str]) -> _ConsoleUI | None:
         return None
     if not interactive or os.environ.get("TERM", "").strip().casefold() == "dumb":
         return None
-    return _ConsoleUI(commands)
+    return _ConsoleUI(commands, input=_console_input())

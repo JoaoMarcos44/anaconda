@@ -22,13 +22,7 @@ def git(repo: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for key in tuple(os.environ):
-        if key.upper().startswith("GIT_"):
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+def repo(tmp_path: Path) -> Path:
     directory = tmp_path / "repo"
     directory.mkdir()
     git(directory, "init", "-q")
@@ -450,3 +444,222 @@ def test_type_parameters_shadow_only_their_own_module_alias(repo, import_line, c
         lines = source.splitlines() if row["path"] == "src/paleta.py" else ["def tingir(valor):", "    return str(valor)"]
         assert row["snippet"] == lines[row["start_line"] - 1]
         assert row["oid"] == git(repo, "rev-parse", f"HEAD:{row['path']}")
+
+
+@pytest.mark.parametrize("import_line, call", [
+    ("from ..helper import complete as invoke", "invoke()"),
+    ("from .. import helper as mod", "mod.complete()"),
+])
+@pytest.mark.parametrize("local", [False, True])
+def test_relative_search_ignores_alias_from_another_source_root(repo, import_line, call, local):
+    source = "shop/api/main.py"
+    write(repo, source, f"{import_line}\n\ndef route_needle():\n    return {call}\n")
+    write(repo, "src/shop/helper.py", "def complete():\n    return 99\n")
+    if local:
+        write(repo, "shop/helper.py", "def complete():\n    return 2\n")
+    commit(repo)
+
+    result = search(repo, "route_needle")
+    relations = [edge for row in result["results"] for edge in row["relations"]]
+    assert relations == ([{"kind": "calls", "source_path": source, "source_line": 4,
+                           "target_path": "shop/helper.py", "target_line": 1}] if local else [])
+    assert result["coverage"]["unresolved_calls"] == int(not local)
+    assert all(row["path"] != "src/shop/helper.py" for row in result["results"])
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_absolute_search_keeps_source_root_alias_only_when_unique(repo, local):
+    write(repo, "shop/api/main.py", "from shop.helper import complete\ndef route_needle(): return complete()\n")
+    write(repo, "src/shop/helper.py", "def complete(): return 99\n")
+    if local:
+        write(repo, "shop/helper.py", "def complete(): return 2\n")
+    commit(repo)
+
+    result = search(repo, "route_needle")
+    paths = [edge["target_path"] for row in result["results"] for edge in row["relations"]]
+    assert paths == ([] if local else ["src/shop/helper.py"])
+    assert result["coverage"]["unresolved_calls"] == int(local)
+
+
+def test_search_does_not_assume_a_child_of_an_ambiguous_import(repo):
+    write(repo, "main.py", "from shop import helper\ndef route_needle(): return helper.complete()\n")
+    write(repo, "shop.py", "helper = None\n")
+    write(repo, "shop/__init__.py", "")
+    write(repo, "shop/helper.py", "def complete(): return 1\n")
+    commit(repo)
+
+    result = search(repo, "route_needle")
+    assert result["coverage"]["unresolved_calls"] == 1
+    assert not any(row["relations"] for row in result["results"])
+
+
+@pytest.mark.parametrize("imports, body, targets", [
+    ("import shop.core.price", "return shop.core.price.complete()", ["src/shop/core/price.py"]),
+    ("import shop.core.price", "return shop.complete()", []),
+    ("import shop.core.price", "return shop.other.price.complete()", []),
+    ("import shop.core.price as calc", "return calc.complete()", ["src/shop/core/price.py"]),
+    ("import shop.core.price as calc", "return shop.core.price.complete()", []),
+    ("import shop.core.price as calc", "return calc.price.complete()", []),
+    ("import shop.core.price\nimport shop.other.price",
+     "return shop.other.price.complete() + shop.core.price.complete()",
+     ["src/shop/core/price.py", "src/shop/other/price.py"]),
+    ("import shop.core.price\nshop = None", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core = None", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core.price = None", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core.price.complete = other", "return shop.core.price.complete()", []),
+    ("import shop.core.price", "shop.core.price.complete = other\n    return shop.core.price.complete()", []),
+    ("import shop.core.price\nshop.core.price.tax = 3", "return shop.core.price.complete()", ["src/shop/core/price.py"]),
+    ("import shop\nimport shop.core.price", "return shop.core.price.complete()", ["src/shop/core/price.py"]),
+    ("import shop.core.price", "shop = None\n    return shop.core.price.complete()", []),
+    ("import shop.core.price", "return [shop.core.price.complete() for shop in itens]", []),
+    ("import shop.core.price", "return [shop for shop in shop.core.price.complete()]", ["src/shop/core/price.py"]),
+    ("import shop.core.price\nfrom x import *", "return shop.core.price.complete()", []),
+    ("import shop.core.price\nfrom x import shop", "return shop.core.price.complete()", []),
+])
+def test_dotted_module_calls_require_the_exact_unshadowed_import(repo, imports, body, targets):
+    write(repo, "src/main.py", f"{imports}\n\ndef route_needle():\n    {body}\n")
+    write(repo, "src/shop/__init__.py", "")
+    write(repo, "src/shop/core/price.py", "def complete(): return 1\n")
+    write(repo, "src/shop/other/price.py", "def complete(): return 2\n")
+    commit(repo)
+    result = search(repo, "route_needle", "src")
+    relations = [edge for hit in result["results"] for edge in hit["relations"]]
+    assert sorted(edge["target_path"] for edge in relations) == targets
+    assert result["coverage"]["unresolved_calls"] == body.count("complete()") - len(targets)
+
+
+def test_dotted_module_rejects_an_ambiguous_package(repo):
+    write(repo, "main.py", "import shop.helper\ndef route_needle(): return shop.helper.complete()\n")
+    write(repo, "shop.py", "helper = None\n")
+    write(repo, "shop/__init__.py", "")
+    write(repo, "shop/helper.py", "def complete(): return 1\n")
+    commit(repo)
+    result = search(repo, "route_needle")
+    assert result["coverage"]["unresolved_calls"] == 1
+    assert not any(row["relations"] for row in result["results"])
+
+
+@pytest.mark.parametrize("body, confirmed_lines", [
+    ("from .helper import complete as f\n    return f()", [4]),
+    ("import src.helper as f\n    return f.complete()", [4]),
+    ("import src.helper\n    return src.helper.complete()", [4]),
+    ("from . import helper as f\n    return f.complete()", [4]),
+    ("from .helper import complete as f; return f()", [3]),
+    ("f(); from .helper import complete as f; return f()", [3]),
+    ("f(); from .helper import complete as f", []),
+    ("return f()\n    from .helper import complete as f", []),
+    ("from .other import complete as f\n    return f()", []),
+    ("from .helper import complete as f\n    f = other\n    return f()", []),
+    ("from . import helper as f\n    f.complete = other\n    return f.complete()", []),
+    ("from .helper import complete as f\n    return [f() for f in items]", []),
+    ("from .helper import complete as f\n    return [v for f in f()]", [4]),
+    ("if enabled:\n        from .helper import complete as f\n    return f()", []),
+    ("import src.other\n    return src.helper.complete()", []),
+    ("def nested():\n        from .helper import complete as f\n        return f()\n    return nested", []),
+])
+def test_local_imports_must_precede_the_call_and_keep_the_binding(repo, body, confirmed_lines):
+    write(repo, "src/main.py", f"import src.helper\nasync def route_needle():\n    {body}\n")
+    write(repo, "src/helper.py", "def complete(): return 42\n")
+    commit(repo)
+    report = search(repo, "route_needle", "src")
+    assert [rel for row in report["results"] for rel in row["relations"]] == [
+        {"kind": "calls", "source_path": "src/main.py", "source_line": line,
+         "target_path": "src/helper.py", "target_line": 1} for line in confirmed_lines
+    ]
+    assert report["coverage"]["unresolved_calls"] == report["coverage"]["examined_calls"] - len(confirmed_lines)
+
+
+@pytest.mark.parametrize("import_line, expression", [
+    ("from shop.core.helper import complete", "complete()"),
+    ("from shop.core import helper", "helper.complete()"),
+    ("import shop.core.helper", "shop.core.helper.complete()"),
+])
+@pytest.mark.parametrize("collision", ["shop.py", "shop/core.py", None])
+def test_from_import_checks_the_whole_package(repo, import_line, expression, collision):
+    write(repo, "main.py", f"{import_line}\ndef route_needle(): return {expression}\n")
+    write(repo, "shop/core/helper.py", "def complete(): return 42\n")
+    if collision:
+        write(repo, collision, "value = 42\n")
+    commit(repo)
+    report = search(repo, "route_needle")
+    assert report["coverage"]["relations"] == int(collision is None)
+    assert report["coverage"]["unresolved_calls"] == int(collision is not None)
+
+
+def test_session_reuses_search_analysis_without_reusing_query_results(repo, tmp_path, monkeypatch):
+    from anaconda_harness import retrieval, terminal
+
+    write(repo, "src/fees.py", "def total(): return 17\n")
+    write(repo, "src/cart.py", "from .fees import total as fee\ndef checkout(): return fee()\n")
+    commit(repo)
+    queries = ("calls:checkout", "callers:total", "checkout", "total", "missing", "calls:checkout")
+    gold = {query: search(repo, query, "src") for query in queries}
+    parsed = []
+    real_parse = retrieval.parse_source
+
+    def record(source):
+        parsed.append(source)
+        return real_parse(source)
+
+    monkeypatch.setattr(retrieval, "parse_source", record)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+
+    def query_console(query):
+        return session.run_cli([f"--repo={repo}", "--scope=src", "--authorized", f"--search={query}"])
+
+    for query in queries:
+        result = query_console(query)
+        assert result == gold[query]
+        result["results"].clear()
+    assert len(parsed) == 2
+    session.execute("/limpar")
+    assert query_console(queries[0]) == gold[queries[0]] and len(parsed) == 4
+    write(repo, "src/cart.py", "def checkout(): return 3\n")
+    commit(repo)
+    assert not query_console("callers:total")["results"]
+
+
+def test_search_reuse_does_not_keep_imports_from_a_newly_withheld_file(repo, tmp_path, monkeypatch):
+    from anaconda_harness import retrieval, terminal
+
+    write(repo, "src/fees.py", "def total(): return 17\n")
+    write(repo, "src/cart.py", "from .fees import total as fee\ndef checkout(): return fee()\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    args = [f"--repo={repo}", "--scope=src", "--authorized", "--search=callers:total"]
+    initial = session.run_cli(args)
+    assert initial["coverage"]["relations"] == 1
+    with monkeypatch.context() as changed:
+        changed.setattr(retrieval, "privacy_flags", lambda files: ["fixture"] if "src/fees.py" in files else [])
+        assert session.run_cli(args) == search(repo, "callers:total", "src")
+        assert not session.run_cli(args)["results"]
+    assert session.run_cli(args) == initial
+
+
+def test_search_reuses_only_the_still_visible_subset(repo, tmp_path, monkeypatch):
+    from anaconda_harness import retrieval, terminal
+
+    write(repo, "src/fees.py", "def total(): return 17\n")
+    write(repo, "src/extra.py", "def extra_total(): return 22\n")
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
+    args = [f"--repo={repo}", "--scope=src", "--authorized", "--search=total"]
+    checked, parsed = [], []
+    real_parse = retrieval.parse_source
+
+    def record(source):
+        parsed.append(source)
+        return real_parse(source)
+
+    def privacy(files):
+        path, = files
+        checked.append(path)
+        return ["fixture"] if path == "src/extra.py" else []
+
+    monkeypatch.setattr(retrieval, "parse_source", record)
+    monkeypatch.setattr(retrieval, "privacy_flags", privacy)
+    for _ in range(3):
+        rows = session.run_cli(args)["results"]
+        assert rows and all(r["path"] == "src/fees.py" for r in rows)
+    assert checked == ["src/extra.py", "src/fees.py"] * 3
+    assert parsed == ["def total(): return 17\n"]

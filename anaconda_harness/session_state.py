@@ -13,6 +13,7 @@ from review_ledger.storage import MIN_SQLITE_VERSION, now
 
 from . import policy, snapshot
 from .ledger import _store
+from .privacy import privacy_flags
 from .reader import _safe_path
 from .review import validate_settings
 
@@ -53,7 +54,7 @@ def _head(root: Path, scope: str, env: dict[str, str], deadline: float) -> str:
         try:
             snapshot._run(root, ["cat-file", "-e", f"{commit}:{scope}"], env, deadline)
         except ValueError as exc:
-            raise ValueError("scope is absent or unavailable in HEAD") from exc
+            raise ValueError("A pasta ou arquivo do escopo não existe ou está indisponível no último commit (HEAD).") from exc
     return commit
 
 
@@ -84,12 +85,19 @@ def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, co
     return {"path": path, "next_line": line, "commit": commit}
 
 
+def _valid_objective(text: object) -> bool:
+    return (isinstance(text, str) and 0 < len(text) <= 240 and text == text.strip()
+            and text.isprintable() and not privacy_flags({"objective": text}))
+
+
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
                skill: str | None = None, slice_line: int | None = None, use_sources: bool = True,
                include_config: bool = False, investigation_id: str | None = None,
-               page: dict | None = None) -> dict:
-    """Atomically replace one repository's operator state without saving source text."""
+               page: dict | None = None, objective: str | None = None) -> dict:
+    """Save local state and an optional operator objective. An empty objective clears it."""
+    if objective not in (None, "") and not _valid_objective(objective):
+        raise ValueError("Use um objetivo local de até 240 caracteres em uma linha, sem dados sensíveis.")
     scope = _validate(scope, budget_tokens, audit_id, slice_line)
     validate_settings(provider, model, blue, skill)
     if type(include_config) is not bool:
@@ -122,7 +130,7 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
             provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER,
             use_sources INTEGER NOT NULL DEFAULT 1, include_config INTEGER NOT NULL DEFAULT 0,
-            investigation_id TEXT, read_path TEXT, read_next_line INTEGER
+            investigation_id TEXT, read_path TEXT, read_next_line INTEGER, objective TEXT
         )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
         if "blue" not in columns:
@@ -143,20 +151,27 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN read_path TEXT")
         if "read_next_line" not in columns:
             conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN read_next_line INTEGER")
+        if "objective" not in columns:
+            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN objective TEXT")
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
-             blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line,
+             objective)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
                 provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
                 use_sources=excluded.use_sources, include_config=excluded.include_config,
                 investigation_id=excluded.investigation_id, read_path=excluded.read_path,
-                read_next_line=excluded.read_next_line""",
+                read_next_line=excluded.read_next_line,
+                objective=CASE WHEN ? AND commit_id=excluded.commit_id AND scope=excluded.scope
+                                    AND investigation_id IS excluded.investigation_id
+                               THEN objective ELSE excluded.objective END""",
             (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
              int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id,
-             page["path"] if page else None, page["next_line"] if page else None))
+             page["path"] if page else None, page["next_line"] if page else None,
+             objective or None, objective is None))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": use_sources,
@@ -237,6 +252,7 @@ def _read(data_dir: Path, root: Path) -> dict:
             **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources),
             **({"slice_line": slice_line} if slice_line is not None else {}),
             **({"investigation_id": investigation_id} if investigation_id is not None else {}),
+            **({"_objective": row["objective"]} if "objective" in row.keys() else {}),
             **({"_page": {"path": row["read_path"], "next_line": row["read_next_line"], "commit": commit}}
                if "read_path" in row.keys() and "read_next_line" in row.keys() else {})}
 
@@ -248,6 +264,7 @@ def resume(data_dir: Path, repo: Path) -> dict:
     _check_scope(data_dir, location, root, state["scope"])
     current = _head(root, state["scope"], env, deadline)
     page = state.pop("_page", None)
+    objective = state.pop("_objective", None)
     result = {**state, "current_commit": current, "stale": current != state["commit"]}
     if not result["stale"]:
         page = _valid_page(data_dir, location, root, state["scope"], page, current)
@@ -263,4 +280,6 @@ def resume(data_dir: Path, repo: Path) -> dict:
             elif case["status"] in {"active", "paused"}:
                 result.update(investigation_hypothesis=case.get("hypothesis", ""),
                               investigation_next_action=case.get("next_action", ""))
+    if not result["stale"] and not result.get("investigation_stale") and _valid_objective(objective):
+        result["objective"] = objective
     return result
