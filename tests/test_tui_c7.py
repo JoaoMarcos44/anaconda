@@ -25,7 +25,7 @@ def git(repo, *args) -> str:
 
 
 class FakeWaiting:
-    """Records the snake's labels and when it starts and stops."""
+    """Records the crow's labels and when it starts and stops."""
     events: list = []
 
     def __init__(self, label, **kw):
@@ -44,7 +44,7 @@ class FakeWaiting:
 
 
 @pytest.fixture
-def snake(monkeypatch):
+def crow(monkeypatch):
     FakeWaiting.events = []
     monkeypatch.setattr(motion, "Waiting", FakeWaiting)
     return FakeWaiting.events
@@ -111,7 +111,7 @@ def _failed(*_args):
             {"testes": {"codigo": 1, "saida": output, "tempo": 1.5, "estourou_prazo": False}})
 
 
-def test_rejected_apply_shows_situation_output_and_next_step(environment, monkeypatch, capsys, snake):
+def test_rejected_apply_shows_situation_output_and_next_step(environment, monkeypatch, capsys, crow):
     session, patch_id = environment
     responses(monkeypatch, ["sim", implementation.short_id(patch_id)])
     monkeypatch.setattr(implementation, "verify_after_review", _failed)
@@ -125,14 +125,14 @@ def test_rejected_apply_shows_situation_output_and_next_step(environment, monkey
     assert "FIM\\u001b[2J" in out and "\x1b" not in out
 
 
-def test_apply_runs_the_reviewed_tests_under_the_snake_after_confirming(environment, monkeypatch, snake):
+def test_apply_runs_the_reviewed_tests_under_the_crow_after_confirming(environment, monkeypatch, crow):
     session, patch_id = environment
     order = []
     queued = iter(["sim", implementation.short_id(patch_id)])
     monkeypatch.setattr("builtins.input", lambda prompt: order.append("input") or next(queued))
     monkeypatch.setattr(patch_ui, "_interactive", lambda: True)
     monkeypatch.setattr(implementation, "verify_after_review",
-                        lambda *a: (order.append(("testes", list(snake))), ([], {}))[1])
+                        lambda *a: (order.append(("testes", list(crow))), ([], {}))[1])
     monkeypatch.setattr(implementation, "apply", lambda *a, **k: order.append("aplicar"))
     patch_ui.handle_patch(session, "/aplicar", patch_id)
     assert order[:2] == ["input", "input"]
@@ -140,14 +140,14 @@ def test_apply_runs_the_reviewed_tests_under_the_snake_after_confirming(environm
     assert order[3] == "aplicar"
 
 
-def test_implement_asks_the_provider_under_the_snake(monkeypatch, snake, capsys):
+def test_implement_asks_the_provider_under_the_crow(monkeypatch, crow, capsys):
     preparation = SimpleNamespace(root="repo", commit="c" * 40, bytes=10, estimated_tokens=3, tests=(),
                                   targets=("calc.py",), mapping=("calc.py",), location="repo")
     monkeypatch.setattr(implementation, "prepare", lambda *a, **k: preparation)
     calls = []
 
     def implement(*a, **k):
-        calls.append(list(snake))
+        calls.append(list(crow))
         return SimpleNamespace(patch_id="patch_" + "a" * 32, state="VALIDADO", response=None, reasons=(), diff=DIFF,
                                tests=None)
     monkeypatch.setattr(implementation, "implement", implement)
@@ -357,7 +357,7 @@ def _answer(text="Veja src/a.py:12.\n```\ncodigo()\n```", **extra):
             "provider_execution": {"evaluation_status": "inconclusive"}, **extra}
 
 
-def test_rich_answer_has_header_code_indent_footer_and_short_repeat_warning(monkeypatch, capsys, rich_tty, snake):
+def test_rich_answer_has_header_code_indent_footer_and_short_repeat_warning(monkeypatch, capsys, rich_tty, crow):
     session = terminal.Session()
     monkeypatch.setattr(session.chat, "ask", lambda *a, **k: _answer())
     session.ask("primeira")
@@ -370,11 +370,11 @@ def test_rich_answer_has_header_code_indent_footer_and_short_repeat_warning(monk
     assert "Identidade do modelo inconclusiva nesta resposta de conversa." in first
     assert "Identidade do modelo inconclusiva nesta resposta de conversa." not in second
     assert "inconclusiva" in second
-    assert snake[0] == ("start", "Consultando Codex CLI · Ctrl+C cancela")  # item 16
+    assert crow[0] == ("start", "Consultando Codex CLI · Ctrl+C cancela")  # item 16
 
 
 @pytest.mark.parametrize("reset", ["/limpar", "/modelo gpt-y", "/provedor claude-code"])
-def test_full_identity_warning_returns_after_reset(monkeypatch, capsys, rich_tty, snake, reset):
+def test_full_identity_warning_returns_after_reset(monkeypatch, capsys, rich_tty, crow, reset):
     session = terminal.Session()
     session.ask = terminal.Session.ask.__get__(session)
     monkeypatch.setattr(terminal.Conversation, "ask", lambda *a, **k: _answer())
@@ -437,7 +437,7 @@ def test_sources_confirmation_rich_shows_size_ranges_and_scope(capsys, rich_tty,
     assert "Vale para as próximas perguntas desta conversa; /contexto off para parar." in out
 
 
-def test_later_questions_say_the_approved_sources_are_reused(monkeypatch, capsys, rich_tty, snake):
+def test_later_questions_say_the_approved_sources_are_reused(monkeypatch, capsys, rich_tty, crow):
     session = terminal.Session()
     monkeypatch.setattr(session.chat, "ask", lambda *a, **k: _answer(selected=["a.py", "b.py"]))
     session.ask("pergunta")

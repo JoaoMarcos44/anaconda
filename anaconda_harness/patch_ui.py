@@ -146,7 +146,7 @@ def _patch_title(patch_id: str, state: str) -> list:
 
 
 def _working(label: str):
-    """The snake while the provider or the tests run (rich terminal only)."""
+    """Show progress while the provider or tests run in a rich terminal."""
     return motion.Waiting(f"{label} · {motion.HINT}")
 
 

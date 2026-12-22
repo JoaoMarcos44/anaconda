@@ -1,4 +1,4 @@
-"""The snake: a waiting line for slow operations and the opening of the console.
+"""The crow in the prompt, the waiting line and the opening of the console.
 
 Motion happens only on a real terminal (rich mode) and never with ``CI``,
 ``ANACONDA_REDUCED_MOTION`` or ``ANACONDA_NO_ANIMATION`` set: reduced motion shows one
@@ -16,18 +16,18 @@ import time
 
 from . import theme
 
-BODY = "⣀⠤⠒⠉⠒⠤"
-BODY_ASCII = "~-~-~-"
+_FLIGHT = ("╲•▼•╱", "─•▼•─", "╱•▼•╲", "─•▼•─")
+_FLIGHT_ASCII = ("\\'v'/", "-'v'-", "/'v'\\", "-'v'-")
 DELAY = 0.3  # a quick operation draws nothing
 INTERVAL = 0.1  # 10 fps
 HINT = "Ctrl+C cancela"
 _MOTION_ENV = ("ANACONDA_REDUCED_MOTION", "ANACONDA_NO_ANIMATION")
 _CANCEL_SUFFIX = " · Ctrl+C cancela"
-_current: list["Waiting"] = []  # the snake on screen, if any
+_current: list["Waiting"] = []
 
 
 def announce(message: str) -> bool:
-    """Show ``message`` as the label of the snake on screen; False when there is none."""
+    """Show the message on the active progress line, if present."""
     if not _current:
         return False
     from .display import safe_text
@@ -43,17 +43,12 @@ def in_ci() -> bool:
     return bool(os.environ.get("CI", "").strip())
 
 
-def body(t: int, cells: int, unicode: bool = True) -> str:
-    """Snake body of ``cells`` cells at frame ``t``: cell i is ``W[(i - t) mod 6]``."""
-    pattern = BODY if unicode else BODY_ASCII
-    return "".join(pattern[(i - t) % len(pattern)] for i in range(cells))
-
-
-def snake(t: int, cells: int, m: theme.Mode, *, head: str = "snake") -> list[tuple[str, str]]:
-    """Body with a scale gradient from tail to head, then the head in accent."""
-    styles = theme.scales(cells)
-    return [*((f"class:{style}", char) for style, char in zip(styles, body(t, cells, m.unicode))),
-            ("class:accent", theme.glyph(head, m))]
+def crow(t: int | None, m: theme.Mode) -> str:
+    """A five-cell bird. Fold its wings at rest and keep the face still in flight."""
+    if t is None:
+        return "◢•▼•◣" if m.unicode else theme.glyph("crow", m)
+    frames = _FLIGHT if m.unicode else _FLIGHT_ASCII
+    return frames[t % len(frames)]
 
 
 def elapsed_label(seconds: float) -> str:
@@ -76,17 +71,26 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
 
     label = label.removesuffix(_CANCEL_SUFFIX)
     when = elapsed_label(elapsed)
+    bird = ("class:accent", crow(None if static else t, m))
     if static:
-        parts = [("class:accent", theme.glyph("snake", m)), ("", f"  {label}{theme.glyph('ellipsis', m)}")]
-    elif width < 24 or (when and width < 22 + len(when)):
-        parts = [("", " "), *snake(t, 3, m)] + ([("class:muted", " " + when)] if when else [])
+        parts = [bird, ("", f"  {label}{theme.glyph('ellipsis', m)}")]
     else:
+        gap = " " if width < 24 else "  "
+        parts = [("", gap), bird]
+        room = width - 1 - 2 * len(gap) - theme.cells(bird[1])
         duration = f" {theme.glyph('dot', m)} {when}" if when else ""
-        parts = [("", "  "), *snake(t, 6, m), ("", "  ")]
-        room = width - 1 - theme.cells(duration) - sum(theme.cells(text) for _, text in parts)
-        parts += _fit_fragments([("", label)], room, ellipsis="…" if m.unicode else ".")
-        if duration:
-            parts.append(("class:muted", duration))
+        label_room = room - theme.cells(duration)
+        if label_room >= min(6, theme.cells(label)):
+            parts.append(("", gap))
+            parts += _fit_fragments([("", label)], label_room, ellipsis="…" if m.unicode else ".")
+            if duration:
+                parts.append(("class:muted", duration))
+        elif when:
+            if len(when) > room:
+                minutes, seconds = divmod(int(elapsed), 60)
+                when = f"{minutes}:{seconds:02d}" if minutes else f"{seconds}s"
+            if len(when) <= room:
+                parts.append(("class:muted", gap + when))
     used = theme.cells("".join(text for _, text in parts))
     if width >= 40 and used + 2 + len(HINT) <= width and HINT not in label:  # the label may already say it
         parts += [("", " " * (width - used - len(HINT) - 1)), ("class:muted", HINT)]
@@ -94,7 +98,7 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
 
 
 class Waiting:
-    """Context manager that draws the snake while the main thread waits.
+    """Context manager that draws the crow while the main thread waits.
 
     ``with Waiting("Consultando codex"):`` — after ``delay`` a daemon thread redraws the
     line at 10 fps; on exit (also on Ctrl+C) the line is erased and the cursor shown.
@@ -134,7 +138,7 @@ class Waiting:
     def __enter__(self):
         if self.active:
             self._start = self.clock()
-            self._thread = threading.Thread(target=self._loop, name="anaconda-snake", daemon=True)
+            self._thread = threading.Thread(target=self._loop, name="anaconda-crow", daemon=True)
             try:
                 self._thread.start()
                 _current.append(self)
@@ -235,7 +239,7 @@ class Waiting:
                     self._refresh.set()
 
 
-INTRO_FRAMES = 7  # six frames of the snake, then the static rule
+INTRO_FRAMES = 7  # six frames in flight, then the static rule
 INTRO_INTERVAL = 0.06
 RULE_CELLS = 64
 
@@ -250,26 +254,23 @@ def intro_allowed(m: theme.Mode) -> bool:
 
 
 def intro_frames(width: int, m: theme.Mode) -> list[list[tuple[str, str]]]:
-    """The snake drawing the rule from left to right; the last frame is the static rule."""
-    rule = min(width, RULE_CELLS)
-    line, step = theme.glyph("rule", m), -(-rule // (INTRO_FRAMES - 1))
+    """The crow crosses the opening rule, leaving the last column free."""
+    rule = min(width - 1, RULE_CELLS)
+    line = theme.glyph("rule", m)
+    travel = rule - theme.cells(crow(0, m))
     frames = []
     for k in range(INTRO_FRAMES - 1):
-        head = min(rule - 1, k * step)
-        tail = max(0, head - 6)
-        frames.append([("class:muted", line * tail), *snake(k, head - tail, m, head="diamond")])
+        position = travel * k // (INTRO_FRAMES - 2)
+        frames.append([("class:muted", line * position), ("class:accent", crow(k, m))])
     frames.append([("class:muted", line * rule)])
     return frames
 
 
 def farewell(m: theme.Mode, commands: int, minutes: int) -> list[tuple[str, str]]:
-    """``  ⠉⠒⠤⣀◆  Até logo.  3 comandos · 12 min`` (counts omitted when zero)."""
-    tail = "⠉⠒⠤⣀" if m.unicode else "~-~-"
-    styles = theme.scales(len(tail))
+    """A perched crow and the session counts, omitting zero values."""
     counts = [f"{commands} comando{'s' if commands != 1 else ''}" if commands else "", f"{minutes} min" if minutes else ""]
     counts = f" {theme.glyph('dot', m)} ".join(item for item in counts if item)
-    shades = theme.scales(len(counts))  # the counts in the same tail-to-head gradient as the snake
-    return [("", "  "), *((f"class:{style}", char) for style, char in zip(styles, tail)),
-            ("class:accent", theme.glyph("diamond", m)), ("", "  Até logo."),
+    shades = theme.scales(len(counts))
+    return [("", "  "), ("class:accent", theme.glyph("crow", m)), ("", "  Até logo."),
             *([("", "  ")] if counts else []), *((f"class:{style}", char) for style, char in zip(shades, counts)),
             ("", "\n")]

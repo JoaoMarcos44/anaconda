@@ -517,7 +517,7 @@ def test_reduced_motion_opening_is_a_static_line(reduced, monkeypatch):
     with create_pipe_input() as pipe:
         output = _Recording()
         console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output).welcome("repo", ".", "m")
-    assert ("◆~-~-~- sem animação" in "".join(output.text)) is reduced
+    assert ("◢•▼•◣ sem animação" in "".join(output.text)) is reduced
 
 
 def test_history_closes_with_the_trail_line_in_rich_mode(project, monkeypatch, capsys, rich_tty):

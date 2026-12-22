@@ -27,7 +27,7 @@ def test_welcome_leaves_room_for_the_complete_prompt(width, provider):
     # Strip VT control sequences, including the private cursor and autowrap modes.
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream.getvalue())
     lines = text.strip().splitlines()
-    assert lines[0].startswith("🐍 ANACONDA")
+    assert lines[0].startswith("🐦‍⬛ ANACONDA")
     assert all(get_cwidth(line) <= width for line in lines)
     assert len(lines) + 1 + 5 <= 23  # space, framed input with context, toolbar
     assert any(line.strip().endswith("loja") and "…" in line for line in lines)
@@ -92,14 +92,14 @@ def test_path_hint_names_the_required_command_without_truncation(width):
 
 
 @pytest.mark.parametrize(("width", "rows"), [(24, 12), (42, 14), (80, 16)])
-def test_short_windows_keep_the_snake_and_room_for_the_prompt(width, rows):
+def test_short_windows_keep_the_crow_and_room_for_the_prompt(width, rows):
     stream = io.StringIO()
     output = Vt100_Output(stream, lambda: Size(rows=rows, columns=width))
     with create_pipe_input() as pipe:
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
         ui.welcome("loja", "src", "modelo")
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream.getvalue())
-    assert text.startswith("🐍 ANACONDA")
+    assert text.startswith("🐦‍⬛ ANACONDA")
     assert len(text.strip().splitlines()) + 6 <= rows
 
 
@@ -124,7 +124,7 @@ def test_animation_prioritizes_the_operation_and_duration_over_an_incomplete_hin
     for width in (38, 44, 55, 80):
         frame = motion.spinner_frame(3, 12, width, theme.Mode(rich=True), label)
         text = "".join(value for _, value in frame)
-        assert "🐍" in text and "12 s" in text and get_cwidth(text) < width
+        assert "•▼•" in text and "12 s" in text and get_cwidth(text) < width
         assert "Ctrl" not in text or text.endswith("Ctrl+C cancela")
         if width >= 44:
             assert "Preparando fontes Git" in text
@@ -161,10 +161,19 @@ def test_command_hints_never_cut_off_an_argument_or_leave_brackets_open(width, c
                 assert command in capsys.readouterr().out
 
 
-def test_time_and_snake_remain_visible_after_a_minute_in_a_narrow_window():
+def test_time_and_crow_remain_visible_after_a_minute_in_a_narrow_window():
     frame = motion.spinner_frame(2, 68, 24, theme.Mode(rich=True), "Indexando o commit local")
     text = "".join(value for _, value in frame)
-    assert "🐍" in text and "1 min 08 s" in text and get_cwidth(text) < 24
+    assert "•▼•" in text and "1 min 08 s" in text and get_cwidth(text) < 24
+
+
+@pytest.mark.parametrize(("width", "elapsed", "duration"), [(10, 4, "4s"), (12, 68, "1:08"), (17, 675, "11:15")])
+def test_compact_flight_keeps_elapsed_time_readable(width, elapsed, duration):
+    for tick in range(4):
+        frame = motion.spinner_frame(tick, elapsed, width, theme.Mode(rich=True), "Analisando o repositório")
+        text = "".join(value for _, value in frame)
+        assert "•▼•" in text and text.endswith(duration)
+        assert get_cwidth(text) < width
 
 
 @pytest.mark.parametrize(("command", "unit"), [("/orcamento", "bytes UTF-8"), ("/budget", "UTF-8 bytes")])
@@ -204,7 +213,7 @@ def test_continuing_after_an_initial_command_leaves_the_result_visible():
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
         ui.welcome("loja", ".", "modelo", after_command=True)
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream.getvalue())
-    assert text.startswith("🐍 ANACONDA") and len(text.strip().splitlines()) == 1
+    assert text.startswith("🐦‍⬛ ANACONDA") and len(text.strip().splitlines()) == 1
 
 
 def test_reduced_motion_keeps_the_prompt_visible_and_still_explains_cancellation(monkeypatch):

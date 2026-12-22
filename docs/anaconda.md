@@ -41,7 +41,9 @@ Em instalações Windows do piloto anteriores à correção do `WinError 32`, us
 
 ## Console interativo
 
-Ao abrir o console interativo, procure `🐍 ANACONDA` no topo. Digite junto de `🐍 ›`.
+O console abre com `🐦‍⬛ ANACONDA`. Digite junto de `◢•▼•◣ ›`. O corvo bate as
+asas enquanto há texto no campo e volta ao repouso quando você apaga a linha.
+Em janelas estreitas, o desenho fica mais compacto para dar espaço às dicas.
 A caixa cresce com a pergunta ou com as opções do Tab. Depois do Enter, só a
 linha digitada fica na tela junto da resposta. A abertura encurta caminhos longos
 pela esquerda. Na confirmação de envio, confira o caminho completo e o commit.
@@ -51,12 +53,13 @@ Em janelas estreitas, `Git on` e `Git off` mostram se a conversa usa as fontes d
 repositório. A abertura se ajusta à altura disponível. Ao passar um comando inicial
 com `--console`, o cabeçalho fica compacto para manter o resultado à vista.
 
-Em operações demoradas, a cobrinha acompanha o progresso. “Preparando fontes Git”
-e “Preparando prévia local” indicam trabalho local. A cobrinha fica oculta durante
-a confirmação de envio. Use Ctrl+C para cancelar a operação. Para manter o indicador
-parado, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o programa. O símbolo
-vira `~>` quando a codificação do terminal não aceita a cobra. Com entrada ou saída
-redirecionada ou com `TERM=dumb`, o console usa a entrada simples `anaconda>`.
+Em operações demoradas, o corvo voa junto ao indicador de progresso. “Preparando
+fontes Git” e “Preparando prévia local” indicam trabalho local. O indicador fica
+oculto durante a confirmação de envio. Use Ctrl+C para cancelar a operação.
+Para desativar as animações, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o
+programa. Em terminais sem suporte a Unicode, o corvo aparece como `('v')`.
+Com entrada ou saída redirecionada ou com `TERM=dumb`, o console usa o prompt
+simples `anaconda>`.
 Na confirmação de envio do console interativo, Enter ou Ctrl+C cancela o pedido
 e devolve o prompt, inclusive na primeira pergunta de `anaconda --console`.
 Se o comando inicial falhar, você pode corrigi-lo na mesma sessão. Quando a entrada

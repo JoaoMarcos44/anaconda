@@ -42,7 +42,7 @@ def _rich() -> bool:
 
 
 def _working(label: str):
-    """The snake while local work runs (rich terminal only; nothing in plain output or CI)."""
+    """Show local progress only on an interactive terminal outside CI."""
     return motion.Waiting(f"{label} · {motion.HINT}")
 
 
