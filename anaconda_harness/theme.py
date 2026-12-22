@@ -153,6 +153,7 @@ BAR_STYLES: dict[str, str] = {
 
 _GLYPHS: dict[str, tuple[str, str]] = {
     "bullet": ("•", "-"), "dot": ("·", "|"), "rule": ("─", "-"), "prompt": ("›", ">"),
+    "snake": ("🐍", "~>"),
     "ok": ("✓", "ok"), "error": ("✗", "x"), "warn": ("!", "!"), "info": ("•", "-"),
     "ellipsis": ("…", "..."), "marker": ("▸", ">"), "diamond": ("◆", ">"),
     "meter.full": ("█", "#"), "meter.empty": ("░", "."), "meter.left": ("▕", "["),
@@ -206,8 +207,8 @@ def _is_tty(stream) -> bool:
         return False
 
 
-def _encodes_glyphs(stream) -> bool:
-    encoding = getattr(stream, "encoding", None)
+def supports_glyphs(encoding: str | None) -> bool:
+    """Check the character set shared by text streams and prompt_toolkit outputs."""
     if not encoding:
         return True  # in-memory text streams accept any str
     try:
@@ -215,6 +216,10 @@ def _encodes_glyphs(stream) -> bool:
     except (UnicodeEncodeError, LookupError):
         return False
     return True
+
+
+def _encodes_glyphs(stream) -> bool:
+    return supports_glyphs(getattr(stream, "encoding", None))
 
 
 def mode(stream: TextIO | None = None) -> Mode:

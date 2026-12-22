@@ -49,11 +49,11 @@ def body(t: int, cells: int, unicode: bool = True) -> str:
     return "".join(pattern[(i - t) % len(pattern)] for i in range(cells))
 
 
-def snake(t: int, cells: int, m: theme.Mode) -> list[tuple[str, str]]:
+def snake(t: int, cells: int, m: theme.Mode, *, head: str = "snake") -> list[tuple[str, str]]:
     """Body with a scale gradient from tail to head, then the head in accent."""
     styles = theme.scales(cells)
     return [*((f"class:{style}", char) for style, char in zip(styles, body(t, cells, m.unicode))),
-            ("class:accent", theme.glyph("diamond", m))]
+            ("class:accent", theme.glyph(head, m))]
 
 
 def elapsed_label(seconds: float) -> str:
@@ -66,13 +66,20 @@ def elapsed_label(seconds: float) -> str:
     return f"{whole // 60} min {whole % 60:02d} s"
 
 
-def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str = "Aguardando") -> list[tuple[str, str]]:
-    """One frame of the waiting line, at most ``width`` cells (no newline)."""
+def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str = "Aguardando",
+                  *, static: bool = False) -> list[tuple[str, str]]:
+    """Keep the last column free so the terminal never wraps the status onto another line."""
     from .console_ui import _fit_fragments
+
+    def fit(parts):
+        return _fit_fragments(parts, width - 1, ellipsis="…" if m.unicode else ".")
+
+    if static:
+        return fit([("class:accent", theme.glyph("snake", m)), ("", f"  {label}{theme.glyph('ellipsis', m)}")])
     when = elapsed_label(elapsed)
     if width < 24:
         parts = [("", " "), *snake(t, 3, m)] + ([("class:muted", " " + when)] if when else [])
-        return _fit_fragments(parts, width)
+        return fit(parts)
     dot = theme.glyph("dot", m)
     parts = [("", "  "), *snake(t, 6, m), ("", "  " + label)]
     if when:
@@ -80,7 +87,7 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
     used = theme.cells("".join(text for _, text in parts))
     if width >= 40 and used + 2 + len(HINT) <= width and HINT not in label:  # the label may already say it
         parts += [("", " " * (width - used - len(HINT) - 1)), ("class:muted", HINT)]
-    return _fit_fragments(parts, width - 1)
+    return fit(parts)
 
 
 class Waiting:
@@ -102,6 +109,7 @@ class Waiting:
         self.static = reduced_motion()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._refresh = threading.Event()
         self._wait = wait or self._stop.wait
         self._drawn = self._paused = False
         self._thread: threading.Thread | None = None
@@ -110,7 +118,11 @@ class Waiting:
 
     def set_label(self, label: str) -> None:
         with self._lock:
+            if label == self.label:
+                return
             self.label = label
+            if self.static:
+                self._refresh.set()
 
     @property
     def active(self) -> bool:
@@ -126,6 +138,7 @@ class Waiting:
 
     def __exit__(self, *exc) -> None:
         self._stop.set()
+        self._refresh.set()
         if self in _current:
             _current.remove(self)
         if self._thread is not None:
@@ -142,9 +155,15 @@ class Waiting:
         try:
             if self._wait(self.delay):
                 return
-            while not self._stop.is_set():
+            while True:
+                self._refresh.clear()
+                if self._stop.is_set():
+                    return
                 self.tick()
-                if self.static or self._wait(self.interval):
+                if self.static:
+                    # A confirmation can erase the line, or still be open when the delay expires.
+                    self._refresh.wait()
+                elif self._wait(self.interval):
                     return
         except Exception:  # noqa: BLE001 - a drawing failure must never surface as a traceback
             self._give_up()
@@ -172,12 +191,9 @@ class Waiting:
         with self._lock:
             if not self.active or self._paused or self._stop.is_set() and self._thread is not None:
                 return
-            if self.static:
-                fragments = [("class:accent", theme.glyph("diamond", self.m)),
-                             ("", f"  {self.label}{theme.glyph('ellipsis', self.m)}")]
-            else:
-                fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label)
-                self._t += 1
+            fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label,
+                                      static=self.static)
+            self._t += 1
             self._erase()
             self.output.hide_cursor()
             self._write(fragments)
@@ -214,6 +230,8 @@ class Waiting:
         finally:
             with self._lock:
                 self._paused = False
+                if self.static:
+                    self._refresh.set()
 
 
 INTRO_FRAMES = 7  # six frames of the snake, then the static rule
@@ -238,7 +256,7 @@ def intro_frames(width: int, m: theme.Mode) -> list[list[tuple[str, str]]]:
     for k in range(INTRO_FRAMES - 1):
         head = min(rule - 1, k * step)
         tail = max(0, head - 6)
-        frames.append([("class:muted", line * tail), *snake(k, head - tail, m)])
+        frames.append([("class:muted", line * tail), *snake(k, head - tail, m, head="diamond")])
     frames.append([("class:muted", line * rule)])
     return frames
 
