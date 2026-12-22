@@ -8,7 +8,7 @@ the static layout (or an erased line).
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 import sys
 import threading
@@ -131,9 +131,14 @@ class Waiting:
     def __enter__(self):
         if self.active:
             self._start = self.clock()
-            _current.append(self)
             self._thread = threading.Thread(target=self._loop, name="anaconda-snake", daemon=True)
-            self._thread.start()
+            try:
+                self._thread.start()
+            except RuntimeError:  # The command can still run without a progress line.
+                self._thread = None
+                self.output = None
+            else:
+                _current.append(self)
         return self
 
     def __exit__(self, *exc) -> None:
@@ -143,13 +148,8 @@ class Waiting:
             _current.remove(self)
         if self._thread is not None:
             self._thread.join(timeout=1)
-        with self._lock:
-            if self.active:
-                try:
-                    self._erase()
-                finally:
-                    self.output.show_cursor()
-                    self.output.flush()
+        if self.active:
+            self._finish_drawing()
 
     def _loop(self) -> None:
         try:
@@ -166,18 +166,17 @@ class Waiting:
                 elif self._wait(self.interval):
                     return
         except Exception:  # noqa: BLE001 - a drawing failure must never surface as a traceback
-            self._give_up()
+            self._finish_drawing()
 
-    def _give_up(self) -> None:
-        """Stop drawing for good: erase the line and show the cursor, ignoring further errors."""
+    def _finish_drawing(self) -> None:
+        """Best-effort cleanup must not hide a cancellation or a command failure."""
         with self._lock:
             self._paused = True
-            try:
+            with suppress(Exception):
                 self._erase()
+            with suppress(Exception):
                 self.output.show_cursor()
                 self.output.flush()
-            except Exception:  # noqa: BLE001
-                pass
 
     def _width(self) -> int:
         try:
