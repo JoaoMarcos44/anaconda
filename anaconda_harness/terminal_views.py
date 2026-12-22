@@ -32,8 +32,8 @@ def _argument(value: str, *, with_line: bool = False) -> str | None:
                 value, suffix = path, colon + line
         if len(value) < 2 or value[-1] != value[0]:
             raise ValueError("Feche as aspas do argumento e tente novamente.")
-        unquoted = value[1:-1].strip()
-        return unquoted + suffix if unquoted else None
+        unquoted = value[1:-1]
+        return unquoted + suffix if unquoted.strip() else None
     return value
 
 

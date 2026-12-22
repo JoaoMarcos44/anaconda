@@ -253,7 +253,9 @@ class _ConsoleCompleter(Completer):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").casefold()
         for count, (path, kind) in enumerate(self._path_candidates(command, prefix), 1):
-            delimiter = quote or ("'" if path.startswith('"') else '"' if path.startswith("'") else "")
+            delimiter = quote
+            if not delimiter and (path.startswith(("'", '"')) or path != path.strip()):
+                delimiter = "'" if path.startswith('"') else '"'
             candidate = f"{delimiter}{path}{delimiter}{suffix}"
             yield Completion(candidate, start_position=-len(argument), display=_safe(candidate),
                              display_meta=kind)

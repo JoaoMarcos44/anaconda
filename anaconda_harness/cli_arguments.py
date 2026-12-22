@@ -239,6 +239,10 @@ def _undo_msys_words(words: list[str]) -> list[str]:
 
 def _cli_alias(words: list[str] | None) -> list[str] | None:
     """Recognize an explicit shell verb. Leave quoted sentences and option values intact."""
+    # Joining positional words for the console parser would strip significant path whitespace.
+    if (words and len(words) == 2 and words[1] != words[1].strip()
+            and command_name(words[0]) in {"/repo", "/ler", "/escopo", "/analisar", "/fatiar"}):
+        words = [words[0], f'"{words[1]}"']
     if words and len(words) > 1 and not words[0].startswith(("/", "-")):
         if english_alias(words[0]) or (command_name(words[0]) in COMMANDS and all(
                 _argument_like(word) for word in words[1:])):

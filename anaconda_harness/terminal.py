@@ -234,6 +234,7 @@ class Session:
 
     def clear_navigation(self):
         self.paths = ()
+        self.indexed_directory = "."
         self.page = None
         self.slice_line = None
         self.ast_cache = AstCache()
@@ -296,14 +297,17 @@ class Session:
         if command == "/privacidade":
             options.extend(self.review_options())
         waiting = {"/indexar": "Indexando o commit local", "/cobertura": "Conferindo a cobertura de envio"}
+        refresh_index = flags[command] == "--index"
+        if refresh_index:
+            # A failed refresh must not leave suggestions from an older commit or policy.
+            self.paths = ()
+            self.indexed_directory = "."
         with _working(waiting[command]) if command in waiting else nullcontext():
             result = self.run_cli([*options, flags[command], "--authorized"])
         if result is None:
-            if command in {"/indexar", "/cobertura"}:
-                self.paths = ()
             return
-        if command in {"/indexar", "/cobertura"}:
-            self.indexed_directory = self.repo.resolve().relative_to(result["repository"]).as_posix()
+        if refresh_index:
+            self.indexed_directory = result["scope"]
             self.paths = tuple(entry["path"] for entry in result["files"])
         if command == "/cobertura":
             old = prior_git_blobs(self.data_dir, result["repository"], self.paths)
@@ -641,6 +645,31 @@ class Session:
         self.use_sources = True
 
 
+def _initial_command(state: Session, command: tuple[str, str], console, *, authorized: bool) -> bool:
+    """Use the same consent reader as the next turn, keeping script exit codes intact."""
+    reader = nullcontext()
+    if console is not None:
+        from . import console_ui
+        reader = console_ui.active(console)
+    try:
+        with reader:
+            return state.execute_command(*command, authorized=authorized) is False
+    except EOFError:
+        raise ValueError("Entrada encerrada antes da confirmação. Envio cancelado.") from None
+    except Cancelled as exc:
+        if console is None:
+            raise
+        emit(*_error_blocks(exc, state.repo))
+    except KeyboardInterrupt:
+        if console is None:
+            raise
+        emit(Note(_CANCELLED.get(command[0], "Comando cancelado."), "warn"))
+    finally:
+        if authorized:
+            state.chat.approved = False
+    return False
+
+
 def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
@@ -676,20 +705,15 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     # Windows text pipelines can have a legacy encoding without box-drawing characters.
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():
         sys.stdout.reconfigure(errors="backslashreplace")
+    console = interactive_console(completion_commands()) if command is None or keep_open else None
     if command is not None:
         state.one_shot = not keep_open
-        try:
-            finished = state.execute_command(*command, authorized=authorized) is False
-        except EOFError:
-            raise ValueError("Entrada encerrada antes da confirmação. Envio cancelado.") from None
-        if authorized:
-            state.chat.approved = False
+        finished = _initial_command(state, command, console, authorized=authorized)
         if not keep_open and command[0] == "/retomar" and state.page:
             print("Acrescente --console ao comando retomar para manter a sessão aberta.")
         if finished or not keep_open:
             return 0
         welcome_state = repository_state(state.repo)
-    console = interactive_console(completion_commands())
     if console:
         state.clear_input_history = console.clear_history
         console.welcome(state.repo, state.scope, state.model, provider=state.provider)
