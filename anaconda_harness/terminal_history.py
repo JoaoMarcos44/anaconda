@@ -45,7 +45,8 @@ def inspect_saved(session: Session, command, arg):
         _fields(decision)
         emit(Field("Próximos estados", ", ".join(next_states(decision["state"]))))
     elif command == "/historico":
-        rows = history(session.data_dir, root, directory=session.repo, include_selection=True)
+        rows = history(session.data_dir, root, directory=session.repo, include_selection=True,
+                       include_rule_ids=_rich())
         if not rows:
             emit(Note("Nenhuma auditoria encontrada para este repositório.", "info"),
                  *([Line(_cli(_EMPTY["/historico"], session.one_shot), "muted")] if _rich() else []))
