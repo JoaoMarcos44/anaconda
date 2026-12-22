@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sys
 
@@ -22,13 +23,23 @@ def _interactive() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
+_TEST_OPTION = re.compile(r"\s*--(?:testes|tests)=(\S*)\s?")
+
+
 def _split_tests(arg: str) -> tuple[tuple[str, ...], str]:
-    parts, tests = arg.split(), []
-    while parts and parts[0].startswith(("--testes=", "--tests=")):
-        tests.extend(t for t in parts.pop(0).partition("=")[2].split(",") if t)
-    if not parts:
+    """Consume only the leading options and their separator. Keep code examples verbatim."""
+    tests = []
+    position = 0
+    while option := _TEST_OPTION.match(arg, position):
+        targets = option[1].split(",")
+        if not all(targets):
+            raise ValueError("Alvo de teste inválido. Use --testes=CAMINHO[,CAMINHO].")
+        tests.extend(targets)
+        position = option.end()
+    request = arg[position:]
+    if not request.strip():
         raise ValueError("Use /implementar [--testes=CAMINHO[,CAMINHO]] TEXTO.")
-    return tuple(tests), " ".join(parts)
+    return tuple(tests), request
 
 
 def _rich_summary(session, preparation) -> None:

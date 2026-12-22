@@ -395,11 +395,14 @@ def _patch_command(args, command):
     if args.yes_i_reviewed is not None and (name != "/aplicar"
                                             or not re.fullmatch(r"patch_[0-9a-f]{32}", args.yes_i_reviewed)):
         raise ValueError("--yes-i-reviewed se aplica somente a anaconda aplicar e exige o ID completo do patch.")
-    if name == "/implementar" and not args.console:
-        if not args.authorized or args.repo is None or not args.scope:
+    if name == "/implementar":
+        if (not args.console and not args.authorized) or (args.authorized and (args.repo is None or not args.scope)):
             raise ValueError("Para pedir um patch pela CLI, informe --repo, --scope e --authorized. Nada foi enviado.")
+        if any(re.search(r"\s", target) for target in args.testes or ()):
+            raise ValueError("Alvo de teste inválido: espaços em branco não são permitidos.")
         prefix = " ".join(f"--testes={target}" for target in args.testes or ())
-        return name, f"{prefix} {command[1]}".strip()
+        if prefix:
+            return name, f"{prefix} {command[1]}"
     return command
 
 

@@ -233,7 +233,8 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     if command == "/perguntar" and value:
         session.ask(value, authorized=authorized)
         return
-    arg = _argument(value, with_line=command in {"/ler", "/fatiar"})
+    # A patch request is free text. Its opening quote may be part of a code example.
+    arg = value if command == "/implementar" else _argument(value, with_line=command in {"/ler", "/fatiar"})
     if not arg and param and (value or not param.startswith("[")):
         if command == "/estado":
             raise ValueError("Use /estado ID_DO_ACHADO (veja /achados).")
