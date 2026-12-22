@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import report_ui, theme
+from .commands import AUDIT_PREFIX
 from .display import safe_text as _safe
 from .inspection import export_report, history, inspect_report, repository_report, require_finding_directory
 from .snapshot import repository_root
@@ -169,7 +170,7 @@ def latest_audit(session: Session) -> str | None:
 def resolve_audit_argument(session: Session, arg: str) -> str:
     """Expand a copied screen ID only when unique within the authorized directory."""
     text, *rest = arg.split(maxsplit=1)
-    match = re.fullmatch(r"(audit_[0-9a-f]{8,31})(?:…|\.{3})?", text)
+    match = AUDIT_PREFIX.fullmatch(text)
     if not match:
         return arg
     rows = history(session.data_dir, repository_root(session.repo), limit=2, directory=session.repo,

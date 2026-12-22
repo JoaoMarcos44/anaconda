@@ -1,6 +1,10 @@
 """Resolve the analysis a user can see, using real Git history and the local ledger."""
+import subprocess
+import sys
+
 import pytest
 
+from anaconda_harness.commands import parse_command
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.inspection import history
 from anaconda_harness.terminal import Session
@@ -65,3 +69,21 @@ def test_short_id_outside_the_selected_repository_or_directory_is_not_available(
         with pytest.raises(ValueError, match="ID de análise não encontrado"):
             session.execute(f"/relatorio {short}")
         assert session.audit_id is None
+
+
+def test_findings_with_a_copied_id_stays_local_without_a_slash(project):
+    repo, profile = project
+    session = Session(repo=repo, data_dir=profile)
+    session.execute("/analisar src")
+    selected = session.audit_id
+    short = selected[:14] + "…"
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "anaconda_harness", "achados", short, "--repo", str(repo),
+         "--ledger-dir", str(profile)], cwd=repo, input="", capture_output=True,
+        text=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert selected in result.stdout
+    for reference in (short, selected[:14], selected[:14] + "...", selected):
+        assert parse_command(f"achados {reference}") == ("/findings", reference)
+    assert parse_command(f"achados de {short} são relevantes?") is None
