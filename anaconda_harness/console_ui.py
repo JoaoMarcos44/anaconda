@@ -438,8 +438,17 @@ class _ConsoleUI:
             words = text.split(maxsplit=1)
             name = command_name(words[0])
             alias = english_alias(words[0])
-            if alias and parse_command(text) is None:
-                name = alias = None
+            if name in COMMANDS or name == "/anaconda":
+                # The first word alone cannot distinguish "achados" from "achados importantes?".
+                try:
+                    parsed = parse_command(text)
+                except ValueError:
+                    pass  # Incomplete or shell-only command: keep the local hints below.
+                else:
+                    if parsed is None or (parsed[0] == "/perguntar" and parsed[1]):
+                        name = alias = None
+                    else:
+                        name = parsed[0]
             if alias:
                 _, param, description = ENGLISH_COMMANDS[alias]
                 parts = [("", " "), ("class:bottom-toolbar.key", alias), ("", f" {param}"), sep, ("", description)]
@@ -458,7 +467,7 @@ class _ConsoleUI:
             elif action := rsi_shell_action(name, words[1] if len(words) == 2 else ""):
                 parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
                          ("", "execute no terminal ")]
-            elif text.startswith(("/", "-")):
+            elif name and text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
                 if matches:
                     parts = [("", " "), ("class:bottom-toolbar.key", "Tab"), ("", " completar"), sep,

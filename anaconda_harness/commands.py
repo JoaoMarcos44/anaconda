@@ -155,7 +155,7 @@ KEYS_HELP = (
 
 
 FIRST_STEPS = (
-    ("/login entrar", "1. entre com sua conta ChatGPT pelo Codex (só na primeira vez)"),
+    ("/login entrar", "1. entre no ChatGPT pelo Codex (só na primeira vez)"),
     ("/analisar", "2. faça uma checagem rápida de erros comuns, sem enviar nada"),
     ("/perguntar TEXTO", "3. ou simplesmente digite uma pergunta sobre o código"),
     ("/ajuda", "ver todos os comandos, com exemplos"),
