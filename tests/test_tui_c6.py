@@ -197,6 +197,23 @@ def test_one_shot_hints_name_the_cli(clean, monkeypatch, capsys, rich_tty, no_se
     assert "/analisar" not in capsys.readouterr().out
 
 
+def test_one_shot_findings_hint_opens_the_full_list(tmp_path, monkeypatch, capsys, rich_tty, no_send):
+    repo, _ = _repo(tmp_path, {"app.py": "def f(x):\n" + "    assert x\n" * 16})
+    monkeypatch.chdir(repo)
+    assert cli.main(["analisar"]) == 0
+    output = " ".join(capsys.readouterr().out.split())
+    hint = re.search(r"… e mais 1 achado — anaconda (achados audit_[0-9a-f]{32})", output)
+    assert hint, output
+    assert cli.main(hint[1].split()) == 0
+    assert "▸ Achados  16 · 16 baixos" in capsys.readouterr().out
+
+
+def test_report_rich_uses_singular_for_one_remaining_finding(tmp_path, monkeypatch, capsys, rich_tty, no_send):
+    repo, profile = _repo(tmp_path, {"app.py": "def f(x):\n" + "    assert x\n" * 11})
+    out = _console([f'/repo "{repo}"', "/analisar", "/relatorio"], profile, monkeypatch, capsys)
+    assert "… e mais 1 achado — /exportar" in " ".join(out.split())
+
+
 # ---------------------------------------------------------------- item 8: /lentes auto
 
 
