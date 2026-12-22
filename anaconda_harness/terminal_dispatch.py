@@ -238,6 +238,8 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         if command == "/estado":
             raise ValueError("Use /estado ID_DO_ACHADO (veja /achados).")
         raise ValueError(f"Use {command} {shown_param(command)}.")
+    if arg and param.lstrip("[").startswith("AUDIT_ID"):
+        arg = terminal_history.resolve_audit_argument(session, arg)
     if param.startswith("[AUDIT_ID") and not arg:
         arg = session.audit_id
         # A new console session reuses the last analysis; a one-shot command keeps its error (and exit code).

@@ -124,7 +124,12 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/doctor` | Verificar o ambiente local e a disponibilidade dos executáveis. |
 | `/implementar TEXTO`, `/patches`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Pedir e validar estaticamente um patch sem executá-lo, listar os patches, revisar e testar um patch `VALIDADO` antes de aplicá-lo na árvore de trabalho com dupla confirmação e sem commit, ou descartá-lo. [Guia do auto-RSI](auto-rsi.md) |
 
-Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada. Para selecionar outra auditoria do repositório, use `/historico` e `/findings AUDIT_ID`.
+Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada.
+Sem análise ativa nem caso selecionado, `/achados` e `/relatorio` recuperam a análise
+mais recente do escopo atual, mesmo quando ela já saiu das 20 linhas de `/historico`.
+Para escolher outra, copie o ID exibido em `/historico` e use `/achados AUDIT_ID`.
+O console aceita o formato abreviado, como `audit_1a2b3c4d…`, com ou sem reticências,
+quando ele identifica uma única análise no diretório autorizado.
 
 Cada linha de `/historico` mostra o estado de seleção registrado: parcial, escopo selecionado ou não informado. Escopo selecionado não garante uma revisão integral. O estado não informado inclui auditorias antigas e valores ausentes ou inválidos; ele não permite concluir qual foi a cobertura.
 

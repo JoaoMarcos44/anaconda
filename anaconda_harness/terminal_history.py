@@ -161,14 +161,26 @@ def _history_blocks(session: Session, rows: list) -> list:
 def latest_audit(session: Session) -> str | None:
     """The newest analysis of this repository for the selected scope (a new session has none in memory)."""
     try:
-        rows = history(session.data_dir, repository_root(session.repo), limit=20, directory=session.repo)
+        rows = history(session.data_dir, repository_root(session.repo), limit=1, directory=session.repo,
+                       scope=session.scope)
     except (LedgerError, ValueError, OSError):
         return None
-    for row in rows:
-        scope = str(row.get("scope") or ".")
-        if session.scope == "." or scope == session.scope or scope.startswith(session.scope + "/"):
-            return row["audit_id"]
-    return None
+    return rows[0]["audit_id"] if rows else None
+
+
+def resolve_audit_argument(session: Session, arg: str) -> str:
+    """Expand a copied screen ID only when unique within the authorized directory."""
+    text, *rest = arg.split(maxsplit=1)
+    match = re.fullmatch(r"(audit_[0-9a-f]{8,31})(?:…|\.{3})?", text)
+    if not match:
+        return arg
+    rows = history(session.data_dir, repository_root(session.repo), limit=2, directory=session.repo,
+                   audit_prefix=match[1])
+    if not rows:
+        raise ValueError(f"ID de análise não encontrado: {match[1]}.")
+    if len(rows) > 1:
+        raise ValueError(f"ID de análise ambíguo: {match[1]}. Use mais dígitos ou o ID completo.")
+    return " ".join([rows[0]["audit_id"], *rest])
 
 
 def _decision_parts(arg: str) -> list[str]:
