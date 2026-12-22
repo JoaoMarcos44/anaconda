@@ -5,7 +5,8 @@ Usage: ab_lentes.py ROOT OUTPUT.json
 Read casos.jsonl and gabarito.jsonl. Match the CLI path through lenses.select and lenses.focus.
 Use case-relative POSIX paths to avoid disclosing case IDs. Decode UTF-8 without translating
 line endings. Unlike the product inventory, this benchmark rejects invalid UTF-8 and does
-not enforce file size or binary filters.
+not enforce file size or binary filters. Manifest paths must be relative to the selected
+dataset; file links and linked directories inside that dataset are rejected.
 
 A positive case is a hit if the expected family was selected. Coverage also counts an index
 fallback. Extra lenses exclude the expected family on positives and include all selections
@@ -15,12 +16,13 @@ divides hits by total selections. Recall divides hits by positives. F1 is their 
 import argparse
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import statistics
 import sys
 from dataclasses import dataclass
 
 from anaconda_harness import lenses
+from anaconda_harness.contained_files import regular_file
 
 
 FAMILY_LENS = {
@@ -62,8 +64,9 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 def _neutral_key(ident: str, relative: str) -> str:
     """Use case-relative paths and reject files outside the case directory."""
-    parts = PurePosixPath(relative.replace("\\", "/")).parts
-    if ident not in parts[:-1] or ".." in parts:
+    path = PurePosixPath(relative.replace("\\", "/"))
+    parts = path.parts
+    if path.is_absolute() or PureWindowsPath(relative).drive or ident not in parts[:-1] or ".." in parts:
         raise ValueError(f"Caso {ident!r}: {relative!r} está fora da pasta do caso.")
     rest = parts[parts.index(ident) + 1:]
     if ident in rest:
@@ -72,15 +75,22 @@ def _neutral_key(ident: str, relative: str) -> str:
 
 
 def _read_files(root: Path, ident: str, relative_paths: list[str]) -> dict[str, str]:
+    # The selected dataset is trusted; no component supplied by its manifest may be a link.
+    root = root.resolve(strict=True)
     files = {}
     for relative in relative_paths:
         key = _neutral_key(ident, relative)
-        path = root / relative
-        if not path.is_file():
-            raise ValueError(f"Arquivo ausente no caso {ident!r}: {relative}")
         if key in files:
             raise ValueError(f"Caso {ident!r}: caminho neutro repetido {key!r}.")
-        files[key] = path.read_bytes().decode("utf-8")
+        path = root.joinpath(*PurePosixPath(relative.replace("\\", "/")).parts)
+        try:
+            with regular_file(path) as stream:
+                content = stream.read()
+        except FileNotFoundError as exc:
+            raise ValueError(f"Arquivo ausente no caso {ident!r}: {relative!r}") from exc
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Caso {ident!r}: {relative!r} exige arquivo regular e diretórios sem links.") from exc
+        files[key] = content.decode("utf-8")
     return files
 
 

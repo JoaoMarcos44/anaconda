@@ -300,7 +300,7 @@ def resolve(path, unresolved, entries, scope):
 
 def _in_time(deadline):
     """A dependency analysis past its deadline stops; callers already treat ValueError as "no dependencies"."""
-    if deadline is not None and time.monotonic() > deadline:
+    if deadline is not None and time.monotonic() >= deadline:
         raise ValueError("Análise de dependências excedeu o tempo.")
 
 
@@ -308,11 +308,12 @@ def _mentions(source, symbol):
     return all(re.search(rf"(?<![\w$]){re.escape(part)}(?![\w$])", source) for part in symbol.split("."))
 
 
-def _checks(found, files, private, package):
+def _checks(found, files, private, package, deadline=None):
     """Options worth proving; an unreadable or private option leaves its reason when nothing else proves."""
     checks, reasons = [], [NOT_FOUND] * len(found)
     for number, item in enumerate(found):
         for (option, symbol), stage in zip(item.options, item.stages):
+            _in_time(deadline)
             text = files.get(option)
             if text is None or option in private:
                 reasons[number] = UNREADABLE if text is None else PRIVATE
@@ -331,6 +332,7 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
     constant is sent only when it is within reach: named in `question`, used by a dependency already sent, or
     referenced anywhere in the cited file outside its imports (a sibling function counts).
     """
+    _in_time(deadline)
     extras = imported_values(path, source, unresolved)
     found, omitted = resolve(path, [*unresolved, *extras], index.entries, index.scope)
     extra = {(item.name, item.kind) for item in extras}
@@ -341,8 +343,9 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
     _in_time(deadline)
     private = {name for name in files if privacy_flags({name: files[name]})}
     package = _GO_PACKAGE.search(source) if path.endswith(".go") else None
-    checks, reasons = _checks(found, files, private, package)
-    proven = dependency_batch([(option, files[option], symbol) for _, option, symbol, _ in checks], root)
+    checks, reasons = _checks(found, files, private, package, deadline)
+    proven = dependency_batch([(option, files[option], symbol) for _, option, symbol, _ in checks], root,
+                              deadline=deadline)
     proofs = [[] for _ in found]
     for (number, option, _, stage), rows in zip(checks, proven):
         if rows:
@@ -465,12 +468,15 @@ def _type_members(chosen):
     return found
 
 
-def _python_batch(chosen):
+def _python_batch(chosen, deadline=None):
     """Types bring their header and only the used members; an unproven grouping falls back to the plain name."""
     rows = []
     for (_, source, name), grouped in zip(chosen, _type_members(chosen)):
+        _in_time(deadline)
         reduced = _python_rows(source, *grouped) if grouped else {}
+        _in_time(deadline)
         rows.append(reduced or _python_rows(source, name))
+        _in_time(deadline)
     return rows
 
 
@@ -504,22 +510,25 @@ def _java_batch(chosen, root):
     return rows
 
 
-def dependency_batch(items, root):
+def dependency_batch(items, root, *, deadline=None):
     """Rows of each (path, source, name) dependency target, {} when unproven; one process per language."""
     results = [{} for _ in items]
     groups = {}
     for number, (path, _, _) in enumerate(items):
+        _in_time(deadline)
         groups.setdefault(_LANGUAGES.get(PurePosixPath(path).suffix.casefold()), []).append(number)
     for language, numbers in groups.items():
+        _in_time(deadline)
         chosen = [items[number] for number in numbers]
         if language == "python":
-            rows = _python_batch(chosen)
+            rows = _python_batch(chosen, deadline)
         elif language == "script":
             rows = _script_batch(chosen, root)
         elif language == "java":
             rows = _java_batch(chosen, root)
         else:
             continue
+        _in_time(deadline)
         for number, found in zip(numbers, rows):
             results[number] = dict(found or {})
     return results

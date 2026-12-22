@@ -57,7 +57,7 @@ def test_duplicated_proof_is_not_ambiguous(tmp_path, monkeypatch):
     monkeypatch.setattr(cross_file, "unresolved_names", lambda *_: (
         Unresolved("MAX_LOAVES", "constante", "crate::knobs"),
         Unresolved("MAX_LOAVES", "constante", "crate::knobs::MAX_LOAVES")))
-    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root: [{1: s.splitlines()[0]} for _, s, _ in items])
+    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root, *, deadline=None: [{1: s.splitlines()[0]} for _, s, _ in items])
     index = conversation.inventory(revision.location, ".", permits=revision.policy.includes)
     dependencies, omitted = cross_file.collect(index, "src/oven.rs", files["src/oven.rs"],
                                                cross_file.unresolved_names(), revision.root)
@@ -173,7 +173,7 @@ def _rows_of(source, name):
 def imports_context(tmp_path, monkeypatch):
     monkeypatch.setattr(cross_file, "unresolved_names", lambda *_: UNRESOLVED)
     monkeypatch.setattr(cross_file, "dependency_batch",
-                        lambda items, root: [_rows_of(source, name) for _, source, name in items])
+                        lambda items, root, *, deadline=None: [_rows_of(source, name) for _, source, name in items])
     revision = _revision(tmp_path, {CITED: CITED_SOURCE, **DEPS})
     return _context(revision, f"Explique total() em `{CITED}`.")
 
