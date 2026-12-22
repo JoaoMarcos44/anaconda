@@ -99,3 +99,37 @@ def test_programmatic_cli_keeps_cache_and_json_hooks(monkeypatch, capsys):
                     ast_cache=cache, on_json=results.append) == 0
     assert results == [{"status": "offline"}]
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
+@pytest.mark.parametrize("command", ["update", "/update"])
+@pytest.mark.parametrize("failure", [False, True], ids=["success", "error"])
+def test_standalone_update_can_start_without_runtime_dependencies(tmp_path, entry, command, failure):
+    # -S models an installation with the console entry points but no third-party packages.
+    script = """
+import importlib
+import runpy
+import sys
+root, entry, command, fail = sys.argv[1:]
+sys.path.insert(0, root)
+from anaconda_harness import updater
+def isolated_update():
+    assert "anaconda_harness.cli" not in sys.modules
+    if fail == "yes":
+        raise updater.UpdateError("offline")
+    print("updated")
+    return 0
+updater.update_package = isolated_update
+sys.argv = ["anaconda", command]
+if entry == "module":
+    runpy.run_module("anaconda_harness", run_name="__main__")
+else:
+    name, attr = entry.split(":")
+    raise SystemExit(getattr(importlib.import_module(name), attr)())
+"""
+    result = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", script, str(ROOT), entry,
+                             command, "yes" if failure else "no"], cwd=tmp_path, capture_output=True, timeout=15)
+    assert result.returncode == int(failure)
+    assert result.stdout.strip() == (b"" if failure else b"updated")
+    assert result.stderr.strip() == (b"ANACONDA: offline" if failure else b"")
+    assert not list(tmp_path.iterdir())

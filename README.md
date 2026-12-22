@@ -45,7 +45,9 @@ python -m venv .venv
 
 No Linux ou macOS, use `python3 -m venv .venv`, `.venv/bin/python -m pip install .` e `.venv/bin/anaconda`. Para conferir a instalação em qualquer plataforma, execute `anaconda --version` e `anaconda --doctor` com o ambiente virtual ativo. O plano offline precisa apenas da instalação local e de um repositório Git com um commit.
 
-Para atualizar o pacote neste mesmo ambiente, execute os comandos abaixo. O atualizador acompanha a branch `main` do repositório oficial. Para manter uma instalação vinculada a este checkout, use `python -m pip install -e .` na instalação inicial. [Detalhes da atualização](docs/anaconda.md#atualizar-a-instalação)
+Para instalar diretamente do GitHub em um ambiente virtual ativo, use `python -m pip install "git+https://github.com/JoaoMarcos44/anaconda.git@main"`. Para manter uma instalação vinculada ao seu checkout, use `python -m pip install -e .` na instalação inicial.
+
+Use `anaconda update` no terminal ou no console do ANACONDA para receber a revisão atual da `main` oficial. Confira o SHA impresso pelo comando. O número da versão pode continuar em `1.4.0` mesmo depois de uma correção. [Detalhes da atualização](docs/anaconda.md#atualizar-a-instalação)
 
 ```shell
 anaconda update

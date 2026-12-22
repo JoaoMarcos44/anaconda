@@ -1,4 +1,4 @@
-"""Start the CLI, avoiding its full imports for the standalone version flag."""
+"""Start the CLI without loading runtime dependencies for version checks or package repairs."""
 
 import os
 import sys
@@ -30,6 +30,21 @@ def main() -> int:
         formatter.add_text("%(prog)s " + (package_version() or "(checkout local)"))
         sys.stdout.write(formatter.format_help())
         return 0
+
+    if len(sys.argv) == 2 and sys.argv[1].casefold() in {"update", "/update"}:
+        # An incomplete installation may not be able to import the full console yet.
+        from .display import safe_text
+        from .updater import update_package
+
+        utf8_for_msys()
+        try:
+            return update_package()
+        except (ValueError, OSError, RuntimeError) as exc:
+            print(f"ANACONDA: {safe_text(exc)}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("ANACONDA: atualização interrompida.", file=sys.stderr)
+            return 130
 
     from .cli import main as cli_main
 

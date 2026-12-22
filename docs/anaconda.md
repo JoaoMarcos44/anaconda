@@ -29,7 +29,13 @@ mostra o destino e pede confirmação antes de enviar código ao modelo.
 
 `anaconda update` consulta a revisão atual de `main` em `github.com/JoaoMarcos44/anaconda` e usa o Python que instalou o comando. Você pode executá-lo a partir de outro projeto. Instalações comuns recebem o pacote da revisão oficial. Instalações editáveis avançam a `main` do checkout de origem quando o histórico permite. Se o checkout já contém a revisão pública e tem commits locais à frente, o comando informa essa condição. Se as histórias divergiram ou há edições que impedem a atualização, ele preserva o checkout e devolve um erro. Em caso de sucesso, a saída mostra o SHA completo da revisão oficial verificada. Quando há commits locais à frente ou alterações não commitadas, ela também identifica separadamente a revisão do checkout.
 
-No PowerShell, com a venv desativada, use `.\.venv\Scripts\anaconda.exe update` a partir da raiz desta instalação. A partir de uma sessão interativa, `/update` encerra a sessão quando a operação termina com sucesso. Abra `anaconda` novamente para usar o código atualizado.
+No PowerShell, com a venv desativada, use `.\.venv\Scripts\anaconda.exe update` a partir da raiz desta instalação. No Linux ou macOS, o equivalente é `.venv/bin/anaconda update`. O comando requer Git e acesso ao repositório oficial. Uma correção pode manter o número de versão. Compare o SHA mostrado por `anaconda update` com o commit publicado na `main`.
+
+No console, digite `anaconda update` ou `/update` em uma linha separada. A sessão termina quando a operação é bem-sucedida. Abra `anaconda` novamente para usar a revisão atualizada. O comando atualiza o programa sem consultar um modelo de IA. Para perguntar sobre ele, escreva `/perguntar anaconda update`.
+
+Se o console não abrir por falta de uma dependência, execute `anaconda update` no terminal. Mesmo quando a revisão já é a atual, o comando verifica os lançadores e as versões exigidas para as dependências diretas obrigatórias do seu ambiente. Os extras opcionais continuam opcionais. Se o checkout editável tiver mudanças locais, o comando preserva essas mudanças e avisa quando um reparo está pendente.
+
+Quando é preciso instalar e o ambiente virtual não tem `pip`, o atualizador usa o `ensurepip` fornecido pelo próprio Python. Se o lançador estiver ausente, ative o ambiente virtual e use `python -I -m anaconda_harness update`.
 
 Em instalações Windows do piloto anteriores à correção do `WinError 32`, use `.\.venv\Scripts\python.exe -I -m anaconda_harness update` para a primeira atualização. Se uma tentativa anterior já avançou o checkout editável e o pip parou ao substituir `anaconda.exe`, execute `.\.venv\Scripts\python.exe -I -m pip install -e .` na raiz desse checkout para restaurar o comando.
 

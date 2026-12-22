@@ -301,6 +301,9 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
+    if name == "/anaconda" and value.casefold() == "update":
+        # A pasted shell command is local. Questions about the command stay questions.
+        return "/update", ""
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
         return None  # "achados importantes no app.py?" is a question; only "/achados ..." or "achados" alone run
     if value and (alias := english_alias(parts[0])):
