@@ -219,7 +219,7 @@ def test_export_keeps_markdown_escapes(project, monkeypatch, capsys):
 
 def test_plain_welcome_uses_numbered_steps(monkeypatch, capsys, tmp_path):
     out = _console([], tmp_path / "perfil", monkeypatch, capsys)
-    assert "2. faça uma checagem rápida de erros comuns, sem enviar nada" in out
+    assert "2. procure erros no código Python sem enviar nada" in out
     assert "ver todos os comandos, com exemplos" in out and "casos;" not in out
     assert [usage for usage, _ in first_steps()][-1] == "/ajuda"
 

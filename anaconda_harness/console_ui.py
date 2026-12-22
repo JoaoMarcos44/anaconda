@@ -417,10 +417,10 @@ class _ConsoleUI:
         prompt_width = sum(get_cwidth(text) for _, text in self._prompt_fragments(mode))
         available = max(0, self._width() - 4 - prompt_width)
         if self._ctrl_c.armed_at is not None:
-            text = _CTRL_C_HINT
+            hints = (_CTRL_C_HINT, "Ctrl+C de novo para sair", "Ctrl+D sai", "^D")
         else:
-            text = _PLACEHOLDER if get_cwidth(_PLACEHOLDER) <= available else _PLACEHOLDER_SHORT
-        return [("class:muted", _fit(text, available, ellipsis="…" if mode.unicode else "."))]
+            hints = (_PLACEHOLDER, _PLACEHOLDER_SHORT, "Pergunte")
+        return [("class:muted", next((hint for hint in hints if get_cwidth(hint) <= available), ""))]
 
     def mark_error(self, failed: bool = True) -> None:
         """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
