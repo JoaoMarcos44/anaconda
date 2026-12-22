@@ -475,7 +475,6 @@ def test_snake_reads_the_width_on_every_tick(monkeypatch):
 
 
 def test_snake_thread_error_stops_drawing_without_traceback(monkeypatch):
-    import threading
     monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
     hooked = []
     monkeypatch.setattr(threading, "excepthook", lambda args: hooked.append(args))
@@ -484,6 +483,32 @@ def test_snake_thread_error_stops_drawing_without_traceback(monkeypatch):
     with waiting:
         waiting._thread.join(timeout=2)
     assert hooked == [] and buffer.getvalue().endswith("\x1b[?25h")
+
+
+def test_failed_spinner_start_does_not_register_a_stale_status(monkeypatch):
+    def unavailable(_):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(motion, "_current", [])
+    monkeypatch.setattr(threading.Thread, "start", unavailable)
+    waiting, _ = _waiting()
+    with waiting:
+        assert not waiting.active
+        assert not motion.announce("Operação local")
+    assert not motion.announce("Próximo turno")
+
+
+def test_spinner_cleanup_cannot_mask_an_interrupted_turn(monkeypatch):
+    def disconnected():
+        raise OSError("terminal indisponível")
+
+    waiting, buffer = _waiting(delay=60)
+    with pytest.raises(KeyboardInterrupt), waiting:
+        waiting.tick()
+        monkeypatch.setattr(waiting.output, "erase_end_of_line", disconnected)
+        raise KeyboardInterrupt
+    assert buffer.getvalue().endswith("\x1b[?25h")
+    assert not waiting._thread.is_alive()
 
 
 def test_ctrl_c_in_apply_warns_about_a_partial_patch(monkeypatch, capsys):
