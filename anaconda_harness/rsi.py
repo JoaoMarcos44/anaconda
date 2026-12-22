@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import Callable, Sequence
 
 from . import implementation
 from .display import safe_text
+from .contained_files import regular_file
 from .ledger import patch_attempt, transition_patch
 from .locking import audit_lock
 from .patch_prompt import extract_response
@@ -259,6 +262,17 @@ def journal_path(data_dir: Path) -> Path:
     return Path(data_dir) / "rsi" / "diario.jsonl"
 
 
+@contextmanager
+def journal_stream(path: Path, *, create: bool = False):
+    profile = path.parent.parent
+    # The selected profile's parent may use a system alias, such as /var on macOS.
+    # Its root and all journal components still pass through no-follow opens.
+    physical = profile.parent.resolve() / profile.name / path.relative_to(profile)
+    with regular_file(physical, create=create, single_link=True) as binary:
+        with io.TextIOWrapper(binary, encoding="utf-8", newline="\n") as stream:
+            yield stream
+
+
 def _entry_hash(entry: dict) -> str:
     body = {k: entry[k] for k in ("seq", "em", "tipo", "dados", "anterior")}
     return _sha(json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
@@ -267,16 +281,15 @@ def _entry_hash(entry: dict) -> str:
 def _journal_lines(path: Path) -> Iterator[str]:
     """Stream entries individually, preserving Unicode separators within fields."""
     try:
-        stream = path.open(encoding="utf-8")
+        with journal_stream(path) as stream:
+            yield from stream
     except FileNotFoundError:
         return
-    with stream:
-        yield from stream
 
 
-def _chain(path: Path, *, recent: deque[dict] | None = None) -> tuple[int, str]:
+def _chain(path: Path, *, recent: deque[dict] | None = None, stream=None) -> tuple[int, str]:
     previous, total = GENESIS, 0
-    for seq, line in enumerate(_journal_lines(path)):
+    for seq, line in enumerate(stream if stream is not None else _journal_lines(path)):
         try:
             entry = json.loads(line)
             valid = (entry["seq"] == seq and entry["anterior"] == previous
@@ -298,12 +311,12 @@ def verify_journal(path: Path) -> int:
 
 def record(data_dir: Path, kind: str, data: dict) -> str:
     path = journal_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    seq, previous = _chain(path)
-    entry = {"seq": seq, "em": datetime.now(timezone.utc).isoformat(), "tipo": kind, "dados": data,
-               "anterior": previous}
-    entry["hash"] = _entry_hash(entry)
-    with path.open("a", encoding="utf-8") as stream:
+    with journal_stream(path, create=True) as stream:
+        seq, previous = _chain(path, stream=stream)
+        entry = {"seq": seq, "em": datetime.now(timezone.utc).isoformat(), "tipo": kind, "dados": data,
+                   "anterior": previous}
+        entry["hash"] = _entry_hash(entry)
+        stream.seek(0, 2)
         stream.write(json.dumps(entry, ensure_ascii=True) + "\n")
     return entry["hash"]
 
@@ -679,7 +692,7 @@ def _cycle(args) -> int:
     print(f"Parada: {report.stop}; base {report.base.to_record()}; tokens {report.tokens}; "
           f"custo US$ {report.cost_usd:.2f}.")
     for c in report.cycles:
-        print(f"  {c.patch_id} {c.state} {'; '.join(c.reasons)[:200]}")
+        print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(c.reasons)[:200])}")
     print("Aceitos ficam VALIDADO; aplique só após revisão com /aplicar ID.")
     return 0
 
@@ -714,6 +727,6 @@ def main_cli(argv: Sequence[str]) -> int:
     args = parser.parse_args(list(argv))
     try:
         return _status(args) if args.action == "status" else _cycle(args)
-    except ValueError as exc:
-        print(f"Erro: {exc}", file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        print(f"Erro: {safe_text(exc)}", file=sys.stderr)
         return 1

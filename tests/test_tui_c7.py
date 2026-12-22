@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -163,7 +164,10 @@ def test_applied_patch_lists_files_and_how_to_review_or_undo(environment, monkey
     monkeypatch.setattr(implementation, "verify_after_review", lambda *a: ([], {}))
     patch_ui.handle_patch(session, "/aplicar", patch_id)
     out = capsys.readouterr().out
-    assert "Alterados: calc.py" in out and "Revisar: git diff" in out and "Desfazer: git restore calc.py" in out
+    assert "Alterados: calc.py" in out and "Revisar: git diff" in out
+    expected = "Desfazer (sh/Bash): git --literal-pathspecs restore -- calc.py" if os.name == "posix" \
+        else "Desfazer: restaure com o Git os arquivos listados em Alterados."
+    assert expected in out
     assert "a + b" in (session.repo / "calc.py").read_text(encoding="utf-8")
 
 
@@ -173,7 +177,11 @@ def test_applied_files_come_from_the_record_and_are_quoted(environment):
     assert (changed, new) == (["calc.py"], ["dir com espaço/novo.py"])
     blocks = patch_ui._undo_blocks(["calc.py", "a b.py"], ["dir com espaço/novo.py"])
     text = "\n".join(str(getattr(b, "text", "")) + str(getattr(b, "value", "")) for b in blocks)
-    assert 'git restore calc.py "a b.py" ; apague "dir com espaço/novo.py"' in text
+    if os.name == "posix":
+        assert "git --literal-pathspecs restore -- calc.py 'a b.py'" in text
+    else:
+        assert "Desfazer: restaure com o Git os arquivos listados em Alterados." in text
+    assert "remova manualmente os caminhos listados em Novos" in text
 
 
 # Item 5 covers case and checkpoint errors.

@@ -1,6 +1,8 @@
 """Handle patch requests, two-step confirmation, dismissal and listing in the console."""
 from __future__ import annotations
 
+import os
+import shlex
 import sys
 
 from . import console_ui, implementation, motion, theme
@@ -243,8 +245,8 @@ def _applied_files(repo, record: dict) -> tuple[list[str], list[str]]:
 
 
 def _cited(path: str) -> str:
-    """A path as typed in a shell: in double quotes when it has a space or a shell character."""
-    return f'"{path}"' if any(c.isspace() or c in "'\"$`&|;<>()*?[]{}#~!" for c in path) else path
+    """One literal argument for the explicitly labelled POSIX-shell instruction."""
+    return shlex.quote(path)
 
 
 def _undo_blocks(changed: list[str], new: list[str]) -> list:
@@ -252,10 +254,16 @@ def _undo_blocks(changed: list[str], new: list[str]) -> list:
     blocks = [Field("Alterados", _safe(", ".join(changed)))] if changed else []
     if new:
         blocks.append(Field("Novos", _safe(", ".join(new))))
-    undo = [f"git restore {' '.join(map(_cited, changed))}"] if changed else []
+    blocks.append(Line("Revisar: git diff", "muted"))
+    if changed:
+        if os.name == "posix":
+            blocks.append(Line(_safe(f"Desfazer (sh/Bash): git --literal-pathspecs restore -- "
+                                     f"{' '.join(map(_cited, changed))}"), "muted"))
+        else:
+            blocks.append(Line("Desfazer: restaure com o Git os arquivos listados em Alterados.", "muted"))
     if new:
-        undo.append(f"apague {' '.join(map(_cited, new))}")
-    blocks += [Line("Revisar: git diff", "muted"), Line(_safe("Desfazer: " + " ; ".join(undo)), "muted")]
+        blocks.append(Line("Para desfazer os arquivos novos, remova manualmente os caminhos listados em Novos.",
+                           "muted"))
     return blocks
 
 

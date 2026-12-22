@@ -450,7 +450,7 @@ def test_cli_status_verifies_journal(environment):
 def test_cli_status_reads_journal_once(tmp_path):
     rsi.record(tmp_path, "fim", {"parada": "max_ciclos"})
     journal = rsi.journal_path(tmp_path)
-    opened = Path.open
+    opened = rsi.journal_stream
     accesses = []
 
     def observe(path, *args, **kwargs):
@@ -458,7 +458,7 @@ def test_cli_status_reads_journal_once(tmp_path):
             accesses.append(path)
         return opened(path, *args, **kwargs)
 
-    with patch.object(Path, "open", observe):
+    with patch.object(rsi, "journal_stream", observe):
         code, output, _, _ = call(["rsi", "status", "--ledger-dir", str(tmp_path)])
     assert code == 0 and "max_ciclos" in output
     assert accesses == [journal]
