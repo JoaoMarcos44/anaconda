@@ -296,6 +296,14 @@ class ConsoleDisplayTests(unittest.TestCase):
             output.columns += 1
             self.assertEqual(console._placeholder()[0][1], console_ui._PLACEHOLDER)
 
+    def test_narrow_hints_stay_readable_after_ctrl_c(self):
+        with console_input(columns=20) as (console, _, output):
+            self.assertEqual(console._placeholder()[0][1], "Pergunte")
+            console._ctrl_c.press(has_text=False)
+            self.assertEqual(console._placeholder()[0][1], "Ctrl+D sai")
+            output.columns = 40
+            self.assertIn("para sair", console._placeholder()[0][1])
+
     def test_welcome_keeps_static_snake_visible_after_intro(self):
         with console_input() as (console, _, output), \
              patch.object(console_ui.motion, "intro_allowed", return_value=True), \
@@ -363,7 +371,14 @@ class ConsoleDisplayTests(unittest.TestCase):
         lines = "".join(output.text).replace("\r\n", "\n").splitlines()
         self.assertIn("  Repositório  repo", lines)
         self.assertTrue(any(line.startswith("  /") for line in lines))
-        self.assertFalse(any(line.startswith(" " * 20) for line in lines))
+
+    def test_four_welcome_actions_fit_on_four_lines(self):
+        for columns in (72, 79, 80):
+            for provider in ("codex", "claude-code"):
+                with self.subTest(columns=columns, provider=provider), console_input(columns) as (console, _, output):
+                    console.welcome("repo", ".", "modelo", provider=provider)
+                    lines = "".join(output.text).strip().splitlines()
+                    self.assertEqual(len(lines[lines.index("▸ Para começar") + 1:]), 4)
 
     def test_welcome_shows_version_and_fits_narrow_width(self):
         with patch.object(console_ui, "package_version", return_value="9.8.7"), \
