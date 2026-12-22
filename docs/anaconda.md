@@ -48,7 +48,8 @@ pela esquerda. Na confirmação de envio, confira o caminho completo e o commit.
 A barra inferior indica o destino da pergunta e se as fontes Git estão ativas, ou mostra
 como usar o comando local. Um `!` ao lado da seta indica que o último comando falhou.
 
-Em operações demoradas, a cobrinha aparece na linha de espera e fica oculta durante
+Em operações demoradas, a cobrinha acompanha o progresso. “Preparando fontes Git”
+e “Preparando prévia local” indicam trabalho local. A cobrinha fica oculta durante
 a confirmação de envio. Use Ctrl+C para cancelar a operação. Para manter o indicador
 parado, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o programa. O símbolo
 vira `~>` quando a codificação do terminal não aceita a cobra. Com entrada ou saída

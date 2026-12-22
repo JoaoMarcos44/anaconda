@@ -171,7 +171,14 @@ class Session:
         source = self.chat_source()
         confirm = (lambda _: True) if authorized else self.confirm_sources
         confirmed = []
-        with _working(f"Consultando {DESTINATIONS.get(self.provider, self.provider)}") as waiting:
+        # Prompt.submit announces the provider when the local checks and consent are complete.
+        if source is not None:
+            label = "Preparando fontes Git"
+        elif self.provider == "claude-code" and not authorized:
+            label = "Preparando pergunta"
+        else:
+            label = f"Consultando {DESTINATIONS.get(self.provider, self.provider)}"
+        with _working(label) as waiting:
             def confirm_paused(context):
                 confirmed.append(context)
                 with waiting.paused():
