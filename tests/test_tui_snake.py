@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import sys
+import threading
 
 import pytest
 from prompt_toolkit.input import create_pipe_input
@@ -103,11 +104,14 @@ def test_spinner_frame_fits_every_width(color, unicode):
         for t in range(6):
             frame = motion.spinner_frame(t, 75, width, m, "Consultando codex")
             text = _text(frame)
-            assert get_cwidth(text) <= width and "\x1b" not in text and "\n" not in text
+            assert get_cwidth(text) < width and "\x1b" not in text and "\n" not in text
+            assert ("🐍" if unicode else "~>") in text
+            if not unicode:
+                assert text.isascii()
     wide = _text(motion.spinner_frame(2, 12, 80, theme.Mode(rich=True), "Consultando codex"))
-    assert wide.startswith("  ⠒⠤⣀⠤⠒⠉◆  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
+    assert wide.startswith("  ⠒⠤⣀⠤⠒⠉🐍  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
     assert "Ctrl+C" not in _text(motion.spinner_frame(0, 5, 39, theme.Mode(rich=True), "Consultando codex"))
-    assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("⣀⠤⠒◆")
+    assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("⣀⠤⠒🐍")
 
 
 def test_elapsed_label():
@@ -173,8 +177,56 @@ def test_reduced_motion_draws_one_static_line(monkeypatch):
     waiting, buffer = _waiting(delay=60)
     with waiting:
         waiting.tick()
-        assert "◆  Consultando codex…" in buffer.getvalue()
+        assert "🐍  Consultando codex…" in buffer.getvalue()
         assert "⣀" not in buffer.getvalue()
+
+
+@pytest.mark.parametrize("pause_first", [False, True])
+def test_reduced_motion_restores_status_after_consent(monkeypatch, pause_first):
+    monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1")
+    ready, ticked = threading.Event(), threading.Event()
+    waiting, buffer = _waiting(wait=lambda _: not ready.wait(3))
+    tick = waiting.tick
+
+    def observe():
+        tick()
+        ticked.set()
+
+    monkeypatch.setattr(waiting, "tick", observe)
+    with waiting:
+        if not pause_first:
+            ready.set()
+            assert ticked.wait(2)
+            assert "Consultando codex" in buffer.getvalue()
+        with waiting.paused():
+            if pause_first:
+                ready.set()
+                assert ticked.wait(2)
+                assert "Consultando codex" not in buffer.getvalue()
+            mark = len(buffer.getvalue())
+            ticked.clear()
+        assert ticked.wait(2)
+        assert "Consultando codex" in buffer.getvalue()[mark:]
+        ticked.clear()
+        assert motion.announce("Consultando modelo local")
+        assert ticked.wait(2)
+        assert buffer.getvalue().count("Consultando modelo local") == 1
+    assert not waiting._thread.is_alive()
+    assert not motion.announce("fim")
+
+
+@pytest.mark.parametrize("unicode", [True, False])
+def test_static_status_stays_on_one_line_in_a_narrow_terminal(monkeypatch, unicode):
+    monkeypatch.setenv("ANACONDA_NO_ANIMATION", "1")
+    m = theme.Mode(rich=True, unicode=unicode, width=18)
+    buffer = io.StringIO()
+    output = Vt100_Output(buffer, lambda: Size(rows=24, columns=18))
+    with motion.Waiting("Consultando modelo local", output=output, m=m, delay=60) as waiting:
+        waiting.tick()
+        line = buffer.getvalue().removeprefix("\x1b[?25l")
+        assert get_cwidth(line) < 18
+        assert line.startswith("🐍" if unicode else "~>")
+        assert unicode or line.isascii()
 
 
 def test_paused_erases_and_holds_the_line(monkeypatch):
@@ -345,8 +397,9 @@ def test_intro_never_plays_in_ci_or_with_reduced_motion(monkeypatch):
 def test_wordmark_letters_use_the_scales():
     with create_pipe_input() as pipe:
         head = _console(pipe)._wordmark(80)
-    letters = [style for style, text in head[:8]]
-    assert "".join(text for _, text in head[:8]) == "ANACONDA"
+    assert head[0][1] == "🐍 "
+    letters = [style for style, text in head[1:9]]
+    assert "".join(text for _, text in head[1:9]) == "ANACONDA"
     assert letters[0] == "class:scale.0 bold" and letters[-1] == "class:scale.4 bold"
 
 
@@ -422,7 +475,6 @@ def test_snake_reads_the_width_on_every_tick(monkeypatch):
 
 
 def test_snake_thread_error_stops_drawing_without_traceback(monkeypatch):
-    import threading
     monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
     hooked = []
     monkeypatch.setattr(threading, "excepthook", lambda args: hooked.append(args))
@@ -431,6 +483,70 @@ def test_snake_thread_error_stops_drawing_without_traceback(monkeypatch):
     with waiting:
         waiting._thread.join(timeout=2)
     assert hooked == [] and buffer.getvalue().endswith("\x1b[?25h")
+
+
+def test_failed_spinner_start_does_not_register_a_stale_status(monkeypatch):
+    def unavailable(_):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(motion, "_current", [])
+    monkeypatch.setattr(threading.Thread, "start", unavailable)
+    waiting, _ = _waiting()
+    with waiting:
+        assert not waiting.active
+        assert not motion.announce("Operação local")
+    assert not motion.announce("Próximo turno")
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_ctrl_c_while_starting_the_spinner_stops_the_thread(monkeypatch, started):
+    start = threading.Thread.start
+
+    def interrupt(thread):
+        if started:
+            start(thread)
+        raise KeyboardInterrupt
+
+    waiting, _ = _waiting(delay=60)
+    monkeypatch.setattr(threading.Thread, "start", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt), waiting:
+            pytest.fail("the command should have been cancelled")
+        assert not waiting._thread.is_alive()
+        assert not motion.announce("Próximo turno")
+    finally:
+        waiting._stop.set()
+        if started:
+            waiting._thread.join(timeout=1)
+
+
+def test_erasing_the_spinner_cannot_prevent_confirmation(monkeypatch):
+    def disconnected():
+        raise OSError("terminal indisponível")
+
+    waiting, buffer = _waiting(delay=60)
+    with waiting:
+        waiting.tick()
+        monkeypatch.setattr(waiting.output, "erase_end_of_line", disconnected)
+        with waiting.paused():
+            assert buffer.getvalue().endswith("\x1b[?25h")
+            mark = len(buffer.getvalue())
+            waiting.tick()
+            assert len(buffer.getvalue()) == mark
+    assert not waiting._thread.is_alive()
+
+
+def test_spinner_cleanup_cannot_mask_an_interrupted_turn(monkeypatch):
+    def disconnected():
+        raise OSError("terminal indisponível")
+
+    waiting, buffer = _waiting(delay=60)
+    with pytest.raises(KeyboardInterrupt), waiting:
+        waiting.tick()
+        monkeypatch.setattr(waiting.output, "erase_end_of_line", disconnected)
+        raise KeyboardInterrupt
+    assert buffer.getvalue().endswith("\x1b[?25h")
+    assert not waiting._thread.is_alive()
 
 
 def test_ctrl_c_in_apply_warns_about_a_partial_patch(monkeypatch, capsys):

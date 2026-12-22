@@ -41,10 +41,19 @@ Em instalações Windows do piloto anteriores à correção do `WinError 32`, us
 
 ## Console interativo
 
-Em um terminal TTY, o console mostra o contexto e uma barra com dicas. Use Tab para
-completar comandos, com ou sem a barra inicial, e caminhos disponíveis no índice. As setas
-percorrem até 64 comandos sem argumentos. Perguntas e caminhos ficam fora do histórico de navegação. Quando a
-entrada ou saída não é TTY, ou quando `TERM=dumb`, o console usa entrada simples.
+Ao abrir o console interativo, procure `🐍 ANACONDA` no topo. Digite junto de `🐍 ›`.
+A barra inferior indica o destino da pergunta e se as fontes Git estão ativas, ou mostra
+como usar o comando local. Um `!` ao lado da seta indica que o último comando falhou.
+
+Em operações demoradas, a cobrinha aparece na linha de espera e fica oculta durante
+a confirmação de envio. Use Ctrl+C para cancelar a operação. Para manter o indicador
+parado, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o programa. O símbolo
+vira `~>` quando a codificação do terminal não aceita a cobra. Com entrada ou saída
+redirecionada ou com `TERM=dumb`, o console usa a entrada simples `anaconda>`.
+
+Use Tab para completar comandos e caminhos disponíveis no índice. As setas percorrem
+até 64 comandos recentes. Alguns comandos, como `/ler` e `/escopo`, mantêm os argumentos.
+Perguntas, buscas e justificativas de decisões ficam fora desse histórico.
 
 Depois de `/indexar`, Tab também sugere pastas em `/escopo`. A lista é derivada dos
 arquivos elegíveis do índice do commit.
@@ -77,7 +86,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
 | `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
-| `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
+| `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca inicia uma conversa sem histórico nem aprovação das fontes, seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
 | `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
 | `/daybreak` (ou `/daybreak status`) e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
@@ -192,7 +201,7 @@ No console, `/limpar manter 0` remove os turnos anteriores das próximas pergunt
 
 Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e identificar o que ficou de fora do recorte.
 
-`/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico medem cada texto em memória. Se uma pergunta falhar na mesma conversa, a medida anterior continua disponível até que você use `/limpar` ou mude o contexto. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
+`/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico medem cada texto em memória. Se uma pergunta falhar na mesma conversa, a medida anterior continua disponível até que você use `/limpar` ou mude o contexto. A troca de provedor descarta imediatamente os turnos e a aprovação das fontes, mesmo que você volte ao provedor anterior. As métricas da última resposta continuam disponíveis. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
 
 `/tokens` e o Markdown exportado mostram o uso informado pelo provedor. As contagens de leitura, criação e gravação do cache aparecem separadamente. Quando o provedor informa `reasoning_output_tokens`, a contagem de raciocínio aparece junto à de saída. O valor zero é preservado. No Markdown, um campo ausente ou inválido aparece como “não informado”.
 

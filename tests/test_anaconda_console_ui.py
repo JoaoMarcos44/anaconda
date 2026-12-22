@@ -159,6 +159,51 @@ class CompletionTests(unittest.TestCase):
 
 
 class ConsoleDisplayTests(unittest.TestCase):
+    def test_question_toolbar_keeps_the_destination_and_source_state_when_narrow(self):
+        cases = (("claude-code", True), ("claude-code", False), ("codex", True), ("codex", False))
+        with console_input() as (console, _, output):
+            for destination, sources in cases:
+                state = "com" if sources else "sem"
+                expected = f"{destination} · {state} fontes Git"
+                console._destination, console._sources = destination, sources
+                for columns in (get_cwidth(expected), 30, 40):
+                    for question in ("pergunta livre", "/perguntar o que mudou?"):
+                        with self.subTest(destination=destination, sources=sources,
+                                          columns=columns, question=question):
+                            output.columns = columns
+                            console._session.default_buffer.reset(document=Document(question))
+                            status = "".join(text for _, text in console._toolbar())
+                            self.assertEqual(status.strip(), expected)
+                            self.assertLessEqual(get_cwidth(status), columns)
+
+    def test_question_toolbar_does_not_pass_none_to_rsi_shell_action(self):
+        with console_input() as (console, _, _), \
+             patch.object(console_ui, "rsi_shell_action", wraps=console_ui.rsi_shell_action) as action:
+            for question in ("/perguntar o que mudou?", "achados importantes?", "/ask question"):
+                console._session.default_buffer.reset(document=Document(question))
+                self.assertIn("Pergunta para", "".join(text for _, text in console._toolbar()))
+            action.assert_not_called()
+
+    def test_toolbar_distinguishes_questions_from_local_commands_before_enter(self):
+        with console_input(columns=80) as (console, _, _):
+            console._destination = "claude-code"
+            console._sources = True
+            for line in ("achados importantes no app.py?", "diagnóstico do erro", "read the next file",
+                         "/perguntar /ajuda", "/ask /clear", "anaconda update funciona no Windows?"):
+                with self.subTest(line=line):
+                    console._session.default_buffer.reset(document=Document(line))
+                    status = "".join(text for _, text in console._toolbar())
+                    self.assertIn("Pergunta para claude-code", status)
+                    self.assertIn("fontes Git ativas", status)
+                    self.assertNotIn(line, status)
+            for line, action in (("/achados", "/achados"), ("diagnóstico", "/diagnostico"),
+                                 ("anaconda update", "/update"), ("/budget preview texto", "/budget")):
+                with self.subTest(line=line):
+                    console._session.default_buffer.reset(document=Document(line))
+                    status = "".join(text for _, text in console._toolbar())
+                    self.assertIn(action, status)
+                    self.assertNotIn("Pergunta para", status)
+
     def test_toolbar_points_to_the_shell_for_rsi(self):
         with console_input(columns=80) as (console, _, _):
             for command, expected in (
@@ -211,7 +256,86 @@ class ConsoleDisplayTests(unittest.TestCase):
         with console_input(columns=100) as (console, _, _):
             console._context = ("C:/projetos/repo", "src", "modelo")
             message = "".join(text for _, text in console._message())
-        self.assertEqual(message, "◆ repo · src · modelo\n› ")  # P1-3: Fixed diamond marker
+        self.assertEqual(message, "◆ repo · src · modelo\n🐍 › ")
+
+    def test_snake_is_a_fixed_prompt_fragment_and_preserves_error_marker(self):
+        with console_input(columns=40) as (console, _, _):
+            normal = console._message()
+            self.assertEqual(normal[-2:], [("class:accent", "🐍 "), ("class:prompt", "› ")])
+            self.assertEqual(console._message(), normal)
+            console.mark_error()
+            self.assertEqual(console._message()[-2:],
+                             [("class:accent", "🐍 "), ("class:warn", "! › ")])
+            console.mark_error(False)
+            self.assertEqual(console._message(), normal)
+
+    def test_snake_wordmark_fits_cell_width_after_resize(self):
+        with console_input(columns=80) as (console, _, output):
+            for columns in (8, 10, 11, 18, 40, 80):
+                with self.subTest(columns=columns):
+                    output.columns = columns
+                    lines = "".join(text for _, text in console._wordmark(columns)).splitlines()
+                    self.assertTrue(any("ANACONDA" in line for line in lines))
+                    self.assertTrue(any("🐍" in line for line in lines))
+                    self.assertTrue(all(get_cwidth(line) <= columns for line in lines), lines)
+                    if columns >= 11:
+                        self.assertTrue(lines[0].startswith("🐍 ANACONDA"))
+
+    def test_prompt_keeps_an_editing_cell_after_resize_even_on_error(self):
+        with console_input(columns=80) as (console, _, output):
+            for columns in (8, 9, 10, 11, 18, 38):
+                output.columns = columns
+                for failed in (False, True):
+                    with self.subTest(columns=columns, failed=failed):
+                        console.mark_error(failed)
+                        line = "".join(text for _, text in console._message()).splitlines()[-1]
+                        self.assertLessEqual(get_cwidth(line) + 1, columns - 2)
+                        self.assertTrue(line.endswith("! › " if failed else "› "))
+
+    def test_output_encoding_selects_the_snake_and_prompt_fallback(self):
+        with console_input() as (console, _, output):
+            console._context = ("repo", "src", "model")
+            for encoding, unicode, expected in (("utf-8", True, "🐍 › "),
+                                                ("ascii", False, "~> > "),
+                                                ("cp1252", False, "~> > "),
+                                                ("codec-inexistente", False, "~> > ")):
+                with self.subTest(encoding=encoding), patch.object(output, "encoding", return_value=encoding):
+                    self.assertEqual(console._mode().unicode, unicode)
+                    line = "".join(text for _, text in console._message())
+                    self.assertTrue(line.endswith(expected), line)
+                    if encoding in ("ascii", "cp1252"):
+                        line.encode(encoding)
+                    head = "".join(text for _, text in console._wordmark(80))
+                    self.assertIn("🐍 ANACONDA" if unicode else "~> ANACONDA", head)
+
+    def test_placeholder_reserves_the_snake_and_error_marker_cells(self):
+        with console_input() as (console, _, output):
+            width = get_cwidth(console_ui._PLACEHOLDER) + 9
+            output.columns = width
+            self.assertEqual(console._placeholder()[0][1], console_ui._PLACEHOLDER)
+            output.columns -= 1
+            self.assertEqual(console._placeholder()[0][1], console_ui._PLACEHOLDER_SHORT)
+            output.columns = width + 1
+            console.mark_error()
+            self.assertEqual(console._placeholder()[0][1], console_ui._PLACEHOLDER_SHORT)
+            output.columns += 1
+            self.assertEqual(console._placeholder()[0][1], console_ui._PLACEHOLDER)
+
+    def test_narrow_hints_stay_readable_after_ctrl_c(self):
+        with console_input(columns=20) as (console, _, output):
+            self.assertEqual(console._placeholder()[0][1], "Pergunte")
+            console._ctrl_c.press(has_text=False)
+            self.assertEqual(console._placeholder()[0][1], "Ctrl+D sai")
+            output.columns = 40
+            self.assertIn("para sair", console._placeholder()[0][1])
+
+    def test_welcome_keeps_static_snake_visible_after_intro(self):
+        with console_input() as (console, _, output), \
+             patch.object(console_ui.motion, "intro_allowed", return_value=True), \
+             patch.object(console, "_play_intro") as intro:
+            console.welcome("repo", ".", "modelo")
+        intro.assert_called_once()
+        self.assertIn("🐍 ANACONDA", "".join(output.text))
 
     def test_context_keeps_the_repository_cuts_model_then_scope_and_escapes_controls(self):
         # Prefer the repository name when space is limited.
@@ -273,6 +397,14 @@ class ConsoleDisplayTests(unittest.TestCase):
         self.assertIn("  Repositório  repo", lines)
         self.assertTrue(any(line.startswith("  /") for line in lines))
 
+    def test_four_welcome_actions_fit_on_four_lines(self):
+        for columns in (72, 79, 80):
+            for provider in ("codex", "claude-code"):
+                with self.subTest(columns=columns, provider=provider), console_input(columns) as (console, _, output):
+                    console.welcome("repo", ".", "modelo", provider=provider)
+                    lines = "".join(output.text).strip().splitlines()
+                    self.assertEqual(len(lines[lines.index("▸ Para começar") + 1:]), 4)
+
     def test_welcome_shows_version_and_fits_narrow_width(self):
         with patch.object(console_ui, "package_version", return_value="9.8.7"), \
              console_input(columns=40) as (console, _, output):
@@ -288,6 +420,19 @@ class ConsoleDisplayTests(unittest.TestCase):
 
 
 class ConsoleKeyboardTests(unittest.TestCase):
+    def test_snake_is_present_only_in_the_command_prompt(self):
+        with console_input() as (console, pipe, output):
+            pipe.send_text("pergunta livre\r")
+            self.assertEqual(console.read("repo", ".", "modelo"), "pergunta livre")
+            self.assertIn("🐍", "".join(output.text))
+            start = len(output.text)
+            pipe.send_text("sim\r")
+            self.assertEqual(console.confirm("Confirmar? "), "sim")
+            self.assertNotIn("🐍", "".join(output.text[start:]))
+            start = len(output.text)
+            console.write("dados")
+            self.assertNotIn("🐍", "".join(output.text[start:]))
+
     def test_clear_drops_questions_from_input_history(self):
         with console_input() as (console, pipe, _):
             pipe.send_text("pergunta anterior\r")

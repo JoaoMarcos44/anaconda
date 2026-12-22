@@ -38,14 +38,14 @@ _PLACEHOLDER_SHORT = "Comando ou pergunta"
 _PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler", "/fatiar"})
 
 
-def _fit(text: str, width: int) -> str:
+def _fit(text: str, width: int, *, ellipsis: str = "…") -> str:
     """Fit a single, already-safe line to terminal cells."""
     if width <= 0:
         return ""
     if get_cwidth(text) <= width:
         return text
     if width == 1:
-        return "…"
+        return ellipsis
     result = []
     used = 0
     for char in text:
@@ -54,11 +54,11 @@ def _fit(text: str, width: int) -> str:
             break
         result.append(char)
         used += cells
-    return "".join(result) + "…"
+    return "".join(result) + ellipsis
 
 
-def _fit_fragments(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
-    """Fit one line of styled, already-safe fragments to ``width`` cells, ending in ``…``."""
+def _fit_fragments(fragments: list[tuple[str, str]], width: int, *, ellipsis: str = "…") -> list[tuple[str, str]]:
+    """Fit styled, already-safe fragments to ``width`` cells with a one-cell truncation mark."""
     if get_cwidth("".join(text for _, text in fragments)) <= width:
         return list(fragments)
     result, used = [], 0
@@ -68,12 +68,12 @@ def _fit_fragments(fragments: list[tuple[str, str]], width: int) -> list[tuple[s
             result.append((style, text))
             used += cells
             continue
-        result.append((style, _fit(text + "…", width - used)))
+        result.append((style, _fit(text + ellipsis, width - used, ellipsis=ellipsis)))
         break
     return result
 
 
-def _fit_left(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
+def _fit_left(fragments: list[tuple[str, str]], width: int, *, ellipsis: str = "…") -> list[tuple[str, str]]:
     """Fit one line of styled, already-safe fragments, cutting from the left behind ``…``."""
     if get_cwidth("".join(text for _, text in fragments)) <= width:
         return list(fragments)
@@ -88,10 +88,10 @@ def _fit_left(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, s
             result.insert(0, (style, kept))
         if kept != text:
             break
-    return [("class:muted", "…"), *result]
+    return [("class:muted", ellipsis), *result]
 
 
-def _cut_right(text: str, room: int, *, left: bool = False) -> str:
+def _cut_right(text: str, room: int, *, left: bool = False, ellipsis: str = "…") -> str:
     """``text`` within ``room`` cells, cut at the end (or at the start with ``left``) behind ``…``."""
     if get_cwidth(text) <= room:
         return text
@@ -101,7 +101,7 @@ def _cut_right(text: str, room: int, *, left: bool = False) -> str:
         if get_cwidth(kept + char) > room - 1:
             break
         kept = char + kept if left else kept + char
-    return "…" + kept if left else kept + "…"
+    return ellipsis + kept if left else kept + ellipsis
 
 
 def _basename(path: str) -> str:
@@ -371,7 +371,20 @@ class _ConsoleUI:
         return max(1, self._output.get_size().columns)
 
     def _mode(self) -> theme.Mode:
-        return theme.Mode(rich=True, width=max(theme.MIN_WIDTH, min(self._width(), theme.MAX_WIDTH)))
+        try:
+            encoding = self._output.encoding()
+        except (AttributeError, OSError, ValueError):
+            encoding = None
+        return theme.Mode(rich=True, unicode=theme.supports_glyphs(encoding),
+                          width=max(theme.MIN_WIDTH, min(self._width(), theme.MAX_WIDTH)))
+
+    def _prompt_fragments(self, mode: theme.Mode) -> list[tuple[str, str]]:
+        arrow = theme.glyph("prompt", mode)
+        prompt = ("class:warn", "! " + arrow + " ") if self._failed else ("class:prompt", arrow + " ")
+        snake = ("class:accent", theme.glyph("snake", mode) + " ")
+        if get_cwidth(snake[1] + prompt[1]) + 1 <= self._width() - 2:
+            return [snake, prompt]
+        return [prompt]
 
     def _message(self):
         """One context line above the prompt: ``repo · escopo · modelo``.
@@ -379,48 +392,64 @@ class _ConsoleUI:
         When it does not fit, the model is cut first, then the scope (from the left); the repository
         name stays whole unless it alone is wider than the line.
         """
+        mode = self._mode()
+        ellipsis = "…" if mode.unicode else "."
         width = max(1, self._width() - 4)
         repo, scope, model = self._context
         scope, model = _safe(scope), _safe(model)
-        separator = ("class:muted", " · ")
+        separator = ("class:muted", " " + theme.glyph("dot", mode) + " ")
         avail = max(1, width - 2)
         name = _safe(_basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
         room = avail - get_cwidth(name) - 3 - get_cwidth(scope) - 3
-        line = [("", name), separator, ("", _cut_right(scope, avail - get_cwidth(name) - 3, left=True))]
+        line = [("", name), separator,
+                ("", _cut_right(scope, avail - get_cwidth(name) - 3, left=True, ellipsis=ellipsis))]
         if room >= 2 or room >= get_cwidth(model):
-            line += [separator, ("class:muted", _cut_right(model, room))]
+            line += [separator, ("class:muted", _cut_right(model, room, ellipsis=ellipsis))]
         if avail - get_cwidth(name) - 3 < 2:
             line = line[:1]
-        mark = [("class:accent", theme.glyph("diamond", self._mode()) + " ")]
-        # after a failure: a glyph as well as the colour (NO_COLOR, colour blindness)
-        prompt = ("class:warn", "! › ") if self._failed else ("class:prompt", "› ")
-        return [*mark, *_fit_left(line, max(1, width - 2)), ("", "\n"), prompt]
+        mark = [("class:accent", theme.glyph("diamond", mode) + " ")]
+        return [*mark, *_fit_left(line, max(1, width - 2), ellipsis=ellipsis),
+                ("", "\n"), *self._prompt_fragments(mode)]
 
     def _placeholder(self):
-        """The long hint when it fits inside the frame (borders and ``› ``), else a short one."""
+        """Fit the hint after the prompt, keeping the frame within the terminal width."""
+        mode = self._mode()
+        prompt_width = sum(get_cwidth(text) for _, text in self._prompt_fragments(mode))
+        available = max(0, self._width() - 4 - prompt_width)
         if self._ctrl_c.armed_at is not None:
-            return [("class:muted", _CTRL_C_HINT)]
-        text = _PLACEHOLDER if get_cwidth(_PLACEHOLDER) + 6 <= self._width() else _PLACEHOLDER_SHORT
-        return [("class:muted", text)]
+            hints = (_CTRL_C_HINT, "Ctrl+C de novo para sair", "Ctrl+D sai", "^D")
+        else:
+            hints = (_PLACEHOLDER, _PLACEHOLDER_SHORT, "Pergunte")
+        return [("class:muted", next((hint for hint in hints if get_cwidth(hint) <= available), ""))]
 
     def mark_error(self, failed: bool = True) -> None:
         """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
         self._failed = failed
 
     def _toolbar(self):
+        width = self._width()
         sep = ("class:bottom-toolbar.muted", " · ")
         state = "ativas" if self._sources else "desativadas"
         parts = _bar([(1, [("class:bottom-toolbar.value", self._destination)]),
                       (1, [("", "fontes Git " + state)]),
                       (2, [("class:bottom-toolbar.key", "Tab"), ("", " completar")]),
-                      (2, [("class:bottom-toolbar.key", "/ajuda")])], self._width())
+                      (2, [("class:bottom-toolbar.key", "/ajuda")])], width)
         text = self._session.default_buffer.text[:128].lstrip()
         if text:
             words = text.split(maxsplit=1)
             name = command_name(words[0])
             alias = english_alias(words[0])
-            if alias and parse_command(text) is None:
-                name = alias = None
+            if name in COMMANDS or name == "/anaconda":
+                # The first word alone cannot distinguish "achados" from "achados importantes?".
+                try:
+                    parsed = parse_command(text)
+                except ValueError:
+                    pass  # Incomplete or shell-only command: keep the local hints below.
+                else:
+                    if parsed is None or (parsed[0] == "/perguntar" and parsed[1]):
+                        name = alias = None
+                    else:
+                        name = parsed[0]
             if alias:
                 _, param, description = ENGLISH_COMMANDS[alias]
                 parts = [("", " "), ("class:bottom-toolbar.key", alias), ("", f" {param}"), sep, ("", description)]
@@ -436,10 +465,10 @@ class _ConsoleUI:
             elif text.casefold().lstrip("/").split()[:2] == ["codex", "login"]:
                 parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
                          ("", "iniciar login ou consultar autenticação ")]
-            elif action := rsi_shell_action(name, words[1] if len(words) == 2 else ""):
+            elif name and (action := rsi_shell_action(name, words[1] if len(words) == 2 else "")):
                 parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
                          ("", "execute no terminal ")]
-            elif text.startswith(("/", "-")):
+            elif name and text.startswith(("/", "-")):
                 matches = [cmd for cmd in self._completer.commands if cmd.startswith(name)]
                 if matches:
                     parts = [("", " "), ("class:bottom-toolbar.key", "Tab"), ("", " completar"), sep,
@@ -450,7 +479,15 @@ class _ConsoleUI:
             else:
                 parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
                          ("", "fontes Git " + state + " ")]
-        return _fit_fragments(parts, self._width())
+                if get_cwidth("".join(text for _, text in parts)) > width:
+                    sources = "com fontes Git" if self._sources else "sem fontes Git"
+                    parts = [("class:bottom-toolbar.value", self._destination), sep, ("", sources)]
+                    spare = width - get_cwidth("".join(text for _, text in parts))
+                    if spare >= 1:
+                        parts.insert(0, ("", " "))
+                    if spare >= 2:
+                        parts.append(("", " "))
+        return _fit_fragments(parts, width)
 
     def _print(self, text, end="\n"):
         print_formatted_text(text, end=end, output=self._output, style=self._style,
@@ -458,16 +495,23 @@ class _ConsoleUI:
                              include_default_pygments_style=False)
 
     def _wordmark(self, width: int) -> list[tuple[str, str]]:
+        mode = self._mode()
         version = package_version()
         tail = [("class:muted", _SUBTITLE)] + ([("class:muted", f"  v{_safe(version)}")] if version else [])
         tail_text = "".join(text for _, text in tail)
         brand = [(f"class:scale.{index * 4 // 7} bold", letter) for index, letter in enumerate("ANACONDA")]
-        if get_cwidth("ANACONDA  " + tail_text) <= width:
-            head = [*brand, ("", "  "), *tail, ("", "\n")]
+        snake = theme.glyph("snake", mode)
+        if get_cwidth(snake + " ANACONDA") <= width:
+            prefix = [("class:accent", snake + " ")]
         else:
-            head = [*brand, ("", "\n")]
-            head += theme.render([theme.Line(tail_text, "muted")], self._mode())
-        rule = theme.glyph("rule", self._mode()) * min(width, _RULE_CELLS)
+            prefix = [("class:accent", snake), ("", "\n")]
+        if get_cwidth(snake + " ANACONDA  " + tail_text) <= width:
+            head = [*prefix, *brand, ("", "  "), *tail, ("", "\n")]
+        else:
+            head = [*prefix, *brand, ("", "\n")]
+            tail_mode = theme.Mode(rich=mode.rich, color=mode.color, unicode=mode.unicode, width=width)
+            head += theme.render([theme.Line(tail_text, "muted")], tail_mode)
+        rule = theme.glyph("rule", mode) * min(width, _RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
 
     def welcome(self, repo, scope, model, *, provider: str = "codex") -> None:
@@ -482,6 +526,7 @@ class _ConsoleUI:
         ]
         wordmark = self._wordmark(mode.width)
         live = theme.mode()
+        live = theme.Mode(rich=live.rich, color=live.color, unicode=mode.unicode, width=mode.width)
         if not self._intro_played and motion.intro_allowed(live):
             self._intro_played = True
             self._print(FormattedText(wordmark[:-2]), end="")  # everything but the rule and its newline
