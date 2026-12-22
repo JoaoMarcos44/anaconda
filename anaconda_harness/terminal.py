@@ -372,7 +372,7 @@ class Session:
                     raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
-                    self.chat.approved = False
+                    restart_chat(self.chat, preserve_last_response=True)
             if _rich():
                 blocks = [Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model))]
             else:
