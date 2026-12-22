@@ -86,7 +86,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
 | `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
 | `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
-| `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
+| `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca inicia uma conversa sem histórico nem aprovação das fontes, seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
 | `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
 | `/daybreak` (ou `/daybreak status`) e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
