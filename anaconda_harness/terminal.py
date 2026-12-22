@@ -507,7 +507,7 @@ class Session:
             args.append(f"--case-id={self.investigation_id}")
         label = "Analisando o repositório" if scope == "." else f"Analisando {display_path(scope)}"
         with _working(label) as waiting:
-            if not getattr(waiting, "active", False):  # the snake already says it
+            if not getattr(waiting, "active", False):  # the progress line already shows the operation
                 activity(f"Analisando {display_path(scope)} no commit local…")
             result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
         if result is not None:

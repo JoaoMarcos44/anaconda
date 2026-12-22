@@ -123,7 +123,7 @@ TOKENS: dict[str, str] = {
     "diff.add": "ansigreen",
     "diff.del": "ansired",
     "diff.hunk": "ansicyan",
-    # snake scales, tail to head; contrast >= 3:1 on #0c0c0c and #ffffff (see tests)
+    # Brand and progress gradient; contrast >= 3:1 on #0c0c0c and #ffffff (see tests)
     "scale.0": "#0e7a4b",
     "scale.1": "#23985a",
     "scale.2": "#4a9e4f",
@@ -134,7 +134,7 @@ SCALE_COUNT = 5
 
 
 def scales(n: int) -> list[str]:
-    """``n`` scale tokens spread from tail (``scale.0``) to head (``scale.4``)."""
+    """``n`` gradient tokens from ``scale.0`` to ``scale.4``."""
     return [f"scale.{i * SCALE_COUNT // max(n, 1)}" for i in range(n)]
 
 # Bars with their own background: hex fg+bg pairs, contrast >= 4.5:1 (see tests).
@@ -153,13 +153,13 @@ BAR_STYLES: dict[str, str] = {
 
 _GLYPHS: dict[str, tuple[str, str]] = {
     "bullet": ("•", "-"), "dot": ("·", "|"), "rule": ("─", "-"), "prompt": ("›", ">"),
-    "snake": ("🐍", "~>"),
+    "crow": ("🐦‍⬛", "('v')"),
     "ok": ("✓", "ok"), "error": ("✗", "x"), "warn": ("!", "!"), "info": ("•", "-"),
     "ellipsis": ("…", "..."), "marker": ("▸", ">"), "diamond": ("◆", ">"),
     "meter.full": ("█", "#"), "meter.empty": ("░", "."), "meter.left": ("▕", "["),
     "meter.right": ("▏", "]"), "cont": ("┆", ":"),
 }
-_UNICODE_SAMPLE = "".join(pair[0] for pair in _GLYPHS.values()) + "┌┐└┘"
+_UNICODE_SAMPLE = "".join(pair[0] for pair in _GLYPHS.values()) + "┌┐└┘◢•▼◣╲╱"
 _STATES = ("ok", "warn", "error", "info")
 
 

@@ -75,7 +75,7 @@ def test_session_loop_continues_after_a_cancelled_question(monkeypatch, capsys):
     assert "Pergunta cancelada." in out and "Até logo." in out
 
 
-# ---------------------------------------------------------------- P0-2 / P1-1 snake and palette
+# ---------------------------------------------------------------- P0-2 / P1-1 crow and palette
 
 from prompt_toolkit.data_structures import Size  # noqa: E402
 from prompt_toolkit.output.vt100 import Vt100_Output  # noqa: E402
@@ -88,12 +88,16 @@ def _text(fragments):
     return "".join(text for _, text in fragments)
 
 
-def test_body_frames_follow_the_spec():
-    assert [motion.body(t, 6) for t in range(3)] == ["⣀⠤⠒⠉⠒⠤", "⠤⣀⠤⠒⠉⠒", "⠒⠤⣀⠤⠒⠉"]
-    assert len({motion.body(t, 6) for t in range(12)}) == 6
-    assert all(get_cwidth(char) == 1 for char in motion.BODY + "◆")
-    assert "～" not in motion.BODY and "〜" not in motion.BODY
-    assert set(motion.body(3, 6, unicode=False)) <= set("~-")
+@pytest.mark.parametrize("unicode, still, poses", [
+    (True, "◢•▼•◣", ("╲•▼•╱", "─•▼•─", "╱•▼•╲", "─•▼•─")),
+    (False, "('v')", ("\\'v'/", "-'v'-", "/'v'\\", "-'v'-")),
+])
+def test_crow_still_and_flight_poses_have_five_cells(unicode, still, poses):
+    m = theme.Mode(rich=True, unicode=unicode)
+    assert motion.crow(None, m) == still
+    assert [motion.crow(t, m) for t in range(8)] == list(poses) * 2
+    assert all(get_cwidth(pose) == 5 for pose in (still, *poses))
+    assert unicode or all(pose.isascii() for pose in (still, *poses))
 
 
 @pytest.mark.parametrize("color", [False, True])
@@ -101,17 +105,21 @@ def test_body_frames_follow_the_spec():
 def test_spinner_frame_fits_every_width(color, unicode):
     m = theme.Mode(rich=True, color=color, unicode=unicode)
     for width in range(8, 101):
-        for t in range(6):
-            frame = motion.spinner_frame(t, 75, width, m, "Consultando codex")
-            text = _text(frame)
-            assert get_cwidth(text) < width and "\x1b" not in text and "\n" not in text
-            assert ("🐍" if unicode else "~>") in text
-            if not unicode:
-                assert text.isascii()
+        for t in range(8):
+            for static in (False, True):
+                frame = motion.spinner_frame(t, 75, width, m, "Consultando codex", static=static)
+                text = _text(frame)
+                assert get_cwidth(text) < width and "\x1b" not in text and "\n" not in text
+                assert motion.crow(None if static else t, m) in text
+                assert not any(char in text for char in "🐍⣀⠤⠒⠉~")
+                if not unicode:
+                    assert text.isascii()
     wide = _text(motion.spinner_frame(2, 12, 80, theme.Mode(rich=True), "Consultando codex"))
-    assert wide.startswith("  ⠒⠤⣀⠤⠒⠉🐍  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
+    assert wide.startswith("  ╱•▼•╲  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
     assert "Ctrl+C" not in _text(motion.spinner_frame(0, 5, 39, theme.Mode(rich=True), "Consultando codex"))
-    assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("⣀⠤⠒🐍")
+    assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("╲•▼•╱")
+    narrow = _text(motion.spinner_frame(2, 68, 24, theme.Mode(rich=True), "Indexando o commit local"))
+    assert "╱•▼•╲" in narrow and "1 min 08 s" in narrow
 
 
 def test_elapsed_label():
@@ -177,7 +185,7 @@ def test_reduced_motion_draws_one_static_line(monkeypatch):
     waiting, buffer = _waiting(delay=60)
     with waiting:
         waiting.tick()
-        assert "🐍  Consultando codex…" in buffer.getvalue()
+        assert "◢•▼•◣  Consultando codex…" in buffer.getvalue()
         assert "⣀" not in buffer.getvalue()
 
 
@@ -225,7 +233,7 @@ def test_static_status_stays_on_one_line_in_a_narrow_terminal(monkeypatch, unico
         waiting.tick()
         line = buffer.getvalue().removeprefix("\x1b[?25l")
         assert get_cwidth(line) < 18
-        assert line.startswith("🐍" if unicode else "~>")
+        assert line.startswith("◢•▼•◣" if unicode else "('v')")
         assert unicode or line.isascii()
 
 
@@ -246,7 +254,7 @@ def test_plain_and_ci_never_animate(monkeypatch):
     assert not motion.Waiting("x", m=theme.Mode(rich=True), stream=io.StringIO()).active
 
 
-def test_ask_pauses_the_snake_while_confirming(monkeypatch):
+def test_ask_pauses_the_crow_while_confirming(monkeypatch):
     events = []
 
     class Fake:
@@ -370,14 +378,24 @@ def test_welcome_fits_below_eight_columns():
 # ---------------------------------------------------------------- P1-2..P2-1
 
 
-@pytest.mark.parametrize("width", [40, 64, 100])
-def test_intro_frames_end_on_the_static_rule(width):
-    m = theme.Mode(rich=True, color=True)
-    frames = [_text(frame) for frame in motion.intro_frames(width, m)]
-    rule = "─" * min(width, 64)
-    assert len(frames) == 7 and frames[-1] == rule  # Round 6 uses six frames and a progress indicator.
-    assert all(get_cwidth(frame) <= len(rule) for frame in frames)
-    assert any("◆" in frame for frame in frames[:-1])
+@pytest.mark.parametrize("width", [8, 20, 40, 64, 100])
+@pytest.mark.parametrize("unicode", [False, True])
+def test_intro_frames_cross_the_line_and_end_on_the_static_rule(width, unicode):
+    m = theme.Mode(rich=True, color=True, unicode=unicode)
+    frames = motion.intro_frames(width, m)
+    rule_length = min(width - 1, 64)
+    rule = theme.glyph("rule", m)
+    assert len(frames) == 7 and _text(frames[-1]) == rule * rule_length
+    positions = []
+    for t, frame in enumerate(frames[:-1]):
+        sprite = motion.crow(t, m)
+        assert frame[-1] == ("class:accent", sprite)
+        prefix = _text(frame[:-1])
+        assert prefix == rule * get_cwidth(prefix)
+        positions.append(get_cwidth(prefix))
+        assert get_cwidth(_text(frame)) < width
+    assert positions == sorted(positions)
+    assert positions[0] == 0 and positions[-1] == rule_length - 5
 
 
 def test_intro_never_plays_in_ci_or_with_reduced_motion(monkeypatch):
@@ -397,7 +415,7 @@ def test_intro_never_plays_in_ci_or_with_reduced_motion(monkeypatch):
 def test_wordmark_letters_use_the_scales():
     with create_pipe_input() as pipe:
         head = _console(pipe)._wordmark(80)
-    assert head[0][1] == "🐍 "
+    assert head[0][1] == "🐦‍⬛ "
     letters = [style for style, text in head[1:9]]
     assert "".join(text for _, text in head[1:9]) == "ANACONDA"
     assert letters[0] == "class:scale.0 bold" and letters[-1] == "class:scale.4 bold"
@@ -417,9 +435,9 @@ def test_farewell_rich_counts_and_plain_is_unchanged(rich_tty, capsys):
     session.execute("/contexto")
     session.execute("/sair")
     out = capsys.readouterr().out
-    assert "⠉⠒⠤⣀◆  Até logo.  1 comando" in out and "min" not in out
-    assert _text(motion.farewell(theme.Mode(rich=True), 0, 0)) == "  ⠉⠒⠤⣀◆  Até logo.\n"
-    assert _text(motion.farewell(theme.Mode(rich=True, unicode=False), 3, 12)).startswith("  ~-~->  Até logo.  3 comandos | 12 min")
+    assert "🐦‍⬛  Até logo.  1 comando" in out and "min" not in out
+    assert _text(motion.farewell(theme.Mode(rich=True), 0, 0)) == "  🐦‍⬛  Até logo.\n"
+    assert _text(motion.farewell(theme.Mode(rich=True, unicode=False), 3, 12)).startswith("  ('v')  Até logo.  3 comandos | 12 min")
 
 
 def test_toolbar_puts_the_destination_first():
@@ -434,7 +452,7 @@ def test_toolbar_puts_the_destination_first():
 # Review cases M1 to M3, B1 to B3 and E2E-1
 
 
-def test_activity_during_the_snake_becomes_its_label_and_never_hits_stderr(monkeypatch):
+def test_activity_during_the_crow_becomes_its_label_and_never_hits_stderr(monkeypatch):
     from anaconda_harness import display
     monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
     monkeypatch.delenv("ANACONDA_NO_ANIMATION", raising=False)
@@ -455,11 +473,11 @@ def test_activity_during_the_snake_becomes_its_label_and_never_hits_stderr(monke
         waiting.tick()
     assert log == []
     assert "Consultando Codex · gpt" in buffer.getvalue() and "para cancelar" not in buffer.getvalue()
-    display.activity("Consultando Codex · gpt · Ctrl+C cancela")  # Preserve the previous behavior without the snake.
+    display.activity("Consultando Codex · gpt · Ctrl+C cancela")  # Preserve the previous behavior without the crow.
     assert "".join(text for _, text in log) == "Consultando Codex · gpt · Ctrl+C cancela\n"
 
 
-def test_snake_reads_the_width_on_every_tick(monkeypatch):
+def test_crow_reads_the_width_on_every_tick(monkeypatch):
     monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
     columns = [80]
     buffer = io.StringIO()
@@ -474,7 +492,7 @@ def test_snake_reads_the_width_on_every_tick(monkeypatch):
         assert "Ctrl+C" not in buffer.getvalue()[mark:]
 
 
-def test_snake_thread_error_stops_drawing_without_traceback(monkeypatch):
+def test_crow_thread_error_stops_drawing_without_traceback(monkeypatch):
     monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
     hooked = []
     monkeypatch.setattr(threading, "excepthook", lambda args: hooked.append(args))

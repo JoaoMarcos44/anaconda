@@ -240,10 +240,10 @@ def test_lenses_auto_rich_groups_signals_by_file(rich_tty, capsys):
     assert "… e mais" in out.split("Arquivos sem linguagem suportada")[1]
 
 
-# ---------------------------------------------------------------- item 9: cobra no trabalho local
+# ---------------------------------------------------------------- item 9: corvo no trabalho local
 
 
-def test_local_work_waits_with_the_snake(clean, monkeypatch, capsys, no_send):
+def test_local_work_waits_with_the_crow(clean, monkeypatch, capsys, no_send):
     labels = []
 
     class Fake:
@@ -582,7 +582,7 @@ def test_machine_transition_is_unchanged(many, monkeypatch, capsys, no_send):
     assert code == 1 and "invalid target state" in capsys.readouterr().err
 
 
-def test_snake_shows_the_cancel_hint_once():
+def test_crow_shows_the_cancel_hint_once():
     m = theme.Mode(rich=True, color=False, width=120)
     text = "".join(t for _, t in motion.spinner_frame(0, 2.0, 120, m, "Analisando app · Ctrl+C cancela"))
     assert text.count("Ctrl+C cancela") == 1

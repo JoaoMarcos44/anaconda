@@ -237,7 +237,7 @@ class ConsoleDisplayTests(unittest.TestCase):
         for value in ("ANACONDA", "C:/projeto", "src", "modelo-local", "/ajuda"):
             self.assertIn(value, text)
         self.assertNotIn("\x1b", text)
-        self.assertNotIn("class:snake", text)
+        self.assertNotIn("class:accent", text)
         self.assertIn(r"\u001b", text)
         self.assertIn(r"\u202e\ud800", text)
 
@@ -256,30 +256,30 @@ class ConsoleDisplayTests(unittest.TestCase):
         with console_input(columns=100) as (console, _, _):
             console._context = ("C:/projetos/repo", "src", "modelo")
             message = "".join(text for _, text in console._message())
-        self.assertEqual(message, "◆ repo · src · modelo\n🐍 › ")
+        self.assertEqual(message, "◆ repo · src · modelo\n◢•▼•◣ › ")
 
-    def test_snake_is_a_fixed_prompt_fragment_and_preserves_error_marker(self):
+    def test_idle_crow_is_still_and_preserves_error_marker(self):
         with console_input(columns=40) as (console, _, _):
             normal = console._message()
-            self.assertEqual(normal[-2:], [("class:accent", "🐍 "), ("class:prompt", "› ")])
+            self.assertEqual(normal[-2:], [("class:accent", "◢•▼•◣ "), ("class:prompt", "› ")])
             self.assertEqual(console._message(), normal)
             console.mark_error()
             self.assertEqual(console._message()[-2:],
-                             [("class:accent", "🐍 "), ("class:warn", "! › ")])
+                             [("class:accent", "◢•▼•◣ "), ("class:warn", "! › ")])
             console.mark_error(False)
             self.assertEqual(console._message(), normal)
 
-    def test_snake_wordmark_fits_cell_width_after_resize(self):
+    def test_crow_wordmark_fits_cell_width_after_resize(self):
         with console_input(columns=80) as (console, _, output):
-            for columns in (8, 10, 11, 18, 40, 80):
+            for columns in (8, 10, 11, 12, 13, 14, 18, 40, 80):
                 with self.subTest(columns=columns):
                     output.columns = columns
                     lines = "".join(text for _, text in console._wordmark(columns)).splitlines()
                     self.assertTrue(any("ANACONDA" in line for line in lines))
-                    self.assertTrue(any("🐍" in line for line in lines))
+                    self.assertTrue(any("🐦‍⬛" in line for line in lines))
                     self.assertTrue(all(get_cwidth(line) <= columns for line in lines), lines)
-                    if columns >= 11:
-                        self.assertTrue(lines[0].startswith("🐍 ANACONDA"))
+                    if columns >= 14:
+                        self.assertTrue(lines[0].startswith("🐦‍⬛ ANACONDA"))
 
     def test_prompt_keeps_an_editing_cell_after_resize_even_on_error(self):
         with console_input(columns=80) as (console, _, output):
@@ -292,13 +292,13 @@ class ConsoleDisplayTests(unittest.TestCase):
                         self.assertLessEqual(get_cwidth(line) + 1, columns - 2)
                         self.assertTrue(line.endswith("! › " if failed else "› "))
 
-    def test_output_encoding_selects_the_snake_and_prompt_fallback(self):
+    def test_output_encoding_selects_the_crow_and_prompt_fallback(self):
         with console_input() as (console, _, output):
             console._context = ("repo", "src", "model")
-            for encoding, unicode, expected in (("utf-8", True, "🐍 › "),
-                                                ("ascii", False, "~> > "),
-                                                ("cp1252", False, "~> > "),
-                                                ("codec-inexistente", False, "~> > ")):
+            for encoding, unicode, expected in (("utf-8", True, "◢•▼•◣ › "),
+                                                ("ascii", False, "('v') > "),
+                                                ("cp1252", False, "('v') > "),
+                                                ("codec-inexistente", False, "('v') > ")):
                 with self.subTest(encoding=encoding), patch.object(output, "encoding", return_value=encoding):
                     self.assertEqual(console._mode().unicode, unicode)
                     line = "".join(text for _, text in console._message())
@@ -306,11 +306,11 @@ class ConsoleDisplayTests(unittest.TestCase):
                     if encoding in ("ascii", "cp1252"):
                         line.encode(encoding)
                     head = "".join(text for _, text in console._wordmark(80))
-                    self.assertIn("🐍 ANACONDA" if unicode else "~> ANACONDA", head)
+                    self.assertIn("🐦‍⬛ ANACONDA" if unicode else "('v') ANACONDA", head)
 
-    def test_placeholder_reserves_the_snake_and_error_marker_cells(self):
+    def test_placeholder_reserves_the_crow_and_error_marker_cells(self):
         with console_input() as (console, _, output):
-            width = get_cwidth(console_ui._PLACEHOLDER) + 9
+            width = get_cwidth("◢•▼•◣ › " + console_ui._PLACEHOLDER) + 4
             output.columns = width
             self.assertEqual(console._placeholder()[0][1], console_ui._PLACEHOLDER)
             output.columns -= 1
@@ -329,13 +329,13 @@ class ConsoleDisplayTests(unittest.TestCase):
             output.columns = 40
             self.assertIn("para sair", console._placeholder()[0][1])
 
-    def test_welcome_keeps_static_snake_visible_after_intro(self):
+    def test_welcome_keeps_static_crow_visible_after_intro(self):
         with console_input() as (console, _, output), \
              patch.object(console_ui.motion, "intro_allowed", return_value=True), \
              patch.object(console, "_play_intro") as intro:
             console.welcome("repo", ".", "modelo")
         intro.assert_called_once()
-        self.assertIn("🐍 ANACONDA", "".join(output.text))
+        self.assertIn("🐦‍⬛ ANACONDA", "".join(output.text))
 
     def test_context_keeps_the_repository_cuts_model_then_scope_and_escapes_controls(self):
         # Prefer the repository name when space is limited.
@@ -420,18 +420,18 @@ class ConsoleDisplayTests(unittest.TestCase):
 
 
 class ConsoleKeyboardTests(unittest.TestCase):
-    def test_snake_is_present_only_in_the_command_prompt(self):
+    def test_crow_is_present_only_in_the_command_prompt(self):
         with console_input() as (console, pipe, output):
             pipe.send_text("pergunta livre\r")
             self.assertEqual(console.read("repo", ".", "modelo"), "pergunta livre")
-            self.assertIn("🐍", "".join(output.text))
+            self.assertIn("◢•▼•◣", "".join(output.text))
             start = len(output.text)
             pipe.send_text("sim\r")
             self.assertEqual(console.confirm("Confirmar? "), "sim")
-            self.assertNotIn("🐍", "".join(output.text[start:]))
+            self.assertNotIn("•▼•", "".join(output.text[start:]))
             start = len(output.text)
             console.write("dados")
-            self.assertNotIn("🐍", "".join(output.text[start:]))
+            self.assertNotIn("•▼•", "".join(output.text[start:]))
 
     def test_clear_drops_questions_from_input_history(self):
         with console_input() as (console, pipe, _):

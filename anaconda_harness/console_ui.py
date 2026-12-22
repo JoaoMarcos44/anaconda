@@ -1,6 +1,7 @@
 """Local, interactive presentation for the ANACONDA terminal."""
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import PurePosixPath
 import re
@@ -34,7 +35,6 @@ from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
 
-_RULE_CELLS = 64
 _SUBTITLE = "revisão defensiva de código"
 _PLACEHOLDER = "Digite um comando ou uma pergunta"
 _PLACEHOLDER_SHORT = "Comando ou pergunta"
@@ -402,6 +402,8 @@ class _ConsoleUI:
         self._sources = False
         self._failed = False
         self._intro_played = False
+        self._flight: asyncio.Task[None] | None = None
+        self._frame = 0
         self._ctrl_c = _CtrlC(clock)
         self._session = PromptSession(
             message=self._message,
@@ -421,6 +423,24 @@ class _ConsoleUI:
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
+        self._session.app.before_render += self._update_flight
+
+    def _update_flight(self, app) -> None:
+        """Check the rendered buffer because Ctrl+C resets it without a text change event."""
+        if app.is_done or not self._session.default_buffer.text:
+            if self._flight is not None:
+                self._flight.cancel()
+                self._flight = None
+        elif self._flight is None or self._flight.done():
+            if not motion.reduced_motion() and not motion.in_ci():
+                self._frame = 0
+                self._flight = app.create_background_task(self._flap())
+
+    async def _flap(self) -> None:
+        while True:
+            await asyncio.sleep(motion.INTERVAL)
+            self._frame += 1
+            self._session.app.invalidate()
 
     def _width(self) -> int:
         return max(1, self._output.get_size().columns)
@@ -436,9 +456,14 @@ class _ConsoleUI:
     def _prompt_fragments(self, mode: theme.Mode) -> list[tuple[str, str]]:
         arrow = theme.glyph("prompt", mode)
         prompt = ("class:warn", "! " + arrow + " ") if self._failed else ("class:prompt", arrow + " ")
-        snake = ("class:accent", theme.glyph("snake", mode) + " ")
-        if get_cwidth(snake[1] + prompt[1]) + 1 <= self._width() - 2:
-            return [snake, prompt]
+        # A joined emoji has different widths in prompt_toolkit and some consoles.
+        # The text portrait keeps the caret in the same column throughout the stroke.
+        bird = motion.crow(self._frame if self._flight is not None else None, mode)
+        width = self._width()
+        if width < 4 + get_cwidth(bird + " " + prompt[1] + _PLACEHOLDER_SHORT):
+            bird = bird[::2]  # Keep both wings and the beak in compact prompts.
+        if get_cwidth(bird + " " + prompt[1]) + 1 <= width - 2:
+            return [("class:accent", bird + " "), prompt]
         return [prompt]
 
     def _message(self):
@@ -620,13 +645,15 @@ class _ConsoleUI:
         version = package_version()
         version_label = f"  v{_safe(version)}" if version else ""
         brand = [(f"class:scale.{index * 4 // 7} bold", letter) for index, letter in enumerate("ANACONDA")]
-        snake = theme.glyph("snake", mode)
-        if get_cwidth(snake + " ANACONDA") <= width:
-            prefix = [("class:accent", snake + " ")]
+        crow = theme.glyph("crow", mode)
+        # Older Windows consoles can spend a cell on the emoji's joiner.
+        brand_width = max(5, get_cwidth(crow)) + len(" ANACONDA")
+        if brand_width <= width:
+            prefix = [("class:accent", crow + " ")]
         else:
-            prefix = [("class:accent", snake), ("", "\n")]
+            prefix = [("class:accent", crow), ("", "\n")]
         head = [*prefix, *brand]
-        title_width = get_cwidth(snake + " ANACONDA" + version_label)
+        title_width = brand_width + get_cwidth(version_label)
         if title_width + 2 + get_cwidth(_SUBTITLE) <= width:
             head += [("class:muted", "  " + _SUBTITLE + version_label), ("", "\n")]
         else:
@@ -636,7 +663,7 @@ class _ConsoleUI:
             tail_mode = theme.Mode(rich=mode.rich, color=mode.color, unicode=mode.unicode, width=width)
             subtitle = _SUBTITLE if get_cwidth(_SUBTITLE) <= width else "revisão de código"
             head += theme.render([theme.Line(subtitle, "muted")], tail_mode)
-        rule = theme.glyph("rule", mode) * min(width, _RULE_CELLS)
+        rule = theme.glyph("rule", mode) * min(width - 1, motion.RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
 
     def welcome(self, repo, scope, model, *, provider: str = "codex", after_command: bool = False) -> None:
@@ -662,7 +689,7 @@ class _ConsoleUI:
         fields = theme.render(blocks, mode)
         actions = theme.render([theme.Title("Para começar"), *_welcome_actions(provider, mode.width)], mode)
         if motion.reduced_motion():
-            still = theme.glyph("diamond", mode) + motion.BODY_ASCII + " sem animação"
+            still = motion.crow(None, mode) + " sem animação"
             wordmark += theme.render([theme.Line(still, "muted")], mode)
         used = sum(value.count("\n") for _, value in wordmark + fields)
         if used > room_for_intro:
@@ -679,7 +706,7 @@ class _ConsoleUI:
         self._print(FormattedText(wordmark + fields + actions))
 
     def _play_intro(self, m: theme.Mode) -> None:
-        """Draw the rule with the snake; Ctrl+C jumps to the final frame. Ends on the static rule."""
+        """Fly across the opening rule. Ctrl+C skips to the static line."""
         frames = motion.intro_frames(m.width, m)
         try:
             for frame in frames[:-1]:
