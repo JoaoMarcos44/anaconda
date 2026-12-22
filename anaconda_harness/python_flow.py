@@ -5,7 +5,7 @@ import ast
 from itertools import chain
 from typing import TYPE_CHECKING, NamedTuple
 
-from .python_aliases import _MAX_ALIAS_LINES, _dotted_name, _import_lines
+from .python_aliases import _MAX_ALIAS_LINES, _dotted_name, _flat_declarations, _import_lines
 from .python_bindings import _helper_receiver, _literal_key, _receiver_binding, _scope_binding_counts
 
 if TYPE_CHECKING:
@@ -83,12 +83,15 @@ class _ItemPaths:
 
     @staticmethod
     def declarations(statement, containers, bindings, defining, body):
-        """Storing a leaf needs its declaration. A later item read chooses its writes."""
+        """Keep the declaration when the read already chose a prefix or a particular slot."""
         match statement:
             case ast.Assign(targets=[ast.Name(id=holder)], value=ast.List() | ast.Dict() | ast.Tuple()):
                 alias = containers.get(holder)
                 if not alias or bindings[holder] != 1 or alias.stored or not alias.items.logs:
                     return
+            case ast.Assign(targets=[ast.Name()]) | ast.FunctionDef() | ast.AsyncFunctionDef():
+                yield from _snapshot_declarations(statement, bindings, defining, body)
+                return
             case _:
                 return
         for name in alias.items.references:
@@ -542,6 +545,26 @@ def _entry_parts(statement):
 _LAZY = {"iter", "aiter", "enumerate", "zip", "map", "filter"}
 _DRAIN = {"list", "tuple", "set", "frozenset", "dict", "sum", "min", "max", "sorted", "bytes", "bytearray"}
 _CONSUMERS = _DRAIN | {"next", "all", "any"}
+
+
+def _view_owner(value):
+    match value:
+        case ast.Call(func=ast.Attribute(value=ast.Name() as owner, attr="keys" | "items" | "values"),
+                      args=[], keywords=[]):
+            return owner
+
+
+def _snapshot_declarations(node, bindings, defining, body):
+    """An eager builtin reads a flat collection once. Its logged inputs stop at this statement."""
+    values = (node.value,) if isinstance(node, ast.Assign) else chain(node.args.defaults, node.args.kw_defaults)
+    captured = set()
+    for value in values:
+        match value:
+            case ast.Call(func=ast.Name(id=fn), args=[arg], keywords=[]) if fn in _DRAIN and fn not in bindings:
+                owner = _view_owner(arg) or arg
+                if isinstance(owner, ast.Name):
+                    captured.add(owner)
+    yield from _flat_declarations(node, captured, bindings, defining, body)
 
 
 def _step_receiver(node, *, asynchronous=False):

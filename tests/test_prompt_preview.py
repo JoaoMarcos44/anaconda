@@ -215,3 +215,40 @@ def test_token_preview_never_counts_a_rejected_prompt(monkeypatch):
     loader.assert_not_called()
     counter.assert_not_called()
     assert session.budget == 150 and not session.chat.history
+
+
+@pytest.mark.parametrize("initial,action,amount,changes", [
+    ("list((4,))", "send = lambda dst=ref: dst.append(23)\nref = []\nsend()", "sum(prices)", True),
+    ("list((4,))", "send = lambda: ref.append(23)\nref = []\nsend()", "sum(prices)", False),
+    ("[4]", "ops = map(ref.append, [23])\nref = []\ntuple(ops)", "sum(prices)", True),
+    ("[4]", "ops = map(ref.append, [23])", "sum(prices)", False),
+    ("[4]", "codes = [ref.append(23) for n in (0,)]", "sum(prices)", True),
+    ("[4]", "codes = [ref.append(23) for ref in ([],)]", "sum(prices)", False),
+    ("dict(fee=4)", "def add(dst): dst.update(tax=23)\nsubmit = add\nsubmit(ref)", "sum(prices.values())", True),
+    ("dict(fee=4)", "def read(dst): return dst.get(23)\nread(ref)", "sum(prices.values())", False),
+    ("set((4,))", "for item in (23,): ref.add(item)", "sum(prices)", True),
+    ("set((4,))", "for item in (): ref.add(23)", "sum(prices)", False),
+    ("{4}", "result = ref.add(23) if True else None", "sum(prices)", True),
+    ("{4}", "def check(n): return ref.issubset({n})\ncheck(23)", "sum(prices)", False),
+    ("{}", "ref.update(extra=23)", "sum(prices.values())", True),
+    ("{}", "if True: other = {}\nif True: other.update(extra=23)", "sum(prices.values())", False),
+])
+@pytest.mark.parametrize("timing", ["before", "after", "live"])
+def test_preview_preserves_calls_that_affect_the_selected_total(tmp_path, initial, action, amount, changes, timing):
+    lines = [f"prices = {initial}"]
+    if timing == "before":
+        lines.append(f"saved = {amount}")
+    lines.extend(["ref = prices", *action.splitlines()])
+    if timing == "after":
+        lines.append(f"saved = {amount}")
+    lines.append("def charge(): return " + (amount if timing == "live" else "saved"))
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"order.py": "\n".join(lines) + "\n"}, "Observe a computed total")
+    scope = GitScope(repo, ".", tmp_path / "profile")
+    preview = Conversation().preview("Explain charge() in order.py", ChatSettings(budget=3200), scope)
+    (path, selected), = preview.lines_by_path
+    assert path == "order.py" and preview.prompt_bytes <= 3200
+    rows = selected or range(1, len(lines) + 1)
+    assert 1 in rows and len(lines) in rows
+    assert any(amount in lines[n - 1] for n in rows)
+    assert any("23" in lines[n - 1] for n in rows) == (changes and timing != "before")

@@ -255,3 +255,19 @@ def test_config_key_lines_are_never_sent(tmp_path):
     context = _context(_revision(tmp_path, {"src/app.py": source, "src/app.yaml": yaml}, scope="src",
                                  include_config=True), "Explique total() em `src/app.py`.")
     assert context.paths == ("src/app.py",) and "hunter2" not in context.text and "app-max-temp: 9" not in context.text
+
+
+@pytest.mark.parametrize("path", ["src/list.go", "web/index.ts", "Main.java", "src/lib.rs", "sales (net).json"])
+def test_compact_python_legend_preserves_other_languages_and_mixed_blocks(path):
+    original = "Fontes: `@@ caminho (papel)` abre arquivo; `n|` = linha n; `…` = linhas omitidas."
+    python = envelope.block("dir (copy)/list.PY", "alvo", [(7, "return '@@ example.go (alvo)'")])
+    other = envelope.block(path, "dependência", [(2, "value")])
+    first = envelope.framed(python)
+    assert len(first.partition("\n")[0].encode("utf-8")) < len((original + " `\\U{hex}` = caractere U+hex.").encode())
+    assert "U+hex" in first.partition("\n")[0]
+    for block in (other, other + "\n" + python, first + "\n" + other):
+        context = envelope.framed(block)
+        assert context.startswith(original)
+        assert envelope.framed(context) == context
+        assert context.count(envelope.LEGEND_HEAD) == 1
+        assert envelope.blocks(context, (path,))[path].rows == {2: "value"}

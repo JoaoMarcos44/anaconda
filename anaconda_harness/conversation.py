@@ -328,7 +328,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     snapshot = snapshots.read_inventory(index, order)
 
     def render(files: dict[str, str]) -> str:
-        return _source_json(files, "Fontes Git em JSON")
+        return _source_json(files)
 
     if budget < len(render({}).encode("utf-8")):
         raise ValueError("O orçamento é insuficiente para incluir fontes. Consulte /orcamento.")

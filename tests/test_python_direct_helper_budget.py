@@ -367,3 +367,49 @@ def test_a_returned_call_chain_has_one_atomic_extra_tier(tmp_path, offset):
     expected = full if offset == 0 else fallback
     assert preview.prompt_bytes == wire_size(expected)
     assert dict(preview.lines_by_path) == {PATH: expected.lines}
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("setup", [
+    "fees = []\nview = fees\nsaved = view.append(29)\ndef price(): return sum(fees)",
+    "fees = set()\nview = fees\nview.add(29)\ndef price(): return sum(fees)",
+    "fees = {'ação': 18}\nfees.update(extra=29)\ndef price(): return sum(fees.values())",
+    "fees = []\nif True:\n    fees.append(29)\ndef price(): return sum(fees)",
+])
+def test_complete_python_file_uses_the_existing_json_format_at_the_exact_byte_limit(tmp_path, setup, newline):
+    source = (setup + "\ndef calcular(): return price()\n").replace("\n", newline)
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {PATH: source}, "Fit the complete initializer with the function [skip ci]")
+    scope = GitScope(repo, PATH, tmp_path / "profile")
+    text = conversation._source_json({PATH: source}, "Fontes Git em JSON")
+    full = SourceContext(scope.revision(), (PATH,), text)
+    edge = wire_size(full)
+    for offset in (-1, 0, 1):
+        budget = edge + offset
+        preview = Conversation().preview(QUESTION, ChatSettings(budget=budget), scope)
+        assert preview.prompt_bytes <= budget
+        if offset < 0:
+            (selected, lines), = preview.lines_by_path
+            assert selected == PATH and lines and len(source.splitlines()) in lines
+            assert len(lines) < len(source.splitlines())
+        else:
+            assert preview.prompt_bytes == edge and preview.source_bytes == len(text.encode())
+            assert preview.lines_by_path == ((PATH, None),)
+    chat = Conversation()
+    _, _, prompt, size = chat._prepare(QUESTION, ChatSettings(budget=edge), scope)
+    assert size == edge and prompt.sources.text == text
+    assert prompt.text.startswith(ChatSettings().instructions + "\n" + text + "\n")
+
+
+@pytest.mark.parametrize("extra", ["discount = 555", "def unused(): return 555", "# unrelated 555"])
+def test_compact_whole_file_does_not_expand_a_partial_selection(tmp_path, extra):
+    source = ("fees = []\nview = fees\nadded = view.append(29)\ndef price(): return sum(fees)\n"
+              + extra + "\ndef calcular(): return price()\n")
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {PATH: source}, "Keep the original scope under a tight budget [skip ci]")
+    scope = GitScope(repo, PATH, tmp_path / "profile")
+    text = conversation._source_json({PATH: source}, "Fontes Git em JSON")
+    budget = wire_size(SourceContext(scope.revision(), (PATH,), text))
+    _, _, prompt, size = Conversation()._prepare(QUESTION, ChatSettings(budget=budget), scope)
+    assert size <= budget and "def calcular()" in prompt.text
+    assert prompt.sources.lines and "555" not in prompt.sources.text

@@ -18,7 +18,7 @@ from .python_bindings import (
     _helper_receiver, _item_accesses, _literal_key, _scope_binding_counts, _scope_body_loads,
     _standalone_span, parse_source, physical_lines,
 )
-from .python_flow import _CollectionAliases, _ItemPaths, _unpacked_targets
+from .python_flow import _CollectionAliases, _ItemPaths, _unpacked_targets, _view_owner
 
 
 class _Unproven(Exception):
@@ -430,7 +430,7 @@ class _ModuleClosure:
             counts, _ = _scope_binding_counts([statement], [])
             if isinstance(statement, ast.FunctionDef) and bindings[statement.name] == 1:
                 aliases.define(statement, index, _MUTATORS)
-            if aliases and (self.containers or isinstance(statement, (ast.Assign, ast.AnnAssign))):
+            if aliases and (self.containers or isinstance(statement, (ast.Assign, ast.AnnAssign, *_SCOPES))):
                 for value in _immediate_values(statement):
                     self.capture_inputs(index, value, aliases)
             if not isinstance(statement, _SCOPES) and not aliases.item_call(statement, _MUTATORS):
@@ -473,7 +473,11 @@ class _ModuleClosure:
                 inputs.append(value.func.value)
         else:
             inputs = ()
-        logs = [aliases[n.id].stored for n in inputs if isinstance(n, ast.Name) and n.id in aliases]
+        logs = []
+        for item in inputs:
+            owner = _view_owner(item) or item
+            if isinstance(owner, ast.Name) and owner.id in aliases:
+                logs.append(aliases[owner.id].stored)
         if self.containers and not isinstance(value, ast.Name):
             logs.extend(self.item_inputs(value, self.containers.keys()))
         for log in logs:
@@ -494,6 +498,9 @@ class _ModuleClosure:
         return found[0]
 
     def reads(self, names, state_only, reader=None):
+        if self.skip is not None and reader is self.tree.body[self.skip]:
+            names = set(names)
+            self.defer_writes(reader, names)
         for name in names:
             yield name, state_only
             if name in self.stored:
@@ -582,6 +589,12 @@ class _ModuleClosure:
                 yield from self.initializer_names(helper.index)
                 yield from _global_names(self.scope(node), node) - {helper.receiver.id}
 
+    def defer_writes(self, statement, names):
+        body = self.tree.body
+        for name, pos in _ItemPaths.declarations(statement, self.containers, self.bindings, self.defining, body):
+            self.rows.update(_isolated_lines(body, pos))
+            names.discard(name)
+
     def initializer_names(self, index):
         statement = self.tree.body[index]
         names = _initializer_names(statement)
@@ -590,11 +603,8 @@ class _ModuleClosure:
             self.rows.update(_isolated_lines(self.tree.body, getter.index))
             names.discard(name)
             names.add(getter.receiver.id)
-        if names and self.containers:
-            body = self.tree.body
-            for name, pos in _ItemPaths.declarations(statement, self.containers, self.bindings, self.defining, body):
-                self.rows.update(_isolated_lines(body, pos))
-                names.discard(name)
+        if names:
+            self.defer_writes(statement, names)
         for name in names & _CONTAINERS:
             # Calls made before the first module binding use the builtin. Keep other reads,
             # including any deferred reads that can still refer to the later definition.

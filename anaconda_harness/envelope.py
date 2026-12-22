@@ -11,9 +11,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-# Fixed short legend; the escape sentence is added only when a block holds an escape, so a superset of lines
-# never costs less. Label lines (`sem definição: ...`) explain themselves.
-LEGEND_HEAD = "Fontes: `@@ caminho (papel)` abre arquivo; `n|` = linha n; `…` = linhas omitidas."
+# Keep the full guide to paths, roles and rows for annotated gaps and combined contexts.
+LEGEND_HEAD = "Fontes: `@@ "
+PYTHON_LEGEND = LEGEND_HEAD + "arquivo`, n|texto. `…` = linhas omitidas."
+_FULL_LEGEND = LEGEND_HEAD + "caminho (papel)` abre arquivo; `n|` = linha n; `…` = linhas omitidas."
+_PYTHON_BLOCK = re.compile(r"@@ [^\n(]*\.py \([^\n]*\)\n", re.IGNORECASE)
 _LEGEND_ESCAPE = " `\\U{hex}` = caractere U+hex."
 GAP = "…"
 UNRESOLVED = "sem definição: "
@@ -77,10 +79,18 @@ def _envelope_line(line: str) -> bool:
 
 
 def legend(text: str) -> str:
+    # A caller can follow a complete JSON file, even if it is the only numbered block.
+    if text.startswith(LEGEND_HEAD):
+        text = text.partition("\n")[2]
+    head = _FULL_LEGEND
+    block = _PYTHON_BLOCK.match(text)
+    if block and "\n@@ " not in text:
+        if _CONTENT.match(text, block.end()) or f"\n{GAP}\n" not in text:
+            head = PYTHON_LEGEND
     if r"\U{" not in text:
-        return LEGEND_HEAD
+        return head
     escaped = any(_envelope_line(line) and _ESCAPE.search(line) for line in text.split("\n"))
-    return LEGEND_HEAD + (_LEGEND_ESCAPE if escaped else "")
+    return head + (_LEGEND_ESCAPE if escaped else "")
 
 
 def framed(text: str) -> str:

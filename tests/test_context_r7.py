@@ -193,3 +193,69 @@ def test_partially_covered_import_returns_in_the_fallback(bake_context):
 def test_whole_file_json_header_has_no_language_sentence(path):
     text = conversation._source_json({path: "x"}, "H")
     assert text.startswith("H\n{") and json.loads(text.partition("\n")[2]) == {path: "x"}
+
+
+@pytest.mark.parametrize("events", [0, 8, 96])
+@pytest.mark.parametrize("target,body", [
+    ("put", "    catalog[name] = price"),
+    ("put", "    history.append(price)"),
+    ("put", "    seen.add(name)"),
+    ("record", "    catalog[name] = price"),
+])
+def test_simple_registration_does_not_pull_unrelated_example_calls(tmp_path, events, target, body):
+    path = "catalog.py"
+    lines = ["catalog = {}", "history = []", "seen = set()", "def put(name, price):", body]
+    if target == "record":
+        lines += ["def record(name, price):", "    put(name, price)", "    history.append(price)"]
+    calls = [f"{target}('example_{n}', {2100 + n})" for n in range(events)]
+    source = "\n".join(lines + calls + ["def unused(): return 234567"]) + "\n"
+    ctx = _context(_revision(tmp_path, {path: source}), f"Explain {target}() in {path}", 64000)
+    assert body in ctx.text and f"def {target}(" in ctx.text
+    if events:
+        assert "example_" not in ctx.text and "234567" not in ctx.text
+    if target == "record":
+        assert "def put(" in ctx.text and "history.append(price)" in ctx.text
+
+
+@pytest.mark.parametrize("observe", [
+    "return catalog.get(name)",
+    "catalog[name] = price\n    return dict(catalog)",
+    "catalog[name] = catalog.get(name, 0) + price",
+    "catalog[name] += price",
+    "history.append(len(history))",
+    "history[0] = price",
+    "history.append(price)\n    return sum(history)",
+    "return len(seen)",
+    "seen.add(name)\n    return name in seen",
+])
+def test_read_modify_and_dependent_index_keep_earlier_registrations(tmp_path, observe):
+    source = ("catalog = {}\nhistory = []\nseen = set()\n"
+              "def put(name, price): catalog[name] = price\n"
+              "def add(price): history.append(price)\n"
+              "def tag(name): seen.add(name)\n"
+              "put('previous', 2100)\nadd(2100)\ntag('previous_2100')\n"
+              f"def record(name, price):\n    {observe}\n"
+              + "def unused(): return 234567\n" * 8)
+    ctx = _context(_revision(tmp_path, {"catalog.py": source}), "Explain record() in catalog.py", 64000)
+    assert "2100" in ctx.text
+    if "catalog" in observe:
+        assert "put('previous', 2100)" in ctx.text
+    if "history" in observe:
+        assert "add(2100)" in ctx.text
+    if "seen" in observe:
+        assert "tag('previous_2100')" in ctx.text
+
+
+@pytest.mark.parametrize("signature", [
+    "def record(price: len(history)):",
+    "def record(price) -> len(history):",
+    "def record(price=len(history)):",
+    "def record(*, price=len(history)):",
+    "def record(price, *, first=history.copy()):",
+])
+def test_signature_that_reads_a_collection_keeps_the_earlier_registration(tmp_path, signature):
+    source = ("history = []\ndef store(price): history.append(price)\nstore(197)\n"
+              f"{signature} history.append(price)\n" + FILLER)
+    ctx = _context(_revision(tmp_path, {"catalog.py": source}), "Explain record() in catalog.py")
+    assert "store(197)" in ctx.text and "history = []" in ctx.text
+    assert "def store(" in ctx.text and signature in ctx.text

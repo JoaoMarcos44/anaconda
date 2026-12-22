@@ -96,14 +96,13 @@ def _scope_binding_counts(body, classes):
     return names, declared_global
 
 
+def _parameters(args):
+    return (arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if arg)
+
+
 def _function_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], set[str]]:
     """Collect local bindings and direct global reads from augmented assignments."""
-    args = node.args
-    names = {node.name, *(arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs))}
-    if args.vararg:
-        names.add(args.vararg.arg)
-    if args.kwarg:
-        names.add(args.kwarg.arg)
+    names = {node.name, *(arg.arg for arg in _parameters(node.args))}
     globals_declared = set()
     augmented = set()
     pending = list(node.body)
@@ -152,8 +151,7 @@ def _receiver_binding(node, index, mutators, helpers):
     args = node.args
     if node.decorator_list or args.vararg or args.kwarg or len(node.body) > 2 or getattr(node, "type_params", ()):
         return
-    params = (*args.posonlyargs, *args.args, *args.kwonlyargs)
-    names = [arg.arg for arg in params]
+    names = [arg.arg for arg in _parameters(args)]
     local = forwarded = key = None
     if len(node.body) == 2:
         match node.body[0]:
@@ -227,9 +225,7 @@ def _definition_header(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassD
     else:
         args = node.args
         outer = [*node.decorator_list, *args.defaults, *args.kw_defaults]
-        inner = [node.returns, *(arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)),
-                 args.vararg.annotation if args.vararg else None,
-                 args.kwarg.annotation if args.kwarg else None, *type_params]
+        inner = [node.returns, *(arg.annotation for arg in _parameters(args)), *type_params]
     return outer, inner, {param.name for param in type_params}
 
 
@@ -238,6 +234,9 @@ def _private_name(name: str, owner: str) -> str:
     if owner and name.startswith("__") and not name.endswith("__"):
         return f"_{owner}{name}"
     return name
+
+
+_SIZE = object()  # A path that reads the child itself but no particular grandchild.
 
 
 class _ItemAccesses:
@@ -249,6 +248,12 @@ class _ItemAccesses:
 
     def split(self, node, bound):
         """Return the receiver, optional value key and expressions still evaluated."""
+        zero = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult)
+        if zero:
+            weight, node = (node.left, node.right) if isinstance(node.right, ast.Call) else (node.right, node.left)
+            if not (isinstance(weight, ast.Constant) and type(weight.value) is int
+                    and weight.value == 0 and isinstance(node, ast.Call)):
+                return
         match node:
             case ast.Subscript(value=base, slice=index, ctx=ast.Load()) if (key := _literal_key(index)):
                 if isinstance(base, ast.Name):
@@ -256,10 +261,12 @@ class _ItemAccesses:
                 if (isinstance(base, ast.Subscript) and isinstance(base.value, ast.Name)
                         and (outer := _literal_key(base.slice))):
                     return base.value.id, (outer.value, key.value), ()
-            case ast.Call(func=ast.Name(id=fn), args=[ast.Name(id=name)], keywords=[]):
-                if fn in self.shallow and fn not in bound:
-                    return name, None, (node.func,)
-            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr=method), keywords=[]):
+            case ast.Call(func=ast.Name(id=fn), args=[arg], keywords=[]) if fn in self.shallow and fn not in bound:
+                if isinstance(arg, ast.Name):
+                    return arg.id, None, (node.func,)
+                if isinstance(arg, ast.Subscript) and isinstance(arg.value, ast.Name) and (key := _literal_key(arg.slice)):
+                    return arg.value.id, None if zero else (key.value, _SIZE), (node.func,)
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr=method), keywords=[]) if not zero:
                 if self.is_mapping(name):
                     if method == "keys" and not node.args:
                         return name, None, ()
@@ -305,11 +312,7 @@ def _header_loads(expressions: Iterable[ast.AST | None], *, bound=frozenset(), i
         elif isinstance(node, ast.Lambda):
             args = node.args
             if include_nested_bodies:
-                names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-                if args.vararg:
-                    names.add(args.vararg.arg)
-                if args.kwarg:
-                    names.add(args.kwarg.arg)
+                names = {arg.arg for arg in _parameters(args)}
                 pending.append((node.body, bound | names))
             pending.extend((default, bound) for default in (*args.defaults, *args.kw_defaults) if default is not None)
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):

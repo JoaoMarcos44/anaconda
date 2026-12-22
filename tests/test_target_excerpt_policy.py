@@ -615,3 +615,244 @@ def test_unshadowed_guarded_definition_stays_with_its_condition(tmp_path):
     context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain charge() in invoice.py")
     assert context.lines == (1, 2, 3, len(source.splitlines()))
     assert _rows(context)[1] == "if active:" and "900" in _rows(context)[2]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize(("initial", "action", "read", "keep"), [
+    ("fees = []\nview = []", "view.append(87)", "sum(fees)", (1,)),
+    ("fees = set()\nview = set()", "view.add(87)", "sum(fees)", (1,)),
+    ("fees = [[2]]", "fees[0].count(87)", "len(fees)", (1,)),
+    ("items = []\nfees = [items.copy()]", "list.append(items, 87)", "sum(fees[0])", (1, 2)),
+    ("items = []\nfees = [items.copy()]", "put = items.append\nput(87)", "sum(fees[0])", (1, 2)),
+    ("items = []\nfees = {'net': items.copy()}", "prior = items.append(87)", "sum(fees['net'])", (1, 2)),
+])
+@pytest.mark.parametrize("via_helper", [False, True], ids=["direct", "via-helper"])
+def test_short_detached_write_fits_an_excerpt_cheaper_than_the_full_file(
+        tmp_path, initial, action, read, keep, via_helper, newline):
+    path = "invoice.py"
+    tail = f"def price(): return {read}\ndef charge(): return price()" if via_helper else f"def charge(): return {read}"
+    source = (initial + "\n" + action + "\n" + tail + "\n").replace("\n", newline)
+    revision = _revision(tmp_path, {path: source})
+    question = f"Explain charge() in {path}"
+    full = conversation._source_json({path: source}, conversation._FULL_HEADER)
+    whole_bytes = len(full.encode("utf-8"))
+    lines = physical_lines(source)
+    expected = (*keep, *range(len(lines) - int(via_helper), len(lines) + 1))
+    for budget in (whole_bytes, 16_000):
+        context = _excerpt(revision, path, question, budget=budget)
+        assert context.lines == expected and context.size_bytes < whole_bytes
+        assert _rows(context) == {i: lines[i - 1] for i in expected}
+        assert "87" not in context.text
+
+
+@pytest.mark.parametrize(("setup", "read"), [
+    ("fees = []\nview = fees\nview.append(87)", "sum(fees)"),
+    ("items = []\nfees = [items]\nput = items.append\nput(87)", "sum(fees[0])"),
+    ("items = []\nfees = {'net': items}\nprior = items.append(87)", "sum(fees['net'])"),
+    ("fees = set()\nview = fees\nview.add(87)", "sum(fees)"),
+    ("fees = [[2]]\nfees[0].append(87)", "sum(fees[0])"),
+])
+def test_short_live_write_remains_in_the_first_question(tmp_path, setup, read):
+    path = "invoice.py"
+    source = f"{setup}\ndef charge(): return {read}\n"
+    revision = _revision(tmp_path, {path: source})
+    context = _excerpt(revision, path, question=f"Explain charge() in {path}")
+    assert "87" in context.text
+    assert not context.lines or tuple(_rows(context)) == tuple(range(1, len(source.splitlines()) + 1))
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize(("setup", "read"), [
+    ("rate = 7", "globals()['rate']"),
+    ("rate = 7", "charge.__globals__['rate']"),
+    ("cost = 7", "__import__(__name__).cost"),
+    ("# Prices in cents.\nrate = 7", "rate"),
+    ("class Fee: rate = 7\ndef price(): return Fee.rate", "price()"),
+    ("def rate(): return 7\ndef price(): return rate()", "price()"),
+    ("fees = []\ndef fee(n=fees.append(7)): pass", "len(fees)"),
+    ("fees = []\nvalue = fees.append(7)", "len(fees)"),
+])
+def test_short_json_fallback_does_not_lose_setup_when_no_line_is_blank(tmp_path, setup, read, newline):
+    path = "invoice.py"
+    source = f"{setup}\ndef charge(): return {read}\n".replace("\n", newline)
+    revision = _revision(tmp_path, {path: source})
+    full = conversation._source_json({path: source}, conversation._FULL_HEADER)
+    context = _excerpt(revision, path, question=f"Explain charge() in {path}")
+    if context.lines:
+        assert tuple(_rows(context).values()) == tuple(physical_lines(source))
+    else:
+        _full(context, path, source)
+    assert context.size_bytes <= len(full.encode("utf-8"))
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("declaration, dependency", [
+    ("from amounts import *", "price"),
+    ("rate = 2; price = 4", "price"),
+])
+def test_a_larger_budget_keeps_the_same_unique_body_when_module_dependencies_are_unproven(
+        tmp_path, newline, declaration, dependency):
+    path = "receipt.py"
+    source = (declaration + "\n" + "# unit conversion in euros €\n" * 18
+              + f"def charge(amount):\n    return amount * {dependency}\n").replace("\n", newline)
+    revision = _revision(tmp_path, {path: source})
+    raw = len(source.encode("utf-8"))
+    serialized = len(conversation._source_json({path: source}, conversation._FULL_HEADER).encode("utf-8"))
+    question = f"Explain charge() in {path}"
+    assert raw < serialized
+    smaller = _excerpt(revision, path, question, budget=raw - 1)
+    assert {20, 21} <= set(smaller.lines)
+    for budget in (raw, raw + 1, serialized - 1):
+        selected = _excerpt(revision, path, question, budget=budget)
+        assert selected.size_bytes <= budget
+        assert set(smaller.lines) <= set(selected.lines)
+        assert _rows(selected)[21] == f"    return amount * {dependency}"
+        assert dependency in selected.text
+    _lean_full(_excerpt(revision, path, question, budget=serialized), path, source)
+
+
+@pytest.mark.parametrize("definition", [
+    "def other(): return 1",
+    "def charge(): return 1\ndef charge(): return 2",
+    "class Store:\n    def charge(self): return 1",
+    "def charge():\n    return 1\ncharge = other",
+    "def charge(): return 1\nfrom later import *",
+])
+def test_unproven_function_is_not_replaced_by_a_different_target_at_the_raw_file_budget(tmp_path, definition):
+    path = "receipt.py"
+    source = "from names import *\n" + "# historic prices\n" * 24 + definition + "\n"
+    revision = _revision(tmp_path, {path: source})
+    question = f"Explain charge() in {path}"
+    with pytest.raises(ValueError):
+        _excerpt(revision, path, question, budget=len(source.encode()))
+    _lean_full(_excerpt(revision, path, question), path, source)
+
+
+@pytest.mark.parametrize("setup", [
+    "def apply(out=alias): out.append(39)\napply()",
+    "def apply(): alias.append(39)\nrun = apply\nrun()",
+    "def apply():\n    alias.extend([39])\n    alias.append(1)\napply()",
+    "first = [alias.append(39)]",
+    "seen = (alias.append(39),)",
+    "result = alias.append(39) or 0",
+    "True and alias.append(39)",
+    "list(alias.append(39) for _ in [0])",
+    "[alias.append(n) for n in [39]]",
+    "def apply(group): group[0].append(39)\napply([alias])",
+    "group = [alias]\ndef apply(): group[0].append(39)\napply()",
+    "run = lambda: alias.append(39)\nrun()",
+    "(lambda: alias.append(39))()",
+    "list(map(alias.append, [39]))",
+])
+@pytest.mark.parametrize("used", [True, False], ids=["live", "independent"])
+@pytest.mark.parametrize("target", ["def charge(): return sum(fees)", "base = sum(fees)\ndef charge(): return base"])
+def test_short_module_keeps_only_the_setup_that_can_affect_the_sum(tmp_path, setup, used, target):
+    path = "receipt.py"
+    value = "fees" if used else "[]"
+    source = f"fees = []\nalias = {value}\n{setup}\n{target}\n"
+    revision = _revision(tmp_path, {path: source})
+    question = f"Explain charge() in {path}"
+    serialized = len(conversation._source_json({path: source}, conversation._FULL_HEADER).encode())
+    context = _excerpt(revision, path, question, budget=serialized)
+    assert context.size_bytes <= serialized
+    if used:
+        assert "39" in context.text
+        assert not context.lines or tuple(_rows(context).values()) == tuple(physical_lines(source))
+    else:
+        assert "39" not in context.text and "alias" not in context.text
+        assert tuple(_rows(context).values()) == ("fees = []", *target.splitlines())
+
+
+@pytest.mark.parametrize("activity", [
+    "def apply(out=alias): out.append(52)\napply()",
+    "run = lambda: alias.append(52)\nrun()",
+    "(lambda: alias.append(52))()",
+    "list(map(alias.append, [52]))",
+    "seen = (alias.append(52),)",
+])
+def test_an_indirect_write_after_the_only_snapshot_does_not_replace_it(tmp_path, activity):
+    path = "receipt.py"
+    source = ("fees = []\nfees.append(8)\nbase = sum(fees)\nalias = fees\n"
+              f"{activity}\ndef charge(): return base\n")
+    context = _excerpt(_revision(tmp_path, {path: source}), path, f"Explain charge() in {path}")
+    assert tuple(_rows(context).values()) == ("fees = []", "fees.append(8)", "base = sum(fees)",
+                                              "def charge(): return base")
+
+
+@pytest.mark.parametrize("setup", [
+    "alias = prices\nrecords = alias\nlist(map(records.append, [29]))",
+    "alias = prices\ndef collect(): alias.append(29)\nrun = collect\nrun()",
+    "alias = prices\n(lambda: alias.append(29))()",
+    "alias = prices\nsaved = [alias.append(29)]",
+])
+def test_preserve_an_indirect_write_even_when_the_omitted_statements_are_long(tmp_path, setup):
+    path = "receipt.py"
+    source = f"prices = [1]\n{setup}\ndef charge(): return sum(prices)\n"
+    context = _excerpt(_revision(tmp_path, {path: source}), path, f"Explain charge() in {path}")
+    assert "29" in context.text
+    assert not context.lines or tuple(_rows(context).values()) == tuple(physical_lines(source))
+
+
+@pytest.mark.parametrize("container,slot", [("[[]]", "0"), ("{'tax': []}", "'tax'")])
+@pytest.mark.parametrize("operation", ["len(row) * 0", "0 * len(row)", "7 + (0 * bool(row))"])
+@pytest.mark.parametrize("via_helper", [False, True])
+def test_zero_weight_on_builtin_size_preserves_the_lookup_without_unrelated_writes(
+    tmp_path, container, slot, operation, via_helper,
+):
+    path = "basket.py"
+    calculation = operation.replace("row", f"fees[{slot}]")
+    name = "total" if via_helper else "charge"
+    source = (f"fees = {container}\nview = fees[{slot}]\nview.append(23)\n" + PY_FILLER
+              + f"def {name}(): return {calculation}\n")
+    if via_helper:
+        source += "def charge(): return total()\n"
+    context = _excerpt(_revision(tmp_path, {path: source}), path, f"Explain charge() in {path}")
+    rows = _rows(context)
+    assert rows[1] == f"fees = {container}"
+    assert any(calculation in row for row in rows.values())
+    assert 2 not in rows and 3 not in rows
+
+
+@pytest.mark.parametrize("expression,params", [
+    ("len(fees[0])", ""),
+    ("bool(fees[0])", ""),
+    ("len(fees[0]) * rate", "rate=1"),
+    ("len(fees[0]) * 1", ""),
+    ("1 - len(fees[0])", ""),
+    ("sum(fees[0][0]) + 0 * len(fees[0])", ""),
+    ("len(fees[0]) * 0 + sum(fees[0][0])", ""),
+    ("len(fees[0]) * 0", "len"),
+    ("0 * bool(fees[0])", "bool"),
+    ("len(fees[0]) * 0", "*, len"),
+    ("0 * measure(fees[0])", "measure"),
+    ("[0] * len(fees[0])", ""),
+    ("0 * len(fees[0].pop())", ""),
+    ("len(fees[0][0]) * 0", ""),
+])
+def test_nonzero_weights_shadowed_functions_and_deeper_lookups_keep_writes(tmp_path, expression, params):
+    path = "basket.py"
+    source = ("fees = [[]]\nview = fees[0]\nview.append([23])\n" + PY_FILLER
+              + f"def charge({params}): return {expression}\n")
+    revision = _revision(tmp_path, {path: source})
+    rows = _rows(_excerpt(revision, path, f"Explain charge() in {path}"))
+    assert rows[2] == "view = fees[0]" and rows[3] == "view.append([23])"
+
+
+@pytest.mark.parametrize("fn", ["len", "bool"])
+@pytest.mark.parametrize("collection,root,member", [("[[[]]]", "0", "0"), ("{'mon': {'fee': []}}", "'mon'", "'fee'")])
+def test_size_of_a_nested_container_uses_its_direct_writes_only(tmp_path, fn, collection, root, member):
+    path = "basket.py"
+    source = (f"fees = {collection}\nline = fees[{root}][{member}]\nline.append(13)\n" + PY_FILLER
+              + f"def charge(): return {fn}(fees[{root}])\n")
+    revision = _revision(tmp_path, {path: source})
+    rows = _rows(_excerpt(revision, path, f"Explain charge() in {path}"))
+    assert rows[1] == f"fees = {collection}"
+    assert 2 not in rows and 3 not in rows
+
+
+@pytest.mark.parametrize("call", ["len(fees[0])", "bool(fees[0])"])
+def test_size_of_a_nested_container_keeps_changes_to_its_own_length(tmp_path, call):
+    path = "basket.py"
+    source = "fees = [[[]]]\nrow = fees[0]\nrow.clear()\n" + PY_FILLER + f"def charge(): return {call}\n"
+    rows = _rows(_excerpt(_revision(tmp_path, {path: source}), path, f"Explain charge() in {path}"))
+    assert rows[2] == "row = fees[0]" and rows[3] == "row.clear()"
