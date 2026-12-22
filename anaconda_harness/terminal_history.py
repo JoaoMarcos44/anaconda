@@ -5,8 +5,6 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from review_ledger.models import LedgerError
-
 from . import report_ui, theme
 from .display import safe_text as _safe
 from .inspection import export_report, history, inspect_report, repository_report, require_finding_directory
@@ -161,10 +159,10 @@ def _history_blocks(session: Session, rows: list) -> list:
 def latest_audit(session: Session) -> str | None:
     """The newest analysis of this repository for the selected scope (a new session has none in memory)."""
     try:
-        rows = history(session.data_dir, repository_root(session.repo), limit=1, directory=session.repo,
-                       scope=session.scope)
-    except (LedgerError, ValueError, OSError):
+        root = repository_root(session.repo)
+    except (ValueError, OSError):
         return None
+    rows = history(session.data_dir, root, limit=1, directory=session.repo, scope=session.scope)
     return rows[0]["audit_id"] if rows else None
 
 

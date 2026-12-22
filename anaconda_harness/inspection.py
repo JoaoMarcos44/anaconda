@@ -14,6 +14,10 @@ from .snapshot import _scope
 from .workflow import _has_table, _missing, audit_decisions
 
 
+class OutsideAuthorizedDirectory(ValueError):
+    """A saved report or its linked case belongs outside the selected directory."""
+
+
 def _repository_key(repository) -> str:
     try:
         value = os.fspath(repository)
@@ -40,7 +44,7 @@ def check_report_paths(report, boundary: str) -> None:
     def check(path):
         path = _scope(path)
         if path != boundary and not path.startswith(boundary + "/"):
-            raise ValueError("A auditoria ultrapassa o diretório autorizado.")
+            raise OutsideAuthorizedDirectory("A auditoria ultrapassa o diretório autorizado.")
 
     def paths(value):
         if not isinstance(value, list):
@@ -160,7 +164,7 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
                         _report_in_directory(data_dir, repo, report, directory)
                         finding_ids = [finding["finding_id"] for finding in report["findings"]]
                         _related_reports_in_directory(data_dir, repo, finding_ids, directory)
-                    except ValueError:
+                    except OutsideAuthorizedDirectory:
                         continue
                 entry = {key: report.get(key) for key in (
                     "repository", "commit", "scope", "provider", "model", "started_at", "finished_at")}
