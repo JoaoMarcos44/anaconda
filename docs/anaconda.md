@@ -68,7 +68,10 @@ mantenha a saída de erros no terminal. [Autenticação do Codex em terminais se
 As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
-No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
+No Windows, o ANACONDA reconhece os executáveis oficiais do Codex
+[0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0),
+[0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) e
+[0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) para x86-64 e ARM64.
 Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
 o executável. Um checksum configurado explicitamente tem prioridade.
 

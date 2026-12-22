@@ -23,9 +23,18 @@ from .review import INSTRUCTIONS as INSTRUCTIONS, SCHEMA as SCHEMA
 MAX_EVENTS_BYTES = 8 * 1024 * 1024
 _CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
                    "-c", 'openai_base_url=""', "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"')
-# Digests of the native .exe assets (x86_64, aarch64) published in openai/codex rust-v0.174.0.
-_WINDOWS_RELEASE_DIGESTS = ("943ad74573ce3d54e8d052600ce1a43e2aeeba8b9622743915ec4505c94409c4",
-                            "c04346a227c6331ce94f60bb1f446d689c985cc0d9e5da217015311df6529415")
+# SHA-256 of the native .exe assets (x86_64, aarch64) from openai/codex GitHub releases.
+_WINDOWS_RELEASE_DIGESTS = (
+    # rust-v0.174.0
+    "943ad74573ce3d54e8d052600ce1a43e2aeeba8b9622743915ec4505c94409c4",
+    "c04346a227c6331ce94f60bb1f446d689c985cc0d9e5da217015311df6529415",
+    # rust-v0.177.4
+    "a7e945068d6eee4c2f6ffbaf0e7532fb1f2fbee787f87c967c0303d81a19b03b",
+    "c47721f18544b3b6c55f1a8da2ef9844ed5f7a47ca55882e4e8fb43818e46d43",
+    # rust-v0.179.0
+    "a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213",
+    "324271badd93dfeec8e27adf65f393e9d8a9b8def4bc6ffacfae9635f81dc10c",
+)
 _BREAKER = CircuitBreaker()
 
 
