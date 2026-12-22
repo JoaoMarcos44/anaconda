@@ -122,6 +122,12 @@ def _parsed_python(files, scope):
     return functions, definitions, bindings, imports, counts
 
 
+def _scope_start(node):
+    """Include decorators in the scope of the declaration they introduce."""
+    decorators = getattr(node, "decorator_list", ())
+    return decorators[0].lineno if decorators else node.lineno
+
+
 def _text_candidates(lines_by_path, functions, terms):
     """Seed the ordinary hybrid search with lexical hits, excluding hits inside nested scopes."""
     candidates = {}
@@ -142,7 +148,7 @@ def _text_candidates(lines_by_path, functions, terms):
     seeded = set()
     for path, numbers in seed_lines.items():
         nodes = functions.get(path, [])
-        starts = [min([item.lineno for item in node.decorator_list] + [node.lineno]) for node in nodes]
+        starts = [_scope_start(node) for node in nodes]
         nested = {}
         for number in numbers:
             position = bisect_right(starts, number) - 1
@@ -152,7 +158,7 @@ def _text_candidates(lines_by_path, functions, terms):
             if number > (function.end_lineno or function.lineno):
                 continue
             if position not in nested:
-                spans = sorted((item.lineno, item.end_lineno or item.lineno)
+                spans = sorted((_scope_start(item), item.end_lineno or item.lineno)
                                for item in _function_body_nodes(function)
                                if isinstance(item, _SCOPE))
                 nested[position] = ([start for start, _ in spans], spans)

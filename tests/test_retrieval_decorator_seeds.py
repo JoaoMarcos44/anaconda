@@ -121,6 +121,31 @@ def test_module_function_next_to_a_class_still_seeds(tmp_path):
     assert relations(result) == [(MAIN, 13, MAIN, 1)]
 
 
+@pytest.mark.parametrize("declaration", ["def inner()", "async def inner()", "class Inner"])
+def test_nested_decorators_do_not_seed_the_enclosing_function(tmp_path, declaration):
+    source = (
+        "def helper():\n"
+        "    return 1\n"
+        "def outer():\n"
+        "    @first\n"
+        "    @route(\n"
+        "        'invoices',\n"
+        "    )\n"
+        f"    {declaration}:\n"
+        "        pass\n"
+        "    return helper()  # fallback\n"
+    )
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {MAIN: source}, "nested decorators")
+    index = snapshot.inventory(repo, "src")
+    for query, line in [("first", 4), ("route", 5), ("invoices", 6)]:
+        result = retrieval.search_index(index, query)
+        assert result["coverage"]["seeded_functions"] == 0
+        assert [row["start_line"] for row in result["results"]] == [line]
+        assert relations(result) == []
+    assert relations(retrieval.search_index(index, "fallback")) == [(MAIN, 10, MAIN, 1)]
+
+
 @pytest.mark.parametrize("query", ["decorada", "registrar"], ids=["def-line", "decorator-line"])
 def test_call_in_a_decorator_is_not_a_relation_but_the_body_call_is(tmp_path, query):
     result = search(tmp_path, decorator_call("helper()"), query)
