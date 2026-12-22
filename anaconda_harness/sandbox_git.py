@@ -1,25 +1,83 @@
 """Validate a patch in a disposable Git worktree with a bounded, credential-free command."""
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 import ctypes
-from dataclasses import dataclass
-import json
+import math
 import os
-from pathlib import Path
-import re
-import shutil
 import subprocess
 import sys
-import tempfile
-from threading import Thread
-import time
-from typing import Iterator, Mapping
-import warnings
 
-from .processes import ProcessLimits, owned_process, temporary_workdir
-from .snapshot import _environment, _git_executable
+if __name__ != "__main__":  # Keep the supervisor independent of the checkout and site-packages.
+    from contextlib import contextmanager
+    from contextvars import ContextVar
+    from dataclasses import dataclass
+    import json
+    from pathlib import Path
+    import re
+    import shutil
+    import tempfile
+    from threading import Thread
+    import time
+    from typing import Iterator, Mapping
+    import warnings
+
+    from .processes import ProcessLimits, owned_process, temporary_workdir
+    from .snapshot import _environment, _git_executable
+
+
+SANDBOX_RAM_LIMIT = 2 * 2**30
+
+
+def _wait(process, timeout_s: float) -> int:
+    """Avoid two layers of sleep-based polling in the Linux supervisor and its parent."""
+    if sys.platform != "linux" or not hasattr(os, "pidfd_open"):
+        return process.wait(timeout=timeout_s)
+
+    from select import POLLIN, poll
+
+    try:
+        fd = os.pidfd_open(process.pid)
+    except OSError:  # Older kernels and some containers do not support process descriptors.
+        return process.wait(timeout=timeout_s)
+    try:
+        watcher = poll()
+        watcher.register(fd, POLLIN)
+        if not watcher.poll(max(0, math.ceil(timeout_s * 1000))):
+            raise subprocess.TimeoutExpired(process.args, timeout_s)
+        return process.wait(timeout=0)
+    finally:
+        os.close(fd)
+
+
+def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
+    """Run in a dedicated interpreter. Resource limits and child adoption must stay local."""
+    import resource
+
+    if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+        return 1
+    limits = (SANDBOX_RAM_LIMIT, *resource.getrlimit(resource.RLIMIT_AS))
+    cap = min(n for n in limits if n != resource.RLIM_INFINITY)
+    resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    with open("status.jsonl", "xb") as status:
+        fd = status.fileno()
+        with subprocess.Popen([argv[0], "--json-status-fd", str(fd), *argv[1:]], pass_fds=(fd,)) as process:
+            try:
+                _wait(process, timeout_s)
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                process.kill()
+    # Bubblewrap may leave its namespace reaper to us after the payload exits.
+    while True:
+        try:
+            os.waitpid(-1, 0)
+        except ChildProcessError:
+            return 124 if timed_out else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_supervise_linux(float(sys.argv[1]), sys.argv[2:]))
 
 
 OUTPUT_LIMIT = 64_000
@@ -30,12 +88,12 @@ GIT_TIMEOUT_S = 60.0
 # at 96 MiB. It passed with 7 processes and failed with 6. The defaults allow about
 # 16 times the memory and 4 times the processes. Larger suites may need other limits.
 # The memory limit covers committed memory across all processes in the job.
-SANDBOX_RAM_LIMIT = 2 * 2**30
 # Reserve one slot for python -I -S windows_job.py and two per virtual environment
 # interpreter on Windows because its redirector starts the base interpreter.
 SLOTS_PER_VENV_PYTHON = 2
 CONCURRENT_PYTHONS = 15
 MAX_SANDBOX_PROCESSES = 1 + SLOTS_PER_VENV_PYTHON * CONCURRENT_PYTHONS
+_BWRAP = "/usr/bin/bwrap"
 _WORKTREE_PREFIX = "anaconda-worktree-"
 _ORPHAN = re.compile(r"anaconda-worktree-(\d+)-")
 _TRUNCATION_MARKER = "\n[saída truncada]\n"
@@ -67,7 +125,7 @@ def minimal_environment(origin: Mapping[str, str], temporary: str) -> dict[str, 
     # Exclude the user profile and fix hash order so iteration noise cannot count as improvement.
     environment.update(
         HOME=temporary, USERPROFILE=temporary, PYTHONNOUSERSITE="1", PYTHONHASHSEED="0",
-        GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+        GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
     )
     return environment
 
@@ -257,19 +315,87 @@ def _read_bounded(stream, parts: list[bytes]) -> None:
 def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDBOX_RAM_LIMIT,
              max_processes: int = MAX_SANDBOX_PROCESSES) -> Outcome:
     start = time.monotonic()
-    parts: list[bytes] = []
+    captured: list[bytes] = []
+
+    def drain(stream):
+        parts: list[bytes] = []
+        try:
+            with stream:
+                _read_bounded(stream, parts)
+        except (OSError, ValueError):
+            return  # The caller must not accept an incomplete result.
+        captured.append(b"".join(parts))
+
     with temporary_workdir(prefix="anaconda-sandbox-tmp-") as temporary:
         environment = minimal_environment(os.environ, temporary)
         resource_limits = ProcessLimits(cap_ram, max_processes)
         with owned_process(list(cmd), cwd=str(cwd), env=environment, stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, resource_limits=resource_limits) as process:
             process.stdin.close()
-            reader = Thread(target=_read_bounded, args=(process.stdout, parts), daemon=True)
+            # Popen closes its stdout on context exit. The reader may still need the final bytes.
+            stream = os.fdopen(os.dup(process.stdout.fileno()), "rb")
+            reader = Thread(target=drain, args=(stream,), daemon=True)
             reader.start()
             try:
-                code, exceeded = process.wait(timeout=timeout_s), False
+                code, exceeded = _wait(process, timeout_s), False
             except subprocess.TimeoutExpired:
                 code, exceeded = -1, True
         reader.join(timeout=5)
-    output = b"".join(parts).decode("utf-8", errors="replace")
-    return Outcome(code, output, time.monotonic() - start, exceeded)
+    if not captured:
+        raise SandboxError("Não foi possível concluir a leitura da saída do processo.")
+    return Outcome(code, captured[0].decode("utf-8", errors="replace"), time.monotonic() - start, exceeded)
+
+
+class SandboxError(ValueError):
+    """The runner could not confirm execution or collect the result."""
+
+
+def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path] | None) -> list[str]:
+    """Build a new root from the runtime, a disposable checkout and explicit evaluation files."""
+    args = [_BWRAP, "--unshare-all", "--unshare-user", "--new-session", "--die-with-parent",
+            "--cap-drop", "ALL", "--clearenv", "--proc", "/proc", "--dev", "/dev",
+            "--size", str(512 * 2**20), "--tmpfs", "/tmp", "--dir", "/tmp/home"]
+    path = os.pathsep.join((str(Path(sys.executable).parent), "/usr/bin", "/bin"))
+    for key, value in minimal_environment({"PATH": path, "LANG": "C.UTF-8"}, "/tmp/home").items():
+        args.extend(("--setenv", key, value))
+    # A virtual environment may be inside the operator's checkout. Never bind its parent.
+    runtime = {"/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share",
+               "/etc/ld.so.cache", "/etc/localtime"}
+    for prefix in (sys.base_prefix, sys.prefix):
+        runtime.update(str(Path(prefix) / name) for name in ("bin", "lib", "lib64", "pyvenv.cfg"))
+    for source in sorted(runtime):
+        if Path(source).exists():
+            args.extend(("--ro-bind", source, source))
+    args.extend(("--bind", str(cwd.resolve(strict=True)), "/work", "--chdir", "/work"))
+    if evaluation is not None:
+        evaluator, dataset, output = evaluation
+        args.extend(("--ro-bind", str(evaluator), "/evaluator.py", "--ro-bind", str(dataset), "/dataset",
+                     "--bind", str(output.parent), "/result"))
+        cmd = [*cmd, "/evaluator.py", "/dataset", f"/result/{output.name}"]
+    return [*args, "--remount-ro", "/", "--", *cmd]
+
+
+def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
+                     evaluation: tuple[Path, Path, Path] | None = None) -> Outcome:
+    """Run approved patch tests or the frozen evaluator. Never retry a failed sandbox on the host."""
+    if sys.platform != "linux":
+        return execute([*cmd, *map(str, evaluation or ())], cwd, timeout_s)
+    with temporary_workdir(prefix="anaconda-control-") as control:
+        # Only the supervisor can write this status. Neither stdout nor the launcher exit
+        # code can prove a pytest failure on the baseline (RED).
+        command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), str(timeout_s),
+                   *_linux_command(cmd, cwd, evaluation)]
+        result = execute(command, Path(control), timeout_s + 3)
+        if result.timed_out or result.code == 124:
+            return Outcome(-1, result.output, result.elapsed, True)
+        if result.code == 0:
+            try:
+                with (Path(control) / "status.jsonl").open("rb") as stream:
+                    for line in stream:
+                        report = json.loads(line)
+                        if isinstance(report, dict) and type(report.get("exit-code")) is int:
+                            return Outcome(report["exit-code"], result.output, result.elapsed, False)
+            except (OSError, ValueError):
+                pass
+    raise SandboxError("Não foi possível confirmar a execução isolada no Linux. Confira o comando, "
+                               "o Bubblewrap em /usr/bin/bwrap e a permissão para criar namespaces.")
