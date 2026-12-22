@@ -15,7 +15,7 @@ from .patching import Limits, Validation, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
 from .sandbox_git import Outcome, _git, apply_patch, with_worktree, execute
-from .snapshot import inventory, read_inventory, repository_root
+from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
 
 TEST_TIMEOUT_S = 300.0
@@ -36,6 +36,8 @@ class Preparation:
     inventory: frozenset[str]
     policy: ScopePolicy
     tests: tuple[str, ...]
+    location: Path
+    mapping: tuple[str, ...]
 
     @property
     def bytes(self) -> int:
@@ -75,24 +77,26 @@ def _test_targets(tests) -> tuple[str, ...]:
 def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
              include_config: bool = False) -> Preparation:
     """Build a prompt from authorized targets at HEAD without sending it."""
-    root = repository_root(repo)
+    location = _repository_location(repo)
+    root = repository_root(location)
     policy = policy_for(data_dir, root)
     if not policy.allow_send:
         raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
     if not policy.includes(scope):
         raise ValueError("O escopo solicitado está fora da política deste repositório.")
     tests = _test_targets(tests)
-    index = inventory(root, scope, permits=policy.includes, include_config=include_config)
+    index = inventory(location, scope, permits=policy.includes, include_config=include_config)
     targets = read_inventory(index, sorted(index.entries)).files
     if not targets:
         raise ValueError("Nenhum arquivo legível no escopo autorizado.")
     overall = inventory(root, ".", permits=policy.includes, include_config=include_config)
     if overall.commit != index.commit:
         raise ValueError("O commit mudou durante a seleção. Repita o pedido.")
-    mapping = "\n".join(sorted(overall.entries))
-    prompt = build_request(request, targets, {}, mapping, True)
+    # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
+    mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
+    prompt = build_request(request, targets, {}, "\n".join(mapping), True)
     return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset(overall.entries),
-                   policy, tests)
+                   policy, tests, location, mapping)
 
 
 def send(prompt: str, provider: str, model: str, blue: bool) -> Reply:
@@ -117,6 +121,8 @@ def _new_test(path: str) -> bool:
 def _scope_reasons(validation: Validation, preparation: Preparation) -> list[str]:
     reasons = []
     for path in validation.files:
+        if not (preparation.root / path).is_relative_to(preparation.location):
+            reasons.append(f"arquivo fora do diretório autorizado: {path}")
         if path in preparation.inventory:
             if path not in preparation.targets:
                 reasons.append(f"arquivo fora dos alvos do pedido: {path}")
@@ -220,8 +226,16 @@ def _evaluate(preparation: Preparation, text: str) -> tuple[list[str], str, Patc
 
 def implement(preparation: Preparation, *, provider: str, model: str, blue: bool, data_dir: Path) -> Result:
     """Send the request and validate the diff without applying or executing provider output."""
-    with audit_lock(data_dir), patch_attempt(data_dir, commit_base=preparation.commit, request_sha256=_sha(preparation.request),
-                                             files=list(preparation.targets)) as patch_id:
+    with audit_lock(data_dir):
+        current_policy = policy_for(data_dir, preparation.root)
+        if current_policy != preparation.policy:
+            raise ValueError("A política mudou desde a preparação. Repita o pedido e a confirmação. Nada foi enviado.")
+        return _implement_locked(preparation, provider, model, blue, data_dir)
+
+
+def _implement_locked(preparation: Preparation, provider: str, model: str, blue: bool, data_dir: Path) -> Result:
+    with patch_attempt(data_dir, commit_base=preparation.commit, request_sha256=_sha(preparation.request),
+                       files=list(preparation.targets)) as patch_id:
         reply = send(preparation.prompt, provider, model, blue)
         reasons, diff, response, extras = _evaluate(preparation, reply.text)
         state = "REJEITADO" if reasons else "VALIDADO"
