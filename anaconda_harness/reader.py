@@ -60,15 +60,20 @@ def _safe_path(value: str) -> str:
         raise _unavailable() from None
 
 
-def _literal_blob(repo: Path, path: str) -> tuple[str, str]:
+class RevisionChanged(ValueError):
+    """A page would read a different commit from the one the reader selected."""
+
+
+def _literal_blob(repo: Path, path: str, expected_commit: str | None) -> tuple[str, str]:
     """Check the exact tree entry without enumerating a requested directory."""
     env = snapshot._environment()
     deadline = time.monotonic() + snapshot.TIMEOUT_SECONDS
-    commit = snapshot._run(repo, ["rev-parse", "--verify", "HEAD^{commit}"], env, deadline).strip()
-    if not snapshot._OBJECT_ID.fullmatch(commit):
-        raise ValueError("HEAD inválido.")
+    commit = snapshot._head(repo, env, deadline)
+    if expected_commit is not None and commit != expected_commit:
+        # Check before ls-tree: the new revision may have removed the file.
+        raise RevisionChanged("HEAD mudou. Tente novamente.")
     result = snapshot._run(repo, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree",
-                                  commit.decode("ascii"), "--", path], env, deadline)
+                                  commit, "--", path], env, deadline)
     records = result.split(b"\x00")
     if len(records) != 2 or records[-1] != b"":
         raise _unavailable()
@@ -80,7 +85,7 @@ def _literal_blob(repo: Path, path: str) -> tuple[str, str]:
     if (raw_path != path.encode("utf-8") or mode not in (b"100644", b"100755")
             or kind != b"blob" or not snapshot._OBJECT_ID.fullmatch(oid)):
         raise _unavailable()
-    return commit.decode("ascii"), oid.decode("ascii")
+    return commit, oid.decode("ascii")
 
 
 def _safe_line(line: str) -> str:
@@ -95,7 +100,7 @@ def _safe_line(line: str) -> str:
 
 def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
                 start: int = 1, limit: int = 60, include_config: bool = False, tabs: int | None = None,
-                cache: LookupCache | None = None) -> dict:
+                cache: LookupCache | None = None, expected_commit: str | None = None) -> dict:
     """Return one safe page of an eligible HEAD file, or withhold it entirely.
 
     ``tabs``: the console expands tabs to that width before escaping (people read spaces, not ``\\u0009``).
@@ -119,11 +124,11 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
             cache.clear()
         raise _unavailable()
 
-    commit, oid = _literal_blob(root, normalized_path)
+    commit, oid = _literal_blob(root, normalized_path, expected_commit)
     index = snapshot.inventory(repo, normalized_path, include_config=include_config,
                                permits=lambda candidate: candidate == normalized_path and policy.includes(candidate))
     if index.repo != root or index.commit != commit:
-        raise ValueError("HEAD mudou; tente novamente.")
+        raise RevisionChanged("HEAD mudou. Tente novamente.")
     entry = index.entries.get(normalized_path)
     if entry is None or entry.oid != oid:
         raise _refused(index.skipped)

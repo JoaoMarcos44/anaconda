@@ -8,6 +8,7 @@ from collections import defaultdict
 from .python_bindings import _SCOPES, _TRY, _header_loads
 
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
+_CONTEXTS = (ast.With, ast.AsyncWith)
 _BLOCKS = {"body", "orelse", "handlers", "finalbody", "cases"}
 
 
@@ -130,6 +131,53 @@ def _escapes(block):
     return {type(node) for node in _jumps(block)} - {ast.Raise}
 
 
+def _literal(node):
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.operand, ast.Constant):
+        value = node.operand.value
+        return (isinstance(node.op, ast.Not)
+                or isinstance(node.op, (ast.UAdd, ast.USub)) and type(value) in (int, float, complex, bool)
+                or isinstance(node.op, ast.Invert) and type(value) in (int, bool))
+    return False
+
+
+def _may_raise(node):
+    """Whether evaluating a statement can raise before its normal completion."""
+    if isinstance(node, (ast.Pass, ast.Break, ast.Continue, *_TRY)):
+        return False
+    if isinstance(node, ast.Return) and (node.value is None or _literal(node.value)):
+        return False
+    if isinstance(node, ast.Expr) and _literal(node.value):
+        return False
+    return not (isinstance(node, ast.Assign) and _literal(node.value)
+                and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name))
+
+
+def _partial_entry(node):
+    """An entered manager can suppress failure in a later entry or a complex target."""
+    return len(node.items) > 1 or any(item.optional_vars is not None and not isinstance(item.optional_vars, ast.Name)
+                                      for item in node.items)
+
+
+def _partial_binding(node):
+    """Whether a failing statement can already have bound some of its names."""
+    if isinstance(node, _CONTEXTS) and _partial_entry(node):
+        return True
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return len(node.names) > 1
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.match_case)):
+        return True
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if len(targets) != 1 or not isinstance(targets[0], ast.Name):
+            return True
+    fields = (value for field, value in ast.iter_fields(node) if field not in _BLOCKS)
+    return any(isinstance(child, ast.NamedExpr) for value in fields
+               for root in (value if isinstance(value, list) else [value]) if isinstance(root, ast.AST)
+               for child in ast.walk(root))
+
+
 class StatementGraph:
     def __init__(self, tree, lines=()):
         items = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.stmt, ast.ExceptHandler, ast.match_case))),
@@ -147,6 +195,10 @@ class StatementGraph:
         # the finally block whose reads may follow it, name -> statements of the try that may raise after binding
         # it, the try statement). Every predecessor of those statements is another of them or the try statement.
         self.raises = {}
+        # Incoming suppression paths: (source, binding optional, binding not completed, cleanup exit).
+        self.suppressed = defaultdict(set)
+        self.contexts, self.finally_blocks = {}, {}
+        self.unreachable = set()
         # Each case clause's immediately preceding case of the same match, which must fail first.
         self.previous_case = {}
         self.parent, self.owner, self.reads, self.defs, self.end = {}, {}, {}, {}, {}
@@ -159,6 +211,9 @@ class StatementGraph:
         self.approximate = set()
         self.entries = set()
         self.entries.update(self._suite(tree.body, (), None, None, None))
+        self._reachable(tree.body)
+        self._suppression_paths()
+        del self.contexts, self.finally_blocks
         self.introducers = {self.ids[n]: line for n, line in (_introducer_lines(tree, lines) if lines else {}).items()}
         # Decorators belong to the definition: its excerpt and its criterion range start at the first one.
         self.start = {i: n.decorator_list[0].lineno if getattr(n, "decorator_list", None) else _span(n)[0]
@@ -224,16 +279,107 @@ class StatementGraph:
             sources = body + [self.ids[n] for n in _executed([*node.handlers, *node.orelse])]
             self.raises[self.ids[node.finalbody[0]]] = (inside, self._bound(sources), i)
 
-    def _incoming(self, node, target, name):
+    def _reachable(self, body):
+        """Mark statements after a suite's unconditional exit, retaining separately selectable scopes."""
+        def suite(statements, active):
+            for node in statements:
+                i = self.ids[node]
+                if not active:
+                    self.unreachable.add(i)
+                if isinstance(node, _SCOPES):
+                    suite(node.body, True)
+                elif isinstance(node, ast.If):
+                    left, right = suite(node.body, active), suite(node.orelse, active)
+                    active = left or right
+                elif isinstance(node, _LOOPS):
+                    suite(node.body, active)
+                    suite(node.orelse, active)
+                elif isinstance(node, _CONTEXTS):
+                    falls_through = suite(node.body, active)
+                    if active and not falls_through:
+                        active = _partial_entry(node) or any(
+                            self.ids[child] not in self.unreachable and _may_raise(child) for child in _executed(node.body)
+                        )
+                elif isinstance(node, _TRY):
+                    normal = suite(node.body, active)
+                    handlers = []
+                    for handler in node.handlers:
+                        if not active:
+                            self.unreachable.add(self.ids[handler])
+                        handlers.append(suite(handler.body, active))
+                    normal = suite(node.orelse, normal)
+                    final = suite(node.finalbody, active)
+                    active = final and (normal or any(handlers))
+                elif isinstance(node, ast.Match):
+                    ends = []
+                    for case in node.cases:
+                        if not active:
+                            self.unreachable.add(self.ids[case])
+                        ends.append(suite(case.body, active))
+                    active = any(ends) or (active and not _irrefutable(node.cases[-1]))
+                elif isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                    active = False
+            return active
+
+        suite(body, True)
+
+    def _suppression_paths(self):
+        """Connect body failures to the continuation of a manager that may suppress them."""
+        for i, following in self.contexts.items():
+            if i in self.unreachable or not following:
+                continue
+            node = self.nodes[i]
+            body = {self.ids[child] for child in _executed(node.body)}
+
+            def add(source, weak=False, skip=False):
+                if source in self.unreachable:
+                    return
+                paths = {(source, weak, skip, None)}
+                parent = self.parent[source]
+                while parent is not None and parent != i:
+                    if parent in self.finally_blocks:
+                        members, exits = self.finally_blocks[parent]
+                        if source not in members:
+                            paths = {(end, False, False, end) for end in exits if end not in self.unreachable}
+                        else:
+                            paths = {(end, w, s, end) for end, w, s, _ in paths}
+                    parent = self.parent[parent]
+                for target in following:
+                    self.suppressed[target].update(paths)
+
+            for source in body:
+                child = self.nodes[source]
+                if _may_raise(child):
+                    add(source, weak=True, skip=not _partial_binding(child))
+                if source in self.contexts:
+                    nested = {self.ids[n] for n in _executed(child.body)}
+                    ends = {p for target in self.contexts[source] for p in self.pred[target] if p in nested}
+                    ends.update(self.ids[n] for n in _jumps(child.body) if not isinstance(n, ast.Raise))
+                    for end in ends:
+                        add(end)
+            if _partial_entry(node):
+                for target in following:
+                    self.suppressed[target].add((i, True, False, None))
+            if len(node.items) > 1:
+                ends = {p for target in following for p in self.pred[target] if p in body}
+                ends.update(self.ids[n] for n in _jumps(node.body) if not isinstance(n, ast.Raise))
+                for end in ends:
+                    add(end)
+
+    def _incoming(self, node, target, name, cleanup=None):
         """Predecessors of node with whether each edge is weak, and the definitions of name raised into node."""
         # A weak edge out of a for header unbinds only its loop target; out of a case clause, any capture.
-        edges = [(p, (p, node) in self.weak and name in self.loop_targets.get(p, {name})) for p in self.pred[node]]
+        include_dead = target in self.unreachable
+        edges = [(p, (p, node) in self.weak and name in self.loop_targets.get(p, {name}), False, cleanup)
+                 for p in self.pred[node] if include_dead or p not in self.unreachable]
+        edges.extend(self.suppressed.get(node, ()))
         inside, bound, header = self.raises.get(node, (False, {}, None))
-        if inside is None or (inside and target in inside):
+        # A suppressed exception exposes the state seen by its own cleanup, never that of an unrelated try.
+        if header is not None and (inside is None or target in inside or cleanup in inside):
             # Exception edges are weak, so a walk through them reaches every raising statement and then the try.
             if header not in self.pred[node]:
-                edges.append((header, False))
-            return edges, bound.get(name, ())
+                edges.append((header, False, False, None))
+            return edges, (p for p in bound.get(name, ()) if include_dead or p not in self.unreachable)
         return edges, ()
 
     def _suite(self, body, after, parent, owner, loop, skipped=()):
@@ -263,7 +409,9 @@ class StatementGraph:
                     self.loop_targets[i] = _header_bindings([node.target])[0]
                     self.weak.update((i, t) for t in leaving)
                 targets = (*entered, *leaving)
-            elif isinstance(node, (ast.With, ast.AsyncWith, ast.ExceptHandler)):
+            elif isinstance(node, (*_CONTEXTS, ast.ExceptHandler)):
+                if isinstance(node, _CONTEXTS):
+                    self.contexts[i] = following
                 targets = self._suite(node.body, following, i, owner, loop)
             elif isinstance(node, _TRY):
                 self.approximate.add("exception_flow")
@@ -276,6 +424,10 @@ class StatementGraph:
                 for handler in node.handlers:
                     targets.extend(self._suite([handler], tail, i, owner, loop))
                 self._exception_edges(node, i)
+                if node.finalbody:
+                    members = {self.ids[n] for n in _executed(node.finalbody)}
+                    exits = {p for target in (*following, *resumes) for p in self.pred[target] if p in members}
+                    self.finally_blocks[i] = members, exits
             elif isinstance(node, ast.Match):
                 self.approximate.add("match_guards")
                 cases = [self.ids[case] for case in node.cases]
@@ -309,7 +461,8 @@ class StatementGraph:
             taken.add(sibling)
             if sibling not in self.jumps:
                 self.jumps[sibling] = tuple(self.ids[n] for n in _jumps([self.nodes[sibling]]))
-            found.extend(self.jumps[sibling])
+            found.extend(jump for jump in self.jumps[sibling]
+                         if target in self.unreachable or jump not in self.unreachable)
             sibling = self.previous.get(sibling)
         return found
 
@@ -383,20 +536,21 @@ class StatementGraph:
                 origins.update(raised)
                 entry = target in self.entries or not previous
                 while previous:
-                    node, weak = previous.pop()
+                    node, weak, skip, cleanup = previous.pop()
                     # A definition reached along a weak edge (case failure, loop exit, exception) or bound only
                     # conditionally by its statement may not have happened.
-                    passes = name not in self.defs[node] or name in self.maybe[node] or weak
-                    if (node, True) in visited or (node, passes) in visited:
+                    passes = skip or name not in self.defs[node] or name in self.maybe[node] or weak
+                    state = node, passes, skip, cleanup
+                    if state in visited:
                         continue
-                    visited.add((node, passes))
+                    visited.add(state)
                     steps += 1
                     if steps > 150_000:
                         raise ValueError("O fatiamento excedeu o limite de fluxo. Selecione um escopo menor.")
-                    if name in self.defs[node]:
+                    if not skip and name in self.defs[node]:
                         origins.add(node)
                     if passes:
-                        incoming, raised = self._incoming(node, target, name)
+                        incoming, raised = self._incoming(node, target, name, cleanup)
                         origins.update(raised)
                         entry |= node in self.entries or not incoming
                         previous.extend(incoming)
@@ -437,7 +591,10 @@ class StatementGraph:
             edges.update((p, target, "flow") for p in self.pred[target] if p in selected)
         numbers = {n for i in selected for n in range(self.start[i], self.end[i] + 1)}
         numbers = sorted(numbers | {self.introducers[i] for i in selected if i in self.introducers})
+        approximations = self.approximate | {"intraprocedural_names", "no_alias_or_heap_tracking"}
+        if any(isinstance(self.nodes[i], _CONTEXTS) for i in selected):
+            approximations.add("exception_flow")
         return numbers, {"nodes": [{"id": i, "type": type(self.nodes[i]).__name__, "line": _span(self.nodes[i])[0],
                                      "end_line": self.end[i]} for i in sorted(selected)],
                          "edges": [{"from": a, "to": b, "kind": k} for a, b, k in sorted(edges)],
-                         "unresolved_names": sorted(unresolved), "approximations": sorted(self.approximate | {"intraprocedural_names", "no_alias_or_heap_tracking"})}
+                         "unresolved_names": sorted(unresolved), "approximations": sorted(approximations)}

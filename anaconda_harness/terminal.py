@@ -19,11 +19,11 @@ from .display import Cancelled, activity, print_answer, repository_hint, safe_te
 from .local_tools import doctor
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
-from .reader import LookupCache, read_source
+from .reader import LookupCache, RevisionChanged, read_source
 from .review import (
     DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, provider_capabilities, validate_settings,
 )
-from .snapshot import _scope, head_kind, inventory, read_inventory, repository_root, repository_state
+from .snapshot import _scope, head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
 from .theme import Commands, Field, Line, Meter as Meter, Note, Spans, Title, emit
 from .triage import AstCache
 from .workflow import prior_git_blobs
@@ -81,6 +81,9 @@ def _ask(prompt: str) -> str:
 
 def _client_present(provider: str) -> bool:
     """Presence only (PATH lookup): integrity is still checked by the provider before any call."""
+    if provider == "claude-code":
+        from . import claude_code
+        return claude_code.installed_path() is not None
     return provider != "codex" or codex.installed_path() is not None
 
 
@@ -95,6 +98,7 @@ class Session:
     budget: int = 32_000
     data_dir: Path = field(default_factory=lambda: Path.cwd() / ".anaconda")
     paths: tuple[str, ...] = ()
+    indexed_directory: str = field(default=".", init=False)
     page: dict | None = None
     audit_id: str | None = None
     investigation_id: str | None = None
@@ -130,16 +134,17 @@ class Session:
     def confirm_sources(self, context: SourceContext | None) -> bool:
         if _rich():
             emit(Field("Destino da conversa", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)))
-        else:
-            print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
+            if context is not None:
+                terminal_chat.show_sources(self, context)
+            question = ("Usar estas fontes nesta conversa?" if context is not None
+                        else "Enviar esta pergunta e o histórico da conversa?")
+            emit(Spans((("title", question),)))
+            return _ask(_SEND_PROMPT).strip().casefold() in {"enviar", "sim"}
+        print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
         if context is None:
             return _ask("Enviar esta pergunta e o histórico da conversa? " + _SEND_PROMPT).strip().casefold() in {
                 "enviar", "sim"}
         revision = context.revision
-        if _rich():
-            terminal_chat.show_sources(self, context)
-            return _ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
-                "enviar", "sim"}
         _show_program(self.blue)
         print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
         for path in context.paths:
@@ -161,11 +166,19 @@ class Session:
 
     def ask(self, question: str, *, authorized: bool = False):
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
-            raise ValueError(_CLIENT_MISSING)
+            client = "Claude Code" if self.provider == "claude-code" else "Codex CLI"
+            raise ValueError(_CLIENT_MISSING.format(client=client))
         source = self.chat_source()
         confirm = (lambda _: True) if authorized else self.confirm_sources
         confirmed = []
-        with _working(f"Consultando {DESTINATIONS.get(self.provider, self.provider)}") as waiting:
+        # Prompt.submit announces the provider when the local checks and consent are complete.
+        if source is not None:
+            label = "Preparando fontes Git"
+        elif self.provider == "claude-code" and not authorized:
+            label = "Preparando pergunta"
+        else:
+            label = f"Consultando {DESTINATIONS.get(self.provider, self.provider)}"
+        with _working(label) as waiting:
             def confirm_paused(context):
                 confirmed.append(context)
                 with waiting.paused():
@@ -235,9 +248,13 @@ class Session:
             start = requested_line if requested_line is not None else 1
             if requested_line is not None and not self.one_shot and _rich():
                 start = max(1, requested_line - _CONTEXT_BEFORE)
-        result = read_source(self.repo, self.scope, path, self.data_dir, start=start, include_config=self.include_config,
-                             tabs=_TAB, cache=self.lookup_cache)
-        if previous and previous["commit"] != result["commit"]:
+        try:
+            result = read_source(self.repo, self.scope, path, self.data_dir, start=start,
+                                 include_config=self.include_config, tabs=_TAB, cache=self.lookup_cache,
+                                 expected_commit=previous["commit"] if previous else None)
+        except RevisionChanged:
+            if not previous:
+                raise
             self.page = None
             emit(Note("O commit mudou. Use /ler CAMINHO para recomeçar a leitura.", "warn"))
             return
@@ -286,6 +303,7 @@ class Session:
                 self.paths = ()
             return
         if command in {"/indexar", "/cobertura"}:
+            self.indexed_directory = self.repo.resolve().relative_to(result["repository"]).as_posix()
             self.paths = tuple(entry["path"] for entry in result["files"])
         if command == "/cobertura":
             old = prior_git_blobs(self.data_dir, result["repository"], self.paths)
@@ -471,7 +489,8 @@ class Session:
             scope = self.repo.resolve().relative_to(repository_root(self.repo)).as_posix()
         if self.investigation_id:
             args.append(f"--case-id={self.investigation_id}")
-        with _working(f"Analisando {display_path(scope)}") as waiting:
+        label = "Analisando o repositório" if scope == "." else f"Analisando {display_path(scope)}"
+        with _working(label) as waiting:
             if not getattr(waiting, "active", False):  # the snake already says it
                 activity(f"Analisando {display_path(scope)} no commit local…")
             result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
@@ -636,6 +655,16 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.select_repository(repo, scope)
     elif scope is not None:
         state.scope, state.use_sources = scope, True
+    root = None
+    if command is None:
+        root, welcome_state = repository_context(state.repo)
+    elif repo is None and scope is None and (keep_open or command[0] not in {"/ajuda", "/login", "/doctor", "/sair"}):
+        try:
+            root = repository_root(state.repo)
+        except ValueError:
+            pass  # Commands that work outside Git remain available.
+    if root is not None and repo is None and scope is None:
+        state.scope = state.repo.resolve().relative_to(root).as_posix()
     if (repo is not None and scope is None and case_id is None and command
             and command[0] == "/caso-retomar" and command[1]):
         case_id = _argument(command[1])
@@ -659,6 +688,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             print("Acrescente --console ao comando retomar para manter a sessão aberta.")
         if finished or not keep_open:
             return 0
+        welcome_state = repository_state(state.repo)
     console = interactive_console(completion_commands())
     if console:
         state.clear_input_history = console.clear_history
@@ -668,7 +698,6 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         for name, purpose in first_steps(state.provider):
             print(f"  {name:<18} {purpose}")
         print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
-    welcome_state = repository_state(state.repo)
     if welcome_state == "none":
         emit(Note("Sem repositório Git nesta pasta — use /repo CAMINHO", "warn"))
     elif welcome_state == "empty":
@@ -678,7 +707,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         try:
             while True:
                 line = (console.read(state.repo, state.scope, state.model, paths=state.paths,
-                                     provider=state.provider, sources=state.use_sources, blue=state.blue)
+                                     provider=state.provider, sources=state.use_sources, blue=state.blue,
+                                     scope_root=state.indexed_directory)
                         if console else input("\nanaconda> "))
                 try:
                     if state.execute(line) is False:

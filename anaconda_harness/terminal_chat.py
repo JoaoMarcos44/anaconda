@@ -12,7 +12,7 @@ from .review import DESTINATIONS
 from .theme import Field, Item, Line, Note, Spans, Title, emit
 
 from .terminal_reports import _program
-from .terminal_views import _count, _path_label, _rich
+from .terminal_views import _count, _path_label, _rich, _working
 
 if TYPE_CHECKING:
     from .terminal import Session
@@ -81,8 +81,9 @@ def preview_prompt(session: Session, question: str, *, include_tokens: bool = Fa
         counter, method = token_counter()
         return counter(text)
 
-    preview = session.chat.preview(question, session.chat_settings(), session.chat_source(),
-                                count_tokens=count if include_tokens else None)
+    with _working("Preparando prévia local"):
+        preview = session.chat.preview(question, session.chat_settings(), session.chat_source(),
+                                       count_tokens=count if include_tokens else None)
     required = preview.prompt_bytes - preview.source_bytes - preview.history_bytes
     blocks = [
         Title("Prévia local do prompt"),

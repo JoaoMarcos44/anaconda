@@ -465,6 +465,14 @@ def _search_hint(one_shot: bool) -> Line:
     return Line(f"Para ler a linha completa, use {action}.", "muted")
 
 
+def _search_scope_hint(coverage: dict, one_shot: bool) -> Note | None:
+    skipped = coverage.get("skipped", {})
+    if not (skipped.get("file_limit") or skipped.get("total_size")):
+        return None
+    action = "Repita a busca com --scope CAMINHO" if one_shot else "Use /escopo CAMINHO e repita /buscar"
+    return Note(f"Busca parcial. {action} para focar uma pasta ou arquivo.", "warn")
+
+
 def _unresolved_label(found: dict) -> str:
     if found.get("direction") == "callers":
         return "Unresolved calls in the batch"
@@ -499,7 +507,9 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
         fragments += theme.render(relations, m)
     if any(hit.get("snippet_truncated") for hit in found["results"]):
         fragments += theme.render([_search_hint(one_shot)], m)
-    if not found["results"]:
+    if hint := _search_scope_hint(coverage, one_shot):
+        fragments += theme.render([hint], m)
+    elif not found["results"]:
         fragments += theme.render([_none(), Line("  " + _cli(_HUNT, one_shot), "muted")], m)
     if "matched_functions" in coverage:
         fragments += theme.render([Field("Matching functions", coverage["matched_functions"])], m)

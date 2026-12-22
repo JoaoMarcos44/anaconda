@@ -42,21 +42,29 @@ Em instalações Windows do piloto anteriores à correção do `WinError 32`, us
 ## Console interativo
 
 Ao abrir o console interativo, procure `🐍 ANACONDA` no topo. Digite junto de `🐍 ›`.
+A caixa cresce com a pergunta ou com as opções do Tab. Depois do Enter, só a
+linha digitada fica na tela junto da resposta. A abertura encurta caminhos longos
+pela esquerda. Na confirmação de envio, confira o caminho completo e o commit.
 A barra inferior indica o destino da pergunta e se as fontes Git estão ativas, ou mostra
 como usar o comando local. Um `!` ao lado da seta indica que o último comando falhou.
 
-Em operações demoradas, a cobrinha aparece na linha de espera e fica oculta durante
+Em operações demoradas, a cobrinha acompanha o progresso. “Preparando fontes Git”
+e “Preparando prévia local” indicam trabalho local. A cobrinha fica oculta durante
 a confirmação de envio. Use Ctrl+C para cancelar a operação. Para manter o indicador
 parado, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o programa. O símbolo
 vira `~>` quando a codificação do terminal não aceita a cobra. Com entrada ou saída
 redirecionada ou com `TERM=dumb`, o console usa a entrada simples `anaconda>`.
 
-Use Tab para completar comandos e caminhos disponíveis no índice. As setas percorrem
+Use Tab para completar comandos e caminhos disponíveis no índice. Por exemplo,
+digitar `acha` e pressionar Tab completa `/achados`. Acrescente o ID para consultar
+a análise local. As setas percorrem
 até 64 comandos recentes. Alguns comandos, como `/ler` e `/escopo`, mantêm os argumentos.
 Perguntas, buscas e justificativas de decisões ficam fora desse histórico.
 
-Depois de `/indexar`, Tab também sugere pastas em `/escopo`. A lista é derivada dos
-arquivos elegíveis do índice do commit.
+Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as fontes
+da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
+Depois de `/indexar`, Tab sugere arquivos e pastas em `/escopo` dentro do diretório
+selecionado. Para conferir a próxima pergunta sem enviá-la, use `/orcamento prever TEXTO`.
 
 Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
 Habilite o login por código nas configurações de segurança do ChatGPT ou nas
@@ -68,7 +76,10 @@ mantenha a saída de erros no terminal. [Autenticação do Codex em terminais se
 As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login ChatGPT do Codex; `/login claude-code` consulta o status do Claude Code. Para entrar pelo Codex no shell, use
 `anaconda codex login`. O cliente oficial reutiliza uma sessão já confirmada ou
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
-No Windows, o ANACONDA reconhece os checksums dos binários oficiais do Codex 0.174.0.
+No Windows, o ANACONDA reconhece os executáveis oficiais do Codex
+[0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0),
+[0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) e
+[0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) para x86-64 e ARM64.
 Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
 o executável. Um checksum configurado explicitamente tem prioridade.
 
@@ -124,8 +135,16 @@ sem copiar o código-fonte. Se houver uma página seguinte, registra também o c
 e a posição de leitura. Ao retomar, o console verifica se o `HEAD` mudou e se o escopo
 ainda existe. Para abrir o console no checkpoint salvo, execute `anaconda --console retomar`.
 Se a próxima página estiver autorizada, a sessão mostra a linha e o comando `/mais` para continuar.
+Se o commit mudar, use `/ler CAMINHO` para recomeçar, mesmo que o arquivo tenha mudado
+de nome. Após uma falha temporária do Git, repita `/mais` para tentar a mesma página.
 
 Na mesma sessão, `/buscar`, `/ler` e `/mais` podem reutilizar até 32 arquivos e 96 KiB de texto do mesmo commit. O console confere o inventário, a política, o escopo e a privacidade em cada comando. Cada arquivo reutilizado continua contando para os limites do lote. Outra consulta no mesmo conjunto de arquivos pode aproveitar a análise de funções e imports. Os resultados são calculados para a pergunta atual.
+
+Quando aparecer “Busca parcial”, a consulta atingiu o limite de arquivos ou de
+tamanho do lote. Use `/escopo CAMINHO` e repita `/buscar` na pasta ou no arquivo de
+interesse. O comando `/escopo` também ativa as fontes Git para a conversa.
+Use `/contexto off` para mantê-las desativadas ou faça a busca no terminal com
+`anaconda buscar CONSULTA --scope CAMINHO`.
 
 Use `/cache` para conferir os bytes guardados e as leituras evitadas. `/limpar` descarta esse cache. A troca de repositório, perfil, escopo, política, configuração de arquivos ou commit invalida o reaproveitamento. O checkpoint continua guardando apenas a posição da página. A preparação de uma pergunta tem seu próprio cache temporário, descartado ao fim da seleção.
 

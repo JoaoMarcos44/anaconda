@@ -82,10 +82,12 @@ _SHOWN_PARAMS = {
 
 # What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
 _SHOWN_DESCRIPTIONS = {
-    "/buscar": "search text or Python calls with calls:NAME or callers:NAME (accepts prefix*)",
+    "/ajuda": "mostrar os comandos disponíveis e exemplos de uso",
+    "/buscar": "buscar texto ou chamadas Python com calls:NOME ou callers:NOME (aceita prefixo*)",
+    "/ler": "ler o arquivo em HEAD ou ir direto a CAMINHO:LINHA",
     "/limpar": "limpar a conversa ou manter os N turnos mais recentes com o contexto (0 mantém só as fontes)",
     "/orcamento": "limite em bytes UTF-8 ou /orcamento prever TEXTO para medir o prompt sem enviá-lo. Use /orcamento tokens TEXTO para incluir tokens",
-    "/analisar": "analisar o código Python de um caminho ou aplicar um limite de tamanho ao escopo atual",
+    "/analisar": "analisar o código Python por caminho ou limite em bytes",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho, com objetivo local opcional para /retomar",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
     "/fatiar": "ver a fatia de uma linha em um arquivo Python ou Java e usá-la na conversa",
@@ -107,7 +109,7 @@ def shown_param(name: str) -> str:
 
 # One concrete example per main command: (in the console, from the shell).
 COMMAND_EXAMPLES = {
-    "/buscar": ("/search callers:total", "anaconda search calls:checkout --repo . --scope src"),
+    "/buscar": ("/buscar callers:total", "anaconda buscar calls:checkout --repo . --scope src"),
     "/orcamento": ("/orcamento prever Como funciona a soma?", 'anaconda orcamento prever "Como funciona a soma?"'),
     "/analisar": ("/analisar src", "anaconda analisar ."),
     "/lentes": ("/lentes auto", "anaconda lentes auto"),
@@ -250,9 +252,9 @@ def _english_arguments(alias: str, value: str) -> str:
     return " ".join([action, *rest]) if action else value
 
 
-_ALIASES = {"/help": "/ajuda", "-h": "/ajuda", "--help": "/ajuda", "/quit": "/sair",
-            "/search": "/buscar",
-            "/exit": "/sair", "--doctor": "/doctor", "/diagnóstico": "/doctor",
+SHORTCUTS = {"/help": "/ajuda", "/search": "/buscar", "/quit": "/sair", "/exit": "/sair"}
+_ALIASES = {**SHORTCUTS, "-h": "/ajuda", "--help": "/ajuda",
+            "--doctor": "/doctor", "/diagnóstico": "/doctor",
             **{alias: name for name, alias in PORTUGUESE_NAMES.items()},
             **{alias: row[0] for alias, row in ENGLISH_COMMANDS.items()}}
 
@@ -269,6 +271,13 @@ _PORTUGUESE_ALIASES = {*PORTUGUESE_NAMES.values(), "/diagnóstico"}
 
 def _bare(word: str) -> str:
     return "/" + unicodedata.normalize("NFC", word).casefold()
+
+
+def explicit_command(word: str) -> str:
+    """Keep a suggested or recalled verb local when the user adds an argument."""
+    if not word.startswith(("/", "-")) and (_bare(word) in _PORTUGUESE_ALIASES or english_alias(word)):
+        return "/" + word
+    return word
 
 
 SUGGEST_CUTOFF = 0.75  # "/analizar" -> "/analisar"; "/teclas" is not "/caso"

@@ -8,7 +8,7 @@ from pathlib import Path
 from . import motion, theme
 from .commands import (
     COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
-    KEYS_TOPIC, PORTUGUESE_NAMES, command_name, english_alias, shown_description, shown_param, unknown_command,
+    KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, shown_description, shown_param, unknown_command,
 )
 from .display import Cancelled, ErrorContext, human_error, safe_text as _safe
 from .privacy import display_path
@@ -119,6 +119,7 @@ def completion_commands() -> dict[str, str]:
             names[PORTUGUESE_NAMES[name]] = description
         names[name] = description
     names.update({alias: row[2] for alias, row in ENGLISH_COMMANDS.items()})
+    names.update({alias: shown_description(name) for alias, name in SHORTCUTS.items()})
     return names
 
 
@@ -277,7 +278,7 @@ _CONFIG_NOTE = ("Com /config on, um .json, .toml ou .yaml do último commit entr
                 "e os workflows quando o escopo é .github/workflows.")
 _DAYBREAK_NOTE = ("O Daybreak Blue exige inscrição aprovada na sua conta; sem ela o provedor recusa o pedido. "
                   "/daybreak off desfaz.")
-_CLIENT_MISSING = "O Codex CLI não está instalado. Instale-o e confira com /diagnostico."
+_CLIENT_MISSING = "O {client} não está instalado. Instale-o e confira com /diagnostico."
 _RESTARTED = "A conversa recomeçou: as perguntas anteriores não serão enviadas."
 _NOT_KEPT = "Esta resposta não entra no histórico (possível segredo)."
 _IDENTITY = "Identidade do modelo inconclusiva nesta resposta de conversa."
