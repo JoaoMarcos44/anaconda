@@ -140,7 +140,8 @@ def test_apply_runs_the_reviewed_tests_under_the_snake_after_confirming(environm
 
 
 def test_implement_asks_the_provider_under_the_snake(monkeypatch, snake, capsys):
-    preparation = SimpleNamespace(root="repo", commit="c" * 40, bytes=10, estimated_tokens=3, tests=(), targets=("calc.py",))
+    preparation = SimpleNamespace(root="repo", commit="c" * 40, bytes=10, estimated_tokens=3, tests=(),
+                                  targets=("calc.py",), mapping=("calc.py",), location="repo")
     monkeypatch.setattr(implementation, "prepare", lambda *a, **k: preparation)
     calls = []
 

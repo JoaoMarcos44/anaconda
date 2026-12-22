@@ -35,12 +35,18 @@ def _rich_summary(session, preparation) -> None:
     if session.provider == "codex":
         blocks.append(Note("O Codex não informa o modelo efetivo: a identidade do patch ficará inconclusiva.", "warn"))
     tests = ", ".join(preparation.tests) or "somente os testes novos do patch"
-    blocks += [Field("Repositório", _safe(display_path(str(preparation.root)))), Field("Commit base", preparation.commit),
+    blocks += [Field("Repositório", _safe(display_path(str(preparation.root)))),
+               Field("Diretório autorizado", _safe(display_path(str(preparation.location)))),
+               Field("Commit base", preparation.commit),
                Field("Prompt", f"{preparation.bytes} bytes UTF-8"),
                Field("Custo estimado", f"≈ {preparation.estimated_tokens} tokens de entrada"),
                Field("Testes", f"{_safe(tests)} · worktree descartável"),
                Title("Arquivos-alvo", note=str(len(preparation.targets)), level=2)]
     blocks += [Item(_safe(path)) for path in preparation.targets]
+    mapped = [path for path in preparation.mapping if path not in preparation.targets]
+    if mapped:
+        blocks += [Title("Mapa a enviar (somente nomes)", note=str(len(mapped)), level=2)]
+        blocks += [Item(_safe(path)) for path in mapped]
     emit(*blocks)
 
 
@@ -51,9 +57,15 @@ def _summary(session, preparation) -> None:
     blocks = [Line(""), Field("Destino", f"{DESTINATIONS[session.provider]} · {_safe(session.model)}")]
     if session.provider == "codex":
         blocks.append(Note("O Codex não informa o modelo efetivo: a identidade do patch ficará inconclusiva.", "warn"))
-    blocks += [Field("Repositório", _safe(display_path(str(preparation.root)))), Field("Commit base", preparation.commit),
+    blocks += [Field("Repositório", _safe(display_path(str(preparation.root)))),
+               Field("Diretório autorizado", _safe(display_path(str(preparation.location)))),
+               Field("Commit base", preparation.commit),
                Line(f"Arquivos-alvo ({len(preparation.targets)}):")]
     blocks += [Item(_safe(path)) for path in preparation.targets]
+    mapped = [path for path in preparation.mapping if path not in preparation.targets]
+    if mapped:
+        blocks += [Line(f"Mapa a enviar (somente nomes, {len(mapped)}):")]
+        blocks += [Item(_safe(path)) for path in mapped]
     tests = ", ".join(preparation.tests) or "somente os testes novos do patch"
     blocks += [Field("Prompt", f"{preparation.bytes} bytes UTF-8 · custo estimado ≈ {preparation.estimated_tokens} "
                                "tokens de entrada"),
