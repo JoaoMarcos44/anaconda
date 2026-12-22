@@ -15,10 +15,11 @@ from ._syntax.common import _bounded_writers
 
 from .python_bindings import (
     _SCOPES, _annotation_expressions, _concrete_definition, _definition_header, _header_loads, _module_bindings,
-    _helper_receiver, _item_accesses, _literal_key, _scope_binding_counts, _scope_body_loads,
+    _helper_receiver, _item_accesses, _literal_key, _scope_binding_counts,
     _standalone_span, parse_source, physical_lines,
 )
 from .python_flow import _CollectionAliases, _ItemPaths, _unpacked_targets, _view_owner
+from .python_scope_reads import _scope_body_loads
 
 
 class _Unproven(Exception):

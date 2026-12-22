@@ -12,7 +12,7 @@ from .snapshot import inventory, read_inventory
 
 from .python_bindings import (
     _annotation_expressions, _concrete_definition, _definition_header, _direct_helper_spans, _function_names,
-    _header_loads, _literal_mapping_groups, _module_assignment_spans, _module_bindings, _nested_body_loads,
+    _header_loads, _literal_mapping_groups, _module_assignment_spans, _module_bindings,
     _scope_binding_counts as _scope_binding_counts, _type_checking_import_groups, _unambiguous_import_spans,
     parse_source, physical_lines,
 )
@@ -20,6 +20,7 @@ from .python_closure import (
     _CLOSURE_ERRORS, _closure_parts, _definition_rows, _first_parameter as _first_parameter, _proven_members,
     _ModuleClosure, _global_names, _parsed, _signature_names, _target_closure, _unresolved_names,
 )
+from .python_scope_reads import _nested_body_loads
 from .statement_graph import StatementGraph
 
 
