@@ -14,7 +14,7 @@ from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_r
 from .patching import Limits, Validation, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
-from .sandbox_git import Outcome, _git, apply_patch, with_worktree, execute
+from .sandbox_git import Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
 

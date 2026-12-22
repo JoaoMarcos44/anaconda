@@ -98,7 +98,15 @@ anaconda aplicar patch_<32 hexadecimais> --repo . --ledger-dir .anaconda --yes-i
 
 ## Limitações
 
-Não há isolamento de rede nem de sistema de arquivos. Depois da revisão e aprovação explícita do diff concreto, os testes e o avaliador executam o código do candidato na máquina local, com ambiente mínimo, diretório de trabalho num worktree descartável e prazo. Isso limita danos acidentais, mas não contém um patch malicioso que o operador aprove.
+O avaliador da base roda antes da geração de propostas. Cada diff passa por revisão e aprovação explícita antes de qualquer teste do candidato. A suíte e o avaliador usam worktrees descartáveis distintos, ambiente mínimo e prazo. O carregamento automático de plugins do pytest fica desativado. Indique explicitamente os plugins necessários no projeto.
+
+**Linux.** Instale o pacote de sistema `bubblewrap` e confirme que `/usr/bin/bwrap` pode criar namespaces de usuário, montagem, rede e processos. Esses requisitos também valem para os testes de `/aplicar`. Em caso de falha de inicialização, a execução para sem repetir o comando na máquina e sem contar a falha como um teste vermelho na base.
+
+Cada execução recebe rede separada, diretórios temporários privados e acesso de leitura aos binários e bibliotecas do sistema e do Python. A suíte pode escrever no worktree. Só o avaliador recebe também o conjunto de desenvolvimento e o script congelado, ambos para leitura, e uma pasta exclusiva para o resultado. Reserve uma pasta somente para o conjunto. Todo o conteúdo dessa pasta fica visível ao avaliador. O espaço de endereçamento é limitado a 2 GiB por processo, respeitando limites anteriores mais baixos. O diretório temporário privado tem até 512 MiB. Esses tetos não limitam o consumo total da árvore de processos nem o espaço usado no worktree.
+
+**Windows e macOS.** A rede e os arquivos do usuário continuam acessíveis. No Windows, o Job Object mantém os limites de memória e processos. No macOS, o grupo de processos permite encerrar a execução ao fim do prazo. Use um ambiente descartável para avaliar código que exija isolamento adicional.
+
+Em todos os sistemas, a saída JSON do avaliador deve ser um arquivo regular, sem links, com no máximo 64 MiB. A conferência do selo, a revisão de cada diff e a confirmação final de aplicação continuam necessárias.
 
 O código do candidato roda no mesmo processo do avaliador. Um candidato pode, em princípio, interferir na própria medição. O hash do avaliador congelado e o selo do conjunto detectam alterações em disco, mas não em memória.
 

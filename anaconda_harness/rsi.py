@@ -28,7 +28,7 @@ from .patching import applied_reasons, validate_patch
 from .policy import policy_for
 from .processes import temporary_workdir
 from .provider_usage import ESTIMATED_COST, TOTAL, token_counts
-from .sandbox_git import _git, apply_patch, with_worktree, execute
+from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import repository_root
 
 
@@ -38,14 +38,18 @@ ARM = "anaconda"
 GENESIS = "0" * 64
 SUITE_TIMEOUT_S = 600.0
 EVALUATOR_TIMEOUT_S = 1800.0
+MAX_EVALUATION_BYTES = 64 * 2**20
 USD_PER_MILLION_TOKENS = 15.0  # Conservative estimate, configurable with --usd-per-mtok.
 MAX_OUTPUT_TOKENS = 32_000  # Maximum expected output per cycle, configurable with --max-output.
 CONFIRMATION = "RSI"
 PATCH_APPROVAL = "EXECUTAR"
+_ISOLATION = (
+    "No Linux, o Bubblewrap isola a rede e restringe os arquivos visíveis"
+    if sys.platform == "linux" else "Neste sistema a rede e os arquivos locais ficam acessíveis"
+)
 LIMITATIONS = (
-    "sem isolamento de rede: depois da revisão e aprovação explícita de cada diff, testes e avaliador executam "
-    "código do candidato localmente, só com ambiente mínimo (sandbox_git.minimal_environment), cwd no worktree "
-    "descartável e prazo",
+    "a base roda localmente antes de gerar propostas. A execução de cada candidato em worktree descartável "
+    "requer revisão e aprovação explícita do diff. " + _ISOLATION,
     "orçamento de tokens/custo é conferido entre ciclos com reserva (entrada estimada + saída máxima "
     "configurada no 1º ciclo, depois o maior ciclo visto); a saída máxima não é imposta ao provedor, então "
     "uma única resposta ainda pode ultrapassá-lo",
@@ -72,6 +76,9 @@ _EVALUATOR_CODE = (
     "i = next((n for n, p in enumerate(sys.path) if 'site-packages' in p), len(sys.path))\n"
     "sys.path.insert(i, os.getcwd())\n"
     "from pathlib import Path\n"
+    "import importlib.util\n"
+    "if importlib.util.find_spec('anaconda_harness') is None:\n"
+    f"    sys.exit({OUTSIDE_WORKTREE_CODE})\n"
     "import anaconda_harness\n"
     "if not Path(anaconda_harness.__file__).resolve().is_relative_to(Path.cwd().resolve()):\n"
     f"    sys.exit({OUTSIDE_WORKTREE_CODE})\n"
@@ -357,19 +364,24 @@ def evaluate_with_ab(evaluator: Path, worktree: Path, dev_set: Path) -> dict:
     """Run the frozen evaluator against the worktree with a minimal environment and a timeout."""
     # Use a fresh output directory outside the worktree parent to avoid preexisting suite output.
     with temporary_workdir(prefix="anaconda-rsi-ab-") as folder:
-        output = Path(folder) / "ab-saida.json"
+        output = Path(folder).resolve() / "ab-saida.json"
         if output.exists():
             raise ValueError("Saída do avaliador já existia antes da execução.")
-        done = execute([sys.executable, "-P", "-c", _EVALUATOR_CODE, str(evaluator), str(dev_set),
-                          str(output)], worktree, EVALUATOR_TIMEOUT_S)
+        done = execute([sys.executable, "-P", "-c", _EVALUATOR_CODE], worktree, EVALUATOR_TIMEOUT_S,
+                       evaluation=(evaluator.resolve(), dev_set.resolve(), output))
         if done.code == OUTSIDE_WORKTREE_CODE and not done.timed_out:
             raise OutsideWorktree("avaliador importaria anaconda_harness de fora do worktree")
         if done.code != 0 or done.timed_out:
             # Exclude process output because the evaluator has read the oracle.
             raise ValueError(f"O avaliador falhou (código {done.code}, prazo estourado: {done.timed_out})")
-        if not output.is_file():
-            raise ValueError("O avaliador não gravou a saída.")
-        return json.loads(output.read_text("utf-8"))
+        try:
+            with regular_file(output, single_link=True) as stream:
+                data = stream.read(MAX_EVALUATION_BYTES + 1)
+        except OSError:
+            raise ValueError("O avaliador não gravou uma saída regular e exclusiva.") from None
+        if len(data) > MAX_EVALUATION_BYTES:
+            raise ValueError("A saída do avaliador excedeu o limite de leitura.")
+        return json.loads(data.decode("utf-8"))
 
 
 # Requests based on aggregates
@@ -480,7 +492,7 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             return [], metrics
         except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
             return [OUTSIDE_WORKTREE], None
-        except IntegrityViolation:
+        except (IntegrityViolation, SandboxError):
             raise
         except InconsistentMetrics:
             return [METRICS_INCONSISTENT], None

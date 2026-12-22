@@ -427,3 +427,147 @@ def test_unrestricted_process_keeps_ui_access(tmp_path):
                        stdin=subprocess.PIPE) as process:
         process.stdin.close()
         assert process.wait(timeout=30) == 1
+
+
+@pytest.mark.parametrize("module", ["implementation", "rsi"])
+def test_reviewed_execution_uses_minimal_python_environment(tmp_path, module):
+    from anaconda_harness import implementation, rsi
+
+    command = [sys.executable, "-c", "import os; print(os.environ.get('PYTEST_DISABLE_PLUGIN_AUTOLOAD'))"]
+    result = {"implementation": implementation, "rsi": rsi}[module].execute(command, tmp_path, 15)
+    assert result.code == 0 and not result.timed_out
+    assert result.output.strip() == "1"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+def test_reviewed_suite_isolates_worktree_processes_and_network(tmp_path):
+    from anaconda_harness import rsi
+
+    worktree = tmp_path / "worktree with spaces"
+    worktree.mkdir()
+    (worktree / "number").write_text("42", encoding="utf-8")
+    outside = tmp_path / "unrelated"
+    outside.write_text("private", encoding="utf-8")
+    script = """
+import json, os, resource, subprocess, sys
+from pathlib import Path
+Path("result").write_text(Path("number").read_text(), encoding="utf-8")
+home = Path.home() / "marker"
+home.write_text("private home", encoding="utf-8")
+print(json.dumps({
+    "visible": Path(sys.argv[1]).exists(),
+    "child": subprocess.check_output([sys.executable, "-c",
+        "import sys, pathlib; print(pathlib.Path(sys.argv[1]).exists())", sys.argv[1]], text=True).strip(),
+    "namespaces": [os.stat("/proc/self/ns/" + name).st_ino for name in ("net", "pid", "mnt")],
+    "address_space": resource.getrlimit(resource.RLIMIT_AS)[1],
+    "home": str(home),
+}))
+"""
+    result = rsi.execute([sys.executable, "-c", script, str(outside)], worktree, 15)
+    assert result.code == 0 and not result.timed_out, result.output
+    data = json.loads(result.output)
+    assert (worktree / "result").read_text("utf-8") == "42"
+    assert not data["visible"] and data["child"] == "False"
+    for name, inode in zip(("net", "pid", "mnt"), data["namespaces"], strict=True):
+        assert inode != os.stat(f"/proc/self/ns/{name}").st_ino
+    assert 0 < data["address_space"] <= sandbox_git.SANDBOX_RAM_LIMIT
+    assert not Path(data["home"]).exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+@pytest.mark.parametrize("program", ["/usr/bin/false", "/usr/bin/true", "/missing/bwrap"])
+def test_reviewed_setup_failure_cannot_run_or_count_as_red(tmp_path, monkeypatch, program):
+    from anaconda_harness import implementation
+
+    monkeypatch.setattr(sandbox_git, "_BWRAP", program, raising=False)
+    script = "from pathlib import Path; Path('started').touch(); raise SystemExit(1)"
+    with pytest.raises(ValueError, match="Bubblewrap"):
+        implementation.execute([sys.executable, "-c", script], tmp_path, 15)
+    assert not (tmp_path / "started").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+@pytest.mark.parametrize("code", [0, 1, 2, 97, 124])
+def test_reviewed_execution_preserves_child_exit_codes(tmp_path, code):
+    from anaconda_harness import implementation
+
+    result = implementation.execute([sys.executable, "-c", f"raise SystemExit({code})"], tmp_path, 15)
+    assert (result.code, result.timed_out) == (code, False)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+def test_reviewed_timeout_releases_child_output_pipe(tmp_path, adopt_timeout_grandchild):
+    from anaconda_harness import rsi
+
+    command = [sys.executable, "-c", "import os, subprocess, sys, time; "
+               "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+               "print('ready', child.pid, os.stat('/proc/self/ns/pid').st_ino, flush=True); time.sleep(30)"]
+    result = rsi.execute(command, tmp_path, 1.5)
+    assert result.timed_out and result.code == -1
+    marker, pid, namespace = result.output.split()
+    assert marker == "ready"
+    assert result.elapsed < 6
+    same_namespace = int(namespace) == os.stat("/proc/self/ns/pid").st_ino
+    if same_namespace and adopt_timeout_grandchild:
+        # Reap only a known test child if execution regresses to the host namespace.
+        assert _exits_within(int(pid), 5)
+        os.waitpid(int(pid), os.WNOHANG)
+    assert not same_namespace
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+def test_missing_reviewed_command_is_not_a_pytest_exit(tmp_path):
+    from anaconda_harness import implementation
+
+    with pytest.raises(ValueError, match="Bubblewrap"):
+        implementation.execute(["/not-an-installed-command"], tmp_path, 15)
+
+
+def test_execution_drains_output_after_process_context_closes(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from threading import Event
+
+    original = sandbox_git.owned_process
+    read = sandbox_git._read_bounded
+    released = Event()
+    closed = []
+
+    @contextmanager
+    def signal_release(*args, **kwargs):
+        try:
+            with original(*args, **kwargs) as process:
+                yield process
+        finally:
+            released.set()
+
+    def delayed_read(stream, parts):
+        if not released.wait(10):
+            return
+        closed.append(stream.closed)
+        if not stream.closed:
+            read(stream, parts)
+
+    monkeypatch.setattr(sandbox_git, "owned_process", signal_release)
+    monkeypatch.setattr(sandbox_git, "_read_bounded", delayed_read)
+    result = execute([sys.executable, "-c", "print('completed')"], tmp_path, 20)
+    assert closed == [False]
+    assert not result.timed_out and result.code == 0 and result.output.splitlines() == ["completed"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process descriptors")
+def test_execution_can_wait_without_process_descriptors(tmp_path, monkeypatch):
+    def unsupported(pid):
+        raise OSError("Process descriptors unavailable")
+
+    monkeypatch.setattr(os, "pidfd_open", unsupported, raising=False)
+    result = execute([sys.executable, "-c", "print('completed')"], tmp_path, 20)
+    assert not result.timed_out and result.code == 0 and result.output.splitlines() == ["completed"]
+
+
+def test_output_failure_never_reports_success(tmp_path, monkeypatch):
+    def failed_read(stream, parts):
+        raise OSError("Simulated read failure")
+
+    monkeypatch.setattr(sandbox_git, "_read_bounded", failed_read)
+    with pytest.raises(ValueError, match="saída"):
+        execute([sys.executable, "-c", "pass"], tmp_path, 20)

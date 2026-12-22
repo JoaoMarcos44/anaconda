@@ -945,3 +945,96 @@ def test_generator_uses_valid_receipt_without_usage(monkeypatch, tmp_path):
     proposal = generate("pedido")
     assert proposal.tokens == 1234 + rsi.MAX_OUTPUT_TOKENS
     assert proposal.cost_usd == 0.42 and proposal.source == "recibo"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux read-only evaluator inputs")
+def test_ab_only_exposes_sealed_inputs_read_only(tmp_path):
+    dev_set = tmp_path / "cases"
+    dev_set.mkdir()
+    marker = dev_set / "number"
+    marker.write_text("42", encoding="utf-8")
+    manifest = rsi.seal_dataset(dev_set)
+    seal = manifest.read_bytes()
+    evaluator = _evaluator_fake(tmp_path, """
+import json, sys
+from pathlib import Path
+source, dataset, output = map(Path, sys.argv)
+number = dataset / "number"
+result = {"value": int(number.read_text(encoding="utf-8")), "readonly": []}
+for item in (number, source, dataset / "MANIFESTO.sha256"):
+    try:
+        with item.open("ab"):
+            pass
+    except PermissionError:
+        result["readonly"].append(True)
+    except OSError as error:
+        import errno
+        result["readonly"].append(error.errno == errno.EROFS)
+    else:
+        result["readonly"].append(False)
+output.write_text(json.dumps(result), encoding="utf-8")
+""")
+    original = evaluator.read_bytes()
+    result = rsi.evaluate_with_ab(evaluator, _worktree_fake(tmp_path), dev_set)
+    assert result == {"value": 42, "readonly": [True, True, True]}
+    assert evaluator.read_bytes() == original
+    assert manifest.read_bytes() == seal
+    assert marker.read_text("utf-8") == "42"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unprivileged POSIX symlinks")
+def test_ab_rejects_linked_result(tmp_path):
+    evaluator = _evaluator_fake(tmp_path, """
+import sys
+from pathlib import Path
+output = Path(sys.argv[2])
+data = output.with_name("another.json")
+data.write_text("{}", encoding="utf-8")
+output.symlink_to(data.name)
+""")
+    with pytest.raises(ValueError):
+        rsi.evaluate_with_ab(evaluator, _worktree_fake(tmp_path), tmp_path)
+
+
+def test_ab_rejects_excessive_result_before_parsing(tmp_path, monkeypatch):
+    evaluator = _evaluator_fake(tmp_path, """
+import sys
+from pathlib import Path
+Path(sys.argv[2]).write_text('{"total": 42}', encoding="utf-8")
+""")
+    monkeypatch.setattr(rsi, "MAX_EVALUATION_BYTES", 8, raising=False)
+    with pytest.raises(ValueError):
+        rsi.evaluate_with_ab(evaluator, _worktree_fake(tmp_path), tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+def test_rsi_suite_sees_only_the_candidate(environment):
+    repo, dev, profile = environment
+    fakes = Fakes(diff_level(complete=6))
+    suite = (sys.executable, "-c",
+             "import sys; from pathlib import Path; "
+             "assert Path('nivel.json').is_file(); "
+             "assert all(not Path(item).exists() for item in sys.argv[1:])",
+             str(repo / "nivel.json"), str(dev / rsi.MANIFEST), str(rsi.journal_path(profile)))
+    [cycle] = run_fixture(environment, fakes, suite=suite).cycles
+    assert cycle.state == "VALIDADO"
+    assert len(fakes.evaluations) == 2
+    assert rsi.verify_journal(rsi.journal_path(profile)) == 4
+    assert git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+def test_unavailable_sandbox_stops_rsi_before_generation(environment, monkeypatch):
+    from anaconda_harness import sandbox_git
+
+    repo, dev, profile = environment
+    fakes = Fakes(diff_level(complete=6))
+    monkeypatch.setattr(sandbox_git, "_BWRAP", "/usr/bin/false", raising=False)
+    with pytest.raises(ValueError, match="Bubblewrap"):
+        rsi.execute_cycle(repo, dev, generate_patch=fakes.generate, evaluate=rsi.evaluate_with_ab,
+                          approve_patch=lambda *_: pytest.fail("Unexpected review"), budget=GENEROUS_BUDGET,
+                          data_dir=profile)
+    assert not fakes.requests
+    assert [entry["tipo"] for entry in journal(profile)] == ["inicio", "abortado"]
+    assert rsi.verify_journal(rsi.journal_path(profile)) == 2
+    assert git(repo, "worktree", "list").count("\n") == 1
