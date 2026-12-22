@@ -27,7 +27,7 @@ import time
 from . import motion, theme
 from ._version import package_version
 from .display import safe_text as _safe
-from .commands import (COMMANDS, ENGLISH_COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, command_name,
+from .commands import (COMMANDS, ENGLISH_COMMANDS, HELP_GROUPS, PORTUGUESE_NAMES, SOURCE_PATH_COMMANDS, command_name,
                        english_alias, explicit_command, first_steps, parse_command, rsi_shell_action, shown_description,
                        shown_param)
 from .privacy import display_path
@@ -38,7 +38,7 @@ _RULE_CELLS = 64
 _SUBTITLE = "revisão defensiva de código"
 _PLACEHOLDER = "Digite um comando ou uma pergunta"
 _PLACEHOLDER_SHORT = "Comando ou pergunta"
-_PATH_COMMANDS = frozenset({"/analisar", "/escopo", "/ler", "/fatiar"})
+_PATH_COMMANDS = SOURCE_PATH_COMMANDS - {"/repo"}
 
 
 def _fit(text: str, width: int, *, ellipsis: str = "…") -> str:
@@ -486,18 +486,38 @@ class _ConsoleUI:
         """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
         self._failed = failed
 
+    def _idle_toolbar(self, width: int, state: str):
+        """Keep the Git status on the left and complete shortcuts on the right."""
+        sep = ("class:bottom-toolbar.muted", " · ")
+        key = "class:bottom-toolbar.key"
+        shortcuts = [(key, "Tab"), sep, (key, "/ajuda")]
+        expanded = [shortcuts[0], ("", " completar"), *shortcuts[1:]]
+        provider = [("class:bottom-toolbar.value", self._destination), sep]
+        git = [("", "Git on" if self._sources else "Git off")]
+        for status, keys in (
+            ([*provider, ("", "fontes Git " + state)], expanded),
+            (provider + git, expanded),
+            (provider + git, shortcuts),
+            (git, shortcuts),
+        ):
+            room = width - sum(get_cwidth(text) for _, text in status + keys)
+            if room >= 3:
+                pad = " " if room > 3 else ""
+                return [("", " "), *status, ("", " " * (room - 1 - len(pad))), *keys, ("", pad)]
+        return _bar([(1, [shortcuts[0]]), (2, [shortcuts[-1]])], width)
+
     def _toolbar(self):
         width = self._width()
         sep = ("class:bottom-toolbar.muted", " · ")
         state = "ativas" if self._sources else "desativadas"
         text = self._session.default_buffer.text.lstrip()
+        choose_provider = None
+        if self._destination == "claude":
+            # A retired checkpoint has no usable destination until the operator picks one.
+            choose_provider = _bar([(2, [("", "Escolha "), ("class:bottom-toolbar.key", "/provedor")]),
+                                    (1, [("", "codex ou claude-code")])], width)
         if not text:
-            tab = " completar" if width >= len(" Tab completar · /ajuda ") else ""
-            return _bar([(1, [("class:bottom-toolbar.value", self._destination)]),
-                         (1, [("", "fontes Git " + state)]),
-                         (2 if width >= len(" Tab · /ajuda ") else 1,
-                          [("class:bottom-toolbar.key", "Tab"), ("", tab)]),
-                         (2, [("class:bottom-toolbar.key", "/ajuda")])], width)
+            return choose_provider or self._idle_toolbar(width, state)
         words = text.split(maxsplit=2)
         name = command_name(words[0])
         alias = english_alias(words[0])
@@ -513,6 +533,8 @@ class _ConsoleUI:
                     name = alias = None
                 else:
                     name = parsed[0]
+        if choose_provider and name in {"/perguntar", "/implementar", "/plano", "/privacidade", "/auditar"}:
+            return choose_provider
         if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
             key = alias or name
             param = ENGLISH_COMMANDS[alias][1] if alias else shown_param(name)
@@ -522,15 +544,35 @@ class _ConsoleUI:
                 hint = "Tab after /indexar" if alias else "Tab após /indexar"
             return _bar([(1, [("class:bottom-toolbar.key", key), ("", " " + param)]),
                          (2, [("", hint)])], width)
-        if alias:
-            _, param, description = ENGLISH_COMMANDS[alias]
-            parts = [("", " "), ("class:bottom-toolbar.key", alias), ("", f" {param}"), sep, ("", description)]
-        elif name in COMMANDS:
-            param, description = shown_param(name), shown_description(name)
-            parts = [("", " "), ("class:bottom-toolbar.key", _safe(PORTUGUESE_NAMES.get(name, name)))]
+        if alias or name in COMMANDS:
+            key = alias or PORTUGUESE_NAMES.get(name, name)
+            if alias:
+                _, param, description = ENGLISH_COMMANDS[alias]
+            else:
+                param, description = shown_param(name), shown_description(name)
+            parts = [("", " "), ("class:bottom-toolbar.key", _safe(key))]
             if param:
                 parts.append(("", " " + _safe(param)))
-            parts += [sep, ("", _safe(description) + " ")]
+            used = sum(get_cwidth(value) for _, value in parts)
+            if used > width:
+                # A complete help command is more useful than half an argument list.
+                topic = ("/help " if alias else "/ajuda ") + key
+                if get_cwidth(topic) + 2 > width:
+                    return _fit_fragments(parts[:2], width)
+                return _bar([(1, [("", "Usage" if alias else "Uso")]),
+                             (2, [("class:bottom-toolbar.key", topic)])], width)
+            hints = [("", _safe(description))]
+            if name == "/orcamento":
+                unit = "UTF-8 bytes" if alias else "bytes UTF-8"
+                preview = "preview TEXT" if alias else "prever TEXTO"
+                hints += [("", f"{unit} · {preview}"), ("", unit)]
+            elif name in _PATH_COMMANDS and self._completer.paths:
+                hints.append(("class:bottom-toolbar.key", "Tab"))
+            room = width - used - get_cwidth(sep[1]) - 1
+            for style, hint in hints:
+                if get_cwidth(hint) <= room:
+                    parts += [sep, (style, hint + " ")]
+                    break
         elif codex_action == "logout":
             parts = [("", " Comando indisponível"), sep, ("class:bottom-toolbar.key", "codex login"),
                      ("", " [status] ")]
@@ -548,6 +590,8 @@ class _ConsoleUI:
             else:
                 parts = [("", " Comando local desconhecido"), sep,
                          ("class:bottom-toolbar.key", "/ajuda"), ("", " ")]
+        elif choose_provider:
+            return choose_provider
         else:
             parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
                      ("", "fontes Git " + state + " ")]
@@ -595,8 +639,14 @@ class _ConsoleUI:
         rule = theme.glyph("rule", mode) * min(width, _RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
 
-    def welcome(self, repo, scope, model, *, provider: str = "codex") -> None:
+    def welcome(self, repo, scope, model, *, provider: str = "codex", after_command: bool = False) -> None:
         mode = self._mode()
+        wordmark = self._wordmark(mode.width)
+        room_for_intro = self._output.get_size().rows - 6  # gap, frame, context, input and toolbar
+        if after_command or room_for_intro < 4:
+            # Keep the command result in view. The prompt already carries the current context.
+            self._print(FormattedText(wordmark[:-2]))
+            return
         label = "Repositório" if mode.width >= 30 else "Pasta"
         room = mode.width - max(6, get_cwidth(label)) - 4
         blocks = [
@@ -609,8 +659,16 @@ class _ConsoleUI:
         else:
             blocks += [theme.Spans((("label", "  Modelo"), ("muted", f" {theme.glyph('dot', mode)} "),
                                     ("", provider))), theme.Line("    " + _safe(model))]
-        blocks += [theme.Title("Para começar"), *_welcome_actions(provider, mode.width)]
-        wordmark = self._wordmark(mode.width)
+        fields = theme.render(blocks, mode)
+        actions = theme.render([theme.Title("Para começar"), *_welcome_actions(provider, mode.width)], mode)
+        if motion.reduced_motion():
+            still = theme.glyph("diamond", mode) + motion.BODY_ASCII + " sem animação"
+            wordmark += theme.render([theme.Line(still, "muted")], mode)
+        used = sum(value.count("\n") for _, value in wordmark + fields)
+        if used > room_for_intro:
+            fields = []
+        if used + sum(value.count("\n") for _, value in actions) > room_for_intro:
+            actions = []
         live = theme.mode()
         live = theme.Mode(rich=live.rich, color=live.color, unicode=mode.unicode, width=mode.width)
         if not self._intro_played and motion.intro_allowed(live):
@@ -618,10 +676,7 @@ class _ConsoleUI:
             self._print(FormattedText(wordmark[:-2]), end="")  # everything but the rule and its newline
             self._play_intro(live)
             wordmark = wordmark[-1:]
-        elif motion.reduced_motion():  # the snake at rest: no animation, still a greeting
-            still = theme.glyph("diamond", mode) + motion.BODY_ASCII + " sem animação"
-            wordmark = wordmark + theme.render([theme.Line(still, "muted")], mode)
-        self._print(FormattedText(wordmark + theme.render(blocks, mode)))
+        self._print(FormattedText(wordmark + fields + actions))
 
     def _play_intro(self, m: theme.Mode) -> None:
         """Draw the rule with the snake; Ctrl+C jumps to the final frame. Ends on the static rule."""
@@ -721,12 +776,15 @@ def ask(prompt: str) -> str:
     return input(prompt)
 
 
+def interactive_terminal() -> bool:
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def interactive_console(commands: dict[str, str]) -> _ConsoleUI | None:
     """Create a visual prompt only when both streams support interaction."""
-    try:
-        interactive = sys.stdin.isatty() and sys.stdout.isatty()
-    except (AttributeError, OSError, ValueError):
-        return None
-    if not interactive or os.environ.get("TERM", "").strip().casefold() == "dumb":
+    if not interactive_terminal() or os.environ.get("TERM", "").strip().casefold() == "dumb":
         return None
     return _ConsoleUI(commands, input=_console_input())

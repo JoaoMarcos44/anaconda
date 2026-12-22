@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import subprocess
+import sys
 
 import pytest
 
-from anaconda_harness import investigations, terminal, theme
+from anaconda_harness import implementation, investigations, ledger, terminal, theme
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import set_policy
 from anaconda_harness.session_state import resume
@@ -17,6 +19,74 @@ def project(tmp_path):
     repo = tmp_path / "repo"
     fixture_repository(repo, {"src/app.py": "value = 1\n", "other/app.py": "value = 2\n"}, "fixture")
     return repo, tmp_path / "profile"
+
+
+@pytest.fixture
+def retired_destination(project):
+    repo, profile = project
+    Session(repo=repo, data_dir=profile, scope="src", use_sources=True).execute("/checkpoint")
+    # Recreate the provider field written before the HTTP API was retired.
+    with ledger._store(profile).connect() as conn:
+        conn.execute("UPDATE anaconda_session_state SET provider='claude'")
+    session = Session(repo=repo, data_dir=profile)
+    session.execute("/retomar")
+    assert session.provider == "claude"
+    return session
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude-code"])
+def test_retired_destination_can_be_replaced_and_saved(retired_destination, provider, capsys):
+    session = retired_destination
+    session.execute("/provedor " + provider)
+    session.execute("/orcamento prever Explique src/app.py")
+    assert "src/app.py" in capsys.readouterr().out
+    assert not session.chat.approved
+    session.execute("/checkpoint")
+    saved = resume(session.data_dir, session.repo)
+    assert (saved["provider"], saved["model"]) == (provider, terminal.DEFAULT_MODELS[provider])
+
+
+def test_retired_destination_cannot_terminate_a_local_session(retired_destination, capsys):
+    session = retired_destination
+    for command in ("/plano", "/privacidade", "/auditar"):
+        with pytest.raises(ValueError, match="/provedor"):
+            session.execute(command)
+    session.execute("/ler src/app.py")
+    assert "value = 1" in capsys.readouterr().out
+
+
+def test_retired_destination_does_not_assume_a_login_client(retired_destination, monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no provider executables
+    with pytest.raises(ValueError, match="/provedor"):
+        retired_destination.execute("/login")
+
+
+def test_diagnostics_offer_a_supported_destination_for_an_old_checkpoint(retired_destination, capsys):
+    retired_destination.execute("/diagnostico")
+    output = capsys.readouterr().out
+    assert "/provedor claude-code" in output and "/provedor codex" in output
+    assert "instalar o Claude (API retirada)" not in output
+
+
+def test_restored_destination_requires_a_choice_before_patch_consent(retired_destination):
+    session = retired_destination
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "anaconda_harness", "--console", "--repo", str(session.repo),
+         "--ledger-dir", str(session.data_dir), "retomar"],
+        input="/implementar Corrigir a soma\n\n/ler src/app.py\n/sair\n",
+        text=True, encoding="utf-8", capture_output=True, timeout=45, check=True,
+    )
+    assert "O destino HTTP deste checkpoint foi retirado." in result.stdout
+    assert "/provedor claude-code ou /provedor codex" in result.stdout
+    assert "Enviar este pedido de patch?" not in result.stdout
+    assert "value = 1" in result.stdout and ledger.patches(session.data_dir) == []
+    assert "/login entrar" not in result.stdout
+
+
+def test_send_rejects_legacy_destination_before_transport(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no provider executables
+    with pytest.raises(ValueError, match="O destino HTTP deste checkpoint foi retirado"):
+        implementation.send("pedido local", "claude", "fixture-model", False)
 
 
 def test_objective_survives_plain_checkpoint_and_can_be_cleared(project, capsys):

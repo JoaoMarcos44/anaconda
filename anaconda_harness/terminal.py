@@ -16,6 +16,7 @@ from . import cli, codex, motion, terminal_chat, terminal_dispatch, terminal_his
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import Cancelled, activity, print_answer, repository_hint, safe_text as _safe
+from .inspection import repository_report
 from .local_tools import doctor
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
@@ -222,6 +223,7 @@ class Session:
         return _run(command)
 
     def review_options(self, *, use_case: bool = True) -> list[str]:
+        validate_settings(self.provider, self.model, self.blue, self.skill)
         options = [f"--provider={self.provider}", f"--model={self.model}", f"--budget-tokens={self.budget}"]
         if self.skill:
             options.append(f"--skill={self.skill}")
@@ -262,11 +264,12 @@ class Session:
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
         rich = _rich()
+        total = _count(result["total_lines"], "linha", "linhas")
         if rich:
-            emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {result['total_lines']} linhas"))
+            emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {total}"))
         else:
             emit(Line(""), Spans((("accent", _path_label(result["path"])),
-                                  ("muted", f"  ·  {result['commit'][:12]}  ·  {result['total_lines']} linhas"))))
+                                  ("muted", f"  ·  {result['commit'][:12]}  ·  {total}"))))
         if result["withheld"]:
             self.page = None
             emit(Note("Arquivo ocultado pela verificação de privacidade.", "warn"))
@@ -335,17 +338,22 @@ class Session:
              "/privacidade": _show_privacy}[command](result)
 
     def audit(self, command, argument, *, authorized: bool = False):
-        args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized",
-                *self.review_options(use_case=command != "/comparar")]
+        if command == "/comparar":
+            # /analisar CAMINHO can select one file without changing the session scope.
+            report = repository_report(self.data_dir, repository_root(self.repo), argument, directory=self.repo)
+            scope = report["scope"]
+            if self.scope != "." and scope != self.scope and not scope.startswith(self.scope + "/"):
+                raise ValueError("A análise está fora do escopo selecionado. Consulte /escopo.")
+            result = self.run_cli([f"--repo={self.repo}", f"--scope={scope}", "--authorized", f"--compare={argument}"])
+            if result is not None:
+                _fields(result)
+            return
+        args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", *self.review_options()]
         if command == "/plano":
             result = self.run_cli([*args, "--plan"])
             if result is not None:
                 _show_plan(result)
                 self._plan_secrets(args)
-        elif command == "/comparar":
-            result = self.run_cli([*args, f"--compare={argument}"])
-            if result is not None:
-                _fields(result)
         else:
             if self.provider == "codex":
                 codex.require_identity_transport()
@@ -386,7 +394,7 @@ class Session:
                       f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {', '.join(paths)}.", "warn"))
 
     def configure_review(self, command, arg):
-        previous = self.chat_settings()
+        # An old checkpoint can have a retired destination. Allow replacing it before validation.
         if command == "/provedor":
             if arg:
                 provider = arg.casefold()
@@ -395,6 +403,8 @@ class Session:
                 if provider != self.provider:
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
                     restart_chat(self.chat, preserve_last_response=True)
+                    self.identity_warned = False
+            validate_settings(self.provider, self.model, self.blue, self.skill)
             if _rich():
                 blocks = [Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model))]
             else:
@@ -406,7 +416,9 @@ class Session:
                 blocks.append(Field(label, f"{'disponível' if supported else 'indisponível'}. {capability['reason']}",
                                     tone="ok" if supported else "warn"))
             emit(*blocks)
-        elif command == "/modelo":
+            return
+        previous = self.chat_settings()
+        if command == "/modelo":
             validate_settings(self.provider, arg, self.blue, self.skill)
             self.model = arg
             emit(Note(f"Modelo selecionado: {_safe(self.model)}", "ok"))
@@ -437,9 +449,9 @@ class Session:
                     raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
                 self.budget = int(arg)
             emit(Field("Limite de tamanho do envio", f"{_size(self.budget)} ({self.budget} bytes UTF-8)."))
-        if command != "/provedor" and self.chat_settings() != previous:
+        if self.chat_settings() != previous:
             restart_chat(self.chat)
-        if (self.provider, self.model) != (previous.provider, previous.model):
+        if self.model != previous.model:
             self.identity_warned = False  # another model: its identity warning in full again
 
     def local_analysis(self, command, arg):
@@ -648,23 +660,29 @@ class Session:
 def _initial_command(state: Session, command: tuple[str, str], console, *, authorized: bool) -> bool:
     """Use the same consent reader as the next turn, keeping script exit codes intact."""
     reader = nullcontext()
-    if console is not None:
+    interactive = False
+    if not state.one_shot:
         from . import console_ui
+        # TERM=dumb disables the visual editor, but the operator still has a prompt.
+        interactive = console is not None or console_ui.interactive_terminal()
         reader = console_ui.active(console)
     try:
         with reader:
             return state.execute_command(*command, authorized=authorized) is False
     except EOFError:
         raise ValueError("Entrada encerrada antes da confirmação. Envio cancelado.") from None
-    except Cancelled as exc:
-        if console is None:
+    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
+        if not interactive:
             raise
         emit(*_error_blocks(exc, state.repo))
+        if console is not None:
+            console.mark_error(not isinstance(exc, Cancelled))
     except KeyboardInterrupt:
-        if console is None:
+        if not interactive:
             raise
         emit(Note(_CANCELLED.get(command[0], "Comando cancelado."), "warn"))
     finally:
+        state.reviewed = None  # --yes-i-reviewed applies only to the initial /aplicar.
         if authorized:
             state.chat.approved = False
     return False
@@ -716,11 +734,12 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         welcome_state = repository_state(state.repo)
     if console:
         state.clear_input_history = console.clear_history
-        console.welcome(state.repo, state.scope, state.model, provider=state.provider)
+        console.welcome(state.repo, state.scope, state.model, provider=state.provider, after_command=command is not None)
     else:
         print("ANACONDA · Revisão defensiva")
-        for name, purpose in first_steps(state.provider):
-            print(f"  {name:<18} {purpose}")
+        if command is None:
+            for name, purpose in first_steps(state.provider):
+                print(f"  {name:<18} {purpose}")
         print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
     if welcome_state == "none":
         emit(Note("Sem repositório Git nesta pasta — use /repo CAMINHO", "warn"))

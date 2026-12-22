@@ -98,3 +98,21 @@ def test_shell_keeps_the_path_argument_passed_as_a_single_word(session):
                "--repo", str(session.repo), "--ledger-dir", str(session.data_dir)]
     result = subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert "return 740" in result.stdout and "return 200" not in result.stdout
+
+
+def test_compact_index_and_reading_keep_short_counts_on_one_line(session, rich_tty, capsys):
+    rich_tty(width=40)
+    session.execute("/escopo src/itens")
+    session.execute("/indexar")
+    index = capsys.readouterr().out
+    assert any("elegíveis" in line.lower() and line.endswith(" 1") for line in index.splitlines())
+    session.execute("/ler src/itens/base.py")
+    page = capsys.readouterr().out
+    assert "1 linha" in page and "1 linhas" not in page
+
+
+def test_spaces_inside_quotes_are_significant_for_paths_but_not_for_settings(session):
+    session.execute('/escopo " src"')
+    session.execute('/provedor " claude-code "')
+    session.execute('/orcamento " 4096 "')
+    assert (session.scope, session.provider, session.budget) == (" src", "claude-code", 4096)

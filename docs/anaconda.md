@@ -47,6 +47,9 @@ linha digitada fica na tela junto da resposta. A abertura encurta caminhos longo
 pela esquerda. Na confirmação de envio, confira o caminho completo e o commit.
 A barra inferior indica o destino da pergunta e se as fontes Git estão ativas, ou mostra
 como usar o comando local. Um `!` ao lado da seta indica que o último comando falhou.
+Em janelas estreitas, `Git on` e `Git off` mostram se a conversa usa as fontes do
+repositório. A abertura se ajusta à altura disponível. Ao passar um comando inicial
+com `--console`, o cabeçalho fica compacto para manter o resultado à vista.
 
 Em operações demoradas, a cobrinha acompanha o progresso. “Preparando fontes Git”
 e “Preparando prévia local” indicam trabalho local. A cobrinha fica oculta durante
@@ -54,17 +57,25 @@ a confirmação de envio. Use Ctrl+C para cancelar a operação. Para manter o i
 parado, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o programa. O símbolo
 vira `~>` quando a codificação do terminal não aceita a cobra. Com entrada ou saída
 redirecionada ou com `TERM=dumb`, o console usa a entrada simples `anaconda>`.
+Na confirmação de envio do console interativo, Enter ou Ctrl+C cancela o pedido
+e devolve o prompt, inclusive na primeira pergunta de `anaconda --console`.
+Se o comando inicial falhar, você pode corrigi-lo na mesma sessão. Quando a entrada
+ou a saída está redirecionada, a falha do comando inicial encerra o processo com erro.
 
 Use Tab para completar comandos e caminhos disponíveis no índice. Por exemplo,
 digitar `acha` e pressionar Tab completa `/achados`. Acrescente o ID para consultar
-a análise local. As setas percorrem
-até 64 comandos recentes. Alguns comandos, como `/ler` e `/escopo`, mantêm os argumentos.
+a análise local. As setas percorrem até 64 comandos recentes de uma linha com até
+120 caracteres. Alguns comandos, como `/ler` e `/escopo`, mantêm os argumentos.
 Perguntas, buscas e justificativas de decisões ficam fora desse histórico.
 
 Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as fontes
 da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
-Depois de `/indexar`, Tab sugere arquivos e pastas em `/escopo` dentro do diretório
-selecionado. Para conferir a próxima pergunta sem enviá-la, use `/orcamento prever TEXTO`.
+Depois de `/indexar`, Tab sugere arquivos e pastas dentro do escopo indexado.
+As aspas preservam os espaços do nome. Por exemplo, `/ler "src/total mensal.py":12`
+abre a linha 12. Para um nome que começa com aspas ou apóstrofo, use o prefixo
+`./`, como em `/ler ./'vendas.py`. Se a atualização do índice falhar, execute `/indexar` outra vez para
+restaurar as sugestões. Use `/orcamento prever TEXTO` para conferir a próxima pergunta
+sem enviá-la.
 
 Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
 Habilite o login por código nas configurações de segurança do ChatGPT ou nas
@@ -130,8 +141,21 @@ mais recente do escopo atual, mesmo quando ela já saiu das 20 linhas de `/histo
 Para escolher outra, copie o ID exibido em `/historico` e use `/achados AUDIT_ID`.
 O console aceita o formato abreviado, como `audit_1a2b3c4d…`, com ou sem reticências,
 quando ele identifica uma única análise no diretório autorizado.
+Depois de `/analisar src/total.py`, use `/comparar` para conferir as citações desse
+arquivo no commit atual. A comparação respeita o escopo da sessão e independe das
+lentes selecionadas para a próxima revisão.
 
-Cada linha de `/historico` mostra o estado de seleção registrado: parcial, escopo selecionado ou não informado. Escopo selecionado não garante uma revisão integral. O estado não informado inclui auditorias antigas e valores ausentes ou inválidos; ele não permite concluir qual foi a cobertura.
+Ao pedir um patch, informe os testes com `/implementar --testes=tests/test_total.py Corrija a soma`.
+A CLI também aceita `--tests`. Para dispensar a confirmação de envio de um pedido
+inicial, informe `--repo`, `--scope` e `--authorized`. Cada aplicação exige sua própria
+revisão. Em uma sessão iniciada com `--console`, `--yes-i-reviewed PATCH_ID` vale
+somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID curto cancela
+a aplicação.
+
+No console visual, `/historico` destaca as seleções parciais. A saída em texto simples
+também distingue “escopo selecionado” de “não informada”. A seleção do escopo não
+garante uma revisão integral. Auditorias antigas ou com dados ausentes ou inválidos
+podem não informar a cobertura.
 
 Ao abrir uma subpasta, o console limita o histórico, as decisões e a exportação às auditorias cujas fontes e vínculos cabem nesse diretório. Um caso iniciado em `src/` pode ser exportado a partir de `src/` ou da raiz Git. Se a auditoria abrange outra pasta, abra o diretório que contém as fontes autorizadas.
 
@@ -139,6 +163,9 @@ O checkpoint registra provedor, modelo, programa solicitado, foco, escopo, orça
 sem copiar o código-fonte. Se houver uma página seguinte, registra também o caminho relativo
 e a posição de leitura. Ao retomar, o console verifica se o `HEAD` mudou e se o escopo
 ainda existe. Para abrir o console no checkpoint salvo, execute `anaconda --console retomar`.
+Se o checkpoint usava a antiga API do Claude, selecione `/provedor claude-code` ou
+`/provedor codex` antes de preparar uma revisão ou pedir um patch. Use `/checkpoint`
+para guardar a escolha.
 Se a próxima página estiver autorizada, a sessão mostra a linha e o comando `/mais` para continuar.
 Se o commit mudar, use `/ler CAMINHO` para recomeçar, mesmo que o arquivo tenha mudado
 de nome. Após uma falha temporária do Git, repita `/mais` para tentar a mesma página.

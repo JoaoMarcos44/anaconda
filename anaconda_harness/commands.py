@@ -71,8 +71,12 @@ COMMANDS = {
 }
 
 
+SOURCE_PATH_COMMANDS = frozenset({"/repo", "/ler", "/escopo", "/analisar", "/fatiar"})
+
+
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/ler": "CAMINHO[:LINHA]",
     "/checkpoint": "[objetivo TEXTO|sem-objetivo]",
     "/limpar": "[manter N]",
     "/investigar": "CLASSE [criar|detalhes]",

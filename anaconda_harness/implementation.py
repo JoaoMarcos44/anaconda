@@ -14,6 +14,7 @@ from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_r
 from .patching import Limits, Validation, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
+from .review import validate_settings
 from .sandbox_git import Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
@@ -101,6 +102,7 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
 
 def send(prompt: str, provider: str, model: str, blue: bool) -> Reply:
     """Use the conversation transport with tools disabled in Claude Code or the patch schema in Codex."""
+    validate_settings(provider, model, blue, None)
     if provider == "claude-code":
         reply = claude_code.complete(prompt, model, authorized=True)
     else:

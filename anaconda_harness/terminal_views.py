@@ -20,7 +20,7 @@ def _path_label(path) -> str:
     return _safe(display_path(str(path)))
 
 
-def _argument(value: str, *, with_line: bool = False) -> str | None:
+def _argument(value: str, *, with_line: bool = False, preserve_spaces: bool = False) -> str | None:
     value = value.strip()
     if not value:
         return None
@@ -32,7 +32,7 @@ def _argument(value: str, *, with_line: bool = False) -> str | None:
                 value, suffix = path, colon + line
         if len(value) < 2 or value[-1] != value[0]:
             raise ValueError("Feche as aspas do argumento e tente novamente.")
-        unquoted = value[1:-1]
+        unquoted = value[1:-1] if preserve_spaces or with_line else value[1:-1].strip()
         return unquoted + suffix if unquoted.strip() else None
     return value
 
@@ -220,6 +220,8 @@ def _doctor_screen(value, plain: bool = False):
 
 def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
     """One line after /diagnostico from what ``doctor()`` already knows: it starts no client and checks no login."""
+    if provider == "claude":
+        return Note("A API deste checkpoint foi retirada. Escolha /provedor claude-code ou /provedor codex.", "warn")
     destination = DESTINATIONS.get(provider, provider)
     client = (report.get("providers") or {}).get(provider) or {}
     if not client.get("cli_available"):

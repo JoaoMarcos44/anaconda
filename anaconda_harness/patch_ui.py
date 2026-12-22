@@ -10,7 +10,7 @@ from . import console_ui, implementation, motion, theme
 from .display import Cancelled, readable, safe_text as _safe
 from .ledger import patches
 from .privacy import display_path
-from .review import DESTINATIONS
+from .review import DESTINATIONS, validate_settings
 from .snapshot import repository_root
 from .theme import Field, Item, Line, Note, Spans, Title, emit
 
@@ -191,6 +191,7 @@ def _show_result(result) -> None:
 
 def _implement(session, arg: str, authorized: bool) -> None:
     tests, request = _split_tests(arg)
+    validate_settings(session.provider, session.model, session.blue, None)
     preparation = implementation.prepare(session.repo, session.scope, session.data_dir, request, tests,
                                       include_config=session.include_config)
     _summary(session, preparation)
@@ -216,7 +217,10 @@ def _confirm_application(session, patch_id: str) -> None:
                 "aplicar o patch (sem commit)? Digite sim para continuar (Enter cancela): ")
     if console_ui.ask(question).strip().casefold() != "sim":
         raise Cancelled("Cancelado. Nada foi aplicado.")
-    if console_ui.ask("Digite o ID curto do patch para confirmar: ").strip() != implementation.short_id(patch_id):
+    answer = console_ui.ask("Digite o ID curto do patch para confirmar (Enter cancela): ").strip()
+    if not answer:
+        raise Cancelled("Cancelado. Nada foi aplicado.")
+    if answer != implementation.short_id(patch_id):
         raise ValueError("ID curto não confere. Nada foi aplicado.")
 
 

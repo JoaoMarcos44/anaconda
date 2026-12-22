@@ -5,11 +5,12 @@ import re
 
 import pytest
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 from prompt_toolkit.utils import get_cwidth
 
-from anaconda_harness import console_ui, terminal
+from anaconda_harness import console_ui, motion, terminal, theme
 from anaconda_harness.review import DEFAULT_MODELS
 
 
@@ -88,3 +89,134 @@ def test_path_hint_names_the_required_command_without_truncation(width):
             hint = "".join(value for _, value in ui._toolbar())
             assert "Tab" in hint and "/indexar" in hint and "…" not in hint
             assert get_cwidth(hint) <= width
+
+
+@pytest.mark.parametrize(("width", "rows"), [(24, 12), (42, 14), (80, 16)])
+def test_short_windows_keep_the_snake_and_room_for_the_prompt(width, rows):
+    stream = io.StringIO()
+    output = Vt100_Output(stream, lambda: Size(rows=rows, columns=width))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        ui.welcome("loja", "src", "modelo")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream.getvalue())
+    assert text.startswith("🐍 ANACONDA")
+    assert len(text.strip().splitlines()) + 6 <= rows
+
+
+@pytest.mark.parametrize(("width", "provider"), [(23, "codex"), (40, "codex"), (43, "claude-code"), (75, "codex")])
+@pytest.mark.parametrize("sources", [False, True])
+def test_idle_bar_keeps_source_state_alongside_the_shortcuts(width, provider, sources):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=24, columns=width))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        pipe.send_text("\r")
+        ui.read("loja", ".", "modelo", provider=provider, sources=sources)
+        status = "".join(value for _, value in ui._toolbar())
+    labels = ("fontes Git ativas", "Git on") if sources else ("fontes Git desativadas", "Git off")
+    assert any(label in status for label in labels)
+    assert "Tab" in status and "/ajuda" in status and "…" not in status
+    assert width < 40 or provider in status
+    assert get_cwidth(status) <= width
+
+
+def test_animation_prioritizes_the_operation_and_duration_over_an_incomplete_hint():
+    label = "Preparando fontes Git · Ctrl+C cancela"
+    for width in (38, 44, 55, 80):
+        frame = motion.spinner_frame(3, 12, width, theme.Mode(rich=True), label)
+        text = "".join(value for _, value in frame)
+        assert "🐍" in text and "12 s" in text and get_cwidth(text) < width
+        assert "Ctrl" not in text or text.endswith("Ctrl+C cancela")
+        if width >= 44:
+            assert "Preparando fontes Git" in text
+
+
+@pytest.mark.parametrize(("command", "usage"), [("/ler", "/ler CAMINHO[:LINHA]"), ("/read", "/read PATH[:LINE]")])
+def test_indexed_read_hint_keeps_the_line_syntax_in_a_small_window(command, usage):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=20, columns=24))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        pipe.send_text(f"{command} exemplo.py\r")
+        ui.read("loja", ".", "modelo", paths=("exemplo.py",))
+        text = "".join(value for _, value in ui._toolbar())
+    assert usage in text and "…" not in text and get_cwidth(text) <= 24
+
+
+@pytest.mark.parametrize("width", [23, 24, 40, 80])
+def test_command_hints_never_cut_off_an_argument_or_leave_brackets_open(width, capsys):
+    commands = terminal.completion_commands()
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=20, columns=width))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(commands, input=pipe, output=output)
+        for command in commands:
+            ui._session.default_buffer.reset(document=Document(command))
+            hint = "".join(text for _, text in ui._toolbar())
+            assert get_cwidth(hint) <= width and "…" not in hint, (command, hint)
+            assert hint.count("[") == hint.count("]"), (command, hint)
+        if width <= 40:
+            for command in ("/login", "/checkpoint"):
+                ui._session.default_buffer.reset(document=Document(command))
+                hint = "".join(text for _, text in ui._toolbar())
+                help_line = hint[hint.index("/ajuda "):].strip()
+                terminal.Session().execute(help_line)
+                assert command in capsys.readouterr().out
+
+
+def test_time_and_snake_remain_visible_after_a_minute_in_a_narrow_window():
+    frame = motion.spinner_frame(2, 68, 24, theme.Mode(rich=True), "Indexando o commit local")
+    text = "".join(value for _, value in frame)
+    assert "🐍" in text and "1 min 08 s" in text and get_cwidth(text) < 24
+
+
+@pytest.mark.parametrize(("command", "unit"), [("/orcamento", "bytes UTF-8"), ("/budget", "UTF-8 bytes")])
+@pytest.mark.parametrize("width", [40, 80])
+def test_budget_toolbar_explains_the_unit_without_cutting_off_the_hint(command, unit, width):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=20, columns=width))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        pipe.send_text(command + " 4096\r")
+        ui.read("loja", ".", "modelo")
+        hint = "".join(value for _, value in ui._toolbar())
+    assert command in hint and unit in hint and "…" not in hint and get_cwidth(hint) <= width
+
+
+@pytest.mark.parametrize("width", [24, 80])
+def test_retired_destination_shows_how_to_resume_before_typing_a_question(width):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=20, columns=width))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        for line in ("", "Quanto custa?", "/perguntar Quanto custa?", "/implementar Corrija o total",
+                     "achados importantes na loja?"):
+            pipe.send_text(line + "\r")
+            assert ui.read("loja", ".", "modelo", provider="claude") == line
+            hint = "".join(value for _, value in ui._toolbar())
+            assert "/provedor" in hint and "Pergunta para" not in hint
+            assert "…" not in hint and get_cwidth(hint) <= width
+        for line, verb in (("anaconda update", "/update"), ("codex login", "codex login")):
+            pipe.send_text(line + "\r")
+            assert ui.read("loja", ".", "modelo", provider="claude") == line
+            assert verb in "".join(value for _, value in ui._toolbar())
+
+
+def test_continuing_after_an_initial_command_leaves_the_result_visible():
+    stream = io.StringIO()
+    output = Vt100_Output(stream, lambda: Size(rows=24, columns=80))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        ui.welcome("loja", ".", "modelo", after_command=True)
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream.getvalue())
+    assert text.startswith("🐍 ANACONDA") and len(text.strip().splitlines()) == 1
+
+
+def test_reduced_motion_keeps_the_prompt_visible_and_still_explains_cancellation(monkeypatch):
+    monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1")
+    stream = io.StringIO()
+    size = Size(rows=17, columns=80)
+    output = Vt100_Output(stream, lambda: size)
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        ui.welcome("loja", ".", "modelo")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream.getvalue())
+    assert "sem animação" in text and len(text.strip().splitlines()) + 6 <= size.rows
+    status = motion.spinner_frame(0, 0, 80, theme.Mode(rich=True),
+                                  "Preparando fontes Git · Ctrl+C cancela", static=True)
+    assert "Ctrl+C cancela" in "".join(value for _, value in status)
