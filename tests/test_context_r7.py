@@ -76,7 +76,7 @@ def test_dependency_rows_reach_the_block_and_its_confirmation(tmp_path, monkeypa
     files = {"pkg/job.py": "from .retry import retry_with\n" + FILLER + "def run(fn):\n    return retry_with(fn)\n",
              "pkg/retry.py": RETRY + FILLER, "pkg/errors.py": "class Transient(Exception):\n    pass\n"}
     monkeypatch.setattr(cross_file, "unresolved_names", lambda *_: (Unresolved("retry_with", "chamada", ".retry"),))
-    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root: [
+    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root, *, deadline=None: [
         {n: t for n, t in _rows(source).items() if n <= 6} for _, source, _ in items])
     context = _context(_revision(tmp_path, files), "Explique run() em `pkg/job.py`.")
     assert dict(context.lines_by_path)["pkg/retry.py"] == (3, 4, 5, 6)
@@ -114,7 +114,7 @@ def _crust_rows(source):
 @pytest.fixture
 def oven_context(tmp_path, monkeypatch):
     monkeypatch.setattr(cross_file, "unresolved_names", lambda *_: (Unresolved("Crust", "tipo", ".crust"),))
-    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root: [_crust_rows(s) for _, s, _ in items])
+    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root, *, deadline=None: [_crust_rows(s) for _, s, _ in items])
     files = {"pkg/oven.py": OVEN, "pkg/crust.py": CRUST}
     return _context(_revision(tmp_path, files), "Explique bake() em `pkg/oven.py`.")
 
@@ -135,7 +135,7 @@ def test_external_names_drop_names_sent_in_the_same_context(oven_context):
 def test_fully_covered_external_label_disappears(tmp_path, monkeypatch):
     source = "from .crust import Crust\n" + FILLER + "def bake():\n    return Crust()\n"
     monkeypatch.setattr(cross_file, "unresolved_names", lambda *_: (Unresolved("Crust", "tipo", ".crust"),))
-    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root: [_crust_rows(s) for _, s, _ in items])
+    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root, *, deadline=None: [_crust_rows(s) for _, s, _ in items])
     context = _context(_revision(tmp_path, {"pkg/oven.py": source, "pkg/crust.py": CRUST}),
                        "Explique bake() em `pkg/oven.py`.")
     assert "pkg/crust.py" in context.paths and _external(context) == []
@@ -171,7 +171,7 @@ SERVICE = ("from .crust import Crust, Glaze\nfrom .flour import Flour, Yeast\n" 
 def bake_context(tmp_path, monkeypatch):
     monkeypatch.setattr(cross_file, "unresolved_names", lambda *_: (
         Unresolved("Crust", "tipo", ".crust"), Unresolved("Flour", "constante", ".flour")))
-    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root: [
+    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root, *, deadline=None: [
         {n: t for n, t in _rows(s).items() if t.startswith(("class", "Flour", "    size"))} for _, s, _ in items])
     files = {"pkg/bake.py": SERVICE, "pkg/crust.py": "class Crust:\n    size = 1\nGlaze = 2\n" + FILLER,
              "pkg/flour.py": "Flour = 3\nYeast = 4\n" + FILLER}

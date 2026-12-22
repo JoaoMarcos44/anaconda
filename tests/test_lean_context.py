@@ -159,7 +159,8 @@ def test_dependency_block_is_lean(tmp_path, monkeypatch):
     monkeypatch.setattr(cross_file, "unresolved_names",
                         lambda path, source, name, root: (Unresolved("Pedido", "tipo", ".modelo"),))
     monkeypatch.setattr(cross_file, "dependency_batch",
-                        lambda items, root: [{n: t for n, t in _all(source).items() if n <= 5} for _, source, _ in items])
+                        lambda items, root, *, deadline=None: [{n: t for n, t in _all(source).items() if n <= 5}
+                                                      for _, source, _ in items])
     context = conversation._build_context(revision, 16_000, conversation._question_target(
         "Explique total() em `loja/servico.py`."))
     assert dict(context.lines_by_path)["loja/modelo.py"] == (3, 5)
@@ -191,7 +192,7 @@ def test_java_unproven_higher_precedence_candidate_blocks_lower_one(tmp_path, mo
     monkeypatch.setattr(cross_file, "resolve", lambda *args: ([item], []))
     monkeypatch.setattr(cross_file, "read_inventory",
                         lambda index, wanted: type("S", (), {"files": {"q/Tipo.java": "class Tipo {}\n"}})())
-    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root: [{1: "class Tipo {}"} for _ in items])
+    monkeypatch.setattr(cross_file, "dependency_batch", lambda items, root, *, deadline=None: [{1: "class Tipo {}"} for _ in items])
     index = type("I", (), {"entries": {}, "scope": "."})()
     dependencies, omitted = cross_file.collect(index, "a/A.java", "class A {}\n", (), tmp_path)
     assert not dependencies and omitted == [cross_file.Omission("Tipo", "tipo", cross_file.UNREADABLE)]

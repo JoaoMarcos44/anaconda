@@ -293,10 +293,13 @@ def build_snippet(texts: dict[str, str], signals, *, budget_bytes: int = SNIPPET
         truncated = True
     text = _render(lines, selected, marked)
     shown = [(c, n) for c, ns in selected.items() for n in ns if 1 <= n <= len(lines[c])]
+    clipped = {(c, n) for c, n in shown if len(lines[c][n - 1]) > MAX_SNIPPET_LINE}
+    truncated = truncated or bool(clipped)
     visible = frozenset((label(c), n) for c, n in shown)
     sinks = tuple((label(c), n) for c, n in focuses if n in selected.get(c, ()))
     files = frozenset(c for c, ns in selected.items() if ns)
-    outside_focus = [(c, n) for c, n in shown if (c, n) not in marked]
+    # A line number is visible even when its suffix is omitted; only complete code is evidence.
+    outside_focus = [(c, n) for c, n in shown if (c, n) not in marked and (c, n) not in clipped]
     code = frozenset((label(c), n) for c, n in outside_focus if views_by_path[c].is_code(n))
     protective = frozenset()
     if lens is not None:

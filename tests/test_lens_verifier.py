@@ -531,6 +531,39 @@ def test_snippet_preserves_numbers_within_byte_budget():
     assert ">>404| " in snippet.text and "  3| def gerar(nome):" in snippet.text
 
 
+@pytest.mark.parametrize("require_guard", [False, True])
+@pytest.mark.parametrize("guard_hidden", [False, True])
+def test_clipped_line_cannot_supply_safe_evidence(require_guard, guard_hidden):
+    guard = "shadow = os.path.realpath('/fixed')"
+    line = "    note = 0;".ljust(vl.MAX_SNIPPET_LINE + 20) + guard if guard_hidden \
+        else ("    " + guard + ";").ljust(vl.MAX_SNIPPET_LINE + 20) + "note = 0"
+    source = "import os\n\ndef read_file(name):\n" + line + \
+        "\n    return open(os.path.join('/srv', name)).read()\n"
+    files = {"app.py": source}
+    selection = lenses.select(files)
+    snippet = vl.build_snippet(files, selection.signals_by_lens["caminho"], lens="caminho")
+    assert "[...]" in snippet.text and snippet.truncated
+    assert ("app.py", 4) in snippet.visible
+    assert ("app.py", 4) not in snippet.code | snippet.protective
+    provider = vl.FakeProvider(_safe(["app.py:4"]))
+    decision, = vl.verify_lenses(files, selection, provider, require_guard=require_guard).decisions
+    assert provider.requests and decision.kept and decision.reason == "citacao_sem_protecao"
+
+
+def test_line_at_render_limit_remains_complete_citable_evidence():
+    line = "    shadow = os.path.realpath('/fixed');".ljust(vl.MAX_SNIPPET_LINE - len("note = 0")) + "note = 0"
+    source = "import os\n\ndef read_file(name):\n" + line + \
+        "\n    return open(os.path.join('/srv', name)).read()\n"
+    files = {"app.py": source}
+    selection = lenses.select(files)
+    snippet = vl.build_snippet(files, selection.signals_by_lens["caminho"], lens="caminho")
+    assert "[...]" not in snippet.text and not snippet.truncated
+    assert ("app.py", 4) in snippet.code & snippet.protective
+    decision, = vl.verify_lenses(files, selection, vl.FakeProvider(_safe(["app.py:4"])),
+                                require_guard=True).decisions
+    assert decision.action == vl.DISCARD and decision.reason == "seguro_validado"
+
+
 def test_snippet_includes_enclosing_function_and_direct_helper():
     choice = _selection({"app.py": INJECTION})
     snippet = vl.build_snippet({"app.py": INJECTION}, choice.signals_by_lens["injecao"])
@@ -802,6 +835,31 @@ def _benchmark():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_benchmark_rejects_external_source_before_provider_submission(tmp_path, monkeypatch, external):
+    abv = _benchmark()
+    root = tmp_path / "dataset"
+    source = (tmp_path / "external" if external else root / "casos") / "a" / "source.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(INJECTION, encoding="utf-8")
+    root.mkdir(exist_ok=True)
+    relative = str(source) if external else "casos/a/source.py"
+    (root / "casos.jsonl").write_text(json.dumps({"id": "a", "linguagem": "python", "arquivos": [relative]}) + "\n")
+    (root / "gabarito.jsonl").write_text(json.dumps({"id": "a", "positivo": True, "familia": "injecao",
+                                                    "dificil": False}) + "\n")
+    provider = vl.FakeProvider()
+    monkeypatch.setattr(abv, "create_provider", lambda *args, **kwargs: provider)
+    output = tmp_path / "result.json"
+    args = [str(root), str(output), "--provider", "falso", "--max-calls", "1"]
+    if external:
+        with pytest.raises(ValueError, match="pasta do caso"):
+            abv.main(args)
+        assert not provider.requests and not output.exists()
+    else:
+        assert abv.main(args) == 0
+        assert len(provider.requests) == 1 and output.is_file()
 
 
 @pytest.mark.skipif(not SET_A.is_dir(), reason="conjunto de desenvolvimento A ausente")

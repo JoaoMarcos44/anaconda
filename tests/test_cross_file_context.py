@@ -42,7 +42,7 @@ def doubles(monkeypatch):
     calls = {"unresolved": UNRESOLVED}
     monkeypatch.setattr(cross_file, "unresolved_names", lambda path, source, name, root: calls["unresolved"])
     monkeypatch.setattr(cross_file, "dependency_batch",
-                        lambda items, root: [_rows_of(source, name) for _, source, name in items])
+                        lambda items, root, *, deadline=None: [_rows_of(source, name) for _, source, name in items])
     return calls
 
 

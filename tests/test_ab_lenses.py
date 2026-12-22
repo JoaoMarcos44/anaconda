@@ -1,7 +1,9 @@
 """Exercise offline lens selection on synthetic cases."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -120,6 +122,84 @@ def test_rejects_file_outside_case_directory(tmp_path):
     _jsonl(root / "casos.jsonl", [{"id": "a", "linguagem": "python", "arquivos": ["solto.py"]}])
     with pytest.raises(ValueError, match="pasta do caso"):
         ab.load_cases(root)
+
+
+@pytest.mark.parametrize("path", [
+    "/private/a/m.py", r"C:\private\a\m.py", r"C:casos\a\m.py",
+    r"\\server\share\casos\a\m.py", "casos/a/../a/m.py",
+])
+def test_rejects_absolute_drive_and_parent_paths(path):
+    with pytest.raises(ValueError, match="pasta do caso"):
+        ab._neutral_key("a", path)
+
+
+def test_rejects_absolute_source_even_when_it_names_a_case_file(tmp_path):
+    root = build(tmp_path, [("a", "python", {"m.py": NEUTRAL_PY}, pos("injecao"))])
+    absolute = str(root / "casos" / "a" / "m.py")
+    _jsonl(root / "casos.jsonl", [{"id": "a", "linguagem": "python", "arquivos": [absolute]}])
+    with pytest.raises(ValueError, match="pasta do caso"):
+        ab.load_cases(root)
+
+
+@pytest.mark.parametrize("linked", ["file", "subdirectory", "case", "cases"])
+def test_rejects_source_symlinks_at_every_case_path_component(tmp_path, linked):
+    root = build(tmp_path / "dataset", [("a", "python", {"sub/m.py": NEUTRAL_PY}, pos("injecao"))])
+    target = root / "casos" / "a" / "sub" / "m.py"
+    path = {"file": target, "subdirectory": target.parent, "case": target.parent.parent,
+            "cases": root / "casos"}[linked]
+    outside = tmp_path / "external"
+    path.rename(outside)
+    try:
+        path.symlink_to(outside, target_is_directory=linked != "file")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError, match="sem links"):
+        ab.load_cases(root)
+
+
+def test_rejects_even_an_internal_source_symlink(tmp_path):
+    root = build(tmp_path, [("a", "python", {"m.py": NEUTRAL_PY}, pos("injecao"))])
+    original = root / "casos" / "a" / "m.py"
+    target = original.with_name("real.py")
+    original.rename(target)
+    try:
+        original.symlink_to(target.name)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError, match="sem links"):
+        ab.load_cases(root)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction")
+def test_rejects_case_directory_junction(tmp_path):
+    root = build(tmp_path / "dataset", [("a", "python", {"m.py": NEUTRAL_PY}, pos("injecao"))])
+    case = root / "casos" / "a"
+    outside = tmp_path / "external"
+    case.rename(outside)
+    result = subprocess.run(["cmd", "/c", "mklink", "/J", str(case), str(outside)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        pytest.skip("junction creation unavailable")
+    with pytest.raises(ValueError, match="sem links"):
+        ab.load_cases(root)
+
+
+def test_explicit_dataset_root_may_have_a_trusted_linked_ancestor(tmp_path):
+    actual = build(tmp_path / "actual" / "dataset", [("a", "python", {"m.py": NEUTRAL_PY}, pos("injecao"))])
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(actual.parent, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    case, = ab.load_cases(alias / "dataset")
+    assert case.files == {"m.py": NEUTRAL_PY}
+
+
+def test_case_loader_preserves_relative_prefixes_and_windows_separators(tmp_path):
+    target = tmp_path / "fixtures" / "a" / "sub" / "m.py"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"value = 1\r\n")
+    assert ab._read_files(tmp_path, "a", [r"fixtures\a\sub\m.py"]) == {"sub/m.py": "value = 1\r\n"}
 
 
 # Evaluate one case through the product code
