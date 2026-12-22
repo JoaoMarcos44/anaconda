@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import ctypes
 from dataclasses import dataclass
 import json
@@ -41,6 +42,7 @@ _TRUNCATION_MARKER = "\n[saída truncada]\n"
 _ALLOWED_NAMES = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL", "TZ"})
 _FORBIDDEN_FRAGMENTS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
 _FORBIDDEN_PREFIXES = ("GH_", "GITHUB_", "OPENAI_", "ANTHROPIC_")
+_PINNED_GIT: ContextVar[str | None] = ContextVar("sandbox_git_executable", default=None)
 
 
 @dataclass(frozen=True)
@@ -72,9 +74,10 @@ def minimal_environment(origin: Mapping[str, str], temporary: str) -> dict[str, 
 
 def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
     start = time.monotonic()
+    executable = _PINNED_GIT.get() or _git_executable(repo)
     try:
         result = subprocess.run(
-            [_git_executable(), "-c", "core.hooksPath=", "-C", str(repo), *args],
+            [executable, "-c", "core.hooksPath=", "-C", str(repo), *args],
             input=stdin, env=_environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=GIT_TIMEOUT_S,
         )
@@ -205,28 +208,32 @@ def _materialize_commit(repo: Path, destination: Path, commit: str, base: Path) 
 def with_worktree(repo: Path, commit: str) -> Iterator[Path]:
     if not commit or commit.startswith("-"):
         raise ValueError("Commit inválido para o worktree descartável.")
-    _scan_orphans(repo)
+    token = _PINNED_GIT.set(_git_executable(repo))
     try:
-        with temporary_workdir(prefix=f"{_WORKTREE_PREFIX}{os.getpid()}-") as base:
-            destination = Path(base) / "wt"
-            try:
-                created = _git(repo, ["worktree", "add", "--no-checkout", "--detach", str(destination), commit])
-                if created.code != 0:
-                    reason = f"excedeu {GIT_TIMEOUT_S:g} s" if created.timed_out else created.output.strip()[-300:]
-                    raise ValueError(f"O Git não criou o worktree descartável: {reason}")
-                _materialize_commit(repo, destination, commit, Path(base))
-                yield destination
-            finally:
-                _remove_worktree(repo, destination)
-    finally:
-        # After directory removal, prune also cleans up .git/worktrees if removal failed.
-        in_course = sys.exc_info()[1]
+        _scan_orphans(repo)
         try:
-            _git(repo, ["worktree", "prune"])
-        except OSError as exc:
-            if in_course is None:
-                raise
-            in_course.add_note(f"git worktree prune falhou: {exc}")
+            with temporary_workdir(prefix=f"{_WORKTREE_PREFIX}{os.getpid()}-") as base:
+                destination = Path(base) / "wt"
+                try:
+                    created = _git(repo, ["worktree", "add", "--no-checkout", "--detach", str(destination), commit])
+                    if created.code != 0:
+                        reason = f"excedeu {GIT_TIMEOUT_S:g} s" if created.timed_out else created.output.strip()[-300:]
+                        raise ValueError(f"O Git não criou o worktree descartável: {reason}")
+                    _materialize_commit(repo, destination, commit, Path(base))
+                    yield destination
+                finally:
+                    _remove_worktree(repo, destination)
+        finally:
+            # After directory removal, prune also cleans up .git/worktrees if removal failed.
+            in_course = sys.exc_info()[1]
+            try:
+                _git(repo, ["worktree", "prune"])
+            except OSError as exc:
+                if in_course is None:
+                    raise
+                in_course.add_note(f"git worktree prune falhou: {exc}")
+    finally:
+        _PINNED_GIT.reset(token)
 
 
 def apply_patch(worktree: Path, diff: str) -> Outcome:
