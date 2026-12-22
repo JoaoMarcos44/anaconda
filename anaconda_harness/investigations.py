@@ -13,7 +13,7 @@ import unicodedata
 from uuid import uuid4
 
 from . import hypothesis, policy, session_state, snapshot
-from .inspection import check_report_paths
+from .inspection import OutsideAuthorizedDirectory, check_report_paths
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .privacy import display_path, privacy_flags
 
@@ -124,11 +124,11 @@ def _access(state, location, root):
         raise ValueError("repository differs from investigation")
     directory = _relative(root, location)
     if not _within(state["authorized_directory"], directory):
-        raise ValueError("investigation exceeds authorized repository directory")
+        raise OutsideAuthorizedDirectory("investigation exceeds authorized repository directory")
     paths = [state["scope"], *state["targets"], *state["configs"],
              *(source["path"] for source in state["sources"])]
     if any(not _within(path, directory) or not _within(path, state["authorized_directory"]) for path in paths):
-        raise ValueError("investigation exceeds authorized repository directory")
+        raise OutsideAuthorizedDirectory("investigation exceeds authorized repository directory")
 
 
 def _fresh(data_dir, state, location, root, env, deadline):

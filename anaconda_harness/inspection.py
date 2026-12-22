@@ -14,6 +14,10 @@ from .snapshot import _scope
 from .workflow import _has_table, _missing, audit_decisions
 
 
+class OutsideAuthorizedDirectory(ValueError):
+    """A saved report or its linked case belongs outside the selected directory."""
+
+
 def _repository_key(repository) -> str:
     try:
         value = os.fspath(repository)
@@ -40,7 +44,7 @@ def check_report_paths(report, boundary: str) -> None:
     def check(path):
         path = _scope(path)
         if path != boundary and not path.startswith(boundary + "/"):
-            raise ValueError("A auditoria ultrapassa o diretório autorizado.")
+            raise OutsideAuthorizedDirectory("A auditoria ultrapassa o diretório autorizado.")
 
     def paths(value):
         if not isinstance(value, list):
@@ -129,8 +133,8 @@ def repository_report(data_dir: Path, repo, audit_id: str, *, directory=None) ->
 
 
 def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_selection=False,
-            include_rule_ids=False) -> list[dict]:
-    """Return compact metadata for the most recently saved repository audits."""
+            include_rule_ids=False, scope: str = ".", audit_prefix: str = "") -> list[dict]:
+    """Return the latest matching repository audits, filtering before applying the page limit."""
     repository = _repository_key(repo)
     if type(limit) is not int or limit < 1:
         raise ValueError("limit must be a positive integer")
@@ -146,16 +150,21 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
             result = []
             rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits ORDER BY rowid DESC")
             for row in rows:
+                if not row["audit_id"].startswith(audit_prefix):
+                    continue
                 metadata = json.loads(row["report_json"])
                 if _repository_key(metadata["repository"]) != repository:
                     continue
                 report = _verified_report(conn, row["audit_id"], metadata)
+                location = str(report.get("scope") or ".")
+                if scope != "." and location != scope and not location.startswith(scope + "/"):
+                    continue
                 if directory is not None and _directory(repo, directory) != ".":
                     try:
                         _report_in_directory(data_dir, repo, report, directory)
                         finding_ids = [finding["finding_id"] for finding in report["findings"]]
                         _related_reports_in_directory(data_dir, repo, finding_ids, directory)
-                    except ValueError:
+                    except OutsideAuthorizedDirectory:
                         continue
                 entry = {key: report.get(key) for key in (
                     "repository", "commit", "scope", "provider", "model", "started_at", "finished_at")}

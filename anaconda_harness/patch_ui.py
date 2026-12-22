@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sys
 
@@ -9,7 +10,7 @@ from . import console_ui, implementation, motion, theme
 from .display import Cancelled, readable, safe_text as _safe
 from .ledger import patches
 from .privacy import display_path
-from .review import DESTINATIONS
+from .review import DESTINATIONS, validate_settings
 from .snapshot import repository_root
 from .theme import Field, Item, Line, Note, Spans, Title, emit
 
@@ -22,13 +23,23 @@ def _interactive() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
+_TEST_OPTION = re.compile(r"\s*--(?:testes|tests)=(\S*)\s?")
+
+
 def _split_tests(arg: str) -> tuple[tuple[str, ...], str]:
-    parts, tests = arg.split(), []
-    while parts and parts[0].startswith(("--testes=", "--tests=")):
-        tests.extend(t for t in parts.pop(0).partition("=")[2].split(",") if t)
-    if not parts:
+    """Consume only the leading options and their separator. Keep code examples verbatim."""
+    tests = []
+    position = 0
+    while option := _TEST_OPTION.match(arg, position):
+        targets = option[1].split(",")
+        if not all(targets):
+            raise ValueError("Alvo de teste inválido. Use --testes=CAMINHO[,CAMINHO].")
+        tests.extend(targets)
+        position = option.end()
+    request = arg[position:]
+    if not request.strip():
         raise ValueError("Use /implementar [--testes=CAMINHO[,CAMINHO]] TEXTO.")
-    return tuple(tests), " ".join(parts)
+    return tuple(tests), request
 
 
 def _rich_summary(session, preparation) -> None:
@@ -180,6 +191,7 @@ def _show_result(result) -> None:
 
 def _implement(session, arg: str, authorized: bool) -> None:
     tests, request = _split_tests(arg)
+    validate_settings(session.provider, session.model, session.blue, None)
     preparation = implementation.prepare(session.repo, session.scope, session.data_dir, request, tests,
                                       include_config=session.include_config)
     _summary(session, preparation)
@@ -205,7 +217,10 @@ def _confirm_application(session, patch_id: str) -> None:
                 "aplicar o patch (sem commit)? Digite sim para continuar (Enter cancela): ")
     if console_ui.ask(question).strip().casefold() != "sim":
         raise Cancelled("Cancelado. Nada foi aplicado.")
-    if console_ui.ask("Digite o ID curto do patch para confirmar: ").strip() != implementation.short_id(patch_id):
+    answer = console_ui.ask("Digite o ID curto do patch para confirmar (Enter cancela): ").strip()
+    if not answer:
+        raise Cancelled("Cancelado. Nada foi aplicado.")
+    if answer != implementation.short_id(patch_id):
         raise ValueError("ID curto não confere. Nada foi aplicado.")
 
 

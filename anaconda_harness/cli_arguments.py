@@ -9,7 +9,8 @@ from difflib import get_close_matches
 from pathlib import Path
 
 from .cli_help import Parser
-from .commands import COMMANDS, ENGLISH_COMMANDS, PORTUGUESE_NAMES, command_name, english_alias, parse_command
+from .commands import (COMMANDS, ENGLISH_COMMANDS, PORTUGUESE_NAMES, SOURCE_PATH_COMMANDS, command_name,
+                       english_alias, parse_command)
 from .local_tools import package_version
 from .review import DEFAULT_MODELS, SKILLS
 from .static_rules import BY_ID
@@ -239,6 +240,10 @@ def _undo_msys_words(words: list[str]) -> list[str]:
 
 def _cli_alias(words: list[str] | None) -> list[str] | None:
     """Recognize an explicit shell verb. Leave quoted sentences and option values intact."""
+    # Joining positional words for the console parser would strip significant path whitespace.
+    if (words and len(words) == 2 and words[1] != words[1].strip()
+            and command_name(words[0]) in SOURCE_PATH_COMMANDS):
+        words = [words[0], f'"{words[1]}"']
     if words and len(words) > 1 and not words[0].startswith(("/", "-")):
         if english_alias(words[0]) or (command_name(words[0]) in COMMANDS and all(
                 _argument_like(word) for word in words[1:])):

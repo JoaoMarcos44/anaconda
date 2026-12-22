@@ -10,13 +10,13 @@ from typing import TYPE_CHECKING
 from . import claude_code, cli_views, codex, motion, terminal_history, theme
 from .architecture import module_graph
 from .claims import claim_graph
-from .commands import COMMANDS, PORTUGUESE_NAMES, shown_param
+from .commands import COMMANDS, PORTUGUESE_NAMES, SOURCE_PATH_COMMANDS, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
 from .inspection import repository_report
 from .local_tools import benchmark, benchmark_cases
 from .locking import audit_lock
-from .review import DESTINATIONS
+from .review import DESTINATIONS, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 
 def _login(session: Session, arg):
     login_args = arg.casefold().split() if arg else []
+    if not login_args:
+        validate_settings(session.provider, session.model, session.blue, session.skill)
     if login_args in (["entrar"], ["codex", "entrar"], ["dispositivo"], ["codex", "dispositivo"]):
         if login_args[-1] == "dispositivo":
             codex.login_chatgpt(device=True)
@@ -233,11 +235,15 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     if command == "/perguntar" and value:
         session.ask(value, authorized=authorized)
         return
-    arg = _argument(value, with_line=command in {"/ler", "/fatiar"})
+    # A patch request is free text. Its opening quote may be part of a code example.
+    arg = value if command == "/implementar" else _argument(
+        value, with_line=command in {"/ler", "/fatiar"}, preserve_spaces=command in SOURCE_PATH_COMMANDS)
     if not arg and param and (value or not param.startswith("[")):
         if command == "/estado":
             raise ValueError("Use /estado ID_DO_ACHADO (veja /achados).")
         raise ValueError(f"Use {command} {shown_param(command)}.")
+    if arg and param.lstrip("[").startswith("AUDIT_ID"):
+        arg = terminal_history.resolve_audit_argument(session, arg)
     if param.startswith("[AUDIT_ID") and not arg:
         arg = session.audit_id
         # A new console session reuses the last analysis; a one-shot command keeps its error (and exit code).

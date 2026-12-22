@@ -15,6 +15,27 @@ from anaconda_harness.terminal import Session
 PATH = "src/calculo.py"
 
 
+@pytest.mark.parametrize("use_lens", [False, True])
+def test_compare_uses_the_recorded_file_within_scope_and_ignores_review_lenses(tmp_path, capsys, use_lens):
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, {PATH: "assert saldo\n", "loja/outro.py": "assert total\n"}, "Loja")
+    session = Session(repo=repo, data_dir=profile)
+    session.execute("/escopo src" if not use_lens else f"/escopo {PATH}")
+    session.execute(f"/analisar {PATH}")
+    if use_lens:
+        session.execute("/investigar CWE-89")
+        assert session.lenses
+    capsys.readouterr()
+    selected = session.scope, session.audit_id, session.lenses
+    session.execute("/comparar")
+    output = capsys.readouterr().out
+    assert "same_line" in output and PATH in output
+    assert (session.scope, session.audit_id, session.lenses) == selected
+    session.execute("/escopo loja")
+    with pytest.raises(ValueError, match="escopo"):
+        session.execute("/comparar " + selected[1])
+
+
 def commit(repo, message):
     def git(*args):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)

@@ -336,9 +336,11 @@ def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
 
 
 def _show_index(result: dict) -> None:
+    mode = theme.mode()
+    label = "Elegíveis" if mode.rich and mode.width < 45 else "Arquivos elegíveis"
     blocks = [Title("Índice local"), Field("Commit", _safe(result["commit"][:12])),
               Field("Escopo", _path_label(result["scope"])),
-              Field("Arquivos elegíveis", _safe(result["eligible_count"]))]
+              Field(label, _safe(result["eligible_count"]))]
     blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes)")
                for item in result["files"][:60]]
     if len(result["files"]) > 60:

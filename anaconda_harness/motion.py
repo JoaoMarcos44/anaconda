@@ -74,16 +74,19 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
     def fit(parts):
         return _fit_fragments(parts, width - 1, ellipsis="…" if m.unicode else ".")
 
-    if static:
-        return fit([("class:accent", theme.glyph("snake", m)), ("", f"  {label}{theme.glyph('ellipsis', m)}")])
+    label = label.removesuffix(_CANCEL_SUFFIX)
     when = elapsed_label(elapsed)
-    if width < 24:
+    if static:
+        parts = [("class:accent", theme.glyph("snake", m)), ("", f"  {label}{theme.glyph('ellipsis', m)}")]
+    elif width < 24 or (when and width < 22 + len(when)):
         parts = [("", " "), *snake(t, 3, m)] + ([("class:muted", " " + when)] if when else [])
-        return fit(parts)
-    dot = theme.glyph("dot", m)
-    parts = [("", "  "), *snake(t, 6, m), ("", "  " + label)]
-    if when:
-        parts.append(("class:muted", f" {dot} {when}"))
+    else:
+        duration = f" {theme.glyph('dot', m)} {when}" if when else ""
+        parts = [("", "  "), *snake(t, 6, m), ("", "  ")]
+        room = width - 1 - theme.cells(duration) - sum(theme.cells(text) for _, text in parts)
+        parts += _fit_fragments([("", label)], room, ellipsis="…" if m.unicode else ".")
+        if duration:
+            parts.append(("class:muted", duration))
     used = theme.cells("".join(text for _, text in parts))
     if width >= 40 and used + 2 + len(HINT) <= width and HINT not in label:  # the label may already say it
         parts += [("", " " * (width - used - len(HINT) - 1)), ("class:muted", HINT)]

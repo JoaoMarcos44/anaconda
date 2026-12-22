@@ -1,5 +1,6 @@
 """Local commands shared by the console, completion and conversational help."""
 from difflib import get_close_matches
+import re
 import unicodedata
 
 
@@ -70,8 +71,12 @@ COMMANDS = {
 }
 
 
+SOURCE_PATH_COMMANDS = frozenset({"/repo", "/ler", "/escopo", "/analisar", "/fatiar"})
+
+
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/ler": "CAMINHO[:LINHA]",
     "/checkpoint": "[objetivo TEXTO|sem-objetivo]",
     "/limpar": "[manter N]",
     "/investigar": "CLASSE [criar|detalhes]",
@@ -267,6 +272,7 @@ def command_name(word: str) -> str:
 
 
 _PORTUGUESE_ALIASES = {*PORTUGUESE_NAMES.values(), "/diagnóstico"}
+AUDIT_PREFIX = re.compile(r"(audit_[0-9a-f]{8,31})(?:…|\.{3})?")
 
 
 def _bare(word: str) -> str:
@@ -314,7 +320,9 @@ def parse_command(line: str) -> tuple[str, str] | None:
         # A pasted shell command is local. Questions about the command stay questions.
         return "/update", ""
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
-        return None  # "achados importantes no app.py?" is a question; only "/achados ..." or "achados" alone run
+        # A copied analysis ID is unambiguous. "achados importantes no app.py?" is a question.
+        if name != "/findings" or not (AUDIT_PREFIX.fullmatch(value) or re.fullmatch(r"audit_[0-9a-f]{32}", value)):
+            return None
     if value and (alias := english_alias(parts[0])):
         if not parts[0].startswith("/") and value.split(maxsplit=1)[0].casefold() not in _ENGLISH_ARGUMENTS.get(alias, {}):
             return None  # Keep sentences like "read the next file" as conversation.

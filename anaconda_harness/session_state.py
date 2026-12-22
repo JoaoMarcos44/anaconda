@@ -266,6 +266,13 @@ def resume(data_dir: Path, repo: Path) -> dict:
     page = state.pop("_page", None)
     objective = state.pop("_objective", None)
     result = {**state, "current_commit": current, "stale": current != state["commit"]}
+    if location != root and result["audit_id"] is not None:
+        from .inspection import OutsideAuthorizedDirectory, repository_report
+
+        try:
+            repository_report(data_dir, root, result["audit_id"], directory=location)
+        except OutsideAuthorizedDirectory:
+            result["audit_id"] = None
     if not result["stale"]:
         page = _valid_page(data_dir, location, root, state["scope"], page, current)
         if page:
