@@ -13,7 +13,12 @@ from .review import ProviderError
 from .slicing import (
     _additional_python_rows, _bounded_source_variants, _conversation_source_variants, parse_source, physical_lines,
 )
-from .python_bindings import _definition_header
+from .python_aliases import _flat_kind, _registration_targets
+from .python_bindings import (
+    _definition_header, _function_names, _header_loads, _module_bindings, _parameters, _scope_binding_counts,
+)
+from .python_closure import _BLOCKS, _immediate_values
+from .python_flow import _LAZY
 from .python_parsing import parse_module
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
@@ -24,7 +29,7 @@ from .chat_context import (
 from .question_target import _AdjacentNames, _EXPLICIT_FREE_FUNCTION_SUFFIXES
 
 
-def _source_json(files, header):
+def _source_json(files, header="Fontes Git em JSON"):
     # The paths' extensions name the language; the guide already asks for code in the target's language.
     return header + "\n" + chat_context._json(files)
 
@@ -157,15 +162,39 @@ def _definition_lines(source, names):
     return lines
 
 
+def _unique_module_function(source, name):
+    """A wildcard before the definition cannot replace it. A later wildcard may do so."""
+    tree = parse_source(source)
+    bindings = _module_bindings(tree, physical_lines(source))
+    if bindings[name] != 1:
+        return False
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name:
+            return "*" not in bindings or not any(
+                isinstance(node, ast.ImportFrom) and node.lineno > item.lineno
+                and any(alias.name == "*" for alias in node.names) for node in ast.walk(tree)
+            )
+    return False
+
+
 def _python_target_context(revision, path, source, name, budget):
     variants = _conversation_source_variants(source, name, budget)
     context = _render_python_variants(revision, path, source, variants, budget)
     # The raw source can fit before either its numbered closure or the whole JSON file does.
-    if (context is None and variants[0] and "." not in name
+    if (context is None and "." not in name
             and len(source.encode("utf-8")) <= budget
-            and len(_source_json({path: source}, _FULL_HEADER).encode("utf-8")) > budget):
-        bounded = _bounded_source_variants(source, name, budget, keep_state=True)
-        return _render_python_variants(revision, path, source, bounded, budget)
+            and len(_source_json({path: source}, _FULL_HEADER).encode("utf-8")) > budget
+            and (variants[0] or _unique_module_function(source, name))):
+        bounded = _bounded_source_variants(source, name, budget, keep_state=bool(variants[0]))
+        context = _render_python_variants(revision, path, source, bounded, budget)
+        # If every line belongs to the closure, the plain JSON format can fit the
+        # complete setup without pulling in any unrelated source or changing the guide.
+        if variants[0] and len(variants[0]) == len(physical_lines(source)):
+            text = _source_json({path: source})
+            size = len(text.encode("utf-8"))
+            if size <= budget:
+                fallback = context if context and context.size_bytes < size else None
+                return SourceContext(revision, (path,), text, base_context=fallback)
     return context
 
 
@@ -346,7 +375,7 @@ def _single_target_context(files, revision, filenames, cited_suffix, name, budge
         if full is None or (isinstance(error, _MissingTarget) and not adjacent):
             raise
         return full.context, False
-    if full is not None and (context is None or not full.prefers_excerpt(context)):
+    if full is not None and (context is None or not full.prefers_excerpt(context, name)):
         return full.context, context is not None
     return context, context is not None
 
@@ -498,24 +527,164 @@ def _fit_dependencies(context, dependencies, limit, render):
 
 
 _NAMESPACE_READS = {"globals", "vars", "eval", "exec", "getattr", "__globals__", "__dict__", "__import__", "modules"}
+_READ_METHODS = {"copy", "count", "get", "index", "items", "keys", "values", "issubset", "issuperset", "isdisjoint"}
 
 
-def _can_omit_python_rows(source, kept, removed):
+def _call_inputs(value, readers):
+    """Names an eager call could modify, excluding delayed and statically skipped expressions."""
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        match node:
+            case ast.GeneratorExp() | ast.Lambda():
+                continue
+            case ast.ListComp() | ast.SetComp() | ast.DictComp():
+                # A loop variable can hide an outer collection with the same name.
+                free = _header_loads([node])
+                for part in ast.iter_child_nodes(node):
+                    yield from free.intersection(_call_inputs(part, readers))
+            case ast.IfExp(test=ast.Constant(value=flag)):
+                pending.append(node.body if flag else node.orelse)
+            case ast.BoolOp():
+                for part in node.values:
+                    pending.append(part)
+                    if isinstance(part, ast.Constant) and bool(part.value) == isinstance(node.op, ast.Or):
+                        break
+            case ast.Call(func=ast.Name(id=fn)) if fn in readers:
+                pending.extend(ast.iter_child_nodes(node))
+            case ast.Call(func=ast.Attribute(value=receiver, attr=method)):
+                # A shallow copy or the result of a lookup is not the flat container itself.
+                if method not in _READ_METHODS and not (
+                    isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Attribute)
+                    and receiver.func.attr in {"copy", "get"}
+                ):
+                    yield from _header_loads([node])
+                else:
+                    pending.extend(ast.iter_child_nodes(node))
+            case ast.Call():
+                yield from _header_loads([node])
+            case _:
+                pending.extend(ast.iter_child_nodes(node))
+
+
+def _omits_collection_setup(tree, kept, source, target_name):
+    """Prefer a fitting whole file over losing a write through an indirect call."""
+    roots = {s.value: kind for s in tree.body if s.lineno in kept and isinstance(s, (ast.Assign, ast.AnnAssign))
+             and (kind := _flat_kind(s.value))}
+    if not roots:
+        return False
+    bindings = _module_bindings(tree, physical_lines(source))
+    roots = {v: kind for v, kind in roots.items() if not isinstance(v, ast.Call) or v.func.id not in bindings}
+    readers = (_LAZY | {"len", "bool"}) - bindings.keys()
+    kinds, writers = {}, set()
+    deleted = {t.id for s in tree.body if isinstance(s, ast.Delete) for t in s.targets if isinstance(t, ast.Name)}
+    captured, deferred = {}, {}
+    changed, live = set(), set()
+
+    def objects(names):
+        for name in names:
+            yield from captured.get(name, ())
+            for free in deferred.get(name, ()):
+                yield from captured.get(free, ())
+
+    for statement in tree.body:
+        retained = statement.lineno in kept
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            free = _header_loads(statement.body, bound=_function_names(statement)[0])
+            writes = _registration_targets(statement, writers) if retained else {}
+            if writes and writes.items() <= kinds.items():
+                # A registration can be used by another writer and deleted after setup.
+                if bindings[statement.name] == 1 + (statement.name in deleted):
+                    writers.add(statement.name)
+            elif retained and statement.name == target_name:
+                live.update(free)
+            if (bindings[statement.name] == 1 and not statement.decorator_list and len(statement.body) == 1
+                    and isinstance(statement.body[0], (ast.Expr, ast.Return))
+                    and not any(_call_inputs(statement.body[0], readers))):
+                readers.add(statement.name)
+            # Defaults capture at definition time. Globals are read when the helper runs.
+            outer = _definition_header(statement)[0]
+            if not retained:
+                for arg in outer:
+                    if arg is not None:
+                        changed.update(objects(_call_inputs(arg, readers)))
+            captured[statement.name] = set(objects(_header_loads(outer)))
+            deferred[statement.name] = free
+            continue
+        if not retained and isinstance(statement, _BLOCKS):
+            # A loop target or local assignment can replace the receiver inside the block.
+            rebound, _ = _scope_binding_counts([statement], [])
+            for value in _immediate_values(statement):
+                if value is not None:
+                    changed.update(objects(n for n in _call_inputs(value, readers) if not rebound[n]))
+            continue
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign, ast.Expr)) or statement.value is None:
+            continue
+        value = statement.value
+        if retained:
+            # A saved total sees only the writes before that statement.
+            if changed and not changed.isdisjoint(objects(_header_loads([value]))):
+                return True
+        else:
+            changed.update(objects(_call_inputs(value, readers)))
+        if isinstance(statement, ast.Expr):
+            continue
+        refs, late = set(), set()
+        if value in roots:
+            refs.add(value)
+        elif isinstance(value, ast.Name):
+            refs, late = captured.get(value.id, ()), deferred.get(value.id, ())
+        elif isinstance(value, ast.Lambda):
+            args = value.args
+            refs.update(objects(_header_loads([*args.defaults, *args.kw_defaults])))
+            late = _header_loads([value.body], bound={arg.arg for arg in _parameters(args)})
+        elif isinstance(value, ast.GeneratorExp):
+            late = _header_loads([value])
+        elif (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+              and value.func.id in _LAZY and value.func.id not in bindings):
+            # map() captures its arguments now, but runs its callable on consumption.
+            refs.update(objects(_header_loads([value])))
+        elif not retained and isinstance(value, (ast.List, ast.Tuple, ast.Dict, ast.Attribute)):
+            refs.update(objects(_header_loads([value])))
+        targets = statement.targets if isinstance(statement, ast.Assign) else (statement.target,)
+        for target in targets:
+            if isinstance(target, ast.Name):
+                if value in roots and bindings[target.id] == 1:
+                    kinds[target.id] = roots[value]
+                captured[target.id], deferred[target.id] = refs, late
+    return not changed.isdisjoint(objects(live))
+
+
+def _can_omit_python_rows(tree, kept, removed, *, cheaper_than_json):
     """Do not trade setup, comments or a helper's dependencies for a smaller numbered file."""
-    tree = parse_source(source)
     uncovered = removed.copy()
-    helpers = set()
+    omitted_names = set()
     for node in tree.body:
         # Multiple statements can start on the same physical line.
         if node.lineno not in removed:
             continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             outer, inner, _ = _definition_header(node)
-            if any(outer) or any(inner):
+            if any(inner) or node.decorator_list or (any(outer) and not cheaper_than_json):
                 return False
-            helpers.add(node.name)
-        elif not (isinstance(node, ast.Assign) and len(node.targets) == 1
-                  and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Constant)):
+            omitted_names.add(node.name)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if not cheaper_than_json and not isinstance(node.value, ast.Constant):
+                return False
+            omitted_names.add(node.targets[0].id)
+        elif (cheaper_than_json and isinstance(node, ast.Assign) and len(node.targets) == 1
+              and isinstance(target := node.targets[0], ast.Subscript) and isinstance(target.value, ast.Name)
+              and target.value.id in omitted_names):
+            pass  # Both the local container and the assignment were left out.
+        elif (cheaper_than_json and isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name)
+              and node.target.id in omitted_names):
+            pass
+        elif (cheaper_than_json and isinstance(node, (ast.If, ast.For)) and not node.orelse
+              and all(isinstance(item, (ast.Expr, ast.Assign)) and isinstance(item.value, ast.Call)
+                      for item in node.body)):
+            pass  # The same eager-call check applies inside the initializer.
+        elif not (cheaper_than_json and isinstance(node, ast.Expr)
+                  and isinstance(node.value, (ast.Call, ast.ListComp, ast.BoolOp, ast.IfExp, ast.Tuple))):
             return False
         uncovered.difference_update(range(node.lineno, node.end_lineno + 1))
     if uncovered:
@@ -527,7 +696,7 @@ def _can_omit_python_rows(source, kept, removed):
         if not isinstance(node, (ast.Name, ast.Attribute)) or node.lineno not in kept:
             continue
         name = node.id if isinstance(node, ast.Name) else node.attr
-        if name in helpers or name in _NAMESPACE_READS:
+        if name in omitted_names or name in _NAMESPACE_READS:
             return False
     return True
 
@@ -545,15 +714,21 @@ class _WholeFile:
     def json_bytes(self) -> int:
         return len(self.json_text.encode("utf-8"))
 
-    def prefers_excerpt(self, target: SourceContext) -> bool:
-        if target.size_bytes < self.json_bytes:
-            return True
-        # A numbered file can cost more than its JSON. Switch only for a strict
-        # reduction in both bytes and lines, with no additional evidence at risk.
-        if not self.path.casefold().endswith(".py") or target.size_bytes >= self.context.size_bytes:
+    def prefers_excerpt(self, target: SourceContext, name: str) -> bool:
+        saving = self.json_bytes - target.size_bytes
+        if not self.path.casefold().endswith(".py"):
+            return saving > 0
+        tree, kept = parse_source(self.source), set(target.lines)
+        if _omits_collection_setup(tree, kept, self.source, name):
             return False
-        kept, whole = set(target.lines), set(self.context.lines)
-        return kept < whole and _can_omit_python_rows(self.source, kept, whole - kept)
+        # Small savings can come from the legend alone. Do not switch formats for the same evidence.
+        if saving >= len(envelope.PYTHON_LEGEND.encode("utf-8")):
+            return True
+        # Compare the rendered alternatives and check dependencies even when the whole file is JSON.
+        if target.size_bytes >= self.context.size_bytes:
+            return False
+        whole = set(self.context.lines or range(1, len(physical_lines(self.source)) + 1))
+        return kept < whole and _can_omit_python_rows(tree, kept, whole - kept, cheaper_than_json=saving > 0)
 
     @cached_property
     def context(self) -> SourceContext:

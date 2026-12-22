@@ -250,6 +250,8 @@ def _near(left, right):
     return True  # The extra character is at the end.
 
 
+# Keep a spaced dot inside quoted code. Elsewhere a period followed by a space ends the sentence.
+_SENTENCE_DOT = re.compile(r"`[A-Za-z_$][\w$]*\.\s+[A-Za-z_$][\w$]*(?:\(\))?`|(?<=[\w$`])\.(?=\s)")
 _QUALIFIED_MENTION = re.compile(r"(?<![\w$.:/\\])([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
                                 r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
 _PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]{2,})`?(?![\w$.:/\\])")
@@ -265,6 +267,8 @@ def _mentions(question, suffixes):
 
     Only qualified or backquoted mentions may match a near spelling; a bare word must match exactly.
     """
+    # Use the same boundary for both patterns without shifting any source positions.
+    question = _SENTENCE_DOT.sub(lambda match: " " if match[0] == "." else match[0], question)
     found, qualified_ends = [], []
     for match in _QUALIFIED_MENTION.finditer(question):
         if "." + match.group(2).casefold() in suffixes:

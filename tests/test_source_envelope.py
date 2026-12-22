@@ -270,3 +270,15 @@ def test_rerendered_block_drops_candidate_ranges_no_longer_sent():
     item = envelope.blocks(text, ("A.java",))["A.java"]
     rendered = item.render(rows={1: "a", 5: "b"})
     assert envelope.AUXILIARY not in rendered and envelope.FIELDS + "1-1" in rendered
+
+
+def test_one_legend_still_distinguishes_omissions_paths_and_embedded_escape_sequences():
+    headers = (envelope.block("invoice.py", "alvo", [(1, "fees = []"), (4, "def charge(): return sum(fees)")]),
+               envelope.block("sales (local).py", "dependência", [(2, "limit = 42  # \u200b")]))
+    text = envelope.framed("\n".join(headers))
+    legend, _, _ = text.partition("\n")
+    assert all(hint in legend for hint in ("@@", "|", "linhas omitidas", "U+hex"))
+    assert text.count(legend) == 1 and envelope.framed(text) == text
+    selected = envelope.blocks(text, ["invoice.py", "sales (local).py"])
+    assert selected["sales (local).py"].rows[2] == "limit = 42  # \u200b"
+    assert selected["invoice.py"].rows == {1: "fees = []", 4: "def charge(): return sum(fees)"}

@@ -184,3 +184,37 @@ def test_interrupted_selection_releases_blob_reuse_even_in_a_copied_context(scop
     saved[0].run(snapshot.read_inventory, index, [TARGET])
     snapshot.read_inventory(index, [TARGET])
     assert len(reads) == 4
+
+
+@pytest.mark.parametrize("initial,read,write", [
+    ("[4]", "sum(items)", "append"),
+    ("list((4,))", "sum(items)", "append"),
+    ("{4}", "sum(items)", "add"),
+    ("set()", "sum(items)", "add"),
+    ("{0: 4}", "sum(items.values())", "update"),
+    ("dict(rate=4)", "sum(items.values())", "update"),
+])
+@pytest.mark.parametrize("receiver", ["items", "ref"])
+@pytest.mark.parametrize("capture", ["default", "stored", "both"])
+def test_aggregate_preview_keeps_only_the_relevant_write_history(tmp_path, initial, read, write, receiver, capture):
+    def record(amount):
+        value = f"price={amount}" if write == "update" else str(amount)
+        return f"{receiver}.{write}({value})"
+
+    source = [f"items = {initial}"]
+    if receiver == "ref":
+        source.append("ref = items")
+    source.append(record(12))
+    if capture == "default":
+        source.extend([f"def total(saved={read}): return saved", record(39)])
+    else:
+        expression = f"saved + {read}" if capture == "both" else "saved"
+        source.extend([f"saved = {read}", record(39), f"def total(): return {expression}"])
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {TARGET: "\n".join(source) + "\n"}, "Check a stored value and a live total")
+    scope = GitScope(repo, ".", tmp_path / "profile")
+    preview = Conversation().preview(f"Explain total() in {TARGET}", ChatSettings(budget=3200), scope)
+    (path, lines), = preview.lines_by_path
+    assert path == TARGET and preview.prompt_bytes <= 3200
+    selected = [source[i - 1] for i in lines] if lines else source
+    assert selected == [line for line in source if capture == "both" or line != record(39)]

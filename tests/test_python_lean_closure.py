@@ -589,3 +589,38 @@ def test_snapshot_and_a_later_global_call_see_different_values():
               "amount = sum(hold()[0])\nitems.append(2)\n"
               "def due(): return amount + sum(hold()[0])\n")
     assert _rows(source, "due") == dict(enumerate(source.splitlines(), 1))
+
+
+@pytest.mark.parametrize("consumer", ["sum(ledger.values())", "sorted(ledger.keys())", "tuple(ledger.items())"])
+@pytest.mark.parametrize("setup", [
+    "alias = ledger\nfor n in (7,):\n    alias.update({2: n})",
+    "put = ledger.update\nput({2: 7})",
+    "def put(dst): dst.update({2: 7})\nput(ledger)",
+])
+@pytest.mark.parametrize("when", ["stored", "default"])
+def test_consuming_a_mapping_view_preserves_setup_until_the_read(consumer, setup, when):
+    later = "for n in (99,):\n    ledger.update({3: n})\n"
+    target = (f"cost = {consumer}\n{later}def due(): return cost\n" if when == "stored"
+              else f"def due(cost={consumer}): return cost\n{later}")
+    source = f"ledger = {{1: 4}}\n{setup}\n" + target
+    expected = {i: line for i, line in enumerate(source.splitlines(), 1)
+                if line not in later.splitlines()}
+    assert _rows(source, "due") == expected
+
+
+@pytest.mark.parametrize("consumer", ["sum(ledger.values())", "list(ledger.keys())", "tuple(ledger.items())"])
+def test_mapping_view_does_not_take_a_different_mappings_writes(consumer):
+    source = ("ledger = {1: 4}\nother = ledger.copy()\nfor n in (7,):\n    other.update({2: n})\n"
+              f"amount = {consumer}\ndef due(): return amount\n")
+    assert set(_rows(source, "due")) == {1, 5, 6}
+
+
+@pytest.mark.parametrize("definition", [
+    "def due(values=ledger.values()): return sum(values)",
+    "def due(cost=sum(ledger.values())): return cost + sum(ledger.values())",
+    "def due(cost=sum(ledger.values()), items=ledger): return cost + len(items)",
+    "def sum(view): return view\ndef due(values=sum(ledger.values())): return len(values)",
+])
+def test_a_live_mapping_view_still_observes_writes_after_a_default(definition):
+    source = f"ledger = {{1: 4}}\n{definition}\nfor n in (7,):\n    ledger.update({{2: n}})\n"
+    assert "    ledger.update({2: n})" in _rows(source, "due").values()

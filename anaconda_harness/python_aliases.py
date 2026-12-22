@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 
-from .python_bindings import _scope_binding_counts
+from .python_bindings import _definition_header, _parameters, _scope_binding_counts
 
 
 def _dotted_name(node: ast.AST) -> str:
@@ -17,6 +17,76 @@ def _dotted_name(node: ast.AST) -> str:
         return ""
     parts.append(node.id)
     return ".".join(reversed(parts))
+
+
+def _flat_kind(value):
+    """Return a candidate builtin type. The caller checks for shadowed constructors."""
+    match value:
+        case ast.Call(func=ast.Name(id="list" | "dict" | "set"), args=[], keywords=options):
+            if all(option.arg and isinstance(option.value, ast.Constant) for option in options):
+                return value.func.id
+        case ast.Call(func=ast.Name(id="list" | "set"), args=[ast.List(elts=items) | ast.Tuple(elts=items)], keywords=[]):
+            if all(isinstance(item, ast.Constant) for item in items):
+                return value.func.id
+        case ast.List(elts=items) | ast.Set(elts=items):
+            if all(isinstance(item, ast.Constant) for item in items):
+                return "list" if isinstance(value, ast.List) else "set"
+        case ast.Dict(keys=keys, values=values):
+            if all(isinstance(item, ast.Constant) for item in (*keys, *values)):
+                return "dict"
+
+
+def _registration_targets(node, writers=()):
+    """Identify functions that only store their inputs, without reading earlier values."""
+    if not isinstance(node, ast.FunctionDef):
+        return {}
+    outer, inner, _ = _definition_header(node)
+    if any(outer) or any(inner):
+        # An annotation or a default can already depend on the contents.
+        return {}
+    params = {p.arg for p in _parameters(node.args)}
+    targets = {}
+    for statement in node.body:
+        match statement:
+            case ast.Assign(targets=[ast.Subscript(value=ast.Name(id=name), slice=key)], value=value):
+                # A list store also depends on its previous size.
+                args, kind = (key, value), "dict"
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="add" | "append" as method),
+                                         args=[value], keywords=[])):
+                args = (value,)
+                kind = "list" if method == "append" else "set"
+            case ast.Expr(value=ast.Call(func=ast.Name(id=name), args=args, keywords=[])) if name in writers:
+                kind = None
+            case _:
+                return {}
+        if name in params or not all(isinstance(v, ast.Name) and v.id in params for v in args):
+            return {}
+        if kind and targets.setdefault(name, kind) != kind:
+            return {}
+    return targets
+
+
+def _flat_declarations(node, captured, bindings, defining, body):
+    """An eager read uses its logged prefix. A registration doesn't consume earlier calls."""
+    writes = _registration_targets(node)
+    names = set(writes)
+    if captured:
+        # Another reference in the signature or body may still see later edits.
+        live = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and n not in captured}
+        names.update({n.id for n in captured} - live)
+    for name in names:
+        indices = defining.get(name)
+        if not indices or len(indices) != 1 or bindings[name] != 1:
+            continue
+        pos = indices[0]
+        if body[pos].lineno >= node.lineno:
+            continue
+        match body[pos]:
+            case ast.Assign(targets=[ast.Name()], value=value) if kind := _flat_kind(value):
+                if isinstance(value, ast.Call) and value.func.id in bindings:
+                    continue
+                if name not in writes or writes[name] == kind:
+                    yield name, pos
 
 
 def _first_write(positions, key, location):

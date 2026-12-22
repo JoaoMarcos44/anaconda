@@ -239,3 +239,18 @@ def test_java_type_with_used_members_brings_only_member_closures_in_one_jvm(monk
     rows = cross_file.dependency_batch([("T.java", "s", "T"), ("T.java", "s", "T.f"), ("U.java", "u", "U")], ".")
     assert len(launches) == 1
     assert rows == [{1: "T.f"}, {1: "T.f"}, {1: "U"}]
+
+
+@pytest.mark.parametrize("prefix", [
+    "Fontes Git em JSON\n" + '{"lib.py":"def price(): return 3"}',
+    envelope.block("lib.py", "alvo", [(2, "def price(): return 3")]),
+    "Caller locations\n" + envelope.block("lib.py", "alvo", [(2, "def price(): return 3")]),
+])
+def test_combining_a_numbered_python_caller_restores_the_file_role_guide(prefix):
+    caller = envelope.block("orders.py", "chamador", [(1, "from lib import price"), (4, "    return price()")])
+    text = envelope.framed(envelope.framed(prefix) + "\n" + caller)
+    legend, _, body = text.partition("\n")
+    assert "`@@ caminho (papel)` abre arquivo" in legend
+    assert body == prefix + "\n" + caller
+    assert envelope.framed(text) == text and text.count(envelope.LEGEND_HEAD) == 1
+    assert envelope.blocks(text, ("orders.py",))["orders.py"].rows == {1: "from lib import price", 4: "    return price()"}
