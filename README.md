@@ -11,7 +11,9 @@ anaconda analisar .
 anaconda ajuda analisar
 ```
 
-O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Ao digitar e enquanto aguarda uma resposta, você vê uma cobrinha em blocos perseguindo um ponto. A barra inicial é opcional no console. No shell, escreva o comando sem a barra.
+O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. A barra inicial é opcional no console. No shell, escreva o comando sem a barra.
+
+Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
 
 ## English command shortcuts
 

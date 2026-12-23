@@ -41,9 +41,12 @@ Em instalações Windows do piloto anteriores à correção do `WinError 32`, us
 
 ## Console interativo
 
-O console abre com `🐦‍⬛ ANACONDA`. Digite junto de `◢•▼•◣ ›`. Ao digitar, o
-corvo dá lugar a uma cobrinha em blocos que persegue um ponto dourado. Ela
-também aparece enquanto você aguarda uma resposta. Ao apagar a linha, o corvo volta.
+O console abre com `🐦‍⬛ ANACONDA`. Em terminais coloridos com Unicode e pelo
+menos 40 colunas, uma cobrinha desenha a linha abaixo do título. Ctrl+C pula a abertura.
+
+Digite junto de `◢•▼•◣ ›`. O corvo dá lugar a uma cobrinha em blocos que persegue
+um ponto dourado. Ao pegar o ponto, um brilho percorre o corpo da cabeça à cauda.
+Ela continua em movimento enquanto você aguarda uma resposta. Ao apagar a linha, o corvo volta.
 Em janelas estreitas, o desenho fica mais compacto para dar espaço às dicas.
 A caixa cresce com a pergunta ou com as opções do Tab. Depois do Enter, só a
 linha digitada fica na tela junto da resposta. A abertura encurta caminhos longos
@@ -54,9 +57,11 @@ Em janelas estreitas, `Git on` e `Git off` mostram se a conversa usa as fontes d
 repositório. A abertura se ajusta à altura disponível. Ao passar um comando inicial
 com `--console`, o cabeçalho fica compacto para manter o resultado à vista.
 
-Nas demais operações demoradas, o corvo acompanha o progresso. “Preparando
-fontes Git” e “Preparando prévia local” indicam trabalho local. O indicador fica
-oculto durante a confirmação de envio. Use Ctrl+C para cancelar a operação.
+Nas demais operações demoradas, a cobrinha percorre o espaço livre entre o
+estado da tarefa e `Ctrl+C cancela`. Quando falta espaço, só o corvo bate as asas.
+“Preparando fontes Git” e “Preparando prévia local” indicam trabalho local.
+O indicador fica oculto durante a confirmação de envio. Use Ctrl+C para cancelar a operação.
+
 Para desativar as animações, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o
 programa. Em terminais sem suporte a Unicode, o corvo aparece como `('v')` e a
 cobrinha como `##o *`.

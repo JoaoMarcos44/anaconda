@@ -123,7 +123,7 @@ def test_pixel_snake_advances_one_square_per_tick_and_collects_food(compact, wid
         assert any(abs(x - a) + abs(y - b) == 1 for a, b in before & after)
 
 
-def test_waiting_for_a_prompt_uses_the_game_but_local_progress_keeps_the_crow():
+def test_waiting_for_a_prompt_keeps_the_game_even_with_space_for_a_longer_snake():
     mode = theme.Mode(rich=True)
     for width in (10, 24, 40, 80):
         for tick in range(24):
@@ -132,29 +132,62 @@ def test_waiting_for_a_prompt_uses_the_game_but_local_progress_keeps_the_crow():
             assert get_cwidth(_text(status)) < width and "▼" not in _text(status)
         still = motion.spinner_frame(9, 12, width, mode, "Consultando modelo", static=True, prompt=True)
         assert _text(motion.snake_frame(0, mode)) in _text(still)
-        assert motion.crow(2, mode) in _text(motion.spinner_frame(2, 12, width, mode, "Indexando"))
+        local = _text(motion.spinner_frame(2, 12, width, mode, "Indexando"))
+        assert motion.crow(None if width == 80 else 2, mode) in local
 
 
 @pytest.mark.parametrize("color", [False, True])
 @pytest.mark.parametrize("unicode", [False, True])
 def test_spinner_frame_fits_every_width(color, unicode):
     m = theme.Mode(rich=True, color=color, unicode=unicode)
+    # Reserve the last column and two spaces on each side of the 16-cell run.
+    status = f"  {motion.crow(None, m)}  Consultando codex {theme.glyph('dot', m)} 1 min 15 s"
+    run_width = get_cwidth(status + motion.HINT) + 1 + 2 + 16 + 2
     for width in range(8, 101):
         for t in range(8):
             for static in (False, True):
                 frame = motion.spinner_frame(t, 75, width, m, "Consultando codex", static=static)
                 text = _text(frame)
                 assert get_cwidth(text) < width and "\x1b" not in text and "\n" not in text
-                assert motion.crow(None if static else t, m) in text
+                assert motion.crow(None if static or width >= run_width else t, m) in text
                 assert not any(char in text for char in "🐍⣀⠤⠒⠉~")
                 if not unicode:
                     assert text.isascii()
     wide = _text(motion.spinner_frame(2, 12, 80, theme.Mode(rich=True), "Consultando codex"))
-    assert wide.startswith("  ╱•▼•╲  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
+    assert wide.startswith("  ◢•▼•◣  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
     assert "Ctrl+C" not in _text(motion.spinner_frame(0, 5, 39, theme.Mode(rich=True), "Consultando codex"))
     assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("╲•▼•╱")
     narrow = _text(motion.spinner_frame(2, 68, 24, theme.Mode(rich=True), "Indexando o commit local"))
     assert "╱•▼•╲" in narrow and "1 min 08 s" in narrow
+
+
+@pytest.mark.parametrize("unicode", [False, True])
+def test_progress_snake_runs_through_the_gap_without_moving_the_timer_or_hint(unicode):
+    mode = theme.Mode(rich=True, color=True, unicode=unicode)
+    head, pellet = ("▸", "▪") if unicode else ("o", "*")
+    prefix = "  " + motion.crow(None, mode) + "  Indexando " + theme.glyph("dot", mode) + " 12 s"
+    lanes = []
+    for tick in range(33):
+        line = _text(motion.spinner_frame(tick, 12, 80, mode, "Indexando"))
+        assert line.startswith(prefix + "  ") and line.endswith("  Ctrl+C cancela")
+        assert get_cwidth(line) == 79
+        lane = line[len(prefix):-len("Ctrl+C cancela")]
+        assert lane.count(head) == 1 and lane.count(pellet) <= 1
+        assert len(lane.replace(pellet, "").replace(" ", "")) == 7
+        lanes.append(lane)
+    assert lanes[:17] == lanes[16:]
+    positions = [lane.index(head) for lane in lanes[:16]]
+    assert len(set(positions)) == 16
+    for before, after in zip(lanes, lanes[1:]):
+        old, new = before.index(head), after.index(head)
+        assert new == (old + 1 if old < max(positions) else min(positions))
+        if before.find(pellet) == new:
+            assert pellet not in after
+    assert {lane.find(pellet) for lane in lanes} == {-1, max(positions)}
+    for opts in ({"static": True}, {"prompt": True}):
+        line = _text(motion.spinner_frame(6, 12, 80, mode, "Indexando", **opts))
+        end = "12 s" if "prompt" in opts else theme.glyph("ellipsis", mode)
+        assert line.split(end)[-1].strip() == motion.HINT
 
 
 def test_elapsed_label():
@@ -198,6 +231,25 @@ def test_quick_operation_draws_nothing(monkeypatch):
     with waiting:
         pass
     assert "Consultando" not in buffer.getvalue()
+
+
+@pytest.mark.parametrize("color", [False, True])
+def test_progress_repaint_never_flushes_an_empty_line_between_frames(color):
+    writes = []
+
+    class Screen(io.StringIO):
+        def write(self, text):
+            writes.append(text)
+            return super().write(text)
+
+    output = Vt100_Output(Screen(), lambda: Size(rows=24, columns=80))
+    with motion.Waiting("Indexando", output=output, m=theme.Mode(rich=True, color=color), delay=60) as waiting:
+        waiting.tick()
+        writes.clear()
+        waiting.tick()
+        assert len(writes) == 1
+        assert writes[0].startswith("\r\x1b[K") and "Indexando" in writes[0]
+    assert "".join(writes[1:]).startswith("\r\x1b[K") and writes[-1].endswith("\x1b[?25h")
 
 
 def test_frames_use_the_clock_and_ctrl_c_leaves_a_clean_line(monkeypatch):
@@ -416,22 +468,25 @@ def test_welcome_fits_below_eight_columns():
 
 @pytest.mark.parametrize("width", [8, 20, 40, 64, 100])
 @pytest.mark.parametrize("unicode", [False, True])
-def test_intro_frames_cross_the_line_and_end_on_the_static_rule(width, unicode):
+def test_opening_snake_draws_the_rule_and_collects_the_last_point(width, unicode):
     m = theme.Mode(rich=True, color=True, unicode=unicode)
     frames = motion.intro_frames(width, m)
     rule_length = min(width - 1, 64)
     rule = theme.glyph("rule", m)
     assert len(frames) == 7 and _text(frames[-1]) == rule * rule_length
     positions = []
-    for t, frame in enumerate(frames[:-1]):
-        sprite = motion.crow(t, m)
-        assert frame[-1] == ("class:accent", sprite)
-        prefix = _text(frame[:-1])
-        assert prefix == rule * get_cwidth(prefix)
-        positions.append(get_cwidth(prefix))
-        assert get_cwidth(_text(frame)) < width
+    head, pellet = ("▸", "▪") if unicode else ("o", "*")
+    for frame in frames[:-1]:
+        text = _text(frame)
+        assert get_cwidth(text) == rule_length and text.count(head) == 1
+        pos = text.index(head)
+        positions.append(pos)
+        assert text[pos + 1:] == (" " * (rule_length - pos - 2) + pellet if pos < rule_length - 1 else "")
+        trail = text[:pos].lstrip(rule)
+        assert rule not in trail and " " not in trail and len(trail) >= 4
     assert positions == sorted(positions)
-    assert positions[0] == 0 and positions[-1] == rule_length - 5
+    assert not _text(frames[0]).startswith(rule) and positions[-1] == rule_length - 1
+    assert _text(frames[-2]).startswith(rule)
 
 
 def test_intro_never_plays_in_ci_or_with_reduced_motion(monkeypatch):
@@ -526,6 +581,28 @@ def test_crow_reads_the_width_on_every_tick(monkeypatch):
         columns[0] = 30
         waiting.tick()
         assert "Ctrl+C" not in buffer.getvalue()[mark:]
+
+
+@pytest.mark.parametrize("prompt", [False, True])
+def test_progress_respects_a_window_resized_below_the_layout_minimum(monkeypatch, prompt):
+    monkeypatch.delenv("ANACONDA_REDUCED_MOTION", raising=False)
+    monkeypatch.delenv("ANACONDA_NO_ANIMATION", raising=False)
+    columns = 80
+    buffer = io.StringIO()
+    output = Vt100_Output(buffer, lambda: Size(rows=24, columns=columns))
+    with motion.Waiting("Preparando", output=output, m=theme.Mode(rich=True), delay=60, prompt=prompt) as waiting:
+        waiting.tick()
+        for columns in (7, 4, 1, 80):
+            mark = len(buffer.getvalue())
+            waiting.tick()
+            raw = buffer.getvalue()[mark:]
+            assert raw.startswith("\r\x1b[K")
+            line = raw.removeprefix("\r\x1b[K").removeprefix("\x1b[?25l")
+            assert get_cwidth(line) < columns
+            if columns == 4:
+                assert line == (_text(motion.snake_frame(2, waiting.m, compact=True)) if prompt else "╱▼╲")
+            if columns == 80:
+                assert "Preparando" in line and line.endswith(motion.HINT)
 
 
 def test_crow_thread_error_stops_drawing_without_traceback(monkeypatch):

@@ -677,6 +677,17 @@ class _ConsoleUI:
             # Keep the command result in view. The prompt already carries the current context.
             self._print(FormattedText(wordmark[:-2]))
             return
+        live = theme.mode()
+        live = theme.Mode(rich=live.rich, color=live.color, unicode=mode.unicode, width=mode.width)
+        if not self._intro_played and motion.intro_allowed(live):
+            self._intro_played = True
+            title = wordmark[:-2]
+            self._print(FormattedText(title), end="")
+            self._play_intro(live)
+            # The terminal may have resized during the animation. Lay out the remaining content now.
+            mode = self._mode()
+            room_for_intro = self._output.get_size().rows - 6 - sum(text.count("\n") for _, text in title)
+            wordmark = wordmark[-1:]
         label = "Repositório" if mode.width >= 30 else "Pasta"
         room = mode.width - max(6, get_cwidth(label)) - 4
         blocks = [
@@ -699,30 +710,31 @@ class _ConsoleUI:
             fields = []
         if used + sum(value.count("\n") for _, value in actions) > room_for_intro:
             actions = []
-        live = theme.mode()
-        live = theme.Mode(rich=live.rich, color=live.color, unicode=mode.unicode, width=mode.width)
-        if not self._intro_played and motion.intro_allowed(live):
-            self._intro_played = True
-            self._print(FormattedText(wordmark[:-2]), end="")  # everything but the rule and its newline
-            self._play_intro(live)
-            wordmark = wordmark[-1:]
         self._print(FormattedText(wordmark + fields + actions))
 
     def _play_intro(self, m: theme.Mode) -> None:
-        """Fly across the opening rule. Ctrl+C skips to the static line."""
-        frames = motion.intro_frames(m.width, m)
+        """Draw the opening rule. Ctrl+C skips to the static line at the current width."""
+        width = m.width
+        frames = motion.intro_frames(width, m)
+
+        def draw(index: int) -> None:
+            nonlocal width, frames
+            columns = self._width()
+            if columns != width:
+                width = columns
+                frames = motion.intro_frames(width, m)
+            self._output.write_raw("\r")
+            self._output.erase_end_of_line()
+            self._print(FormattedText(frames[index]), end="")
+
         try:
-            for frame in frames[:-1]:
-                self._output.write_raw("\r")
-                self._output.erase_end_of_line()
-                self._print(FormattedText(frame), end="")
+            for index in range(len(frames) - 1):
+                draw(index)
                 time.sleep(motion.INTRO_INTERVAL)
         except KeyboardInterrupt:
             pass
         finally:
-            self._output.write_raw("\r")
-            self._output.erase_end_of_line()
-            self._print(FormattedText(frames[-1]), end="")
+            draw(-1)
 
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False, scope_root: str = ".") -> str:
