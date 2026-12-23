@@ -41,9 +41,9 @@ def _rich() -> bool:
     return theme.mode().rich
 
 
-def _working(label: str):
-    """Show local progress only on an interactive terminal outside CI."""
-    return motion.Waiting(f"{label} · {motion.HINT}")
+def _working(label: str, *, prompt: bool = False):
+    """Show progress only on an interactive terminal outside CI."""
+    return motion.Waiting(f"{label} · {motion.HINT}", prompt=prompt)
 
 
 def _yes(flag) -> str:

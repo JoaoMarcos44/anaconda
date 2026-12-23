@@ -159,7 +159,7 @@ _GLYPHS: dict[str, tuple[str, str]] = {
     "meter.full": ("█", "#"), "meter.empty": ("░", "."), "meter.left": ("▕", "["),
     "meter.right": ("▏", "]"), "cont": ("┆", ":"),
 }
-_UNICODE_SAMPLE = "".join(pair[0] for pair in _GLYPHS.values()) + "┌┐└┘◢•▼◣╲╱"
+_UNICODE_SAMPLE = "".join(pair[0] for pair in _GLYPHS.values()) + "┌┐└┘◢•▼◣╲╱▀▄▌▐▖▗▘▙▛▜▝▟▪"
 _STATES = ("ok", "warn", "error", "info")
 
 

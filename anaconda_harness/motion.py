@@ -1,4 +1,4 @@
-"""The crow in the prompt, the waiting line and the opening of the console.
+"""A pixel snake for prompts and the crow for the rest of the console.
 
 Motion happens only on a real terminal (rich mode) and never with ``CI``,
 ``ANACONDA_REDUCED_MOTION`` or ``ANACONDA_NO_ANIMATION`` set: reduced motion shows one
@@ -18,6 +18,17 @@ from . import theme
 
 _FLIGHT = ("╲•▼•╱", "─•▼•─", "╱•▼•╲", "─•▼•─")
 _FLIGHT_ASCII = ("\\'v'/", "-'v'-", "/'v'\\", "-'v'-")
+# Each quadrant is a square on a 10 × 2 board. The tail follows the head
+# around the bends, and the pellet reappears at the opposite end.
+_SNAKE = (
+    "▀▜▖ ▪", "▝▜▄ ▪", " ▜▄▖▪", " ▐▄▌▪", " ▗▄▛▪", "  ▄▛▘",
+    "▪ ▗▛▀", "▪  ▛▜", "▪  ▀█", "▪  ▐█", "▪  ▄█", "▪  ▙▟",
+    "▪ ▝▙▄", "▪ ▀▙▖", "▪▝▀▙ ", "▪▐▀▌ ", "▪▟▀▘ ", "▗▟▀  ",
+    "▄▟▘ ▪", "▙▟  ▪", "█▄  ▪", "█▌  ▪", "█▀  ▪", "▛▜  ▪",
+)
+_SNAKE_SMALL = ("▛▀▪", "▀▀▘", "▝▀▀", "▪▀▜", "▪▝█", "▪▗█", "▪▄▟", "▗▄▄", "▄▄▖", "▙▄▪", "█▖▪", "█▘▪")
+_SNAKE_ASCII = ("##o *", " ##o*", "  ##o", "*  o#", "* o##", "*o## ", "o##  ", "#o  *")
+_SNAKE_SMALL_ASCII = ("#o*", " #o", "*o#", "o# ")
 DELAY = 0.3  # a quick operation draws nothing
 INTERVAL = 0.1  # 10 fps
 HINT = "Ctrl+C cancela"
@@ -51,6 +62,15 @@ def crow(t: int | None, m: theme.Mode) -> str:
     return frames[t % len(frames)]
 
 
+def snake_frame(t: int, m: theme.Mode, *, compact: bool = False) -> list[tuple[str, str]]:
+    """A fixed-width game icon with a green snake and a gold pellet."""
+    if m.unicode:
+        frames = _SNAKE_SMALL if compact else _SNAKE
+    else:
+        frames = _SNAKE_SMALL_ASCII if compact else _SNAKE_ASCII
+    return [("class:scale.4" if cell in "▪*" else "class:accent", cell) for cell in frames[t % len(frames)]]
+
+
 def elapsed_label(seconds: float) -> str:
     """Nothing below 1 s, ``12 s`` below a minute, then ``1 min 05 s``."""
     if seconds < 1:
@@ -62,7 +82,7 @@ def elapsed_label(seconds: float) -> str:
 
 
 def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str = "Aguardando",
-                  *, static: bool = False) -> list[tuple[str, str]]:
+                  *, static: bool = False, prompt: bool = False) -> list[tuple[str, str]]:
     """Keep the last column free so the terminal never wraps the status onto another line."""
     from .console_ui import _fit_fragments
 
@@ -71,13 +91,13 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
 
     label = label.removesuffix(_CANCEL_SUFFIX)
     when = elapsed_label(elapsed)
-    bird = ("class:accent", crow(None if static else t, m))
+    icon = snake_frame(0 if static else t, m) if prompt else [("class:accent", crow(None if static else t, m))]
     if static:
-        parts = [bird, ("", f"  {label}{theme.glyph('ellipsis', m)}")]
+        parts = [*icon, ("", f"  {label}{theme.glyph('ellipsis', m)}")]
     else:
         gap = " " if width < 24 else "  "
-        parts = [("", gap), bird]
-        room = width - 1 - 2 * len(gap) - theme.cells(bird[1])
+        parts = [("", gap), *icon]
+        room = width - 1 - 2 * len(gap) - sum(theme.cells(text) for _, text in icon)
         duration = f" {theme.glyph('dot', m)} {when}" if when else ""
         label_room = room - theme.cells(duration)
         if label_room >= min(6, theme.cells(label)):
@@ -98,16 +118,17 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
 
 
 class Waiting:
-    """Context manager that draws the crow while the main thread waits.
+    """Context manager that draws the active indicator while the main thread waits.
 
     ``with Waiting("Consultando codex"):`` — after ``delay`` a daemon thread redraws the
     line at 10 fps; on exit (also on Ctrl+C) the line is erased and the cursor shown.
     ``paused()`` erases it and holds the drawing while the main thread prompts.
     """
 
-    def __init__(self, label: str, *, stream=None, output=None, m: theme.Mode | None = None,
+    def __init__(self, label: str, *, prompt: bool = False, stream=None, output=None, m: theme.Mode | None = None,
                  clock=time.monotonic, wait=None, delay: float = DELAY, interval: float = INTERVAL):
         self.label, self.clock, self.delay, self.interval = label, clock, delay, interval
+        self.prompt = prompt
         stream = sys.stdout if stream is None else stream
         self.m = theme.mode(stream) if m is None else m
         self.output = output
@@ -138,7 +159,7 @@ class Waiting:
     def __enter__(self):
         if self.active:
             self._start = self.clock()
-            self._thread = threading.Thread(target=self._loop, name="anaconda-crow", daemon=True)
+            self._thread = threading.Thread(target=self._loop, name="anaconda-progress", daemon=True)
             try:
                 self._thread.start()
                 _current.append(self)
@@ -202,7 +223,7 @@ class Waiting:
             if not self.active or self._paused or self._stop.is_set() and self._thread is not None:
                 return
             fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label,
-                                      static=self.static)
+                                      static=self.static, prompt=self.prompt)
             self._t += 1
             self._erase()
             self.output.hide_cursor()

@@ -179,7 +179,7 @@ class Session:
             label = "Preparando pergunta"
         else:
             label = f"Consultando {DESTINATIONS.get(self.provider, self.provider)}"
-        with _working(label) as waiting:
+        with _working(label, prompt=True) as waiting:
             def confirm_paused(context):
                 confirmed.append(context)
                 with waiting.paused():

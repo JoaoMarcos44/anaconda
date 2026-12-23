@@ -41,8 +41,9 @@ Em instalações Windows do piloto anteriores à correção do `WinError 32`, us
 
 ## Console interativo
 
-O console abre com `🐦‍⬛ ANACONDA`. Digite junto de `◢•▼•◣ ›`. O corvo bate as
-asas enquanto há texto no campo e volta ao repouso quando você apaga a linha.
+O console abre com `🐦‍⬛ ANACONDA`. Digite junto de `◢•▼•◣ ›`. Ao digitar, o
+corvo dá lugar a uma cobrinha em blocos que persegue um ponto dourado. Ela
+também aparece enquanto você aguarda uma resposta. Ao apagar a linha, o corvo volta.
 Em janelas estreitas, o desenho fica mais compacto para dar espaço às dicas.
 A caixa cresce com a pergunta ou com as opções do Tab. Depois do Enter, só a
 linha digitada fica na tela junto da resposta. A abertura encurta caminhos longos
@@ -53,11 +54,12 @@ Em janelas estreitas, `Git on` e `Git off` mostram se a conversa usa as fontes d
 repositório. A abertura se ajusta à altura disponível. Ao passar um comando inicial
 com `--console`, o cabeçalho fica compacto para manter o resultado à vista.
 
-Em operações demoradas, o corvo voa junto ao indicador de progresso. “Preparando
+Nas demais operações demoradas, o corvo acompanha o progresso. “Preparando
 fontes Git” e “Preparando prévia local” indicam trabalho local. O indicador fica
 oculto durante a confirmação de envio. Use Ctrl+C para cancelar a operação.
 Para desativar as animações, defina `ANACONDA_REDUCED_MOTION=1` antes de iniciar o
-programa. Em terminais sem suporte a Unicode, o corvo aparece como `('v')`.
+programa. Em terminais sem suporte a Unicode, o corvo aparece como `('v')` e a
+cobrinha como `##o *`.
 Com entrada ou saída redirecionada ou com `TERM=dumb`, o console usa o prompt
 simples `anaconda>`.
 Na confirmação de envio do console interativo, Enter ou Ctrl+C cancela o pedido
