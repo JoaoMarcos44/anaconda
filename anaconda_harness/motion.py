@@ -1,4 +1,4 @@
-"""A pixel snake for prompts and the crow for the rest of the console.
+"""Pixel snakes for the opening, prompt and progress line of the ANACONDA console.
 
 Motion happens only on a real terminal (rich mode) and never with ``CI``,
 ``ANACONDA_REDUCED_MOTION`` or ``ANACONDA_NO_ANIMATION`` set: reduced motion shows one
@@ -29,6 +29,7 @@ _SNAKE = (
 _SNAKE_SMALL = ("▛▀▪", "▀▀▘", "▝▀▀", "▪▀▜", "▪▝█", "▪▗█", "▪▄▟", "▗▄▄", "▄▄▖", "▙▄▪", "█▖▪", "█▘▪")
 _SNAKE_ASCII = ("##o *", " ##o*", "  ##o", "*  o#", "* o##", "*o## ", "o##  ", "#o  *")
 _SNAKE_SMALL_ASCII = ("#o*", " #o", "*o#", "o# ")
+_RUN_CELLS = 16
 DELAY = 0.3  # a quick operation draws nothing
 INTERVAL = 0.1  # 10 fps
 HINT = "Ctrl+C cancela"
@@ -62,13 +63,46 @@ def crow(t: int | None, m: theme.Mode) -> str:
     return frames[t % len(frames)]
 
 
+def _head_columns(frames: tuple[str, ...]) -> tuple[int, ...]:
+    """The only new quadrant on each board is the head. Bits run left to right, top to bottom."""
+    pixels = {block: mask for mask, block in enumerate(" ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")}
+    pixels["▪"] = 0
+    return tuple(
+        next(x for x, block in enumerate(frame) if pixels[block] & ~pixels[frames[t - 1][x]])
+        for t, frame in enumerate(frames)
+    )
+
+
+_SNAKE_HEADS = _head_columns(_SNAKE)
+_SNAKE_SMALL_HEADS = _head_columns(_SNAKE_SMALL)
+
+
 def snake_frame(t: int, m: theme.Mode, *, compact: bool = False) -> list[tuple[str, str]]:
-    """A fixed-width game icon with a green snake and a gold pellet."""
+    """A fixed-width game icon with a green snake and a glint after eating."""
     if m.unicode:
         frames = _SNAKE_SMALL if compact else _SNAKE
     else:
         frames = _SNAKE_SMALL_ASCII if compact else _SNAKE_ASCII
-    return [("class:scale.4" if cell in "▪*" else "class:accent", cell) for cell in frames[t % len(frames)]]
+    index = t % len(frames)
+    frame = frames[index]
+    food = "▪" if m.unicode else "*"
+    if m.unicode:
+        heads = _SNAKE_SMALL_HEADS if compact else _SNAKE_HEADS
+        body = [heads[index - step] for step in range(5 if compact else 6)]
+    else:
+        head = frame.index("o")
+        body = sorted((i for i, cell in enumerate(frame) if cell in "#o"), key=lambda i: abs(i - head))
+
+    # At bends the head and tail can share a cell. Give the head, then the glint, priority.
+    shades = {body[-1]: "class:scale.0", body[0]: "class:scale.2"}
+    # Only the compact ASCII board eats every other tick, leaving time for a single flash.
+    pulse = (body[0],) if compact and not m.unicode else (body[0], body[2 if m.unicode else 1], body[-1])
+    for age, column in enumerate(pulse):
+        if food in frames[index - age - 1] and food not in frames[index - age]:
+            shades[column] = "class:scale.4"
+            break
+    return [("class:scale.4" if cell == food else shades.get(i, "class:scale.1"), cell)
+            for i, cell in enumerate(frame)]
 
 
 def elapsed_label(seconds: float) -> str:
@@ -81,6 +115,24 @@ def elapsed_label(seconds: float) -> str:
     return f"{whole // 60} min {whole % 60:02d} s"
 
 
+def _snake_run(start: int, width: int, length: int, m: theme.Mode) -> list[tuple[str, str]]:
+    """Follow a wavy path, wrapping at the edge. The last cell holds the pellet until eaten."""
+    if not width:
+        return []
+    cells = [("", " ")] * width
+    cells[-1] = ("class:scale.4", "▪" if m.unicode else "*")
+    for i in range(length - 1):
+        x = (start + i) % width
+        block = "▄▟▀▜"[x % 4] if m.unicode else "#"
+        if i == 0:
+            block = "▗▝▝▗"[x % 4] if m.unicode else "."
+        cells[x] = (f"class:scale.{3 * i // length}", block)
+    head = (start + length - 1) % width
+    style = "class:scale.4 bold" if head == width - 1 else "class:scale.2 bold"
+    cells[head] = (style, "▸" if m.unicode else "o")
+    return cells
+
+
 def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str = "Aguardando",
                   *, static: bool = False, prompt: bool = False) -> list[tuple[str, str]]:
     """Keep the last column free so the terminal never wraps the status onto another line."""
@@ -89,14 +141,23 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
     def fit(parts):
         return _fit_fragments(parts, width - 1, ellipsis="…" if m.unicode else ".")
 
+    if width < theme.MIN_WIDTH:
+        if width < 4:
+            return []
+        if prompt:
+            return snake_frame(0 if static else t, m, compact=True)
+        return [("class:accent", crow(None if static else t, m)[::2])]
+
     label = label.removesuffix(_CANCEL_SUFFIX)
     when = elapsed_label(elapsed)
     icon = snake_frame(0 if static else t, m) if prompt else [("class:accent", crow(None if static else t, m))]
+    leading = []
     if static:
-        parts = [*icon, ("", f"  {label}{theme.glyph('ellipsis', m)}")]
+        parts = [("", f"  {label}{theme.glyph('ellipsis', m)}")]
     else:
         gap = " " if width < 24 else "  "
-        parts = [("", gap), *icon]
+        leading = [("", gap)]
+        parts = []
         room = width - 1 - 2 * len(gap) - sum(theme.cells(text) for _, text in icon)
         duration = f" {theme.glyph('dot', m)} {when}" if when else ""
         label_room = room - theme.cells(duration)
@@ -111,10 +172,17 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
                 when = f"{minutes}:{seconds:02d}" if minutes else f"{seconds}s"
             if len(when) <= room:
                 parts.append(("class:muted", gap + when))
-    used = theme.cells("".join(text for _, text in parts))
-    if width >= 40 and used + 2 + len(HINT) <= width and HINT not in label:  # the label may already say it
-        parts += [("", " " * (width - used - len(HINT) - 1)), ("class:muted", HINT)]
-    return fit(parts)
+    used = theme.cells("".join(text for _, text in leading + icon + parts))
+    spare = width - used - len(HINT) - 1
+    if width >= 40 and spare >= 1 and HINT not in label:
+        # Only one sprite moves. Never shorten the label or displace the cancel hint for the snake.
+        if not static and not prompt and spare >= _RUN_CELLS + 4:
+            icon = [("class:accent", crow(None, m))]
+            parts.append(("", " " * (spare - _RUN_CELLS - 2)))
+            parts.extend(_snake_run(t, _RUN_CELLS, 7, m))
+            spare = 2
+        parts += [("", " " * spare), ("class:muted", HINT)]
+    return fit(leading + icon + parts)
 
 
 class Waiting:
@@ -215,7 +283,7 @@ class Waiting:
             columns = self.output.get_size().columns
         except Exception:  # noqa: BLE001 - no size: keep the width known at the start
             return self.m.width
-        return max(theme.MIN_WIDTH, min(columns, theme.MAX_WIDTH))
+        return max(1, min(columns, theme.MAX_WIDTH))
 
     def tick(self) -> None:
         """Draw the current frame (the static line under reduced motion)."""
@@ -242,9 +310,9 @@ class Waiting:
 
     def _erase(self) -> None:
         if self._drawn:
+            # Flush together with the next frame or cursor restoration to avoid a blank flash.
             self.output.write_raw("\r")
             self.output.erase_end_of_line()
-            self.output.flush()
             self._drawn = False
 
     @contextmanager
@@ -260,7 +328,7 @@ class Waiting:
                     self._refresh.set()
 
 
-INTRO_FRAMES = 7  # six frames in flight, then the static rule
+INTRO_FRAMES = 7  # six strides, then the static rule
 INTRO_INTERVAL = 0.06
 RULE_CELLS = 64
 
@@ -275,14 +343,16 @@ def intro_allowed(m: theme.Mode) -> bool:
 
 
 def intro_frames(width: int, m: theme.Mode) -> list[list[tuple[str, str]]]:
-    """The crow crosses the opening rule, leaving the last column free."""
-    rule = min(width - 1, RULE_CELLS)
+    """A snake draws the opening rule up to the gold pellet, leaving the last column free."""
+    rule = max(0, min(width - 1, RULE_CELLS))
     line = theme.glyph("rule", m)
-    travel = rule - theme.cells(crow(0, m))
+    length = min(11, max(1, rule - 2))
+    travel = max(0, rule - length)
     frames = []
     for k in range(INTRO_FRAMES - 1):
         position = travel * k // (INTRO_FRAMES - 2)
-        frames.append([("class:muted", line * position), ("class:accent", crow(k, m))])
+        run = _snake_run(position, rule, length, m)
+        frames.append([("class:muted", line * position), *run[position:]])
     frames.append([("class:muted", line * rule)])
     return frames
 
