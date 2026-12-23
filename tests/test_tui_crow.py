@@ -100,6 +100,41 @@ def test_crow_still_and_flight_poses_have_five_cells(unicode, still, poses):
     assert unicode or all(pose.isascii() for pose in (still, *poses))
 
 
+@pytest.mark.parametrize(("compact", "width", "period", "length"), [(False, 5, 24, 6), (True, 3, 12, 5)])
+def test_pixel_snake_advances_one_square_per_tick_and_collects_food(compact, width, period, length):
+    # Decode the two-by-two quadrants of each printed cell as a tiny game board.
+    blocks = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"
+    mode = theme.Mode(rich=True)
+    boards, food = [], []
+    for tick in range(period + 1):
+        text = _text(motion.snake_frame(tick, mode, compact=compact))
+        assert get_cwidth(text) == width and text.count("▪") <= 1
+        food.append(text.find("▪"))
+        squares = {(2 * x + bit % 2, bit // 2)
+                   for x, cell in enumerate(text.replace("▪", " "))
+                   for bit in range(4) if blocks.index(cell) & (1 << bit)}
+        assert len(squares) == length
+        boards.append(squares)
+    assert {-1, 0, width - 1} == set(food)
+    assert boards[0] == boards[-1]
+    for before, after in zip(boards, boards[1:]):
+        assert len(before - after) == len(after - before) == 1
+        x, y = next(iter(after - before))
+        assert any(abs(x - a) + abs(y - b) == 1 for a, b in before & after)
+
+
+def test_waiting_for_a_prompt_uses_the_game_but_local_progress_keeps_the_crow():
+    mode = theme.Mode(rich=True)
+    for width in (10, 24, 40, 80):
+        for tick in range(24):
+            status = motion.spinner_frame(tick, 12, width, mode, "Consultando modelo", prompt=True)
+            assert _text(motion.snake_frame(tick, mode)) in _text(status)
+            assert get_cwidth(_text(status)) < width and "▼" not in _text(status)
+        still = motion.spinner_frame(9, 12, width, mode, "Consultando modelo", static=True, prompt=True)
+        assert _text(motion.snake_frame(0, mode)) in _text(still)
+        assert motion.crow(2, mode) in _text(motion.spinner_frame(2, 12, width, mode, "Indexando"))
+
+
 @pytest.mark.parametrize("color", [False, True])
 @pytest.mark.parametrize("unicode", [False, True])
 def test_spinner_frame_fits_every_width(color, unicode):
@@ -254,11 +289,12 @@ def test_plain_and_ci_never_animate(monkeypatch):
     assert not motion.Waiting("x", m=theme.Mode(rich=True), stream=io.StringIO()).active
 
 
-def test_ask_pauses_the_crow_while_confirming(monkeypatch):
+def test_ask_pauses_the_snake_while_confirming(monkeypatch):
     events = []
 
     class Fake:
         def __init__(self, label, **kw):
+            assert kw["prompt"] is True
             events.append(("start", label))
 
         def __enter__(self):

@@ -1,7 +1,6 @@
 """Real session transitions preserve the right local checkpoint context."""
 from __future__ import annotations
 
-from contextlib import nullcontext
 import subprocess
 import sys
 
@@ -169,7 +168,6 @@ def test_resume_warns_fully_for_restored_model(project, monkeypatch, capsys, swi
     session = Session(repo=repo, data_dir=profile, model="fixture-original")
     monkeypatch.setattr(theme, "mode", lambda *args, **kwargs: theme.Mode(rich=True, color=False))
     monkeypatch.setattr(terminal, "client_present", lambda provider: True)
-    monkeypatch.setattr(terminal, "_working", lambda label: nullcontext())
     monkeypatch.setattr(session.chat, "ask", lambda *args, **kwargs: {
         "answer": "Resposta local", "provider_execution": {"evaluation_status": "inconclusive"},
     })

@@ -402,7 +402,7 @@ class _ConsoleUI:
         self._sources = False
         self._failed = False
         self._intro_played = False
-        self._flight: asyncio.Task[None] | None = None
+        self._animation: asyncio.Task[None] | None = None
         self._frame = 0
         self._ctrl_c = _CtrlC(clock)
         self._session = PromptSession(
@@ -423,20 +423,20 @@ class _ConsoleUI:
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
-        self._session.app.before_render += self._update_flight
+        self._session.app.before_render += self._update_snake
 
-    def _update_flight(self, app) -> None:
+    def _update_snake(self, app) -> None:
         """Check the rendered buffer because Ctrl+C resets it without a text change event."""
         if app.is_done or not self._session.default_buffer.text:
-            if self._flight is not None:
-                self._flight.cancel()
-                self._flight = None
-        elif self._flight is None or self._flight.done():
+            if self._animation is not None:
+                self._animation.cancel()
+                self._animation = None
+        elif self._animation is None or self._animation.done():
             if not motion.reduced_motion() and not motion.in_ci():
                 self._frame = 0
-                self._flight = app.create_background_task(self._flap())
+                self._animation = app.create_background_task(self._animate_prompt())
 
-    async def _flap(self) -> None:
+    async def _animate_prompt(self) -> None:
         while True:
             await asyncio.sleep(motion.INTERVAL)
             self._frame += 1
@@ -456,15 +456,18 @@ class _ConsoleUI:
     def _prompt_fragments(self, mode: theme.Mode) -> list[tuple[str, str]]:
         arrow = theme.glyph("prompt", mode)
         prompt = ("class:warn", "! " + arrow + " ") if self._failed else ("class:prompt", arrow + " ")
-        # A joined emoji has different widths in prompt_toolkit and some consoles.
-        # The text portrait keeps the caret in the same column throughout the stroke.
-        bird = motion.crow(self._frame if self._flight is not None else None, mode)
+        # Reserve the same cells for the resting bird and the moving snake.
+        bird = motion.crow(None, mode)
         width = self._width()
-        if width < 4 + get_cwidth(bird + " " + prompt[1] + _PLACEHOLDER_SHORT):
-            bird = bird[::2]  # Keep both wings and the beak in compact prompts.
-        if get_cwidth(bird + " " + prompt[1]) + 1 <= width - 2:
-            return [("class:accent", bird + " "), prompt]
-        return [prompt]
+        compact = width < 4 + get_cwidth(bird + " " + prompt[1] + _PLACEHOLDER_SHORT)
+        if compact:
+            bird = bird[::2]
+        if get_cwidth(bird + " " + prompt[1]) + 1 > width - 2:
+            return [prompt]
+        if not is_done() and self._session.default_buffer.text:
+            frame = self._frame if self._animation is not None else 0
+            return [*motion.snake_frame(frame, mode, compact=compact), ("", " "), prompt]
+        return [("class:accent", bird + " "), prompt]
 
     def _message(self):
         """One context line above the prompt: ``repo · escopo · modelo``.
