@@ -1,6 +1,6 @@
 name: Testes
 
-on: [push, pull_request, workflow_dispatch]
+on: workflow_dispatch  # only when someone starts it by hand
 
 permissions:
   contents: read

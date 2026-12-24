@@ -225,7 +225,7 @@ A leitura respeita a política e o escopo ativos. Arquivos com sinais de privaci
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
 
-A leitura local admite até 48 KiB por arquivo elegível. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a pergunta usa um recorte ou uma visão geral dele. Aumentar o orçamento do prompt não altera o limite. Para análises de dependências em arquivos maiores, veja as condições de Python e Java abaixo.
+`/ler` abre arquivos de até 1 MiB em páginas, sem enviar nada. `/fatiar` aceita até 256 KiB. A captura usada nas análises e no envio admite até 48 KiB por arquivo. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a pergunta usa um recorte ou uma visão geral dele. Aumentar o orçamento do prompt não altera o limite. Para análises de dependências em arquivos maiores, veja as condições de Python e Java abaixo.
 
 Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura antes os arquivos de que ela trata. A procura lê localmente os arquivos permitidos pela política, até 20.000 arquivos e 64 MiB, e guarda só caminhos e contagens. Os limites do que é enviado não mudam, e a confirmação mostra a seleção como sempre.
 
@@ -241,6 +241,10 @@ Um arquivo maior que o limite de leitura ou que o orçamento também pode respon
 - Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
 
 Perguntas como `Quem chama total()?`, `Onde TAXA é usada?` ou `Se eu mudar total(), o que quebra?` enviam a definição e os lugares que usam o nome, com testes por último. Em Python, a chamada é comprovada pelos imports. Os outros usos são achados pelo nome no código, sem contar comentários e textos, e o aviso lista os que não têm prova do destino.
+
+`Quais testes cobrem total()?` mostra só os usos em arquivos de teste, ou avisa que nenhum chama a função diretamente.
+
+As fontes vêm sempre do último commit. Se um arquivo escolhido foi editado depois, a confirmação avisa que essas alterações não vão na pergunta. O console compara os bytes por conta própria e não executa filtros configurados no repositório.
 
 A confirmação e `/orcamento prever` mostram o que ficou de fora com as mesmas palavras que o modelo lê: definições com o mesmo nome, funções cortadas, arquivos com possível segredo e usos que não couberam. Na CLI, o JSON traz essa lista em `source_notes`.
 

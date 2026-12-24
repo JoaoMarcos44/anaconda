@@ -24,6 +24,8 @@ MAX_PATH_CHARS = 4_096
 MAX_RESULTS = 20
 MAX_SNIPPET_CHARS = 240
 MAX_AST_NODES = 20_000
+MAX_LARGE_AST_NODES = 100_000
+MAX_LARGE_FILES = 4
 MAX_RELATIONS = 2_048
 MAX_RELATIONS_PER_RESULT = 16
 
@@ -79,8 +81,11 @@ def _safe_path(path: str) -> bool:
 def _python_trees(files):
     trees = {}
     counts = {"python_parsed": 0, "python_syntax_errors": 0, "python_ast_limit": 0}
-    remaining = MAX_AST_NODES
+    # A file above the capture limit has its own allowance, so it does not take the one of the others.
+    allowances = {False: MAX_AST_NODES, True: MAX_LARGE_AST_NODES}
     for path, text in files.items():
+        large = len(text) > snapshot.MAX_FILE_BYTES
+        remaining = allowances[large]
         if not path.casefold().endswith(".py"):
             continue
         if remaining <= 0:
@@ -88,7 +93,7 @@ def _python_trees(files):
             continue
         try:
             tree = parse_source(text)
-        except (SyntaxError, ValueError, RecursionError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             counts["python_syntax_errors"] += 1
             continue
         used = 0
@@ -98,9 +103,9 @@ def _python_trees(files):
                 break
         if used > remaining:
             counts["python_ast_limit"] += 1
-            remaining = 0
+            allowances[large] = 0
             continue
-        remaining -= used
+        allowances[large] -= used
         trees[path] = tree
         counts["python_parsed"] += 1
     return trees, counts
@@ -211,10 +216,33 @@ def _call_span(line: str, hit: tuple[int, int] | None) -> tuple[int, int] | None
     return prefix + len(raw[:start].decode("utf-8")), prefix + len(raw[:end].decode("utf-8"))
 
 
+def _query_names(query):
+    """`Conta::total` is one name, whose class has to be in the same file. Other queries are separate words."""
+    owner, separator, member = query.partition("::")
+    return [f"{owner}.{member}"] if separator and _IDENTIFIER.fullmatch(member) else _IDENTIFIER.findall(query)
+
+
+def _entry(index, path):
+    return index.entries.get(path) or index.oversized[path]
+
+
+def _large_files(index, query, requested_path):
+    """The files above the capture limit that write the query, declarations first, or the one chosen as the scope."""
+    if index.source_batch is not None:
+        return {}
+    if index.scope in index.oversized:
+        return scope_lookup.oversized_texts(index, path=index.scope)
+    words = _query_names(query)
+    texts = {path: text for path, text in scope_lookup.oversized_texts(index, words).items()
+             if requested_path in (None, path) and len(path) <= MAX_PATH_CHARS and _safe_path(path)}
+    ordered = sorted(texts, key=lambda path: (not scope_lookup.declares(path, texts[path], words), path))
+    return {path: texts[path] for path in ordered[:MAX_LARGE_FILES]}
+
+
 def _search_python(index, files, cache, analyze):
     if cache is None:
         return analyze(files, index.scope)
-    key = analyze, index.repo, index.commit, index.scope, MAX_AST_NODES, tuple((p, index.entries[p]) for p in files)
+    key = analyze, index.repo, index.commit, index.scope, MAX_AST_NODES, tuple((p, _entry(index, p)) for p in files)
     if cache.analysis is not None and cache.analysis[0] == key:
         cache.search_hits += 1
         return cache.analysis[1]
@@ -231,7 +259,7 @@ def _source_locations(index, files, query, prefix, requested_path, cache, *, pyt
                 and (modules or not p.casefold().endswith(".py"))}
     sources = {p: text for p, text in eligible.items() if not p.casefold().endswith(".py")
                and (not modules or supports_imports(p, text))}
-    keys = {p: (index.repo, index.commit, p, index.entries[p]) for p in sources}
+    keys = {p: (index.repo, index.commit, p, _entry(index, p)) for p in sources}
     previous = cache.declarations if cache is not None else {}
     outlines = {p: previous[key] for p, key in keys.items() if key in previous}
     missing = {p: text for p, text in sources.items() if p not in outlines}
@@ -249,7 +277,7 @@ def _source_locations(index, files, query, prefix, requested_path, cache, *, pyt
             if requested_path is None or path == requested_path:
                 outlines[path] = {"spans": [s for s in forensics.python_outline(tree)["spans"]
                                              if s["kind"] in {"method", "class"}]}
-    locations = defaultdict(list)
+    locations, methods = defaultdict(list), set()
     qualified = not modules and "::" in query
     missing_key = "import_files_unavailable" if modules else "definition_files_unavailable"
     gaps = {missing_key: len(eligible.keys() - outlines.keys())}
@@ -266,9 +294,14 @@ def _source_locations(index, files, query, prefix, requested_path, cache, *, pyt
                     continue
                 name = span["owner"] + "::" + name
             elif not modules and path.casefold().endswith(".py") and span["kind"] == "method":
-                continue  # Preserve unqualified Python function lookup for calls: and callers:.
+                # Preserve unqualified Python function lookup for calls: and callers:. The hint names the methods.
+                if span.get("owner") and (name.startswith(query) if prefix else name == query):
+                    methods.add(f"{span['owner']}::{name}")
+                continue
             if (name.startswith(query) if prefix else name == query):
                 locations[path, span.get("name_line", span["line"])].append(name if modules else span["kind"])
+    if methods:
+        gaps["qualified_methods"] = sorted(methods)[:MAX_RESULTS]
     return locations, gaps
 
 
@@ -320,7 +353,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
                                      rounds[path]))
     if scope_lookup.exceeds_capture(index, paths):
         # One capture cannot hold the scope: read the files that write the query first, declarations ahead of uses.
-        about = scope_lookup.ranked(index, paths, query, _IDENTIFIER.findall(query), relevant=0).files
+        about = scope_lookup.ranked(index, paths, query, _query_names(query), relevant=0).files
         position = {path: n for n, path in enumerate(about)}
         paths.sort(key=lambda path: (path != requested_path, position.get(path, len(position))))
     privacy_path = len(sized_paths) - len(paths)
@@ -337,6 +370,12 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
             files[path] = text
         if cache is not None:
             cache.keep(index, path, files.get(path))
+    large = _large_files(index, query, requested_path)
+    for path, text in large.items():
+        if privacy_flags({path: text}):
+            withheld += 1
+        else:
+            files[path] = text
 
     lines_by_path = {path: physical_lines(text) for path, text in files.items()}
     incoming = direction == "callers"
@@ -438,7 +477,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         source_line = lines_by_path[path][line - 1]
         offset = _snippet_offset(source_line, terms, exact or _call_span(source_line, value.get("span")))
         returned.append({
-            "path": path, "oid": index.entries[path].oid, "start_line": line, "end_line": line,
+            "path": path, "oid": _entry(index, path).oid, "start_line": line, "end_line": line,
             **({"declaration_kinds": sorted(set(locations[path, line]))} if direction == "defs" else {}),
             **({"import_modules": sorted(set(locations[path, line]))} if direction == "imports" else {}),
             "snippet": _safe_line(source_line[offset:offset + MAX_SNIPPET_CHARS]),
@@ -452,8 +491,13 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
                            "target_path": dest, "target_line": dest_line}
                           for src, src_line, dest, dest_line in relations],
         })
+    skipped = dict(batch.skipped)
+    if large:
+        skipped["file_size"] -= len(large)
+        if not skipped["file_size"]:
+            del skipped["file_size"]
     coverage = {
-        "eligible_files": len(index.entries), "read_files": len(batch.files),
+        "eligible_files": len(index.entries) + len(large), "read_files": len(batch.files) + len(large),
         "searchable_files": len(files), "withheld_files": withheld,
         "privacy_path": privacy_path, "path_limit": path_limit,
         "unread_files": len(index.entries) - path_limit - privacy_path - len(batch.files),
@@ -464,7 +508,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         "relations_limit_reached": relations_limited, "unexamined_functions": unexamined_functions,
         "omitted_relations": omitted_relations, "candidate_results": len(ranked),
         "returned_results": len(returned), "omitted_results": max(0, len(ranked) - MAX_RESULTS),
-        "skipped": dict(sorted(batch.skipped.items())),
+        "skipped": dict(sorted(skipped.items())),
     }
     if direction == "imports":
         coverage.update(matched_imports=sum(map(len, locations.values())), **gaps)

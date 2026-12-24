@@ -70,6 +70,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Select the places that use a name | `usage_context.py` |
 | Outline a file that does not fit the budget | `file_overview.py` |
 | Send part of an oversized file or say what stayed out | `partial_sources.py` |
+| Tell which sources were edited after the commit | `worktree.py` |
 
 During one context build, `python_parsing.py` can reuse up to four successfully parsed Python modules. The key is the exact text passed to the parser. The regular per-file byte limit applies to cache admission, even if the targeted reader supports a larger file. Treat the trees as read-only. Expression parsing is independent. The cache closes before confirmation or transport and on cancellation. Caller import maps stay with their authorized inventory. Each function still gets a separate local scope.
 

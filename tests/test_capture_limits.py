@@ -7,6 +7,7 @@ from anaconda_harness import cli, snapshot, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
+from anaconda_harness.reader import MAX_READ_BYTES
 
 
 def _sized(source, size):
@@ -99,13 +100,18 @@ def test_narrowing_to_a_named_function_preserves_the_allowed_margin(project):
 def test_reader_keeps_generic_exception_and_reports_bound_to_operator(project, capsys):
     repo, profile = project
     session = terminal.Session(repo=repo, data_dir=profile)
+    session.execute("/ler src/loja.py")
+    assert "def total(): return 1" in capsys.readouterr().out
+    fixture_repository(profile.parent / "enorme", {"src/loja.py": _sized("def total(): return 1\n", MAX_READ_BYTES + 1)}, "Enorme")
+    repo = profile.parent / "enorme"
+    session = terminal.Session(repo=repo, data_dir=profile)
     with pytest.raises(ValueError) as error:
         session.execute("/ler src/loja.py")
     assert str(error.value) == "Arquivo indisponível no escopo permitido."
-    assert "48 KiB" in terminal._error_blocks(error.value)[0].text
+    assert "1024 KiB" in terminal._error_blocks(error.value)[0].text
     assert cli.main(["ler", "src/loja.py", "--repo", str(repo), "--ledger-dir", str(profile)]) == 1
     out, err = capsys.readouterr()
-    assert not out and "48 KiB" in err and "src/loja.py" not in err
+    assert not out and "1024 KiB" in err and "src/loja.py" not in err
 
 
 def test_index_keeps_names_of_omitted_files_out_of_the_public_report(project, capsys):

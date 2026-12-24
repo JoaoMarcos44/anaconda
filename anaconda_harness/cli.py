@@ -37,6 +37,7 @@ from .review import (
 from .slicing import committed_slice, physical_lines
 from .languages import language_for, language_selection
 from .snapshot import DEFAULT_REVIEW_BYTES, _scope, inventory, read_inventory, repository_root
+from .worktree import uncommitted
 from .static_rules import catalog
 from .triage import analyze
 from .validation import minimize, ochiai
@@ -665,6 +666,9 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
                 print("ANACONDA: identidade do modelo inconclusiva nesta resposta de conversa.", file=sys.stderr)
             if args.authorized and result.get("selected"):  # what left the machine, for people (stdout unchanged)
                 print("ANACONDA: " + _sent_summary(result, args.provider), file=sys.stderr)
+                if changed := uncommitted(repository_root(args.repo), result["commit"], result["selected"]):
+                    print("ANACONDA: " + tr(f"alterações sem commit que não foram enviadas: {', '.join(map(display_path, changed[:5]))}"),
+                          file=sys.stderr)
             print_answer(result["answer"])
         elif args.format == "markdown":
             print(audit_markdown(args.ledger_dir, result))

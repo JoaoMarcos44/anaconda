@@ -28,7 +28,7 @@ A associação entre tipo e método usa a sintaxe de Python, Java, Rust, Go, Jav
 
 Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome compatível sem tipo identificado. Eles ficam fora dos resultados qualificados. Um arquivo sem estrutura disponível contribui para `coverage.definition_files_unavailable`. Tente `/buscar calcular` para localizar o texto, inclusive em comentários. A sessão pode reutilizar a estrutura do último lote após conferir a política, o commit, os arquivos e a privacidade. As relações de chamadas continuam restritas a funções de módulo Python.
 
-Em um escopo maior que uma captura, a busca lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
+Em um escopo maior que uma captura, a busca lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Até quatro arquivos de 48 a 256 KiB que escrevem o termo também entram na busca. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
 
 ## Importações declaradas
 

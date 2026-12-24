@@ -40,7 +40,7 @@ from .context_files import (
     _whole_files_context, _with_referenced_data, _without_frames,
 )
 from .partial_sources import (
-    _attach_citations, _oversized_context, _overview, _usage_context, _with_notes, _with_oversized,
+    _attach_citations, _oversized_context, _overview, _usage_context, _with_compared, _with_notes, _with_oversized,
 )
 from .question_target import (
     _AdjacentNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
@@ -315,8 +315,12 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             context = None
         if context is not None:
             context = _with_referenced_data(_with_companions(context, companions, budget), revision, budget, cited_paths)
+            if filenames:
+                return context
+            sent = (definition.name, *(companion.name for companion, *_ in companions if companion.path in context.paths))
+            context = _with_compared(context, index, question, sent, budget)
             asked = question_focus.named_words(question, _SOURCE_SUFFIXES)
-            return context if filenames else _with_oversized(
+            return _with_oversized(
                 context, index, (definition.name, *asked), [(definition.path, definition.leaf)], budget)
     if previous is not None and previous.paths and not any(target):
         # An unproven follow-up must not widen the selection to the entire scope.
@@ -343,6 +347,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             return _unnamed_context(revision, budget, frames, question, cited_paths, names=functions)
         context = _with_named_callers(index, question, resolved, context, budget, previous=previous)
         context = _with_referenced_data(context, revision, budget, cited_paths)
+        if not filenames and not scoped_java:
+            context = _with_compared(context, index, question, resolved, budget)
         known = [(context.paths[0], scope_lookup.split(name)[1]) for name in resolved]
         return context if filenames or scoped_java else _with_oversized(context, index, resolved, known, budget)
     # Only the whole-file plan may drop files to make room for a long question.

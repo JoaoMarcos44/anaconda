@@ -169,7 +169,7 @@ def test_directory_missing_oversized_binary_and_ineligible_files_are_rejected(re
     write(repo, "src/folder/nested.py", "nested")
     write(repo, "src/note.txt", "note")
     write(repo, "src/binary.py", b"binary\x00")
-    write(repo, "src/large.py", "x" * (snapshot.MAX_FILE_BYTES + 1))
+    write(repo, "src/large.py", "x" * (reader.MAX_READ_BYTES + 1))
     commit(repo)
     original = snapshot._tree_records
     scopes = []
@@ -184,6 +184,24 @@ def test_directory_missing_oversized_binary_and_ineligible_files_are_rejected(re
             reader.read_source(repo, "src", path, tmp_path / "ledger")
         assert path not in str(exc.value)
     assert "src/folder" not in scopes
+
+
+def test_file_above_the_capture_limit_is_read_in_pages(repo, tmp_path):
+    lines = [f"linha_{n} = {n}" for n in range(1, 9_001)]
+    write(repo, "src/large.py", "\n".join(lines) + "\n")
+    write(repo, "src/cobranca.py", "chave_api = 'sk-ant-REDACTED'\n" + "\n".join(lines) + "\n")
+    write(repo, "src/latin.py", b"# \xe9\n" + b"x = 1\n" * 20_000)
+    commit(repo)
+    cache = reader.LookupCache()
+    for _ in range(2):
+        page = reader.read_source(repo, "src", "src/large.py", tmp_path / "ledger", start=8_990, limit=60, cache=cache)
+        assert page["lines"] == lines[8_989:] and page["total_lines"] == 9_000 and page["next_line"] is None
+    assert not cache.blobs.files  # the session cache keeps files that fit one capture
+    withheld = reader.read_source(repo, "src", "src/cobranca.py", tmp_path / "ledger")
+    assert withheld["withheld"] and withheld["lines"] == [] and withheld["flags"][0]["line"] == 1
+    with pytest.raises(ValueError) as error:
+        reader.read_source(repo, "src", "src/latin.py", tmp_path / "ledger")
+    assert error.value.read_refusal == "encoding"
 
 
 def test_changed_head_between_preflight_and_inventory_is_rejected(repo, tmp_path, monkeypatch):

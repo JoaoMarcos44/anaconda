@@ -214,8 +214,8 @@ def source_error(text: str, *, console: bool, repo=None, conversation: bool = Fa
         return "Cancelled. Nothing was sent."
     if text == "Arquivo indisponível no escopo permitido.":
         if context.read_refusal == "size":
-            from .snapshot import MAX_FILE_BYTES
-            return f"O arquivo excede o limite de {MAX_FILE_BYTES // 1024} KiB da leitura local."
+            from .reader import MAX_READ_BYTES
+            return f"O arquivo excede o limite de {MAX_READ_BYTES // 1024} KiB da leitura local."
         if context.read_refusal in _READ_REFUSALS:
             return _READ_REFUSALS[context.read_refusal][console]
     if text in _CASE_ERRORS:
