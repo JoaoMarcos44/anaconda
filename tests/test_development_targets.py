@@ -199,6 +199,31 @@ def test_explicit_function_definition_beats_a_homonymous_file(tmp_path, text):
     assert match.searched == (2, 2)
 
 
+@pytest.mark.parametrize(("text", "symbol"), [
+    ("Where is show_models?", "show_models"),
+    ("Procure por show_models", "show_models"),
+    ("Onde fica show_models?", "show_models"),
+    ("Find show_models", "show_models"),
+    ("Find Show_Models", "Show_Models"),
+    ("Find `total`", "total"),
+    ("Find modelPicker in the code", "modelPicker"),
+    ("Find modelPicker in the shop repository", "modelPicker"),
+    ("Procure por show_models no repositório Anaconda", "show_models"),
+    ("Find show_models, do not send anything", "show_models"),
+])
+def test_short_identifier_uses_case_preserving_definition_search(text, symbol, monkeypatch):
+    search = Mock(return_value={
+        "results": [{"path": "src/result.py", "start_line": 2, "exact_match": True,
+                     "signals": {"lexical": 1}}],
+        "coverage": {"read_files": 2, "searchable_files": 2, "unread_files": 0, "omitted_results": 0},
+    })
+    monkeypatch.setattr(retrieval, "search_index", search)
+    match = select(index("src/show_models.py", "src/result.py"), text, explore=True)
+    assert search.call_args.args[1] == "defs:" + symbol
+    assert match.locations == (("src/result.py", 2),)
+    assert match.searched == (2, 2)
+
+
 @pytest.mark.parametrize("text", [
     "Find source files for login",
     "Find source files for login, do not send anything",

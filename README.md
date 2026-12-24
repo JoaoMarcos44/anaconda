@@ -82,7 +82,7 @@ Read model_ui.py
 Improve the design and documentation of model selection in the Anaconda repository
 ```
 
-The first three requests stay local. Watch the terminal for the repository, commit, search coverage, matched files and related tests. **`/more`** continues a long file. To choose a project by number, type **`List local repositories`**, enter the number beside the checkout and press **Enter**.
+The first three requests stay local. Watch the terminal for the repository, commit, search coverage, matched files and related tests. You can follow up with **`/index`**, **`/search`**, **`/scope PATH`** or **`/read PATH`**. Use **`/more`** to continue a long file. To choose a project by number, type **`List local repositories`**, enter the number beside the checkout and press **Enter**.
 
 The last request prepares a patch. Check the targets, read-only context, tests, model, effort and estimated input size before typing **`yes`**. Press Enter alone to cancel. A returned diff remains a proposal until you review it and run **`/apply PATCH_ID`**.
 

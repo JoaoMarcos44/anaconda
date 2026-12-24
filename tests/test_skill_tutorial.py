@@ -57,9 +57,10 @@ def test_command_and_explanation_fit_together_in_an_80_column_console(capsys):
 
 
 @pytest.mark.parametrize(("command", "expected"), [
-    ("/help repo", ("List local repositories", "number", "Enter")),
+    ("/help repo", ("List local repositories", "number", "Enter", "/index", "/search", "/clear")),
+    ("/help scope", ("/scope src", "/scope .", "chat sources")),
     ("/help read", ("Read src/cart.py", "/more", "HEAD")),
-    ("/help search", ("Find files related to cart", "Where is total defined?", "/scope")),
+    ("/help search", ("Find files related to cart", "Where is total defined?", "Find count_items", "/scope")),
 ])
 def test_discovery_help_explains_the_next_step_locally(command, expected, capsys, tmp_path):
     state = terminal.Session(data_dir=tmp_path / "profile")

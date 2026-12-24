@@ -125,6 +125,48 @@ def test_local_exploration_and_explicit_source_reads(text, expected):
     assert request_intent(text, parse_command(text)) == expected
 
 
+@pytest.mark.parametrize(("text", "repository"), [
+    ("Where is show_models?", None),
+    ("Procure por show_models", None),
+    ("Onde fica show_models?", None),
+    ("Find show_models", None),
+    ("Search for show_models", None),
+    ("Find Show_Models", None),
+    ("Find `total`", None),
+    ("Find modelPicker in the code", None),
+    ("Find modelPicker in the shop repository", "shop"),
+    ("Procure por show_models no repositório Anaconda", "Anaconda"),
+    ("Find show_models, do not send anything", None),
+    ("Onde fica show_models? Não envie nada.", None),
+])
+def test_short_code_identifiers_are_local_exploration_requests(text, repository):
+    from anaconda_harness.commands import parse_command
+    from anaconda_harness.development_intent import request_intent
+
+    assert detect_intent(text) == Intent("explore", repository)
+    assert request_intent(text, parse_command(text)) == Intent("explore", repository)
+
+
+@pytest.mark.parametrize("text", [
+    "Where is Paris?",
+    "Find a good restaurant",
+    "Find modelPicker",
+    "Procure por amizade",
+    "Find `a good restaurant`",
+    "What is `total`?",
+    "Don't find show_models",
+    "Não procure por show_models",
+    "search show_models",
+    "buscar show_models",
+    "/search show_models",
+])
+def test_short_identifiers_do_not_replace_conversation_or_search_commands(text):
+    from anaconda_harness.commands import parse_command
+    from anaconda_harness.development_intent import request_intent
+
+    assert request_intent(text, parse_command(text)) is None
+
+
 @pytest.mark.parametrize("text", [
     "Do not find repository files",
     "Não procure por show_models no repositório Anaconda",

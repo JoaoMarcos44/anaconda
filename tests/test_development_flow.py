@@ -33,7 +33,9 @@ def project(tmp_path, monkeypatch):
     return state
 
 
-def test_request_discovers_anaconda_from_home_and_prepares_real_patch(discovery_root, project, monkeypatch, capsys):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_request_discovers_anaconda_from_home_and_prepares_real_patch(
+        discovery_root, project, monkeypatch, capsys, explicit):
     from anaconda_harness import repository_discovery
 
     repo = discovery_root / "Projects" / "anaconda-cli"
@@ -71,12 +73,19 @@ def test_request_discovers_anaconda_from_home_and_prepares_real_patch(discovery_
         before = capsys.readouterr().out
         assert "Send this patch request" in prompt
         assert "anaconda-cli" in before and "model_ui.py" in before and "docs/skills.md" in before
-        assert "test_model_selection.py" in before and "RSI" in before and "persistent" in before
+        assert "test_model_selection.py" in before and "persistent" in before
+        if not explicit:
+            assert "RSI" in before
         send.assert_not_called()
         return "yes"
 
     monkeypatch.setattr(console_ui, "ask", confirm)
-    project.execute(REQUEST)
+    if explicit:
+        project.execute("Explore the Anaconda repository")
+        project.execute("/implement --target=anaconda_harness/model_ui.py --target=docs/skills.md "
+                        "--tests=tests/test_model_selection.py " + REQUEST)
+    else:
+        project.execute(REQUEST)
     send.assert_called_once()
     prompt, model, _ = send.call_args.args
     assert REQUEST in prompt and "UNRELATED" not in prompt
@@ -474,8 +483,10 @@ def test_exact_doc_search_requires_existence_and_does_not_switch_the_chat(discov
         project.execute("Find the file docs/missing.md in the store repository")
 
 
+@pytest.mark.parametrize("first", ["Find files related to cart in the store repository",
+                                   "Preview a fix for cart.py in the store repository"])
 def test_follow_up_from_home_reuses_local_checkout_without_changing_chat(
-        discovery_root, project, monkeypatch, capsys):
+        discovery_root, project, monkeypatch, capsys, first):
     from anaconda_harness import repository_discovery
 
     projects = discovery_root / "Projects"
@@ -485,24 +496,86 @@ def test_follow_up_from_home_reuses_local_checkout_without_changing_chat(
     project.repo = discovery_root
     project.chat.history.append(("hello", "welcome"))
     monkeypatch.setattr(console_ui, "ask", Mock(side_effect=AssertionError("unexpected question")))
-    project.execute("Find files related to cart in the store repository")
+    project.execute(first)
     assert "local follow-ups" in capsys.readouterr().out
     discover = Mock(side_effect=AssertionError("unexpected rediscovery"))
     monkeypatch.setattr(repository_discovery, "discover_repositories", discover)
-    for command in ("Read cart.py", "/read src/cart.py", "Where is count_items defined?",
+    for command in ("/index --language=Python", "/search defs:count_items", "Read cart.py",
+                    "/read src/cart.py", "Where is count_items defined?", "Find cart.py in the store repository",
                     "Preview a fix for src/cart.py"):
         project.execute(command)
         output = capsys.readouterr().out
         assert "src/cart.py" in output and str(repo) in output
+    assert project.paths == ("src/cart.py",)
     assert project.repo == discovery_root and project.chat_source() is None
     assert project.chat.history == [("hello", "welcome")]
     assert not project.data_dir.exists()
     project.execute("/clear")
+    assert not project.paths and project.local_checkout is None
     discover.side_effect = None
     discover.return_value = ()
     with pytest.raises(ValueError, match="/repo PATH"):
         project.execute("Read cart.py")
     discover.assert_called_once()
+
+
+def test_switching_local_lookups_drops_previous_suggestions_and_rechecks_the_checkout(
+        discovery_root, project, monkeypatch, capsys):
+    from anaconda_harness import repository_discovery
+
+    projects = discovery_root / "Projects"
+    projects.mkdir()
+    fixture_repository(projects / "store", {"cart.py": "def total(): pass\n"}, "store")
+    fixture_repository(projects / "office", {"report.py": "def total(): pass\n"}, "office")
+    project.repo = discovery_root
+    project.execute("Explore the store repository")
+    project.execute("/index")
+    assert project.paths == ("cart.py",)
+    project.execute("Explore the office repository")
+    assert not project.paths
+    capsys.readouterr()
+    project.execute("/search defs:total")
+    output = capsys.readouterr().out
+    assert "report.py" in output and "cart.py" not in output
+    assert not project.use_sources and project.repo == discovery_root
+    monkeypatch.setattr(repository_discovery, "is_repository", lambda _: False)
+    monkeypatch.setattr(project, "run_cli", Mock(side_effect=AssertionError("unexpected lookup")))
+    for command in ("/index", "/search defs:total", "/read report.py"):
+        with pytest.raises(ValueError, match="no longer available"):
+            project.execute(command)
+
+
+def test_scope_after_discovery_limits_only_local_lookups_and_previews(discovery_root, project, capsys):
+    projects = discovery_root / "Projects"
+    projects.mkdir()
+    fixture_repository(projects / "store", {"src/cart.py": "def count_items(): pass\n",
+                                            "old/cart.py": "def count_items(): pass\n"}, "store")
+    fixture_repository(projects / "office", {"report.py": "pass\n"}, "office")
+    project.repo = discovery_root
+    project.chat.history.append(("before", "after"))
+    project.execute("Explore the store repository")
+    project.execute("/index")
+    assert len(project.paths) == 2
+    project.execute("/scope src")
+    assert not project.paths and project.scope == "."
+    assert "Local scope" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="not found"):
+        project.execute("/scope missing")
+    for command in ("/index", "/search defs:count_items", "/read src/cart.py", "Read cart.py",
+                    "Where is count_items?", "Preview a fix for cart.py",
+                    "/implement --preview --target=src/cart.py Fix the total"):
+        project.execute(command)
+        output = capsys.readouterr().out
+        assert "src/cart.py" in output and "old/cart.py" not in output
+    with pytest.raises(ValueError, match="unavailable"):
+        project.execute("Find old/cart.py")
+    assert project.repo == discovery_root and project.chat_source() is None
+    assert project.chat.history == [("before", "after")]
+    project.execute("Find report.py in the office repository")
+    project.execute("/index")
+    assert project.paths == ("report.py",)
+    project.execute("/clear")
+    assert not project.paths and project.local_checkout is None and project.scope == "."
 
 
 def test_switching_repository_drops_the_local_follow_up(discovery_root, project, capsys):
@@ -517,6 +590,26 @@ def test_switching_repository_drops_the_local_follow_up(discovery_root, project,
     project.execute("/read src/cart.py")
     output = capsys.readouterr().out
     assert "def total" in output and "OTHER_SOURCE" not in output
+
+
+def test_temporary_scope_cannot_widen_a_configured_scope_or_policy(discovery_root, project):
+    from anaconda_harness.policy import set_policy
+
+    projects = discovery_root / "Projects"
+    projects.mkdir()
+    repo = projects / "store"
+    fixture_repository(repo, {"src/cart.py": "pass\n", "src/ignored.py": "pass\n", "other.py": "pass\n"}, "store")
+    set_policy(project.data_dir, repo, ["."], ["src/ignored.py"], allow_send=False)
+    project.repo, project.scope = discovery_root, "src"
+    project.execute("Find cart.py in the store repository")
+    project.execute("/scope src/cart.py")
+    for path in (".", "other.py", "src/ignored.py"):
+        with pytest.raises(ValueError, match="outside the allowed scope"):
+            project.execute("/scope " + path)
+    project.execute("/index")
+    assert project.paths == ("src/cart.py",)
+    project.execute("/clear")
+    assert project.local_scope is None and project.scope == "src" and not project.use_sources
 
 
 def test_unreadable_git_marker_cannot_trigger_a_model_call(discovery_root, project, monkeypatch):

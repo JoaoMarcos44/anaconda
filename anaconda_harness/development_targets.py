@@ -9,7 +9,7 @@ import re
 import time
 
 from . import engineering_context as context, patching, retrieval, snapshot
-from .development_intent import _normalize
+from .development_intent import _normalize, _short_symbol
 from .question_focus import focus_terms
 from .question_target import _path_reference, _question_frames, _question_target, _reference_words
 from .reader import LookupCache
@@ -202,7 +202,7 @@ def find_targets(index: snapshot.Inventory, text: str, *, repository: str | None
     Documentation candidates still require an exact HEAD check by the caller.
     """
     paths, symbols = _references(text)
-    if not paths and not symbols and (name := _declaration_symbol(text)):
+    if not paths and not symbols and (name := _declaration_symbol(text) or (explore and _short_symbol(text))):
         symbols = (name,)
     normalized = _normalize(text)
     content = _CONTENT.search(normalized) if explore and not paths else None

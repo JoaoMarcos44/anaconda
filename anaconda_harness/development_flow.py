@@ -73,7 +73,8 @@ def _repository(session: Session, intent: Intent) -> tuple[Path, Path, bool] | N
             return current, session.repo, False
         if session.use_sources or session.scope != "." or session.investigation_id or current != session.repo:
             raise ValueError("The request names a different repository. Use /repo PATH to switch explicitly.")
-    if current is None and not name and session.local_checkout and intent.action != "repositories":
+    if (current is None and session.local_checkout and intent.action != "repositories"
+            and (not name or repository_discovery.matches_repository(session.local_checkout, name))):
         check_checkout(session.local_checkout)
         return session.local_checkout, session.local_checkout, False
 
@@ -95,17 +96,33 @@ def _repository(session: Session, intent: Intent) -> tuple[Path, Path, bool] | N
     else:
         selected = _choose(found, "repository", interactive=not session.one_shot and intent.action != "preview")
     check_checkout(selected)
-    remember = current is None and not session.one_shot and intent.action in {"explore", "read"}
+    remember = current is None and not session.one_shot and intent.action in {"explore", "read", "preview"}
     return selected, selected, remember
 
 
 def _remember_checkout(session: Session, location: Path) -> None:
     if session.local_checkout != location:
+        session.clear_index()
         session.local_checkout = location
+        session.local_scope = None
         if session.page and session.page.get("location") != location:
             session.page = None
         emit(Line("Using this checkout for local follow-ups. Use /repo PATH to select it for other commands.",
                   "muted"))
+
+
+def select_local_scope(session: Session, value: str) -> None:
+    """Keep a temporary search scope separate from chat and the original --scope."""
+    location = session.lookup_repository()
+    scope = snapshot._scope(value.replace("\\", "/"))
+    if (session.scope != "." and scope != session.scope and not scope.startswith(session.scope + "/")
+            or not policy_for(session.data_dir, location).includes(scope)):
+        raise ValueError("The requested path is outside the allowed scope.")
+    if snapshot.head_kind(location, scope) is None:
+        raise ValueError("Path not found in the latest commit. Use /index to list files.")
+    session.clear_navigation()
+    session.local_checkout, session.local_scope = location, scope
+    emit(Field("Local scope", _path_label(scope)), Line("Chat sources are unchanged.", "muted"))
 
 
 def handle_request(session: Session, text: str, intent: Intent) -> None:
@@ -115,10 +132,11 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         emit(Note("RSI measures context selection. No RSI cycle has started.", "info"))
         if intent.action == "rsi":
             selected = _repository(session, intent) if intent.repository else None
+            selected_scope = session.lookup_scope(selected[1]) if selected else session.scope
             if selected:
-                emit(Field("Repository", _path_label(selected[0])), Field("Scope", _path_label(session.scope)))
+                emit(Field("Repository", _path_label(selected[0])), Field("Scope", _path_label(selected_scope)))
             repo = "." if selected else "PATH"
-            scope = "." if session.scope == "." else "SCOPE"
+            scope = "." if selected_scope == "." else "SCOPE"
             emit(Line("Run the local estimate from the repository root in your shell."),
                  Line(f"  anaconda rsi cycle --preview --repo {repo} --scope {scope}"),
                  Line("A real cycle requires a sealed --dev-set, --authorized and patch review."))
@@ -128,13 +146,14 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
     if resolved is None:
         return
     root, location, remember = resolved
+    scope = session.lookup_scope(location)
     policy = policy_for(session.data_dir, root)
-    if not policy.includes(session.scope):
+    if not policy.includes(scope):
         raise ValueError("Repository policy excludes the selected scope. Nothing was sent.")
-    emit(Field("Repository", _path_label(root)), Field("Scope", _path_label(session.scope)),
+    emit(Field("Repository", _path_label(root)), Field("Scope", _path_label(scope)),
          Line("Indexing committed files at HEAD…", "muted"))
     with _working("Indexing Git files"):
-        index = snapshot.inventory(location, session.scope, permits=policy.includes,
+        index = snapshot.inventory(location, scope, permits=policy.includes,
                                    include_config=session.include_config)
     if index.repo != root:
         raise ValueError("The repository changed during discovery. Please retry.")
@@ -156,7 +175,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         def progress(batch: int, searched: int, total: int) -> None:
             activity.set_label(f"Searching batch {batch} · {searched} of {total} files checked")
 
-        session.lookup_cache.bind(index, location, session.scope, session.data_dir, policy, session.include_config)
+        session.lookup_cache.bind(index, location, scope, session.data_dir, policy, session.include_config)
         match = find_targets(index, text, repository=intent.repository, cache=session.lookup_cache,
                              explore=explore, progress=progress)
     if match.searched:
@@ -186,7 +205,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         raise ValueError("No matching files in this scope. Try /search TERM or specify a tracked path.")
     for path in targets:
         if snapshot.is_document_path(path):
-            if (session.scope != "." and path != session.scope and not path.startswith(session.scope + "/")
+            if (scope != "." and path != scope and not path.startswith(scope + "/")
                     or not policy.includes(path)):
                 raise ValueError("The documentation file is outside the selected scope or repository policy.")
             if explore:
@@ -214,13 +233,10 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
     emit(Field("Reading", ", ".join(map(_path_label, targets))),
          Line("Checking related files and privacy before preparing the patch request…", "muted"))
     with _working("Reading selected files and checking privacy"):
-        prepared = implementation.prepare(location, session.scope, session.data_dir, text, tests,
+        prepared = implementation.prepare(location, scope, session.data_dir, text, tests,
                                           include_config=session.include_config, target_paths=targets, preview=preview)
     if (prepared.root, prepared.commit, prepared.policy) != (root, index.commit, policy):
         raise ValueError("The checkout or policy changed during discovery. Please retry. Nothing was sent.")
-    result = patch_ui.offer_patch(session, prepared)
-    if result is not None and result.state == "VALIDADO" and location != session.repo:
-        use_sources = session.use_sources
-        session.select_repository(location, session.scope)
-        session.use_sources = use_sources
-        emit(Field("Selected repository", _path_label(location)))
+    patch_ui.offer_patch(session, prepared)
+    if remember:
+        _remember_checkout(session, location)

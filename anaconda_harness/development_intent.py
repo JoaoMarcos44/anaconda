@@ -120,11 +120,34 @@ _SEARCH_IN_REPO = re.compile(
     rf"(?:(?:the|o|a)\s+)?(?:{_NAME}\s+)?(?:repositorio|repository|repo|projeto|project)\b"
 )
 _REPOSITORIES = re.compile(r"\b(?:repositorios?|repositories|repository|repos?|projects|projetos)\b")
+_SHORT_SYMBOL_REQUEST = re.compile(
+    r"^\s*(?:(?:please|por favor)\s*,?\s+)?"
+    r"(?:find|locate|look\s+for|search\s+for|procure(?:\s+por)?|buscar\s+por|"
+    r"busque(?:\s+por)?|encontre|localize|where\s+is|onde\s+(?:fica|est[aá]))\s+"
+    r"(?:(?P<quoted>`(?P<quoted_name>[^\W\d]\w*)`)|(?P<bare>[^\W\d]\w*))"
+    r"(?P<context>\s+(?:in\s+(?:the\s+)?(?:code|(?:[\w.-]+\s+)?(?:repository|repo|project))|"
+    r"(?:no|na|em)\s+(?:c[oó]digo|reposit[oó]rio|repo|projeto)(?:\s+[\w.-]+)?))?"
+    r"(?:\s*[,.;!?]\s*(?:(?:do\s+not|don't|dont|never)\s+send(?:\s+anything)?|"
+    r"n[aã]o\s+envie(?:\s+nada)?))?\s*[?.!]?\s*$",
+    re.IGNORECASE,
+)
 
 
 def _normalize(text: str) -> str:
     return "".join(char for char in unicodedata.normalize("NFKD", text.casefold())
                    if not unicodedata.combining(char))
+
+
+def _short_symbol(text: str) -> str | None:
+    """Extract a clearly marked code identifier from a short lookup request."""
+    match = _SHORT_SYMBOL_REQUEST.fullmatch(text)
+    if not match:
+        return None
+    name = match.group("quoted_name") or match.group("bare")
+    if name.isidentifier() and (match.group("quoted") or ("_" in name and any(c.isalpha() for c in name))
+                                or (match.group("context") and re.search(r"[a-z][A-Z]", name))):
+        return name
+    return None
 
 
 def _repository(text: str) -> str | None:
@@ -183,6 +206,8 @@ def detect_intent(text: str) -> Intent | None:
         path = (read.group("quoted_path") or read.group("path")).rstrip(".")
         if "." in path and "." + path.rsplit(".", 1)[1] in SOURCE_EXTENSIONS | {".md"}:
             return Intent("read", repository)
+    if _short_symbol(stripped):
+        return Intent("explore", repository)
     file_query = re.search(r"\b(?:arquivos?|files?|metodo|method|funcao|function|definition|definicao|testes?|tests?)\b",
                            normalized)
     lookup = re.search(r"\b(?:onde|qual|quais|busque|buscar|procure|procurar|encontre|localize|liste|listar|mostre|"

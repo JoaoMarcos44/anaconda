@@ -110,6 +110,7 @@ You can describe an edit directly in English or Portuguese. Use a project you ar
 | **`List local repositories`** | List nearby Git checkouts. Type a number and press Enter to select one, or press Enter alone to cancel. |
 | **`Find files related to cart in the shop repository`** | Look for matching files and tests locally. |
 | **`Where is total defined?`** | Look for the declaration and show its file and line. |
+| **`Find count_items`** | Look for an identifier in the code. Use backticks for a plain name, as in **`` Find `total` ``**. |
 | **`Find files containing checkout`** | Search committed text for the word `checkout`. |
 | **`Read src/cart.py`** | Display a page of committed source. Use **`/more`** to continue or **`/read src/cart.py:42`** to jump to line 42. |
 | **`Preview a fix for src/cart.py`** | Show the proposed request and token estimate locally in the selected project. |
@@ -118,7 +119,11 @@ You can describe an edit directly in English or Portuguese. Use a project you ar
 
 When you start at home, discovery checks common development folders such as `Projects`, `repos`, `src` and `source/repos`. It checks one level of children using Git markers. An ANACONDA request also checks the package files and the checkout containing the running installation. A similarly named folder alone is insufficient. For a project elsewhere, use **`/repo PATH`**.
 
-The console shows up to 50 choices at once. Numbers refer to the list you just saw. Choosing a project this way leaves chat sources off when switching projects. If you start outside Git, a successful search or read remembers the checkout for follow-up requests and **`/read`**. It leaves the active chat unchanged. **`/clear`** forgets that temporary choice. Use **`/repo PATH`** to select a checkout for all repository commands and **`/context`** to check chat sources.
+The console shows up to 50 choices at once. Numbers refer to the list you just saw. Choosing a different project by number leaves chat sources off.
+
+If you start outside Git, a successful search, read or local preview remembers the checkout for follow-up requests, **`/index`**, **`/search`**, **`/read`**, **`/more`** and **`/implement`**. Try **`/scope src`** to focus on one directory or **`/scope .`** to return to the root when permitted. This temporary scope also limits patch requests and previews. It leaves your chat history and chat sources unchanged.
+
+Use **`/clear`** to forget a temporary checkout and its scope. Use **`/repo PATH`** to select a checkout for all repository commands and **`/context`** to check chat sources. When a patch passes validation, ANACONDA selects its checkout so **`/test`** and **`/apply`** refer to the right project.
 
 ANACONDA uses the selected scope and repository policy. It reads the committed version at `HEAD`, ignoring uncommitted edits. Explicit paths take priority. Otherwise it compares filenames and can search for declarations or text. A numbered prompt lets you resolve ambiguous matches. Quote paths that contain spaces, as in **`Read "src/line items.py"`**.
 

@@ -303,7 +303,9 @@ def _implement(session, options: _Request, authorized: bool, *,
                initial_project: tuple[str | None, str] | None = None) -> None:
     validate_settings(session.provider, session.model, session.blue, None)
     repair_options = {"repair_id": options.repair_id} if options.repair_id else {}
-    preparation = implementation.prepare(session.repo, session.scope, session.data_dir, options.request, options.tests,
+    location = session.lookup_repository(announce=False)
+    preparation = implementation.prepare(location, session.lookup_scope(location), session.data_dir,
+                                         options.request, options.tests,
                                          include_config=session.include_config, target_paths=options.target_paths,
                                          new_files=options.new_files, preview=options.preview, **repair_options)
     if initial_project is not None:
@@ -341,6 +343,12 @@ def offer_patch(session, preparation: implementation.Preparation, *,
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir, **extra)
     _show_result(result)
+    if result.state == "VALIDADO" and preparation.location != session.repo:
+        # Follow-up /test and /apply must review this checkout without enabling new chat sources.
+        use_sources = session.use_sources
+        session.select_repository(preparation.location, session.lookup_scope(preparation.location))
+        session.use_sources = use_sources
+        emit(Field("Selected repository", _safe(display_path(str(preparation.location)))))
     if result.state == "REJEITADO" and session.one_shot:
         raise ValueError(f"Patch {result.patch_id} REJECTED. See anaconda patches {result.patch_id}.")
     return result

@@ -270,8 +270,8 @@ def _cli_alias(words: list[str] | None) -> list[str] | None:
         # Let the console parser distinguish "skills off" from "skills available for testing?".
         if english_alias(words[0]) == "/skills" and not _argument_like(words[1]):
             return words
-        if english_alias(words[0]) or command_name(words[0]) == "/criar" or (command_name(words[0]) in COMMANDS and all(
-                _argument_like(word) for word in words[1:])):
+        if (english_alias(words[0]) or command_name(words[0]) in {"/criar", "/implementar", "/buscar"}
+                or (command_name(words[0]) in COMMANDS and all(_argument_like(word) for word in words[1:]))):
             return ["/" + words[0], *words[1:]]
     return words
 

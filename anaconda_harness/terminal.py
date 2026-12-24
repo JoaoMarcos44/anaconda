@@ -106,6 +106,7 @@ class Session:
     choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
     local_checkout: Path | None = field(default=None, init=False, repr=False, compare=False)
+    local_scope: str | None = field(default=None, init=False, repr=False, compare=False)
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
     model_windows: dict[str, tuple[int | None, int | None]] = field(default_factory=dict, init=False, repr=False, compare=False)
     budget: int = 32_000
@@ -233,14 +234,33 @@ class Session:
             options.append(f"--case-id={self.investigation_id}")
         return options
 
-    def clear_navigation(self):
-        self.local_checkout = None
+    def clear_index(self):
         self.paths = ()
         self.indexed_directory = "."
+
+    def clear_navigation(self):
+        self.local_checkout = None
+        self.local_scope = None
+        self.clear_index()
         self.page = None
         self.slice_line = None
         self.ast_cache = AstCache()
         self.lookup_cache = LookupCache()
+
+    def lookup_repository(self, *, announce: bool = True) -> Path:
+        """Resolve local follow-ups without changing the repository used by chat."""
+        if self.local_checkout is None:
+            return self.repo
+        from .development_flow import check_checkout
+        check_checkout(self.local_checkout)
+        if announce:
+            emit(Field("Repository", _path_label(self.local_checkout)))
+        return self.local_checkout
+
+    def lookup_scope(self, location: Path) -> str:
+        if location == self.local_checkout and self.local_scope is not None:
+            return self.local_scope
+        return self.scope
 
     def read_page(self, path: str, previous=None, *, location: Path | None = None,
                   expected_commit: str | None = None):
@@ -251,17 +271,17 @@ class Session:
             expected_commit = previous["commit"]
         else:
             path, requested_line = _read_reference(path)
-            if location is None and self.local_checkout is not None:
-                location = self.local_checkout
-                emit(Field("Repository", _path_label(location)))
             start = requested_line if requested_line is not None else 1
             if requested_line is not None and not self.one_shot and _rich():
                 start = max(1, requested_line - _CONTEXT_BEFORE)
-        if location is not None and location != self.repo and (previous or not expected_commit):
+        if location is None and not previous:
+            location = self.lookup_repository()
+        elif location is not None and location != self.repo and (previous or not expected_commit):
             from .development_flow import check_checkout
             check_checkout(location)
+        location = location or self.repo
         try:
-            result = read_source(location or self.repo, self.scope, path, self.data_dir, start=start,
+            result = read_source(location, self.lookup_scope(location), path, self.data_dir, start=start,
                                  include_config=self.include_config, tabs=_TAB, cache=self.lookup_cache,
                                  expected_commit=expected_commit)
         except RevisionChanged:
@@ -294,7 +314,7 @@ class Session:
             self.page = None
         else:
             self.page = {key: result[key] for key in ("commit", "path", "next_line")}
-            if location is not None and location != self.repo:
+            if location != self.repo:
                 self.page["location"] = location
             next_line = result["next_line"]
             if self.one_shot:
@@ -308,15 +328,15 @@ class Session:
     def view(self, command, filters=()):
         flags = {"/indexar": "--index", "/cobertura": "--index",
                  "/privacidade": "--privacy", "/politica": "--policy"}
-        options = [f"--repo={self.repo}", f"--scope={self.scope}", *filters]
-        if command == "/privacidade":
-            options.extend(self.review_options())
-        waiting = {"/indexar": "Indexing the local commit", "/cobertura": "Conferindo a cobertura de envio"}
         refresh_index = flags[command] == "--index"
         if refresh_index:
             # A failed refresh must not leave suggestions from an older commit or policy.
-            self.paths = ()
-            self.indexed_directory = "."
+            self.clear_index()
+        location = self.lookup_repository() if command == "/indexar" else self.repo
+        options = [f"--repo={location}", f"--scope={self.lookup_scope(location)}", *filters]
+        if command == "/privacidade":
+            options.extend(self.review_options())
+        waiting = {"/indexar": "Indexing the local commit", "/cobertura": "Conferindo a cobertura de envio"}
         with _working(waiting[command]) if command in waiting else nullcontext():
             result = self.run_cli([*options, flags[command], "--authorized"])
         if result is None:

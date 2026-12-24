@@ -174,10 +174,17 @@ def show_help(topic: str, active: str | None) -> None:
         if key == "/repo":
             emit(_entry("List local repositories", "Look in nearby development folders."),
                  Line("Type a number and press Enter to select a project. Press Enter alone to cancel."),
-                 Line("A numbered selection does not turn on chat sources. Use /context to check.", "muted"))
+                 Line("A numbered selection does not turn on chat sources. Use /context to check.", "muted"),
+                 Line("After a search from home, /index, /search and /read reuse the checkout."),
+                 Line("Use /clear to forget a temporary checkout.", "muted"))
+        if key == "/scope":
+            emit(_entry("/scope src", "Limit the next lookup to a directory or file at HEAD."),
+                 _entry("/scope .", "Return to the repository root when allowed."),
+                 Line("A temporary checkout keeps its own scope without changing chat sources.", "muted"))
         if key == "/search":
             emit(_entry("Find files related to cart", "Look for matching modules and tests."),
                  _entry("Where is total defined?", "Search for a declaration and show its line."),
+                 _entry("Find count_items", "Look for a code identifier across local batches."),
                  _entry("Find files containing checkout", "Look for the word in committed text."),
                  _entry("/scope PATH", "Narrow the search when results are partial."))
         if key == "/read":
