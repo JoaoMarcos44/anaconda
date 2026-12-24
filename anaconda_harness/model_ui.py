@@ -42,7 +42,7 @@ def show_models(session):
         if not listed:
             blocks.append(Note("The selected ID is not in this catalog. Choose a listed model or use /model ID.", "info"))
         blocks.extend((Title("Models and reasoning levels", note="* selected" if listed else "", level=2),
-                       Commands(tuple(rows), column=23, stack=True)))
+                       Commands(tuple(rows), column=23, stack=True, data=True)))
         if choosing:
             blocks.append(Line("Use /model N LEVEL to set effort or /context-window to check limits.", "muted"))
         else:

@@ -9,12 +9,14 @@ import sys
 
 from . import console_ui, implementation, motion, theme
 from .display import Cancelled, readable, safe_text as _safe
+from .i18n import tr
 from .ledger import patch_record, patches
 from .model_ui import effort_blocks
 from .patch_prompt import build_request
 from .privacy import display_path
 from .review import DESTINATIONS, validate_settings
 from .snapshot import repository_root
+from .terminal_views import _when
 from .theme import Field, Item, Line, Note, Spans, Title, emit
 
 
@@ -351,8 +353,7 @@ def offer_patch(session, preparation: implementation.Preparation, *,
             emit(Note("Repository policy blocks sending to the provider.", "warn"))
         emit(Note("Nothing was sent, executed or applied.", "info"))
         return None
-    if not authorized and console_ui.ask("Send this patch request? Type yes to send (Enter cancels): "
-                                         ).strip().casefold() not in {"yes", "sim"}:
+    if not authorized and not console_ui.agreed("Send this patch request? Type yes to send (Enter cancels): "):
         raise Cancelled("Cancelled. Nothing was sent.")
     with _working(f"Requesting patch from {DESTINATIONS[session.provider]}"):
         extra = {"effort": session.effort} if session.effort else {}
@@ -384,7 +385,7 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> 
               " and, if they pass, apply the patch (without a commit)")
     question = ("Review the diff above. Run the candidate tests with your local authority"
                 f"{action}? Type yes to continue (Enter cancels): ")
-    if console_ui.ask(question).strip().casefold() not in {"yes", "sim"}:
+    if not console_ui.agreed(question):
         raise Cancelled("Cancelled. Nothing was applied.")
     answer = console_ui.ask("Type the short patch ID to confirm (Enter cancels): ").strip()
     if not answer:
@@ -394,8 +395,13 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> 
 
 
 def _last_check(check: dict) -> Field:
-    base = f"base {check['base']} · " if check["base"] is not None else ""
-    return Field("Last local check", f"{_safe(check['em'])} · {base}candidate {check['candidato']}")
+    """When the reviewed tests ran here, and how each side ended (the new test must fail on the base)."""
+    dot = f" {theme.glyph('dot', theme.mode())} "
+    parts = [_when(check["em"])]
+    for code, place in ((check["base"], "on the base"), (check["candidato"], "with the patch")):
+        if code is not None:
+            parts.append(tr(f"passed {place}" if code == 0 else f"failed {place} (exit code {code})"))
+    return Field("Last local check", dot.join(parts))
 
 
 def _inspect(session, arg: str) -> None:
@@ -404,17 +410,18 @@ def _inspect(session, arg: str) -> None:
     record = patch_record(session.data_dir, patch_id)
     outcomes = record["desfechos"] or {}
     receipt = record["recibo_provedor"] or {}
-    emit(*_patch_title(patch_id, record["estado"]), Field("Base commit", record["commit_base"]))
+    blocks = [*_patch_title(patch_id, record["estado"]), Field("Base commit", record["commit_base"])]
     if receipt.get("requested_model"):
-        emit(Field("Requested model", _safe(receipt["requested_model"])))
+        blocks.append(Field("Requested model", _safe(receipt["requested_model"])))
     if receipt.get("requested_reasoning_effort"):
-        emit(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
+        blocks.append(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
     if record["motivo"]:
-        emit(Field("Reason", _safe(record["motivo"])))
+        blocks.append(Field("Reason", _safe(record["motivo"])))
     if previous := outcomes.get("corrige"):
-        emit(Field("Repairs proposal", _safe(previous)))
+        blocks.append(Field("Repairs proposal", _safe(previous)))
     if check := outcomes.get("ultima_verificacao"):
-        emit(_last_check(check))
+        blocks.append(_last_check(check))
+    emit(*blocks)  # together, so that the values share one column
     if diff := outcomes.get("diff"):
         emit(Title("Recorded diff", note=_diff_summary(_lines(diff)), level=2))
         _show_diff(diff)
@@ -431,24 +438,27 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     record, diff = implementation.validated_diff(session.data_dir, patch_id)
     head = implementation._head(repository_root(session.repo))
     if _rich():
-        emit(*_patch_title(patch_id, record["estado"]), Field("Base commit", _safe(record["commit_base"])),
-             Field("HEAD", _safe(head), tone="" if head == record["commit_base"] else "error"))
+        blocks = [*_patch_title(patch_id, record["estado"]), Field("Base commit", _safe(record["commit_base"])),
+                  Field("HEAD", _safe(head), tone="" if head == record["commit_base"] else "error")]
     else:
-        emit(Title(f"Patch {patch_id} · short ID {implementation.short_id(patch_id)} · base {record['commit_base']}"
-                   f" · HEAD {head}"))
+        blocks = [Title(f"Patch {patch_id} · short ID {implementation.short_id(patch_id)} · base {record['commit_base']}"
+                        f" · HEAD {head}")]
     if head != record["commit_base"]:
+        emit(*blocks)
         raise ValueError("HEAD changed since validation. Revalidate with /implement before applying. "
                          "Nothing was applied.")
     outcomes = record["desfechos"] or {}
     if test_only and "testes_solicitados" not in outcomes:
+        emit(*blocks)
         raise ValueError("This patch does not contain a test plan from /implement. Nothing was executed.")
     if check := outcomes.get("ultima_verificacao"):
-        emit(_last_check(check), Note("Tests will be repeated after confirmation.", "info"))
+        blocks += [_last_check(check), Note("Tests will be repeated after confirmation.", "info")]
     elif tests := outcomes.get("testes"):
-        emit(Field("Tests during validation", f"exit code {tests.get('codigo')} · "
-                                          f"{_safe(' '.join(tests.get('comando', [])[3:]))}"))
+        blocks.append(Field("Tests during validation", f"exit code {tests.get('codigo')} · "
+                                                   f"{_safe(' '.join(tests.get('comando', [])[3:]))}"))
     else:
-        emit(Note("Tests: awaiting diff review; no candidate code has been executed.", "info"))
+        blocks.append(Note("Tests: awaiting diff review; no candidate code has been executed.", "info"))
+    emit(*blocks)
     if _rich():
         emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
     _show_diff(diff)
@@ -465,7 +475,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         if implementation.failed_on_base_and_candidate(verification):
             command = "anaconda implement" if session.one_shot else "/implement"
             next_step = f"{command} --preview --repair={implementation.short_id(patch_id)} REQUEST."
-        raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(reasons)
+        raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(map(tr, reasons))
                          + ". Next: " + next_step)
     if tests_reviewed := verification.get("testes"):
         note = _situation(tests_reviewed)
@@ -512,12 +522,12 @@ def _undo_blocks(changed: list[str], new: list[str]) -> list:
 def _card(r: dict) -> list:
     """Rich /patches: ``curto  ESTADO  data hora  arquivos``, then the full ID (and the reason) in muted."""
     blocks = [Spans((("accent", f"{implementation.short_id(r['id'])}  "), (_STATES.get(r["estado"], ""),
-                     f"{_safe(_STATE_LABELS.get(r['estado'], r['estado'])):<10}  "),
-                    ("muted", f"{_safe(r['criado_em'][:16]).replace('T', ' ')}  "),
+                     f"{tr(_safe(_STATE_LABELS.get(r['estado'], r['estado']))):<10}  "),
+                    ("muted", f"{_when(r['criado_em'])}  "),
                      ("", _safe(", ".join(r["arquivos"])))), hang=4),
               Line(f"  {_safe(r['id'])}", "muted")]
     if r["motivo"]:
-        blocks.append(Spans((("muted", f"  {_safe(_cutoff(r['motivo'], _REASON))}"),), hang=2, data=True))
+        blocks.append(Spans((("muted", f"  {_safe(_cutoff(tr(r['motivo']), _REASON))}"),), hang=2, data=True))
     return blocks
 
 
@@ -531,10 +541,10 @@ def _list(session) -> None:
                  *(block for number, r in enumerate(records) for block in ([Line("")] if number else []) + _card(r)))
         return
     emit(*(Spans((("accent", f"{implementation.short_id(r['id'])}  "), ("muted", f"{r['id']}  "),
-                  (_STATES.get(r["estado"], ""), f"{_STATE_LABELS.get(r['estado'], r['estado']):<10} "),
-                  ("muted", f"{r['criado_em'][:19]}  "),
+                  (_STATES.get(r["estado"], ""), f"{tr(_STATE_LABELS.get(r['estado'], r['estado'])):<10} "),
+                  ("muted", f"{_when(r['criado_em'])}  "),
                   ("", _safe(", ".join(r["arquivos"]))),
-                  ("muted", f" · {_safe(_cutoff(r['motivo'], _REASON))}" if r["motivo"] else "")), hang=2)
+                  ("muted", f" · {_safe(_cutoff(tr(r['motivo']), _REASON))}" if r["motivo"] else "")), hang=2)
            for r in records))
 
 

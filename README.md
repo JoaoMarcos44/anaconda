@@ -29,7 +29,7 @@ Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the s
 
 The model answers in the language of your question, whatever it is. A formal review has no question, so it follows the interface language.
 
-The console, the errors and `--help` appear in Portuguese on a Portuguese system and in English elsewhere. Use **`/language pt`**, **`/language en`** or **`/language auto`** during a session, or set `ANACONDA_LANG` to `pt`, `en` or `auto`. JSON output and exported files stay the same. Every command works in both languages.
+The console, the errors and `--help` appear in Portuguese on a Portuguese system and in English elsewhere. Use **`/language pt`**, **`/language en`** or **`/language auto`** during a session, or set `ANACONDA_LANG` to `pt`, `en` or `auto`. JSON output and exported files do not change with the language. Every command works in both languages.
 
 ## English command shortcuts
 

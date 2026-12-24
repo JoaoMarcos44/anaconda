@@ -70,7 +70,7 @@ COMMANDS = {
     "/exportar": ("[AUDIT_ID [ARQUIVO]]", "gravar o relatório e as decisões em Markdown"),
     "/lentes": ("[auto|off|cobertura]", "listar lentes, aplicar as sugeridas pelo escopo ou ver a cobertura do catálogo"),
     "/investigar": ("CLASSE [criar]", "aplicar a lente de CWE-n, CAPEC-n, VRT ou família (off desativa); detalhes mostra o texto completo; criar registra a hipótese para um humano"),
-    "/classificar": ("FINDING_ID CLASSE", "rotular um achado salvo com uma classe CWE, CAPEC ou VRT do catálogo"),
+    "/classificar": ("FINDING_ID CLASSE", "rotular um achado salvo com uma classe CWE, CAPEC ou VRT do catálogo (aceita o ID curto)"),
     "/criar": ("NOME [PEDIDO]", "criar um projeto Python em pasta nova com Git e testes. Use --previa para planejar"),
     "/implementar": ("TEXTO", "pedir um patch ao modelo (prefixo opcional --testes=CAMINHO) e validar o diff sem executá-lo"),
     "/testar": ("PATCH_ID", "revisar e testar um patch em uma cópia descartável sem aplicar no projeto"),
@@ -395,6 +395,16 @@ _PORTUGUESE_COMMANDS = {
 def portuguese_name(name: str) -> str:
     """The spelling that Portuguese screens show for a command. Every spelling keeps working."""
     return _PORTUGUESE_COMMANDS.get(name, name)
+
+
+def english_name(name: str) -> str:
+    """The spelling that English screens show for a command."""
+    if name in ENGLISH_HELP or name in FOCUS_COMMANDS:
+        return name
+    target = command_name(name)
+    if target == "/analisar":  # two English names share it
+        return "/forensics" if name == "/forense" else "/analyze"
+    return next((key for key in ENGLISH_HELP if command_name(key) == target), name)
 
 
 def _without_accents(text: str) -> str:

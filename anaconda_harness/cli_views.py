@@ -14,6 +14,8 @@ import unicodedata
 
 from . import theme
 from .display import safe_text
+from .i18n import tr, word
+from .report_ui import severity as severity_label
 
 _ESCAPED_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 
@@ -119,7 +121,7 @@ def doctor_blocks(report: dict, m: theme.Mode) -> list:
     for name, item in (report.get("providers") or {}).items():
         cli = bool(item.get("cli_available"))
         checksum = "checksum configurado" if item.get("checksum_configured") else "checksum não configurado"
-        blocks.append(theme.Field(name, f"CLI {'disponível' if cli else 'não encontrada'}{dot}{checksum}",
+        blocks.append(theme.Field(name, tr(f"CLI {'disponível' if cli else 'não encontrada'}") + dot + tr(checksum),
                                   indent="  ", tone="ok" if cli else "error"))
         capabilities = item.get("capabilities") or {}
         for key, title in _CAPABILITIES:
@@ -128,9 +130,9 @@ def doctor_blocks(report: dict, m: theme.Mode) -> list:
                 continue
             supported = bool(capability.get("supported"))
             identity = capability.get("identity_check")
-            value = ("suportada" if supported else "não suportada") + (
-                f"{dot}identidade {_IDENTITY.get(identity, identity)}" if identity else "")
-            blocks.append(theme.Field(title, value, indent="    ", tone="ok" if supported else "warn"))
+            value = word("suportada" if supported else "não suportada") + (
+                f"{dot}{tr(f'identidade {_IDENTITY.get(identity, identity)}')}" if identity else "")
+            blocks.append(theme.Field(word(title) if title == "conversa" else title, value, indent="    ", tone="ok" if supported else "warn"))
             if capability.get("reason"):
                 blocks.append(_reason(capability["reason"]))
     return blocks
@@ -156,14 +158,15 @@ def print_skills(skills: dict, stream=None) -> None:
 
 # ---------------------------------------------------------------- rules
 
-_SEVERITY = {"HIGH": "alta", "MEDIUM": "média", "LOW": "baixa"}
+_RULE_SEVERITIES = ("HIGH", "MEDIUM", "LOW")
 
 
 def rules_blocks(rules: list) -> list:
     """``ANA101  Valor padrão mutável  (média)``, the recommendation muted below."""
     blocks: list = [theme.Title("Regras locais", note="análise sem enviar nada", lead=False)]
     for rule in rules:
-        severity = _SEVERITY.get(rule.get("severity"), rule.get("severity"))
+        severity = rule.get("severity")
+        severity = severity_label(severity)[0] if severity in _RULE_SEVERITIES else severity
         blocks.append(theme.Spans((("", "  "), ("accent", safe_text(rule.get("id"))), ("", "  "),
                                    ("title", safe_text(rule.get("name"))), ("muted", f"  ({safe_text(severity)})")),
                                   hang=4))

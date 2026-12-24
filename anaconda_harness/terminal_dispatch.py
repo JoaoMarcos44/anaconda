@@ -13,7 +13,7 @@ from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
-from .i18n import choose, language
+from .i18n import choose, language, say, tr, word
 from .inspection import repository_report
 from .languages import filter_argument
 from .local_tools import benchmark, benchmark_cases
@@ -172,19 +172,19 @@ def _architecture(session: Session):
     if _rich():
         _show_architecture(graph)
     else:
-        print(f"\nArquitetura · {_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}")
+        print(f"\n{tr('Arquitetura')} · {_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}")
         for directory in graph["directories"]:
-            print(f"  {_path_label(directory['path'])}  ({directory['direct_files']} arquivos diretos)")
-        print("Dependências Python")
+            print(tr(f"  {_path_label(directory['path'])}  ({directory['direct_files']} arquivos diretos)"))
+        print(tr("Dependências Python"))
         for edge in graph["edges"]:
             print(f"  {_safe(edge['source'])} → {_safe(edge['target'])}")
-        print("Componentes em ordem de dependência")
+        print(tr("Componentes em ordem de dependência"))
         _fields(graph["topology"]["dependency_order"])
-        print("Dependências circulares")
+        print(tr("Dependências circulares"))
         _fields(graph["topology"]["cycles"])
     coverage = dict(graph["coverage"])
     coverage["skipped"] = ({_skip_label(reason): number for reason, number in coverage["skipped"].items()}
-                           or "nenhum") if "skipped" in coverage else "nenhum"
+                           or word("nenhum")) if "skipped" in coverage else word("nenhum")
     limitations = [_safe(text).replace("constam em skipped", "constam em Omitidos") for text in graph["limitations"]]
     _fields({"coverage": coverage, "limitations": limitations})
 
@@ -233,21 +233,21 @@ def _resume(session: Session):
         emit(Line(f"Use /mais para continuar na linha {session.page['next_line']}.", "muted"))
     if session.investigation_id:
         from .investigation_ui import status_label
-        print(f"Caso: {_safe(session.investigation_id)} · situação: {status_label(saved['investigation_status'])} · "
-              f"desatualizado: {'sim' if saved['investigation_stale'] else 'não'}")
+        say(f"Caso: {_safe(session.investigation_id)} · situação: {status_label(saved['investigation_status'])} · "
+              f"desatualizado: {word('sim' if saved['investigation_stale'] else 'não')}")
         if saved["investigation_stale"]:
             reasons = saved["investigation_stale_reasons"]
             changed = [label for key, label in (("commit", "commit"), ("policy", "política")) if key in reasons]
             emit(Note(f"Divergência de {' e '.join(changed)}. Confira /caso antes de usar a ação anterior.",
                       "warn"))
         elif saved["investigation_status"] == "completed":
-            print(f"Motivo da conclusão: {_safe(saved['investigation_completion_reason'] or 'Não registrado.')}")
+            say(f"Motivo da conclusão: {_safe(saved['investigation_completion_reason'] or 'Não registrado.')}")
         elif saved["investigation_status"] in {"active", "paused"}:
-            print(f"Hipótese: {_safe(saved['investigation_hypothesis'] or 'não registrada')}")
-            print(f"Próxima ação: {_safe(saved['investigation_next_action'] or 'não registrada')}")
+            say(f"Hipótese: {_safe(saved['investigation_hypothesis'] or 'não registrada')}")
+            say(f"Próxima ação: {_safe(saved['investigation_next_action'] or 'não registrada')}")
     if session.slice_line is not None:
-        print(f"Fatia de contexto na linha {session.slice_line}.")
-    print(f"Destino: {DESTINATIONS[session.provider]} · Foco: {session.skill or 'geral'}")
+        say(f"Fatia de contexto na linha {session.slice_line}.")
+    say(f"Destino: {DESTINATIONS[session.provider]} · Foco: {session.skill or word('geral')}")
     _show_program(session.blue)
     if saved["stale"]:
         emit(Note("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.", "warn"))

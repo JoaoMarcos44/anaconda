@@ -33,10 +33,10 @@ from .engineering_context import is_test_path, valid_test_target
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS,
                        PORTUGUESE_NAMES, SKILL_HINTS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command, portuguese_name,
-                       rsi_shell_action, search_selector, shown_description, shown_param)
+                       english_name, rsi_shell_action, search_selector, shown_description, shown_param)
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
                             idle_toolbar, welcome_actions, welcome_path)
-from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage
+from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
 from ._syntax.outline import supports_definitions, supports_imports
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
@@ -647,11 +647,9 @@ class _ConsoleUI:
         if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
             key = alias or name
             param = ENGLISH_COMMANDS[alias][1] if alias else shown_param(name)
-            english = alias and language() != "pt"
-            hint = ("Run /index to complete paths with Tab" if english
-                    else "Tab completa caminhos depois de /indexar")
+            hint = tr("Run /index to complete paths with Tab" if alias else "Tab completa caminhos depois de /indexar")
             if get_cwidth(f" {key} {param} · {hint} ") > width:
-                hint = "Tab after /index" if english else "Tab após /indexar"
+                hint = tr("Tab after /index" if alias else "Tab após /indexar")
             return bar([(1, [("class:bottom-toolbar.key", key), ("", " " + param)]),
                          (2, [("", hint)])], width)
         if alias or name in COMMANDS:
@@ -663,6 +661,8 @@ class _ConsoleUI:
                 param, description = ENGLISH_HELP[key]
             else:
                 param, description = shown_param(name), shown_description(name)
+                if language() == "en":
+                    param, description = ENGLISH_HELP[english_name(name)]
             parts = [("", " "), ("class:bottom-toolbar.key", _safe(key))]
             if param:
                 parts.append(("", " " + _safe(param)))
@@ -675,11 +675,11 @@ class _ConsoleUI:
                     if get_cwidth(key) + 1 > width:
                         return fit_fragments([("class:bottom-toolbar.key", "/skill" if name == "/skill" else "/help")], width)
                     return fit_fragments(parts[:2], width)
-                return bar([(1, [("", tr("Usage") if english else "Uso")]),
+                return bar([(1, [("", tr("Usage" if english else "Uso"))]),
                              (2, [("class:bottom-toolbar.key", topic)])], width)
             hints = [("", _safe(tr(description)))]
             if name == "/orcamento":
-                unit = "UTF-8 bytes" if alias and language() != "pt" else "bytes UTF-8"
+                unit = tr("UTF-8 bytes" if alias else "bytes UTF-8")
                 preview = "preview TEXT" if alias else "prever TEXTO"
                 hints += [("", f"{unit} · {preview}"), ("", unit)]
             elif name in _PATH_COMMANDS and self._completer.paths:
@@ -697,11 +697,11 @@ class _ConsoleUI:
                      ("", tr("sign in or check login status") + " ")]
         elif name in {"/rsi", "/anaconda"} and (action := rsi_shell_action(name, text[len(words[0]):])):
             parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
-                     ("", "execute no terminal ")]
+                     ("", tr("execute no terminal") + " ")]
         elif name and text.startswith(("/", "-")):
             matches = self._completer.matching_commands(name)
             if matches:
-                action = " complete" if matches[0] in ENGLISH_TOPICS and language() != "pt" else " completar"
+                action = " " + word("complete" if matches[0] in ENGLISH_TOPICS else "completar")
                 parts = [("", " "), ("class:bottom-toolbar.key", "Tab"), ("", action), sep,
                          ("", _safe("  ".join(matches[:4])) + " ")]
             else:
@@ -944,6 +944,11 @@ def ask(prompt: str) -> str:
     if _ACTIVE is not None:
         return _ACTIVE.confirm(prompt)
     return input(prompt)
+
+
+def agreed(prompt: str) -> bool:
+    """Whether the person typed the word that the prompt asks for, in either language."""
+    return ask(prompt).strip().casefold() in {"yes", "sim"}
 
 
 def interactive_terminal() -> bool:

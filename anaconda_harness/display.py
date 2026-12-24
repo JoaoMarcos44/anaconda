@@ -188,11 +188,11 @@ _FILE_ERRORS = {errno.ENOENT: "File not found", errno.EACCES: "Permission denied
 
 
 def human_error(text: str, **options) -> str:
-    """The message people read for an error, in the interface language (see ``_human_error``)."""
-    return tr(_human_error(text, **options))
+    """The message people read for an error, in the interface language (see ``source_error``)."""
+    return tr(source_error(text, **options))
 
 
-def _human_error(text: str, *, console: bool, repo=None, conversation: bool = False, in_doctor: bool = False,
+def source_error(text: str, *, console: bool, repo=None, conversation: bool = False, in_doctor: bool = False,
                  context: ErrorContext | None = None) -> str:
     """Presentation of an error message: Portuguese for Git's, and the next step where it was typed.
 

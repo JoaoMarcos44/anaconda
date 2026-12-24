@@ -14,13 +14,18 @@ from anaconda_harness.commands import parse_command
 from anaconda_harness.display import human_error
 
 PACKAGE = Path(i18n.__file__).parent
-CATALOGUE = json.loads((PACKAGE / "ui_pt.json").read_text(encoding="utf-8"))
+CATALOGUES = {name: json.loads((PACKAGE / f"ui_{name}.json").read_text(encoding="utf-8")) for name in i18n.LANGUAGES}
 _HOLE = re.compile(r"\{#?\}")
 
 
 @pytest.fixture
 def portuguese(monkeypatch):
     monkeypatch.setenv(i18n.ENVIRONMENT, "pt")
+
+
+@pytest.fixture
+def english(monkeypatch):
+    monkeypatch.setenv(i18n.ENVIRONMENT, "en")
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +58,7 @@ def test_the_language_follows_the_choice_then_the_system(monkeypatch, variables,
     assert (i18n.language(), i18n.reply_language()) == (interface, reply)
 
 
-def test_the_session_command_changes_the_interface_and_reports_it(capsys):
+def test_the_session_command_changes_the_interface_and_reports_it(monkeypatch, capsys):
     from anaconda_harness import terminal
 
     session = terminal.Session()
@@ -63,8 +68,9 @@ def test_the_session_command_changes_the_interface_and_reports_it(capsys):
     assert "O modelo responde no idioma da sua pergunta." in capsys.readouterr().out
     session.execute("/idioma en")
     assert "Interface language: English" in capsys.readouterr().out
-    with pytest.raises(ValueError, match="Use /idioma"):
-        session.execute("/idioma klingon")
+    for unknown in ("klingon", "source"):
+        with pytest.raises(ValueError, match="Use /idioma"):
+            session.execute(f"/idioma {unknown}")
     assert i18n.language() == "en"
 
 
@@ -81,8 +87,9 @@ def test_a_formal_review_writes_in_the_operator_language(monkeypatch):
 # ---------------------------------------------------------------- the catalogue
 
 
-def test_catalogue_entries_keep_their_holes_and_never_match_plain_data():
-    for source, target in CATALOGUE.items():
+@pytest.mark.parametrize("name", i18n.LANGUAGES)
+def test_catalogue_entries_keep_their_holes_and_never_match_plain_data(name):
+    for source, target in CATALOGUES[name].items():
         holes = len(_HOLE.findall(source))
         assert {int(number) for number in re.findall(r"\{(\d+)\}", target)} == set(range(holes)), source
         assert target.format(*["x"] * holes)
@@ -91,13 +98,15 @@ def test_catalogue_entries_keep_their_holes_and_never_match_plain_data():
         assert re.search(r"[A-Za-z]{2}", _HOLE.sub("", source)), source
 
 
-def test_catalogue_commands_exist_and_use_their_portuguese_name():
+def test_catalogue_commands_exist_and_use_the_name_of_their_language():
     known = {*commands.COMMANDS, *commands.ENGLISH_COMMANDS, *commands.ENGLISH_HELP, *commands.SHORTCUTS,
              *commands.PORTUGUESE_NAMES.values(), *commands.FOCUS_COMMANDS}
-    for source, target in CATALOGUE.items():
-        for name in re.findall(r"(?<![\w/.<])/[a-z-]+", target):
-            assert name in known, (name, target)
-            assert commands.portuguese_name(name) == name, (name, target)
+    for language, named in (("pt", commands.portuguese_name), ("en", commands.english_name)):
+        for target in CATALOGUES[language].values():
+            for name in re.findall(r"(?<![\w/.<}])/[a-z-]+", target):
+                if name != "/usr":
+                    assert name in known, (name, target)
+                    assert named(name) == name, (name, target)
 
 
 _CALLS = {"Title", "Line", "Field", "Note", "Item", "ask", "_ask", "_working", "_entry", "announce", "activity", "Completion",
@@ -107,10 +116,11 @@ _ENGLISH = re.compile(r"\b(the|of|to|is|are|not|no|with|for|from|this|that|your|
 _PORTUGUESE = re.compile(r"[ãõçáéíóúâêôà]|\b(para|uma?|com|os|as|do|da|dos|das|na|em|por|sem|nenhum|nada|foi|ou|que|se|"
                          r"mais|arquivos?|linhas?|digite|escopo|exigem?|falha|aspas|exemplo)\b", re.I)
 # Command-line tools with their own output, and text for another program.
-_SEPARATE = {"rsi.py", "experiment.py", "experiment_purple.py", "purple_cli.py", "updater.py", "codex.py", "claude_code.py"}
+_SEPARATE = re.compile(r"(?:experiment|purple)\w*\.py|(?:audit_evaluation|paired_controls|lens_verifier)\.py")
 
 
-def _literals(tree):
+def _literals(path):
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     for node in ast.walk(tree):
         if isinstance(node, ast.JoinedStr):
@@ -128,30 +138,35 @@ def _literals(tree):
                 yield node.lineno, text
 
 
-def test_every_english_message_has_a_portuguese_one(portuguese):
-    """A new message in English needs an entry in ui_pt.json."""
+@pytest.mark.parametrize("language,own,other", [("pt", _ENGLISH, _PORTUGUESE), ("en", _PORTUGUESE, _ENGLISH)], ids=["pt", "en"])
+def test_every_message_has_a_translation(monkeypatch, language, own, other):
+    """A new message needs an entry in ui_pt.json when it is in English, and in ui_en.json when it is in Portuguese."""
+    monkeypatch.setenv(i18n.ENVIRONMENT, language)
     missing = []
     for path in sorted(PACKAGE.glob("*.py")):
-        if path.name in _SEPARATE:
+        if _SEPARATE.fullmatch(path.name):
             continue
-        for line, text in _literals(ast.parse(path.read_text(encoding="utf-8-sig"))):
-            if len(text) < 12 or len(_ENGLISH.findall(text)) <= len(_PORTUGUESE.findall(text)) or text.endswith(("from ", ": ", "\0")):
+        for line, text in _literals(path):
+            if len(text) < 12 or len(own.findall(text)) <= len(other.findall(text)) or text.endswith(("from ", ": ", "\0", "| ")):
                 continue
-            if text.startswith("\0 \0 "):
-                continue  # an error assembled from parts; test_errors_quote_the_portuguese_command covers those
-            samples = [text.replace("\0", value) for value in ("7", "x.py", "/analyze")]
+            if "\0 \0 " in text or "\0\0" in text or text.startswith("Use /"):
+                continue  # assembled from parts or syntax; test_errors_quote_the_command_of_the_language covers those
+            samples = [text.replace("\0", value) for value in ("7", "x.py", "/analyze", "bloqueia", "")]
             if all(i18n.tr(sample) == sample for sample in samples):
-                missing.append(f"{path.name}:{line}: {text}")
+                missing.append(f"{path.name}:{line}: {text!r}")
     assert not missing, "\n".join(missing)
 
 
-def test_every_counted_noun_has_a_portuguese_one(portuguese):
+_PORTUGUESE_NOUNS = ("arquivo", "condiç", "observaç", "pendente", "achado")
+
+
+def test_every_counted_noun_has_a_translation(monkeypatch):
     for path in sorted(PACKAGE.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_count" and len(node.args) == 3:
                 for number, noun in enumerate((node.args[1].value, node.args[2].value), 1):
-                    shown = i18n.tr(f"{number} {noun}")
-                    assert shown != f"{number} {noun}" or noun.startswith(("arquivo", "condiç", "observaç", "pendente")), noun
+                    monkeypatch.setenv(i18n.ENVIRONMENT, "en" if noun.startswith(_PORTUGUESE_NOUNS) else "pt")
+                    assert i18n.tr(f"{number} {noun}") != f"{number} {noun}", noun
 
 
 # ---------------------------------------------------------------- translation
@@ -182,8 +197,49 @@ def test_blocks_speak_portuguese_and_data_stays(portuguese, rich):
     assert "Context window" in shown and "Cancelled. Nothing was sent." in shown
 
 
-def test_english_keeps_the_source_text():
-    assert _shown(theme.Title("Context window"), theme.Field("Scope", "root")) == "\nContext window\nScope: root\n"
+def test_blocks_speak_english(english):
+    shown = _shown(theme.Title("Contexto off"), theme.Title("Plano offline"), theme.Field("Escopo", "."), theme.Field("Escopo", "src"),
+                   theme.Field("Citação", "Plano offline", data=True), theme.Commands((("/ler CAMINHO", "Plano offline"),)),
+                   theme.Note("Codex excedeu o limite de execução. Tente de novo; veja /diagnostico.", "error"), rich=True)
+    for text in ("Offline plan", "Scope  root", "Scope  src", "Quote  Plano offline", "/read PATH",
+                 "Codex exceeded the time limit. Try again or see /doctor."):
+        assert text in " ".join(shown.split("\n")).replace("   ", "  ") or text in shown, text
+
+
+def test_the_source_mode_of_the_tests_shows_the_texts_as_written(monkeypatch):
+    monkeypatch.setenv(i18n.ENVIRONMENT, "source")
+    assert _shown(theme.Title("Context window"), theme.Field("Escopo", ".")) == "\nContext window\nEscopo: .\n"
+
+
+def test_severities_states_and_counts_follow_the_language(monkeypatch):
+    from anaconda_harness import report_ui
+
+    findings = [{"severity": "HIGH"}, {"severity": "LOW"}, {"severity": "LOW"}]
+    for language, expected in (("pt", ("3 · 1 alto · 2 baixos", "alta", "em revisão", "em-revisao")),
+                               ("en", ("3 · 1 high · 2 low", "high", "under review", "under-review"))):
+        monkeypatch.setenv(i18n.ENVIRONMENT, language)
+        assert (report_ui.counts(findings), report_ui.severity("HIGH")[0], report_ui.state("UNDER_REVIEW"),
+                report_ui.state_word("UNDER_REVIEW")) == expected
+    for typed in ("em-revisao", "Em revisão", "under-review", "UNDER_REVIEW", "under review"):
+        assert report_ui.typed_state(typed) == "UNDER_REVIEW"
+    assert report_ui.typed_state("verified-by-a-person") == report_ui.typed_state("verificado por humano") == "HUMAN_VERIFIED"
+
+
+@pytest.mark.parametrize("answer,agrees", [("yes", True), ("sim", True), (" SIM ", True), ("y", False), ("", False), ("não", False)])
+def test_every_consent_accepts_both_languages(monkeypatch, answer, agrees):
+    from anaconda_harness import console_ui
+
+    monkeypatch.setattr(console_ui, "ask", lambda prompt: answer)
+    assert console_ui.agreed("Type yes to send: ") is agrees
+
+
+def test_a_missing_catalogue_leaves_the_source_texts(monkeypatch, tmp_path, english):
+    monkeypatch.setattr(i18n, "__file__", str(tmp_path / "i18n.py"))
+    i18n._catalogue.cache_clear()
+    try:
+        assert i18n.tr("Plano offline") == "Plano offline"
+    finally:
+        i18n._catalogue.cache_clear()
 
 
 @pytest.mark.parametrize("text", ["source", "files", "off", "/analyze", "/test", "src/Answer.py", "", "ação", "3 files",
@@ -192,13 +248,17 @@ def test_paths_and_words_of_the_operator_are_not_messages(portuguese, text):
     assert i18n.tr(text) in {text, "3 arquivos"}
 
 
-def test_errors_quote_the_portuguese_command(portuguese):
+def test_errors_quote_the_command_of_the_language(portuguese, monkeypatch):
     assert human_error("Use /implement [--preview] [--target=PATH] TEXT.", console=True) == (
         "Use /implementar [--previa] [--alvo=CAMINHO] TEXTO.")
     assert human_error("/cache takes no arguments. See /help cache.", console=True) == (
         "/cache não recebe argumentos. Veja /ajuda cache.")
     assert human_error("Use anaconda read PATH[:LINE].", console=False) == "Use anaconda ler CAMINHO[:LINHA]."
     assert human_error("[Errno 2] No such file or directory: 'a b.json'", console=True) == "Arquivo não encontrado: a b.json"
+    monkeypatch.setenv(i18n.ENVIRONMENT, "en")
+    assert human_error("Use /decidir ID_DO_ACHADO ESTADO NOTA.", console=True) == "Use /decide FINDING_ID STATE NOTE."
+    assert human_error("unknown investigation ID", console=False) == (
+        "Case ID not found. Use anaconda cases --repo PATH to see the IDs.")
 
 
 def test_every_command_spelling_works_in_both_languages(monkeypatch):
@@ -207,6 +267,7 @@ def test_every_command_spelling_works_in_both_languages(monkeypatch):
         for name in (*commands.ENGLISH_COMMANDS, *commands.ENGLISH_HELP, *commands.SHORTCUTS, *commands.COMMANDS):
             assert parse_command(name)[0] in commands.COMMANDS
             assert commands.command_name(commands.portuguese_name(name)) == commands.command_name(name)
+            assert commands.command_name(commands.english_name(name)) == commands.command_name(name)
     assert parse_command("/help") == ("/ajuda", "english")
     monkeypatch.setenv(i18n.ENVIRONMENT, "pt")
     assert parse_command("/help") == ("/ajuda", "") and parse_command("/help read") == ("/ajuda", "read")

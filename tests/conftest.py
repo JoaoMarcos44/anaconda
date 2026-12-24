@@ -47,8 +47,8 @@ def isolate_terminal_color_overrides(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def pin_interface_language(monkeypatch):
-    # Assertions quote the source texts. A Portuguese or a C locale must give the same result.
-    monkeypatch.setenv("ANACONDA_LANG", "en")
+    # Assertions quote the source texts. The machine language must not change the result.
+    monkeypatch.setenv("ANACONDA_LANG", "source")
 
 
 @pytest.fixture(autouse=True)

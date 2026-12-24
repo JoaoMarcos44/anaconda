@@ -6,6 +6,7 @@ from review_ledger.models import LedgerError
 
 from . import console_ui, investigations
 from .display import Cancelled, safe_text as _safe
+from .i18n import language, tr, word
 from .privacy import display_path
 from .inspection import audit_markdown, repository_report, write_markdown
 from .ledger import recent_attempts
@@ -66,21 +67,22 @@ _BUDGETS = {"prompt_bytes": "bytes de prompt", "source_bytes": "bytes de fonte",
 
 def status_label(status) -> str:
     """``ativo``/``pausado``/``concluído`` (an unknown state is shown as recorded)."""
-    return _STATUS.get(status, _safe(status))
+    return _safe(status) if language() == "en" else _STATUS.get(status, _safe(status))
 
 
 def _limits(budgets) -> str:
-    limits = [f"{_BUDGETS.get(name, _safe(name))} {value}" for name, value in (budgets or {}).items()
+    words = {} if language() == "en" else _BUDGETS
+    limits = [f"{words.get(name, _safe(name).replace('_', ' '))} {value}" for name, value in (budgets or {}).items()
               if value is not None]
-    return " · ".join(limits) or "sem limite"
+    return " · ".join(limits) or tr("sem limite")
 
 
 def _summary(state) -> list:
     """Rich /caso: the case at a glance; the full state stays in /caso-exportar and in plain mode."""
     commit = state.get("commit") or ""
     current = state.get("current_commit") or commit  # a case just created is at HEAD
-    where = "atual" if commit == current else f"o HEAD agora é {_safe(current[:12])}"
-    status = status_label(state["status"]) + (" · desatualizado" if state.get("stale") else "")
+    where = word("atual") if commit == current else tr(f"o HEAD agora é {_safe(current[:12])}")
+    status = status_label(state["status"]) + (f" · {word('desatualizado')}" if state.get("stale") else "")
     pending = len(state.get("unlinked_audits") or [])
     audits = f"{len(state['audits'])}" + (f" (+{pending} pendente{'s' if pending > 1 else ''})" if pending else "")
     if state.get("stale"):
@@ -200,8 +202,8 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         data = _read_json(Path(arg))
         if not isinstance(data, dict) or not {"hypothesis", "contract"} <= data.keys() <= {"hypothesis", "contract", "budgets"}:
             raise ValueError("O JSON de criação exige hypothesis, contract e budgets opcional.")
-        if not authorized and console_ui.ask("Registrar este caso local? Digite sim para registrar (Enter cancela): "
-                                             ).strip().casefold() != "sim":
+        if not authorized and not console_ui.agreed(
+                "Registrar este caso local? Digite sim para registrar (Enter cancela): "):
             raise Cancelled("Cancelado. Nada foi registrado.")
         state = investigations.create(session.data_dir, session.repo, session.scope, authorized=True,
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))

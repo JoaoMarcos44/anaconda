@@ -155,6 +155,7 @@ def minimal_environment(origin: Mapping[str, str], temporary: str) -> dict[str, 
     environment.update(
         HOME=temporary, USERPROFILE=temporary, PYTHONNOUSERSITE="1", PYTHONHASHSEED="0",
         GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        COLUMNS="76",  # the console shows this output with a margin inside 80 columns
     )
     return environment
 

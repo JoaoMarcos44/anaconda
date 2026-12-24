@@ -7,6 +7,7 @@ import unicodedata
 
 from . import theme
 from .display import safe_text as _safe
+from .i18n import language, tr, word
 from .privacy import display_path
 from .static_rules import BY_ID
 from .theme import Line, Spans, Title
@@ -21,6 +22,8 @@ _SEVERITY = {"CRITICAL": ("crítica", "crítico", "críticos", "error"), "HIGH":
 STATES = {"HYPOTHESIS": "hipótese", "UNDER_REVIEW": "em revisão", "SUPPORTED": "sustentado",
           "REJECTED": "rejeitado", "HUMAN_VERIFIED": "verificado por humano", "REPORTED": "reportado",
           "PATCHED": "corrigido"}
+_ENGLISH_STATES = {name: name.replace("_", " ").casefold() for name in STATES} | {"HUMAN_VERIFIED": "verified by a person"}
+_ENGLISH_SEVERITY = {name: name.casefold() for name in _SEVERITY}
 
 
 def _key(value) -> str:
@@ -30,11 +33,13 @@ def _key(value) -> str:
 def severity(value) -> tuple[str, str]:
     """``("média", "warn")``; ``("—", "muted")`` when the finding has none."""
     entry = _SEVERITY.get(_key(value))
-    return (entry[0], entry[3]) if entry else ("—", "muted")
+    if not entry:
+        return "—", "muted"
+    return (_ENGLISH_SEVERITY[_key(value)] if language() == "en" else entry[0]), entry[3]
 
 
 def state(value) -> str:
-    return STATES.get(value, _safe(value))
+    return (_ENGLISH_STATES if language() == "en" else STATES).get(value, _safe(value))
 
 
 def _plain_words(text: str) -> str:
@@ -44,7 +49,8 @@ def _plain_words(text: str) -> str:
 
 
 _TYPED_STATES = {_plain_words(name): canonical for canonical, name in STATES.items()}
-_TYPED_STATES.update({_plain_words(canonical): canonical for canonical in STATES})
+_TYPED_STATES.update({_plain_words(text): canonical for canonical, name in _ENGLISH_STATES.items()
+                      for text in (canonical, name)})
 
 
 def typed_state(text: str) -> str | None:
@@ -53,7 +59,7 @@ def typed_state(text: str) -> str | None:
 
 
 def state_word(value) -> str:
-    """The Portuguese state as one word to type: ``em-revisao``."""
+    """The state as one word to type: ``em-revisao`` or ``under-review``."""
     return _plain_words(state(value)).replace(" ", "-")
 
 
@@ -83,14 +89,17 @@ def where(finding) -> str:
     return f"{_safe(display_path(str(finding.get('path'))))}:{_safe(finding.get('line'))}"
 
 
+def _counted(name: str, number: int) -> str:
+    return _ENGLISH_SEVERITY[name] if language() == "en" else _SEVERITY[name][1 if number == 1 else 2]
+
+
 def counts(findings) -> str:
     """``22 · 2 médios · 20 baixos`` (only the severities present)."""
     parts = [str(len(findings))]
     for name in _ORDER:
         number = sum(1 for f in findings if _key(f.get("severity")) == name)
         if number:
-            _, one, many, _ = _SEVERITY[name]
-            parts.append(f"{number} {one if number == 1 else many}")
+            parts.append(f"{number} {_counted(name, number)}")
     return " · ".join(parts)
 
 
@@ -101,8 +110,7 @@ def count_spans(findings) -> tuple:
     for name in _ORDER:
         number = sum(1 for f in findings if _key(f.get("severity")) == name)
         if number:
-            _, one, many, tone = _SEVERITY[name]
-            parts += [("muted", f" {dot} "), (tone, f"{number} {one if number == 1 else many}")]
+            parts += [("muted", f" {dot} "), (_SEVERITY[name][3], f"{number} {_counted(name, number)}")]
     return tuple(parts)
 
 
@@ -137,7 +145,7 @@ def row(finding, sev_width: int, rule_width: int, *, with_id: bool = True, with_
         parts.append(("warn", rule + " " * (rule_width - theme.cells(rule)) + "  "))
     parts.append(("accent", where(finding)))
     if with_title:
-        parts.append(("", "  " + headline(finding)))
+        parts.append(("", "  " + tr(headline(finding))))
     current = (states or {}).get(finding.get("finding_id"))
     if current and current != "HYPOTHESIS":
         parts.append(("muted", f" {theme.glyph('dot', theme.mode())} {state(current)}"))
@@ -148,7 +156,7 @@ def _more(findings, limit: int | None, where: str | None) -> list:
     if limit is None or len(findings) <= limit or not where:
         return []
     remaining = len(findings) - limit
-    label = "achado" if remaining == 1 else "achados"
+    label = word("achado" if remaining == 1 else "achados")
     return [Line(f"  … e mais {remaining} {label} — {where}", "muted")]
 
 
@@ -181,7 +189,7 @@ def detailed_list(findings, *, limit: int = REPORTED, where: str | None = None) 
         if finding.get("partial_evidence"):
             blocks.append(Line("      Evidência parcial. Confira o trecho completo no commit.", "warn"))
         if finding.get("recommendation"):
-            blocks.append(Spans((("", "      "), ("", _safe(finding["recommendation"]))), hang=6, data=True))
+            blocks.append(Spans((("", "      "), ("", tr(_safe(finding["recommendation"])))), hang=6))
     more = _more(findings, limit, where)
     return blocks + ([Line("")] + more if more else [])
 

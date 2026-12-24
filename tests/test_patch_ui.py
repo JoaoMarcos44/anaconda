@@ -134,3 +134,22 @@ def test_diff_lines_that_look_like_file_headers_are_shown_as_changes():
         "", "muted", "muted", "diff.hunk", "diff.del", "diff.add"]
     summary = patch_ui._diff_summary(lines)
     assert summary.startswith("2 files") and "+3" in summary and summary.endswith("3")
+
+
+def test_recorded_times_are_local_and_the_result_of_each_side_is_named(monkeypatch):
+    import time
+
+    monkeypatch.setenv("TZ", "America/Sao_Paulo")
+    if not hasattr(time, "tzset"):
+        pytest.skip("this system has no tzset")
+    time.tzset()
+    try:
+        check = {"em": "2025-12-24T13:21:13.513380+00:00", "base": 1, "candidato": 0}
+        assert patch_ui._last_check(check).value == (
+            "24/12/2025 10:21 · failed on the base (exit code 1) · passed with the patch")
+        monkeypatch.setenv("ANACONDA_LANG", "en")
+        assert patch_ui._last_check({**check, "base": None, "candidato": 2}).value == (
+            "2025-12-24 10:21 · failed with the patch (exit code 2)")
+    finally:
+        monkeypatch.undo()
+        time.tzset()
