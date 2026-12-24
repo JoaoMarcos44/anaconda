@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from . import report_ui, theme
 from .commands import AUDIT_PREFIX
 from .display import safe_text as _safe
+from .i18n import tr, tr_field
 from .inspection import export_report, history, inspect_report, repository_report, require_finding_directory
 from .snapshot import repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
@@ -151,7 +152,8 @@ def _history_blocks(session: Session, rows: list) -> list:
     blocks = [Title("Analysis history", note=_count(len(rows), "analysis", "analyses"))]
     for row in rows:
         parts = [("", "  "), ("muted", f"{_when(row['started_at'])}  "), ("accent", f"{_short_audit(row['audit_id'])}  "),
-                 ("", f"{_method(row)}  "), ("muted", "scope: "), ("", _path_label(row["scope"]))]
+                 ("", f"{tr(_method(row))}  "), ("muted", "scope: "),
+                 ("", tr_field("Scope", "root")[1] if row["scope"] == "." else _path_label(row["scope"]))]
         if row.get("selection_status") == "partial":
             parts.append(("warn", "  selection: partial"))
         blocks.append(Spans(tuple(parts), hang=4))

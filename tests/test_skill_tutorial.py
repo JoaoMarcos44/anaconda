@@ -70,6 +70,20 @@ def test_discovery_help_explains_the_next_step_locally(command, expected, capsys
     assert not state.data_dir.exists()
 
 
+def test_discovery_explanations_follow_the_interface_language(capsys):
+    from anaconda_harness import i18n
+
+    state = terminal.Session()
+    with i18n.using("pt"):
+        for command in ("/skill", "/help repo", "/help search", "/help implement"):
+            state.execute(command)
+    text = capsys.readouterr().out
+    assert "/repo CAMINHO --- Selecionar" in text and "Use /limpar para esquecer" in text
+    assert "Buscar módulos e testes correspondentes." in text
+    assert "Look in nearby" not in text and "Search committed" not in text
+    assert "Ask a question even" not in text and "Edit a tracked" not in text
+
+
 def test_tutorial_create_example_is_a_local_preview(tmp_path, capsys):
     state = terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile")
     state.execute("/create --preview shop")
@@ -376,7 +390,7 @@ def test_help_tab_only_offers_working_english_topics(capsys):
     completer = console_ui._ConsoleCompleter(terminal.completion_commands())
     options = completer.get_completions(Document("/help "), CompleteEvent(completion_requested=True))
     topics = {item.text: item.display_meta_text for item in options}
-    assert set(topics) == {name[1:] for name in ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()} | {"english", "keys"}
+    assert set(topics) == {name[1:] for name in ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()} | {"all", "english", "keys"}
     assert topics["keys"] == "Keyboard shortcuts and accessibility"
     session = terminal.Session()
     for name in topics:

@@ -1,7 +1,9 @@
 """A local guide to the built-in review focuses and the actions users can run immediately."""
 from __future__ import annotations
 
-from .commands import COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, command_name, shown_param
+from . import theme
+from .commands import COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, command_name, shown_description, shown_param
+from .i18n import language, tr
 from .review import SKILLS
 from .theme import Block, Field, Line, Spans, Title, emit
 
@@ -24,7 +26,7 @@ _EXAMPLES = {
 
 
 def _entry(command: str, purpose: str) -> Spans:
-    return Spans((("", "  "), ("brand", command), ("muted", " --- "), ("", purpose)), hang=4)
+    return Spans((("", "  "), ("brand", command), ("muted", " --- "), ("", tr(purpose))), hang=4)
 
 
 def show_tutorial(active: str | None = None) -> None:
@@ -83,7 +85,7 @@ def show_focus(name: str) -> None:
     emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
          Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."),
          Title("Example question", level=2),
-         Spans((("brand", "/ask"), ("", " " + _EXAMPLES[name])), hang=2),
+         Spans((("brand", "/ask"), ("", " " + tr(_EXAMPLES[name]))), hang=2),
          Line("Opening help is local. Running /ask sends your question to the selected provider.", "muted"))
 
 
@@ -100,11 +102,16 @@ _HEADINGS = {
 
 def _usage(key: str) -> Spans:
     syntax, purpose = ENGLISH_HELP[key]
+    if language() == "pt":  # /ajuda already has the Portuguese text
+        name = command_name(key)
+        syntax, purpose = shown_param(name), shown_description(name)
     return _entry(f"{key} {syntax}".rstrip(), purpose)
 
 
-def show_help(topic: str, active: str | None) -> None:
+def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
     key = "/" + topic.strip().removeprefix("/").casefold()
+    if key == "/all":
+        key, short = "/", False
     if key in FOCUS_COMMANDS:
         show_focus(FOCUS_COMMANDS[key])
     elif key in {"/skill", "/skills"}:
@@ -119,7 +126,17 @@ def show_help(topic: str, active: str | None) -> None:
              _entry("NO_COLOR=1", "Disable colors."),
              _entry("ANACONDA_REDUCED_MOTION=1", "Disable animations."))
     elif key in {"/", "/english"}:
-        blocks: list[Block] = [
+        if short and theme.mode().rich:
+            from .terminal_views import command_index
+            blocks: list[Block] = [Title("Session commands"),
+                                   Line("Open /skill for a tutorial. In the shell, omit the slash.")]
+            for group in COMMAND_GROUPS.values():
+                names = [alias for name in group for alias in ENGLISH_HELP if command_name(alias) == name]
+                blocks += [Title(_HEADINGS[group[0]], level=2), command_index(names)]
+            emit(*blocks, Line(""), Line("Use /help COMMAND for details, /help all for every description or /help keys "
+                                         "for shortcuts.", "muted"))
+            return
+        blocks = [
             Title("Session commands"),
             Line("Open /skill for a tutorial. Use /help COMMAND for details or /help keys for keyboard shortcuts."),
             Line("In the shell, omit the slash. Try anaconda read src/shop.py."),

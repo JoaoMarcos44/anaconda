@@ -459,7 +459,7 @@ def _show_policy(result: dict) -> None:
     policy = result["policy"]
     blocks = [Title("Política local"), Field("Repositório", _path_label(result["repository"])),
               Field("Configurada", _yes(policy["configured"]), tone="ok" if policy["configured"] else "muted"),
-              Field("Envio permitido pela política", _yes(policy["allow_send"]),
+              Field("Envio permitido", _yes(policy["allow_send"]),
                     tone="ok" if policy["allow_send"] else "error")]
     for key, label in (("allow", "Permitir"), ("deny", "Negar")):
         blocks.append(_heading(label))

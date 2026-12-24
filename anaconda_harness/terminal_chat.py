@@ -1,12 +1,13 @@
 """Render prompt previews, confirmed source rows, chat answers and cache usage."""
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
-from . import theme
+from . import answer_ui, theme
+from .commands import COMPACT_WORDS
 from .conversation import MAX_PAIRS, SourceContext
-from .display import readable, safe_text as _safe
+from .display import safe_text as _safe
+from .i18n import word
 from .provider_usage import TOTAL_INPUT, token_counts
 from .review import DESTINATIONS
 from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
@@ -15,16 +16,6 @@ from .terminal_views import _count, _path_label, _working
 
 if TYPE_CHECKING:
     from .terminal import Session
-
-_CITATION = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.\w+:\d+)")
-_FENCE = "```"
-
-
-def _answer_line(text: str) -> Spans:
-    """One prose line of an answer, ``caminho:linha`` in accent (the text is escaped when rendered)."""
-    parts = [("accent" if index % 2 else "", piece) for index, piece in enumerate(_CITATION.split(text)) if piece]
-    return Spans((("", "  "), *parts), hang=2)
-
 
 def _ranges(numbers) -> str:
     """``1–2, 4–9`` for 1, 2, 4, 5, 6, 7, 8, 9 (``-`` without Unicode)."""
@@ -38,24 +29,17 @@ def _ranges(numbers) -> str:
     return ", ".join(str(group[0]) if len(group) == 1 else f"{group[0]}{dash}{group[-1]}" for group in groups)
 
 
-def _answer_blocks(result: dict, provider: str, model: str) -> list:
-    """Rich answer: header, prose with citations in accent, code blocks indented, then sources and next step."""
+def _answer_blocks(result: dict, provider: str, model: str, *, first: bool = True) -> list:
+    """Rich answer: header, the answer (see ``answer_ui``), then sources and next step."""
     m = theme.mode()
     rule, dot = theme.glyph("rule", m) * 2, theme.glyph("dot", m)
     provider = result.get("provider") or provider
     blocks: list = [Line(""), Spans((("muted", rule + " "), ("title", "Answer"),
                                      ("muted", f" {dot} {DESTINATIONS.get(provider, provider)} {dot} "
                                                f"{result.get('model') or model}")), hang=3)]
-    code, cited = False, None
-    for line in readable(result["answer"]).split("\n"):
-        if line.strip().startswith(_FENCE):
-            code = not code
-            blocks.append(Line("  " + line.strip(), "muted"))
-        elif code:
-            blocks.append(Line("      " + line, hard=True))
-        else:
-            cited = cited or next(iter(_CITATION.findall(line)), None)
-            blocks.append(_answer_line(line))
+    blocks += answer_ui.answer_blocks(result["answer"], m)
+    cited = answer_ui.citation(result["answer"])
+    blocks.append(Line(""))
     selected = result.get("selected") or []
     if selected:
         footer = f"Sources: {_count(len(selected), 'file', 'files')}"
@@ -66,12 +50,13 @@ def _answer_blocks(result: dict, provider: str, model: str) -> list:
         blocks.append(Line("  " + footer, "muted"))
     if cited:
         blocks.append(Line(f"  Check the citation with /read {cited}.", "muted"))
-    blocks.append(Line("  Ask another question or use /clear to start over.", "muted"))
+    if first:  # the same hint under every answer is noise
+        blocks.append(Line("  Ask another question or use /clear to start over.", "muted"))
     return blocks
 
 
 def compact_chat(session: Session, value: str) -> None:
-    words = value.casefold().split()
+    words = [COMPACT_WORDS.get(word, word) for word in value.casefold().split()]
     preview = words[:1] == ["preview"]
     if preview:
         words = words[1:]
@@ -139,13 +124,14 @@ def preview_prompt(session: Session, question: str, *, include_tokens: bool = Fa
     emit(*blocks, Note("No data was sent.", "info"))
 
 
-def show_sources(session: Session, context: SourceContext) -> None:
-    """Show the files and lines covered by consent, including any possible fallback."""
+def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ...] = ()) -> None:
+    """Show the files and lines covered by consent, including any possible fallback. ``lead`` shares the columns."""
     revision = context.revision
     blocks: list[Block] = [
+        *lead,
         Field("Access program", "Daybreak Blue" if session.blue else "standard"),
         Field("Repository", _path_label(revision.root)), Field("Commit", _safe(revision.commit)),
-        Field("Scope", _path_label(revision.scope)),
+        Field("Scope", "root" if revision.scope == "." else _path_label(revision.scope)),
         Field("Source size", f"{context.size_bytes:,} of {session.budget:,} UTF-8 bytes"),
         Title("Sources", note=str(len(context.paths)), level=2),
     ]
@@ -184,7 +170,7 @@ def show_cache(session: Session):
     """Show the same local and reported counters in the console and in pipes."""
     def measured(label, number, unit=""):
         if number is None:
-            return Field(label, "unavailable", tone="muted")
+            return Field(label, word("unavailable"), tone="muted")
         return Field(label, f"{number}{unit}")
 
     chat = session.chat

@@ -69,6 +69,21 @@ def test_numbered_and_manual_selection_preserve_transition(catalog):
     catalog.assert_called_once_with()
 
 
+def test_portuguese_catalog_keeps_the_literal_model_id_after_selection(catalog, capsys):
+    from anaconda_harness import i18n
+
+    catalog.return_value["models"][0]["id"] = "Answer"
+    state = terminal.Session(model="gpt-beta")
+    with i18n.using("pt"):
+        state.execute("/models")
+        state.execute("1")
+        state.execute("/modelos")
+    output = capsys.readouterr().out
+    assert state.model == "Answer"
+    assert output.count("Modelo selecionado: Answer") == 2
+    assert "* 1. Answer" in output and "* selecionado" in output
+
+
 def test_catalog_shows_the_default_effort_inline_and_keeps_short_rows(catalog, capsys):
     catalog.return_value["models"][0].update(reasoning_efforts=["low", "medium", "high", "xhigh"],
                                              default_reasoning_effort="high")

@@ -1,6 +1,6 @@
 # ANACONDA
 
-Open **`/skill`** for the English tutorial, or read the [skills and context guide](skills.md). Use **`/help`** for the English command reference. **`/ajuda`** opens the Portuguese reference. The chat guide defaults to English unless the operator requests another language.
+Open **`/skill`** for the English tutorial, or read the [skills and context guide](skills.md). Use **`/help`** for the English command reference. **`/ajuda`** opens the Portuguese reference. The model answers in the language of the question. Use **`/language`** to change the interface.
 
 O ANACONDA ajuda a desenvolver software e revisar código defensivamente em repositórios Git autorizados. O operador escolhe o escopo, o provedor e o foco. O programa permite planejar mudanças, pedir patches com testes e revisar um commit. O Hermes Review Ledger guarda o commit, o modelo solicitado, as citações, as decisões humanas e a cobertura.
 
@@ -112,7 +112,8 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 
 | Comando | Ação |
 | --- | --- |
-| `/ajuda [COMANDO\|GRUPO]` e `/sair` | Mostrar ajuda ou encerrar a sessão. `/ajuda investigação` reúne os comandos de casos; `/ajuda` mantém o catálogo completo. |
+| `/ajuda [COMANDO\|GRUPO]` e `/sair` | Mostrar ajuda ou encerrar a sessão. `/ajuda investigação` reúne os comandos de casos; no console, `/ajuda` mostra um índice e `/ajuda tudo`, o catálogo completo. |
+| `/idioma [pt\|en\|auto]` | Consultar ou trocar o idioma da interface. O modelo responde no idioma da pergunta. |
 | `/update` | Atualizar o pacote no ambiente Python desta instalação. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |

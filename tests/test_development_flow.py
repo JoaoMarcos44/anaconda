@@ -545,6 +545,22 @@ def test_switching_local_lookups_drops_previous_suggestions_and_rechecks_the_che
             project.execute(command)
 
 
+def test_portuguese_discovery_keeps_the_literal_scope_name(discovery_root, project, capsys):
+    from anaconda_harness import i18n
+
+    projects = discovery_root / "Projects"
+    projects.mkdir()
+    fixture_repository(projects / "store", {"Answer/cart.py": "def total(): pass\n"}, "store")
+    project.repo = discovery_root
+    with i18n.using("pt"):
+        project.execute("Explore the store repository")
+        project.execute("/scope Answer")
+        project.execute("Find cart.py")
+    output = capsys.readouterr().out
+    assert "Escopo local: Answer" in output
+    assert "Escopo: Answer" in output and "Answer/cart.py" in output
+
+
 def test_scope_after_discovery_limits_only_local_lookups_and_previews(discovery_root, project, capsys):
     projects = discovery_root / "Projects"
     projects.mkdir()

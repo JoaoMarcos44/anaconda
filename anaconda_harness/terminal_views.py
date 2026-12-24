@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
 from . import motion, theme
 from .commands import (
     COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, ENGLISH_HELP, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
-    KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, shown_description, shown_param, unknown_command,
+    KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, portuguese_name, shown_description, shown_param, unknown_command,
 )
-from .display import Cancelled, ErrorContext, human_error, safe_text as _safe
+from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe
+from .i18n import language, tr, usage as tr_usage, using
 from .privacy import display_path
+from .report_ui import STATES
 from .review import DESTINATIONS
 from .theme import Commands, Field, Item, Line, Note, Spans, Title, emit
 
@@ -112,7 +115,8 @@ def _usage(name: str) -> tuple[str, str]:
 
 def completion_commands() -> dict[str, str]:
     """Lead with the tutorial and local context tools, keeping legacy spellings searchable."""
-    names = {key: ENGLISH_HELP[key][1] for key in ("/skill", "/compact", "/context-window", "/help")}
+    names = {name: ENGLISH_HELP[key][1] for key in ("/skill", "/compact", "/context-window", "/help")
+             for name in (key, portuguese_name(key))}
     for name in COMMANDS:
         description = shown_description(name)
         if name in PORTUGUESE_NAMES:
@@ -124,13 +128,32 @@ def completion_commands() -> dict[str, str]:
     return names
 
 
-def _help(topic: str | None = None, *, active_skill: str | None = None) -> None:
-    language, _, subtopic = (topic or "").partition(" ")
-    if language.casefold() == "english" or (topic and english_alias(topic)):
+_HELP_GROUPS_FOOTER = "Use /ajuda COMANDO ou /ajuda GRUPO para os detalhes, /ajuda tudo para a lista completa e /ajuda teclas para atalhos."
+_WHOLE_HELP = {"tudo", "todos", "all"}
+
+
+def command_index(names) -> Spans:
+    """One group in the short help: the names only, so the whole index fits a screen."""
+    parts = [part for name in names for part in (("", "  "), ("accent", name))]
+    return Spans(tuple(parts), hang=2)
+
+
+def _help(topic: str | None = None, *, active_skill: str | None = None, short: bool = False) -> None:
+    """``short``: the console shows an index first, because a long list pushes its own start off the screen."""
+    if topic and topic.casefold() in _WHOLE_HELP:
+        topic, short = None, False
+    first, _, subtopic = (topic or "").partition(" ")
+    # /repo has the same spelling in both languages and /search predates the English aliases.
+    discovery = language() == "pt" and (topic or "").casefold().removeprefix("/") in {"repo", "search"}
+    if first.casefold() == "english" or discovery or (topic and english_alias(topic)):
         from .skill_ui import show_help
-        show_help(subtopic if language.casefold() == "english" else topic or "", active_skill)
+        # "/ajuda english" asks for that language. "/help read" in a Portuguese console does not.
+        with using("en") if first.casefold() == "english" else nullcontext():
+            show_help(subtopic if first.casefold() == "english" else topic or "", active_skill, short=short)
         return
     group = HELP_GROUPS.get(topic.casefold()) if topic else None
+    if topic and topic.casefold().removeprefix("/") == "keys":
+        group = KEYS_TOPIC
     if group == KEYS_TOPIC:
         emit(Title(KEYS_TOPIC), *(Line(line) for line in KEYS_HELP))
         return
@@ -147,7 +170,7 @@ def _help(topic: str | None = None, *, active_skill: str | None = None) -> None:
             if rich:
                 emit(Commands(((usage, description),), fixed=True))
             else:
-                print(f"{usage} — {description}")
+                print(f"{tr_usage(usage)} — {tr(description)}")
             if name in COMMAND_EXAMPLES:
                 console, shell = COMMAND_EXAMPLES[name]
                 emit(Line(f"  Exemplo: {console} (no terminal: {shell})", "muted"))
@@ -156,6 +179,11 @@ def _help(topic: str | None = None, *, active_skill: str | None = None) -> None:
     blocks = [Title("Comandos da sessão")]
     if rich:
         blocks += [Title("Exemplos para copiar", level=2), Commands(HELP_EXAMPLES, column=29, fixed=True)]
+    if rich and short:
+        for group, commands in COMMAND_GROUPS.items():
+            blocks += [Title(group, level=2), command_index(map(portuguese_name, commands))]
+        emit(*blocks, Line(""), Line(_HELP_GROUPS_FOOTER, "muted"))
+        return
     for group, commands in COMMAND_GROUPS.items():
         blocks += [Title(group, level=2)] if rich else [Line(""), Line(group)]
         # rich: one fixed column for every group; a longer usage prints alone with its description below
@@ -164,7 +192,10 @@ def _help(topic: str | None = None, *, active_skill: str | None = None) -> None:
     emit(*blocks)
 
 
-def _field(label: str, item, indent: str, rich: bool) -> Field:
+def _field(label: str, item, indent: str, rich: bool, key: object = "") -> Field:
+    if isinstance(item, str):
+        shown = _PORTUGUESE_VALUES.get(key, {}).get(item) if language() == "pt" else None
+        return Field(label, shown or _safe(item), indent, data=not shown)
     if item is None:
         return Field(label, "indisponível", indent, tone="muted")
     if isinstance(item, (list, dict)):
@@ -193,6 +224,37 @@ _LABELS = {
     "ambiguous_imports": "Imports ambíguos",
     "skipped": "Omitidos", "hypothesis": "Hipótese",
 }
+# More keys of /critico, /comparar, /vinculos, /integridade, /tokens and /benchmark, only for a Portuguese interface.
+_PORTUGUESE_LABELS = {
+    "evidence_check": "Conferência da evidência", "method": "Método", "recorded": "Registrada", "notice": "Aviso",
+    "questions": "Perguntas", "records": "Registros", "human_decisions": "Decisões humanas",
+    "independent_reviews": "Revisões independentes", "limitations_recorded": "Limitações registradas",
+    "submitted_count": "Arquivos enviados", "scanned_count": "Arquivos examinados", "analyzed_bytes": "Bytes analisados",
+    "selection_status": "Seleção", "extension": "Tipo de arquivo não aceito",
+    "graph_seal": "Selo do grafo", "report_integrity": "Integridade do relatório", "algorithm": "Algoritmo",
+    "leaves": "Folhas", "root": "Raiz", "status": "Situação", "nodes": "Itens", "edges": "Vínculos", "id": "ID",
+    "text": "Texto", "relation": "Relação", "original_commit": "Commit original", "current_commit": "Commit atual",
+    "original_scope": "Escopo original", "current_scope": "Escopo atual", "submitted": "Enviados",
+    "original_line": "Linha original", "matching_lines": "Linhas atuais", "matching_occurrences": "Ocorrências",
+    "provider_usage": "Consumo informado", "input_tokens": "Tokens de entrada",
+    "cached_input_tokens": "Tokens lidos do cache", "output_tokens": "Tokens de saída",
+    "corpus": "Corpus", "corpus_sha256": "SHA-256 do corpus", "cases": "Casos", "contract": "Contrato", "source": "Fonte",
+    "loggedIn": "Sessão ativa",
+}
+# Fixed words of the saved records, by key, for the same interface. The JSON output keeps the originals.
+_PORTUGUESE_VALUES = {
+    "state": STATES,
+    "status": {"verified": "conferido", "same_line": "mesma linha", "moved_line": "mudou de linha",
+               "evidence_changed": "trecho alterado", "ambiguous": "mais de uma ocorrência",
+               "out_of_coverage": "fora da cobertura"},
+    "kind": {"hypothesis": "hipótese", "source_quote": "citação do código", "human_decision": "decisão humana",
+             "imported_test_coverage": "cobertura de teste importada", "review_execution": "execução da revisão"},
+    "relation": {"cites": "cita", "covers": "cobre", "assesses": "avalia", "supports": "sustenta",
+                 "contradicts": "contradiz", "inconclusive": "inconclusiva", "alternative_to": "alternativa a",
+                 "observed_in": "observada em"},
+    "selection_status": {"partial": "parcial", "selected_scope": "todo o escopo"},
+    "method": {"literal_source_line": "linha literal do código"},
+}
 
 _DOCTOR_VALUES = {"unavailable": "indisponível", "preflight": "conferida antes do envio",
                   "response": "conferida na resposta"}
@@ -209,7 +271,7 @@ def _doctor_screen(value, plain: bool = False):
         return [_doctor_screen(item, plain) for item in value]
     if plain and isinstance(value, bool):
         return _yes(value)
-    return _DOCTOR_VALUES.get(value, value) if isinstance(value, str) else value
+    return _DOCTOR_VALUES.get(value) or tr(value) if isinstance(value, str) else value
 
 
 def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
@@ -224,7 +286,8 @@ def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
 
 
 def _label(key) -> str:
-    return _LABELS.get(key) or _safe(key).replace("_", " ")
+    label = _LABELS.get(key) or (_PORTUGUESE_LABELS.get(key) if language() == "pt" else None)
+    return label or _safe(key).replace("_", " ")
 
 
 def _field_blocks(value, indent: str, rich: bool) -> list:
@@ -235,11 +298,19 @@ def _field_blocks(value, indent: str, rich: bool) -> list:
             if isinstance(item, (list, dict)) and item:
                 blocks.append(Title(label, level=2) if rich and not indent else Line(f"{indent}{label}", "title"))
                 blocks += _field_blocks(item, indent + "  ", rich)
+            elif rich and key == "source" and isinstance(item, str) and "\n" in item:  # code of a reference case
+                blocks.append(Line(f"{indent}{label}", "title"))
+                blocks += [Line(f"{indent}  {line}", hard=True) for line in readable(item).rstrip("\n").split("\n")]
             else:
-                blocks.append(_field(label, item, indent, rich))
+                blocks.append(_field(label, item, indent, rich, key))
         return blocks
     if isinstance(value, list):
-        return [block for item in value for block in _field_blocks(item, indent, rich)]
+        blocks = []
+        for index, item in enumerate(value):
+            if rich and index and isinstance(item, dict):
+                blocks.append(Line(""))  # records are easier to tell apart
+            blocks += _field_blocks(item, indent, rich)
+        return blocks
     return [Item(_safe(value), indent) if rich else Line(f"{indent}• {_safe(value)}")]
 
 
@@ -251,7 +322,7 @@ def _fields(value, indent="") -> None:
 def _numbered(line, content) -> Spans:
     """A source line with its number in a muted gutter."""
     bar = "│" if theme.mode().unicode else "|"  # a cp1252 pipe or file gets the ASCII bar, as in rich mode
-    return Spans((("muted", f"{line:>5} {bar} "), ("", _safe(content))), hang=8)
+    return Spans((("muted", f"{line:>5} {bar} "), ("", _safe(content))), hang=8, data=True)
 
 
 _NEXT = {  # rich only: the likely next step after an important command

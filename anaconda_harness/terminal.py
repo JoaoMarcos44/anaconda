@@ -17,6 +17,7 @@ from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .development_intent import request_intent
 from .display import Cancelled, activity, print_answer, repository_hint, safe_text as _safe
+from .i18n import tr, usage as tr_usage
 from .inspection import repository_report
 from .languages import filter_argument, language_for
 from .local_tools import doctor
@@ -157,9 +158,11 @@ class Session:
         return terminal_chat.preview_prompt(self, question, include_tokens=include_tokens)
 
     def confirm_sources(self, context: SourceContext | None) -> bool:
-        emit(Field("Chat destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model)))
+        fields = Field("Chat destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model))
         if context is not None:
-            terminal_chat.show_sources(self, context)
+            terminal_chat.show_sources(self, context, fields)
+        else:
+            emit(*fields)
         question = ("Use these sources for this chat?" if context is not None
                     else "Send this question and the chat history?")
         emit(Spans((("title", question),)))
@@ -202,8 +205,8 @@ class Session:
             if inconclusive and not self.identity_warned:
                 emit(Note(_IDENTITY, "warn"))
             elif inconclusive:  # a safety signal: shorter after the first time, never hidden
-                emit(Line(f"{theme.glyph('warn', theme.mode())} {_IDENTITY_AGAIN}", "muted"))
-            emit(*_answer_blocks(result, self.provider, self.model))
+                emit(Line(f"{theme.glyph('warn', theme.mode())} {tr(_IDENTITY_AGAIN)}", "muted"))
+            emit(*_answer_blocks(result, self.provider, self.model, first=len(self.chat.history) <= 1))
         self.identity_warned = self.identity_warned or inconclusive
         if privacy_flags({"answer": result["answer"]}):  # the conversation keeps no turn with a possible secret
             emit(Note(_NOT_KEPT, "info"))
@@ -577,7 +580,7 @@ class Session:
                        f"{_count(scanned, 'Python file', 'Python files')}.")
             if result.get("method") == "static_source":
                 summary = _safe(result["summary"])
-            blocks = [Spans((("title", summary),)), Spans((("", "Analysis ID: "), ("accent", self.audit_id)))]
+            blocks = [Spans((("title", summary),)), Spans((("", tr("Analysis ID") + ": "), ("accent", self.audit_id)))]
             blocks += _batch_lines(result["coverage"])
             if result.get("method") == "static_source":
                 blocks += _forensic_blocks(result)
@@ -828,11 +831,13 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.clear_input_history = console.clear_history
         console.welcome(state.repo, state.scope, state.model, provider=state.provider, after_command=command is not None)
     else:
-        print("ANACONDA · Software engineering and defensive review")
+        print("ANACONDA · " + tr("Software engineering and defensive review"))
         if command is None:
             for name, purpose in first_steps(state.provider):
-                print(f"  {name:<18} {purpose}")
-        print(f"Repository: {_path_label(state.repo)}\nScope: {_path_label(state.scope)}\nModel: {_safe(state.model)}")
+                print(f"  {tr_usage(name):<18} {tr(purpose)}")
+        for label, value in (("Repository", _path_label(state.repo)), ("Scope", _path_label(state.scope)),
+                             ("Model", _safe(state.model))):
+            print(f"{tr(label)}: {value}")
     if state.effort:
         from .model_ui import effort_blocks
         emit(*effort_blocks(state.effort))
@@ -846,14 +851,14 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         try:
             while True:
                 meter = indicator(state)
-                focus = f" | Focus {state.skill}" if state.skill in SKILLS else ""
+                focus = " | " + tr(f"Focus {state.skill}") if state.skill in SKILLS else ""
                 line = (console.read(state.repo, state.scope, state.model, paths=state.paths,
                                      provider=state.provider, sources=state.use_sources, blue=state.blue,
                                      scope_root=state.indexed_directory, model_ids=state.model_ids,
                                      model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
                                      skill=state.skill, choosing_model=state.choosing_model,
                                      repository_choices=state.repository_choices)
-                        if console else input(f"\n{meter}{focus} | /context-window | /skill\nanaconda> "))
+                        if console else input(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
                 try:
                     if state.execute(line) is False:
                         return 0

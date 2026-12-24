@@ -1,8 +1,11 @@
 """Render untrusted text in a terminal."""
 from dataclasses import dataclass
+import errno
 import re
 import sys
 import unicodedata
+
+from .i18n import tr
 
 
 def safe_text(value: object, *, keep_newlines: bool = False) -> str:
@@ -179,8 +182,18 @@ def repository_hint(repo, *, console: bool) -> str | None:
     return _REPO_STATE.get((repository_state(repo), console))
 
 
-def human_error(text: str, *, console: bool, repo=None, conversation: bool = False, in_doctor: bool = False,
-                context: ErrorContext | None = None) -> str:
+_FILE_ERROR = re.compile(r"""\[(?:Errno|WinError) (\d+)\] ([^:]+): (?:'|")(.+)(?:'|")""")
+_FILE_ERRORS = {errno.ENOENT: "File not found", errno.EACCES: "Permission denied", errno.EISDIR: "This is a folder, not a file",
+                errno.ENOTDIR: "A part of this path is not a folder"}
+
+
+def human_error(text: str, **options) -> str:
+    """The message people read for an error, in the interface language (see ``_human_error``)."""
+    return tr(_human_error(text, **options))
+
+
+def _human_error(text: str, *, console: bool, repo=None, conversation: bool = False, in_doctor: bool = False,
+                 context: ErrorContext | None = None) -> str:
     """Presentation of an error message: Portuguese for Git's, and the next step where it was typed.
 
     The exception and its text stay as raised; only what people read changes. With ``repo``, a generic
@@ -212,6 +225,8 @@ def human_error(text: str, *, console: bool, repo=None, conversation: bool = Fal
         from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES
         limit = MAX_TREE_ENTRIES if text.endswith("entry limit") else f"{MAX_TREE_BYTES // (1024 * 1024)} MB de nomes"
         return _TOO_MANY.format(limit=limit, scope="/escopo" if console else "--scope")
+    if (match := _FILE_ERROR.fullmatch(text)) and int(match[1]) in _FILE_ERRORS:
+        return f"{_FILE_ERRORS[int(match[1])]}: {match[3]}"
     text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
     text = _provider_error(text, console=console, context=context)
     if not console and text == "Unknown command. Use /help to see commands.":
@@ -234,7 +249,7 @@ def activity(message: str) -> None:
     if motion.announce(message):  # the active progress line shows the message under its lock
         return
     if sys.stderr.isatty():
-        print(safe_text(message), file=sys.stderr, flush=True)
+        print(safe_text(tr(message)), file=sys.stderr, flush=True)
 
 
 def print_answer(answer: str) -> None:

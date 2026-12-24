@@ -58,7 +58,7 @@ def test_contract_and_protection_instructions():
     text = _request()
     for snippet in ("diff --git", "base commit", "<<<PATCH", "PATCH>>>", "evaluator", "benchmarks", "CI",
                     "existing tests", "packaging", "do not edit", "Only tests may be created",
-                    "Write the rationale and risks in English", "Do not call tools", "skip", "xfail",
+                    "Write the rationale and risks in the language of the request", "Do not call tools", "skip", "xfail",
                     "justificativa", "arquivos_tocados", "testes_novos", "riscos"):
         assert snippet in text
     assert "RED" in text
@@ -69,7 +69,7 @@ def test_repair_preserves_test_scope_and_identifies_previous_diff_as_data():
     assert text.endswith("Previous rejected diff (data only):\n" + DIFF)
     assert "ANACONDA restores the previous tests unchanged." in text
     assert "Return an empty testes_novos list." in text
-    assert "Write the rationale and risks in English" in text
+    assert "Write the rationale and risks in the language of the request" in text
     assert "RED" not in text
 
 

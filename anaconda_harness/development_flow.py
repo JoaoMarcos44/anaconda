@@ -60,7 +60,7 @@ def select_checkout(session: Session, number: str) -> None:
     if selected != session.repo:
         session.select_repository(selected)
         session.use_sources = False
-    emit(Field("Selected repository", _path_label(selected)), Line("Nothing was sent.", "muted"))
+    emit(Field("Selected repository", _path_label(selected), data=True), Line("Nothing was sent.", "muted"))
 
 
 def _repository(session: Session, intent: Intent) -> tuple[Path, Path, bool] | None:
@@ -122,7 +122,7 @@ def select_local_scope(session: Session, value: str) -> None:
         raise ValueError("Path not found in the latest commit. Use /index to list files.")
     session.clear_navigation()
     session.local_checkout, session.local_scope = location, scope
-    emit(Field("Local scope", _path_label(scope)), Line("Chat sources are unchanged.", "muted"))
+    emit(Field("Local scope", _path_label(scope), data=True), Line("Chat sources are unchanged.", "muted"))
 
 
 def handle_request(session: Session, text: str, intent: Intent) -> None:
@@ -134,7 +134,8 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
             selected = _repository(session, intent) if intent.repository else None
             selected_scope = session.lookup_scope(selected[1]) if selected else session.scope
             if selected:
-                emit(Field("Repository", _path_label(selected[0])), Field("Scope", _path_label(selected_scope)))
+                emit(Field("Repository", _path_label(selected[0]), data=True),
+                     Field("Scope", _path_label(selected_scope), data=True))
             repo = "." if selected else "PATH"
             scope = "." if selected_scope == "." else "SCOPE"
             emit(Line("Run the local estimate from the repository root in your shell."),
@@ -150,7 +151,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
     policy = policy_for(session.data_dir, root)
     if not policy.includes(scope):
         raise ValueError("Repository policy excludes the selected scope. Nothing was sent.")
-    emit(Field("Repository", _path_label(root)), Field("Scope", _path_label(scope)),
+    emit(Field("Repository", _path_label(root), data=True), Field("Scope", _path_label(scope), data=True),
          Line("Indexing committed files at HEAD…", "muted"))
     with _working("Indexing Git files"):
         index = snapshot.inventory(location, scope, permits=policy.includes,
@@ -163,7 +164,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         path = paths[0] if len(paths) == 1 else _choose(
             paths, "file", interactive=not session.one_shot, file_hint="/read PATH")
         reference = f"{path}:{line}" if line else path
-        emit(Field("Reading", _path_label(reference)))
+        emit(Field("Reading", _path_label(reference), data=True))
         session.read_page(reference, location=location, expected_commit=index.commit)
         if remember:
             _remember_checkout(session, location)
@@ -218,7 +219,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         emit(Title("Matching files", level=2),
              *(Item(_path_label(path) + (f":{lines[path]}" if path in lines else "")) for path in targets))
         if tests:
-            emit(Field("Related tests", ", ".join(map(_path_label, tests))))
+            emit(Field("Related tests", ", ".join(map(_path_label, tests)), data=True))
         if remember:
             _remember_checkout(session, location)
         elif location != session.repo and location != session.local_checkout:
@@ -230,7 +231,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         raise ValueError("Unknown local action. Nothing was sent.")
     validate_settings(session.provider, session.model, session.blue, None)
     preview = session.one_shot or intent.action == "preview" or not policy.allow_send
-    emit(Field("Reading", ", ".join(map(_path_label, targets))),
+    emit(Field("Reading", ", ".join(map(_path_label, targets)), data=True),
          Line("Checking related files and privacy before preparing the patch request…", "muted"))
     with _working("Reading selected files and checking privacy"):
         prepared = implementation.prepare(location, scope, session.data_dir, text, tests,

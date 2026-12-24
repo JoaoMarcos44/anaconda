@@ -95,11 +95,12 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Iterable, TextIO
 
 from .display import safe_text
+from .i18n import tr, tr_field, usage as tr_usage
 
 MAX_WIDTH = 100
 MIN_WIDTH = 8
@@ -256,6 +257,7 @@ class Field:
     value: object
     indent: str = ""
     tone: str = ""  # rich only: ok/warn/error/info add a coloured glyph; muted dims the value
+    data: bool = False  # a value from a record or a file: only the label follows the interface language
 
 
 @dataclass(frozen=True)
@@ -291,6 +293,7 @@ class Spans:
     """One line of styled parts ``(token, text)``; tokens come from our code, never from data."""
     parts: tuple[tuple[str, object], ...]
     hang: int = 0
+    data: bool = False  # source code, an answer or a quote: shown as it is in every interface language
 
 
 @dataclass(frozen=True)
@@ -591,6 +594,12 @@ def _rich_commands(block: Commands, m: Mode) -> Fragments:
     return out
 
 
+def percent(used: float, total: float) -> int:
+    """The rounded share shown beside a meter and in the toolbar. 100% only when nothing is left."""
+    share = round(100 * max(0.0, used / total)) if total > 0 else 0
+    return 99 if share == 100 and used < total else share
+
+
 def _rich_meter(block: Meter, m: Mode, value_x: int | None = None) -> Fragments:
     raw = 0.0 if block.total <= 0 else max(0.0, block.used / block.total)
     full = round(min(1.0, raw) * METER_CELLS)
@@ -599,7 +608,7 @@ def _rich_meter(block: Meter, m: Mode, value_x: int | None = None) -> Fragments:
            (f"class:{tone}", glyph("meter.full", m) * full),
            ("class:muted", glyph("meter.empty", m) * (METER_CELLS - full)),
            ("class:muted", glyph("meter.right", m)),
-           ("" if tone == "accent" else f"class:{tone}", f" {round(raw * 100)}%")]
+           ("" if tone == "accent" else f"class:{tone}", f" {percent(block.used, block.total)}%")]
     bar_cells = sum(cells(t) for _, t in bar)
     if bar_cells > m.width:
         return []  # a meter is decoration: plain mode never shows it either
@@ -628,9 +637,32 @@ def _rich_spans(block: Spans, m: Mode) -> Fragments:
 _RICH = {Item: _rich_item, Note: _rich_note, Line: _rich_line, Commands: _rich_commands, Spans: _rich_spans}
 
 
+_DATA_STYLES = {"", "accent"}  # paths, IDs and code in a Spans line
+
+
+def _localized(block: Block) -> Block:
+    """The block with our own messages in the interface language (see ``i18n``)."""
+    if isinstance(block, Field):
+        label, value = (tr(block.label), block.value) if block.data else tr_field(block.label, block.value)
+        return replace(block, label=label, value=value)
+    if isinstance(block, Title):
+        return replace(block, text=tr(block.text), note=tr(block.note) if block.note else "")
+    if isinstance(block, (Item, Note)) or isinstance(block, Line) and not block.hard:
+        return replace(block, text=tr(block.text))
+    if isinstance(block, Commands):
+        return replace(block, rows=tuple((tr_usage(str(usage)), tr(text)) for usage, text in block.rows))
+    if isinstance(block, Meter):
+        return replace(block, label=tr(block.label))
+    if isinstance(block, Spans) and not block.data:
+        return replace(block, parts=tuple(
+            (style, tr_usage(str(text)) if style == "brand" else text if style in _DATA_STYLES else tr(text))
+            for style, text in block.parts))
+    return block
+
+
 def render(blocks: Iterable[Block], m: Mode) -> Fragments:
     """Fragments ``(style, text)`` for ``blocks``; every line ends with ``\\n``."""
-    blocks = list(blocks)
+    blocks = list(map(_localized, blocks))
     if not m.rich:
         return [("", line + "\n") for block in blocks for line in _plain(block)]
     out: Fragments = []

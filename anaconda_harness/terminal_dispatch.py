@@ -13,6 +13,7 @@ from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
+from .i18n import choose, language
 from .inspection import repository_report
 from .languages import filter_argument
 from .local_tools import benchmark, benchmark_cases
@@ -98,6 +99,13 @@ def _configure_files(session: Session, arg):
              Line(_CONFIG_NOTE, "muted"))
     else:
         emit(Field("Configurações explícitas", state))
+
+
+def _configure_language(arg):
+    if arg:
+        choose(arg.casefold())
+    emit(Field("Interface language", "português" if language() == "pt" else "English"),
+         Line("The model answers in the language of your question.", "muted"))
 
 
 def _configure_sources(session: Session, arg):
@@ -323,7 +331,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             emit(Line("Goodbye.", "muted"))
         return False
     if command == "/ajuda":
-        _help(arg, active_skill=session.skill)
+        _help(arg, active_skill=session.skill, short=not session.one_shot)
     elif command == "/update":
         from .updater import update_package
         update_package()
@@ -376,6 +384,8 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         emit(Note("Cleared the chat and cached context.", "ok"))
     elif command == "/config":
         _configure_files(session, arg)
+    elif command == "/idioma":
+        _configure_language(arg)
     elif command == "/contexto":
         _configure_sources(session, arg)
     elif command == "/repo":

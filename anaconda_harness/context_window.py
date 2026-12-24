@@ -5,8 +5,9 @@ from typing import TYPE_CHECKING
 
 from . import chat_history
 from .conversation import Prompt
+from .i18n import word
 from .provider_usage import TOTAL_INPUT, token_counts
-from .theme import Block, Field, Line, Meter, Note, Title, emit
+from .theme import Block, Field, Line, Meter, Note, Title, emit, percent
 
 if TYPE_CHECKING:
     from .terminal import Session
@@ -28,7 +29,7 @@ def _sizes(session: Session) -> tuple[int, int, int]:
 def _percent(used: int, budget: int) -> str:
     if used > budget:
         return "over budget"
-    return f"{used * 100 // budget}%" if budget else "0%"
+    return f"{percent(used, budget)}%"
 
 
 def indicator(session: Session) -> str:
@@ -94,7 +95,7 @@ def show_window(session: Session) -> None:
         blocks.append(Line("Use /models to refresh the catalog. Some entries omit the window size.", "muted"))
     if window or maximum:
         blocks.append(Line("The catalog reports capacity. Actual usage depends on the provider and its tokenizer.", "muted"))
-    blocks.append(Field("Last reported input", f"{last_input:,} tokens" if last_input is not None else "unavailable"))
+    blocks.append(Field("Last reported input", f"{last_input:,} tokens" if last_input is not None else word("unavailable")))
     if chat.last_provider and chat.last_provider != session.provider:
         blocks.append(Field("Previous provider", chat.last_provider))
     if used > budget:

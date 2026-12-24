@@ -94,6 +94,22 @@ def test_model_name_is_safe_in_the_toolbar(monkeypatch):
     assert "\\u001b" in hint and "\x1b" not in hint
 
 
+def test_portuguese_choice_hints_preserve_identifiers(monkeypatch):
+    from pathlib import Path
+    from anaconda_harness import console_hints, i18n
+
+    with i18n.using("pt"):
+        _, toolbar, _ = inspect_prompt(monkeypatch, text="1", models=("Answer",))
+        assert "Enter seleciona Answer" in line(toolbar)
+        assert "Enter seleciona Answer" in line(console_hints.choice_toolbar(80, "1", (Path("Answer"),), ()))
+        assert "Invalid" not in line(console_hints.choice_toolbar(80, "2", (Path("Answer"),), ()))
+        for width in (22, 80):
+            hint = line(console_hints.development_toolbar(width, "implement", ""))
+            assert "Enter" in hint and "Prepare patch" not in hint and get_cwidth(hint) <= width
+        for action, short in (("explore", "Arquivos"), ("read", "Ler"), ("preview", "Prévia")):
+            assert short in line(console_hints.development_toolbar(18, action, ""))
+
+
 @pytest.mark.parametrize("width", [22, 40, 80])
 def test_repository_choice_previews_the_checkout_instead_of_a_cached_model(monkeypatch, width):
     from pathlib import Path

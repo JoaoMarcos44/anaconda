@@ -1,6 +1,7 @@
 """List Codex models and resolve only selections made from this session's list."""
 from .commands import numbered_choice as model_by_number
 from .display import safe_text as _safe
+from .i18n import word
 from .review import validate_settings
 from .theme import Commands, Field, Line, Note, Title, emit
 
@@ -23,14 +24,14 @@ def show_models(session):
 
     models = catalog()["models"]
     blocks = [Title("OpenAI models", note="Codex · ChatGPT login"),
-              Field("Selected model", _safe(session.model))]
+              Field("Selected model", _safe(session.model), data=True)]
     if session.effort:
         blocks.extend(effort_blocks(session.effort))
     rows = []
     listed = False
     for number, model in enumerate(models, 1):
         default = model["default_reasoning_effort"]
-        efforts = ", ".join(_safe(level) + (" (default)" if level == default else "")
+        efforts = ", ".join(_safe(level) + (f" ({word('default')})" if level == default else "")
                             for level in model["reasoning_efforts"])
         selected = model["id"] == session.model
         listed |= selected
@@ -99,7 +100,7 @@ def configure_model(session, command, arg):
     session.model, session.effort = model, effort
     if command == "/modelo":
         session.choosing_model = False
-        emit(Note(f"Selected model: {_safe(model)}", "ok"))
+        emit(Field("Selected model", _safe(model), tone="ok", data=True))
     if command == "/esforco" or effort:
         emit(*effort_blocks(effort))
     if command == "/esforco" and not arg:
