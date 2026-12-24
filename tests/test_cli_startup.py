@@ -85,16 +85,16 @@ def test_version_matches_parser_without_distribution_or_with_long_version(entry,
 
 
 def test_programmatic_cli_keeps_cache_and_json_hooks(monkeypatch, capsys):
-    from anaconda_harness import cli
+    from anaconda_harness import cli, repository_actions
 
     cache = object()
     results = []
 
-    def repository_action(args):
-        assert args.ast_cache is cache
+    def repository_action(request, *, ast_cache):
+        assert request.action == "analyze" and ast_cache is cache
         return {"status": "offline"}
 
-    monkeypatch.setattr(cli, "_repository_action", repository_action)
+    monkeypatch.setattr(repository_actions, "run", repository_action)
     assert cli.main(["--repo", ".", "--scope", "example.py", "--authorized", "--analyze"],
                     ast_cache=cache, on_json=results.append) == 0
     assert results == [{"status": "offline"}]

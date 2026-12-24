@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.terminal import Session
@@ -17,7 +18,7 @@ def run():
 
     measured = []
     with tempfile.TemporaryDirectory(prefix=".tmp-r4-probe-", dir=Path.cwd()) as folder, \
-         patch.object(cli, "review", side_effect=unexpected), \
+         patch.object(repository_actions.codex, "review", side_effect=unexpected), \
          patch.object(conversation.Prompt, "submit", side_effect=unexpected):
         root = Path(folder)
         for count in (1, 4, 24):
@@ -40,7 +41,7 @@ def run():
                 raise AssertionError("synthetic search did not produce one result")
             result = results[0]
             output = io.StringIO()
-            with patch.object(Session, "run_cli", return_value=result), redirect_stdout(output):
+            with patch.object(Session, "repository_action", return_value=result), redirect_stdout(output):
                 Session(repo=repo, scope="src", data_dir=profile).execute("/buscar needle")
             text = output.getvalue()
             coverage = result["coverage"]

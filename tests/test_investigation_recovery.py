@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, codex, investigations
 from anaconda_harness.ledger import audit_attempt, save
 from anaconda_harness.locking import audit_lock
@@ -95,7 +96,7 @@ def test_codex_identity_preflight_keeps_token_budget_for_claude_privacy(project,
     monkeypatch.setattr(socket.socket, "connect", lambda *args, **kwargs: pytest.fail("unexpected network"))
     monkeypatch.setattr(codex, "native", lambda *args, **kwargs: pytest.fail("unexpected client"))
     monkeypatch.setattr(codex, "verified_binary", lambda *args, **kwargs: pytest.fail("unexpected binary"))
-    monkeypatch.setattr(cli.claude_code, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
+    monkeypatch.setattr(repository_actions.claude_code, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
     options = ["--repo", str(repo), "--ledger-dir", str(profile), "--case-id", case["id"], "--authorized"]
     assert cli.main([*options, "--provider", "codex"]) == 1
     assert "inconclusiva" in capsys.readouterr().err

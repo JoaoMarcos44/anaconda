@@ -16,15 +16,18 @@ from .display import repository_hint, safe_text as _safe
 from .i18n import ENVIRONMENT, choose, language, say, tr, word
 from .inspection import repository_report
 from .languages import filter_argument
+from .ledger import recent_attempts
 from .ledger_patches import patches
-from .local_tools import benchmark, benchmark_cases
+from .local_tools import _read_json, benchmark, benchmark_cases
 from .locking import audit_lock
 from .review import DESTINATIONS, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import repository_context, repository_revision, repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
 from .reader import LookupCache
+from .static_rules import catalog
 from .triage import AstCache
+from .validation import minimize, ochiai
 
 from .terminal_reports import (
     _batch_lines, _by_path, _search_fragments, _search_function_hint, _search_hint, _search_location, _search_scope_hint,
@@ -147,10 +150,8 @@ def _search(session: Session, arg):
         raise ValueError("Enter a search query after the language filter.")
     location = session.lookup_repository()
     with _working("Searching the local commit"):
-        found = session.run_cli([f"--repo={location}", f"--scope={session.lookup_scope(location)}", "--authorized",
-                                 *filters, f"--search={arg}"])
-    if found is None:
-        return
+        found = session.repository_action("search", repo=location, scope=session.lookup_scope(location), query=arg,
+                                          **filters)
     if _rich():
         theme.emit_fragments(_search_fragments(found, arg, session.one_shot))
         return
@@ -372,15 +373,14 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         _login(session, arg)
     elif command == "/tentativas":
         prefix = terminal_history.attempt_prefix(arg or "")
-        result = session.run_cli([f"--attempts={arg}"] if arg and not prefix else ["--attempts"])
-        if result is not None:
-            if result["attempts"] and (prefix or _rich() and not arg):
-                terminal_history.show_attempts(result["attempts"], prefix)
-            elif result["attempts"]:
-                _fields(result["attempts"])
-            else:
-                emit(Note("Nenhuma tentativa encontrada no histórico local.", "info"),
-                     *([Line(_EMPTY["/tentativas"], "muted")] if _rich() else []))
+        attempts = recent_attempts(session.data_dir, "" if prefix else arg or "")
+        if attempts and (prefix or _rich() and not arg):
+            terminal_history.show_attempts(attempts, prefix)
+        elif attempts:
+            _fields(attempts)
+        else:
+            emit(Note("Nenhuma tentativa encontrada no histórico local.", "info"),
+                 *([Line(_EMPTY["/tentativas"], "muted")] if _rich() else []))
     elif command in {"/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"}:
         from .investigation_ui import handle_case
         mutating = command in {"/caso-evento", "/caso-retomar", "/caso-vincular"}
@@ -463,14 +463,12 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command in {"/analisar", "/fatiar"}:
         session.local_analysis(command, arg)
     elif command in {"/regras", "/ochiai", "/minimizar"}:
-        args = {"/regras": ["--rules"], "/ochiai": [f"--ochiai={arg}"], "/minimizar": [f"--minimize={arg}"]}
-        result = session.run_cli(args[command])
-        if result is not None and command == "/regras":
-            emit(*cli_views.rules_blocks(result["rules"]))
-        elif result is not None and command == "/minimizar":
-            _show_minimum(result)
-        elif result is not None:
-            _fields(result)
+        if command == "/regras":
+            emit(*cli_views.rules_blocks(catalog()))
+        elif command == "/minimizar":
+            _show_minimum(minimize(Path(arg)))
+        else:
+            _fields(ochiai(_read_json(Path(arg))))
     elif command in {"/vinculos", "/vincular", "/integridade"}:
         audit_id = session.audit_id if command == "/vincular" else arg
         if not audit_id:

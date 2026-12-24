@@ -234,14 +234,26 @@ def test_tui_codex_audit_preflight_never_confirms_or_spawns(monkeypatch, repo, t
     assert "antes do envio" in capsys.readouterr().err
 
 
-def test_terminal_services_use_the_original_result_object(monkeypatch):
-    from anaconda_harness import terminal
-    result = {"files": [{"path": "a.py"}]}
-    def operation(argv, *, ast_cache, on_json):
-        on_json(result)
-        return 0
-    monkeypatch.setattr(cli, "main", operation)
-    assert terminal._run(["--index"]) is result
+def test_console_operations_keep_the_result_and_the_error_as_they_are(monkeypatch, tmp_path):
+    from anaconda_harness import repository_actions, terminal
+    from anaconda_harness.review import ProviderError
+    result, error = {"files": [{"path": "a.py"}]}, ProviderError("timeout", "Codex excedeu o limite de execução.")
+    error.timeout_seconds = 180
+    requests = []
+
+    def operation(request, **caches):
+        requests.append((request.action, request.repo, request.scope, request.profile, request.authorized))
+        if request.action == "audit":
+            raise error
+        return result
+
+    monkeypatch.setattr(repository_actions, "run", operation)
+    session = terminal.Session(repo=tmp_path, scope="src", data_dir=tmp_path / "profile")
+    assert session.repository_action("index") is result
+    with pytest.raises(ProviderError) as caught:
+        session.repository_action("audit")
+    assert caught.value is error
+    assert requests == [(action, tmp_path, "src", tmp_path / "profile", True) for action in ("index", "audit")]
 
 
 @pytest.mark.parametrize("source_flags", [["--scope", "src"], ["--repo", "."]])

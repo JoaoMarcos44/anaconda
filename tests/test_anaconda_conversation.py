@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
@@ -276,7 +277,7 @@ def test_new_policy_filters_previously_approved_files_and_history(git_scope, cod
 
 
 def test_flagged_source_and_busy_profile_block_provider(git_scope, codex):
-    with cli.audit_lock(git_scope.profile):
+    with repository_actions.audit_lock(git_scope.profile):
         with pytest.raises(ValueError, match="bloqueio"):
             Conversation().ask("pergunta", ChatSettings(), git_scope, confirm=lambda _: True)
     (git_scope.location / "src" / "contador.py").write_text('api_key = "fixture-sensitive-1234"\n', encoding="utf-8")
@@ -330,7 +331,7 @@ def test_sensitive_path_is_withheld_from_preview_audit_and_chat(git_scope, codex
     args = ["--repo", str(git_scope.location), "--scope", path, "--authorized",
             "--ledger-dir", str(git_scope.profile)]
     audit = Mock(return_value=({"summary": "ok", "findings": [], "limitations": []}, None))
-    monkeypatch.setattr(cli, "review", audit)
+    monkeypatch.setattr(repository_actions.codex, "review", audit)
     assert cli.main([*args, "--privacy"]) == 0
     preview_text = capsys.readouterr().out
     preview = json.loads(preview_text)

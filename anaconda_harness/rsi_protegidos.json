@@ -26,6 +26,7 @@
     "anaconda_harness/patching.py",
     "anaconda_harness/rsi.py",
     "anaconda_harness/cli.py",
+    "anaconda_harness/repository_actions.py",
     "anaconda_harness/review.py",
     "anaconda_harness/patch_ui.py",
     "anaconda_harness/engineering_context.py",

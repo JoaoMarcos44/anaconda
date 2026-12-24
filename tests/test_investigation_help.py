@@ -11,6 +11,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.utils import get_cwidth
 
+from anaconda_harness import repository_actions
 from anaconda_harness import claude_code, cli, codex, console_ui, conversation, terminal
 from anaconda_harness.commands import COMMANDS, COMMAND_GROUPS, command_name, shown_description
 
@@ -30,7 +31,7 @@ def local_only(monkeypatch):
     monkeypatch.setattr(claude_code, "complete", unexpected)
     monkeypatch.setattr(terminal.Session, "ask", unexpected)
     monkeypatch.setattr(terminal.Session, "audit", unexpected)
-    monkeypatch.setattr(cli, "inventory", unexpected)
+    monkeypatch.setattr(repository_actions, "inventory", unexpected)
     monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
 
 

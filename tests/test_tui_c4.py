@@ -304,15 +304,15 @@ def test_plan_secret_note_skips_the_synthetic_focus_file_and_survives_errors(mon
     session = terminal.Session()
     preview = {"selected": ["src/a.py"], "flags": [{"path": "investigation.txt", "line": 1, "rule": "x"},
                                                    {"path": "src/a.py", "line": 2, "rule": "x"}]}
-    monkeypatch.setattr(session, "run_cli", lambda args: preview)
-    session._plan_secrets([])
+    monkeypatch.setattr(session, "repository_action", lambda action: preview)
+    session._plan_secrets({})
     out = capsys.readouterr().out
     assert "1 arquivo com possível segredo bloqueia o envio: src/a.py." in out and "investigation.txt" not in out
 
-    def fail(args):
+    def fail(action):
         raise RuntimeError("falha")
-    monkeypatch.setattr(session, "run_cli", fail)
-    session._plan_secrets([])
+    monkeypatch.setattr(session, "repository_action", fail)
+    session._plan_secrets({})
     assert capsys.readouterr().out == ""
 
 

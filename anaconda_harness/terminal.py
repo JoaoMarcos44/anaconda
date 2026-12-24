@@ -6,13 +6,13 @@ import re
 import sys
 import time
 from collections.abc import Callable
-from contextlib import nullcontext, redirect_stderr
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import cli, codex, motion, source_offer, stray_input, terminal_chat, terminal_dispatch, terminal_history, theme
+from . import codex, motion, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch, terminal_history, theme
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .development_intent import keep_local, request_intent
@@ -27,6 +27,7 @@ from .reader import LookupCache, RevisionChanged, read_source
 from .review import (
     DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, provider_capabilities, validate_settings,
 )
+from .slicing import committed_slice
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
 from .theme import Field, Line, Meter as Meter, Note, Spans, Title, emit
 from .triage import AstCache
@@ -59,19 +60,6 @@ def _read_reference(value: str) -> tuple[str, int | None]:
     return value, None
 
 
-def _run(args: list[str], *, ast_cache=None, lookup_cache=None) -> dict | None:
-    """Use the CLI's validation and services, formatting its JSON for people."""
-    values, error = [], io.StringIO()
-    with redirect_stderr(error):
-        options = {"lookup_cache": lookup_cache} if lookup_cache is not None else {}
-        code = cli.main(args, ast_cache=ast_cache, on_json=values.append, **options)
-    if code == 130:
-        raise KeyboardInterrupt
-    if code:
-        raise ValueError(error.getvalue().strip().removeprefix("ANACONDA: ") or "O comando falhou.")
-    return values[0]
-
-
 def interactive_console(commands):
     """The prompt_toolkit console, imported only when a session opens (help and one-shot commands stay light)."""
     from .console_ui import interactive_console as start
@@ -102,7 +90,7 @@ client_present = _client_present  # the suite replaces this hook: CI machines ha
 class Session:
     repo: Path = field(default_factory=Path.cwd)
     scope: str = "."
-    model: str = cli.DEFAULT_MODEL
+    model: str = DEFAULT_MODELS["codex"]
     model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
@@ -234,23 +222,20 @@ class Session:
         _fields(_doctor_screen(report, plain=not _rich()))
         emit(_doctor_verdict(report, self.provider, self.one_shot))
 
-    def run_cli(self, args: list[str]) -> dict | None:
-        command = [*args, *(["--include-config"] if self.include_config else []), f"--ledger-dir={self.data_dir}"]
-        if any(isinstance(arg, str) and arg.partition("=")[0] == "--search" for arg in args):
-            return _run(command, lookup_cache=self.lookup_cache)
-        return _run(command)
+    def repository_action(self, action: repository_actions.Action, *, repo: Path | None = None,
+                          scope: str | None = None, **values) -> dict:
+        """Run an operation with the repository, scope and profile of this session. The user chose the repository."""
+        request = repository_actions.RepositoryRequest(
+            action=action, repo=repo or self.repo, scope=self.scope if scope is None else scope,
+            profile=Path(self.data_dir), authorized=True, include_config=self.include_config, **values)
+        return repository_actions.run(request, ast_cache=self.ast_cache if action == "analyze" else None,
+                                      lookup_cache=self.lookup_cache if action == "search" else None)
 
-    def review_options(self, *, use_case: bool = True) -> list[str]:
+    def review_settings(self) -> dict:
+        """The destination, budget, lenses and case of a plan, a privacy preview or an audit."""
         validate_settings(self.provider, self.model, self.blue, self.skill)
-        options = [f"--provider={self.provider}", f"--model={self.model}", f"--budget-tokens={self.budget}"]
-        if self.skill:
-            options.append(f"--skill={self.skill}")
-        options.extend(f"--lente={lens}" for lens in self.lenses)
-        if self.blue:
-            options.append("--blue")
-        if use_case and self.investigation_id:
-            options.append(f"--case-id={self.investigation_id}")
-        return options
+        return {"provider": self.provider, "model": self.model, "budget": self.budget, "skill": self.skill,
+                "lenses": self.lenses, "blue": self.blue, "case_id": self.investigation_id}
 
     def clear_index(self):
         self.paths = ()
@@ -343,22 +328,17 @@ class Session:
             else:
                 emit(Line(f"Use /more to continue at line {next_line}.", "muted"))
 
-    def view(self, command, filters=()):
-        flags = {"/indexar": "--index", "/cobertura": "--index",
-                 "/privacidade": "--privacy", "/politica": "--policy"}
-        refresh_index = flags[command] == "--index"
+    def view(self, command, filters=None):
+        action = {"/indexar": "index", "/cobertura": "index", "/privacidade": "privacy", "/politica": "policy"}[command]
+        refresh_index = action == "index"
         if refresh_index:
             # A failed refresh must not leave suggestions from an older commit or policy.
             self.clear_index()
         location = self.lookup_repository() if command == "/indexar" else self.repo
-        options = [f"--repo={location}", f"--scope={self.lookup_scope(location)}", *filters]
-        if command == "/privacidade":
-            options.extend(self.review_options())
+        values = {**(filters or {}), **(self.review_settings() if command == "/privacidade" else {})}
         waiting = {"/indexar": "Indexing the local commit", "/cobertura": "Conferindo a cobertura de envio"}
         with _working(waiting[command]) if command in waiting else nullcontext():
-            result = self.run_cli([*options, flags[command], "--authorized"])
-        if result is None:
-            return
+            result = self.repository_action(action, repo=location, scope=self.lookup_scope(location), **values)
         if refresh_index:
             self.indexed_directory = result["scope"]
             self.paths = tuple(entry["path"] for entry in result["files"])
@@ -394,7 +374,7 @@ class Session:
             scope = report["scope"]
             if self.scope != "." and scope != self.scope and not scope.startswith(self.scope + "/"):
                 raise ValueError("A análise está fora do escopo selecionado. Consulte /escopo.")
-            result = self.run_cli([f"--repo={self.repo}", f"--scope={scope}", "--authorized", f"--compare={argument}"])
+            result = self.repository_action("compare", scope=scope, audit_id=argument)
             if result is not None:
                 comparison = result.get("source_comparison")
                 if comparison is not None:
@@ -407,18 +387,14 @@ class Session:
                                       f"{row['current_sha256'][:12]}", "warn"))
                 _fields({key: value for key, value in result.items() if key != "source_comparison"})
             return
-        args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", *self.review_options()]
+        settings = self.review_settings()
         if command == "/plano":
-            result = self.run_cli([*args, "--plan"])
-            if result is not None:
-                _show_plan(result)
-                self._plan_secrets(args)
+            _show_plan(self.repository_action("plan", **settings))
+            self._plan_secrets(settings)
         else:
             if self.provider == "codex":
                 codex.require_identity_transport()
-            preview = self.run_cli([*args, "--privacy"])
-            if preview is None:
-                return
+            preview = self.repository_action("privacy", **settings)
             blocks = [Line(""), Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)),
                       Field("Repositório", _path_label(self.repo)), Field("Histórico local", _path_label(self.data_dir)),
                       _program(self.blue)]
@@ -433,18 +409,16 @@ class Session:
             if not authorized and not _confirm_send():
                 raise Cancelled(_NOTHING_SENT)
             with motion.Waiting(f"Reviewing with {self.provider}"):
-                result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
-            if result is not None:
-                self.audit_id = result.get("audit_id")
-                _show_report(result, self.data_dir, self.one_shot)
+                result = self.repository_action("audit", **settings, expected_selection=preview["selection_id"])
+            self.audit_id = result.get("audit_id")
+            _show_report(result, self.data_dir, self.one_shot)
 
-    def _plan_secrets(self, args: list[str]) -> None:
+    def _plan_secrets(self, settings: dict) -> None:
         """After /plano: name the planned files a possible secret would block (the local /privacidade check)."""
         try:
-            preview = self.run_cli([*args, "--privacy"])
+            preview = self.repository_action("privacy", **settings)
         except (LedgerError, ValueError, OSError, RuntimeError):
             return  # the plan is already on screen; /privacidade reports the reason
-        preview = preview or {}
         selected = set(preview.get("selected", ()))  # not the synthetic focus text the preview also checks
         paths = list(dict.fromkeys(_safe(flag["path"]) for flag in preview.get("flags", [])
                                    if flag["path"] in selected))
@@ -522,9 +496,6 @@ class Session:
             self.identity_warned = False  # another model: its identity warning in full again
 
     def local_analysis(self, command, arg):
-        args = [f"--repo={self.repo}", "--authorized", f"--ledger-dir={self.data_dir}"]
-        if self.include_config:
-            args.append("--include-config")
         if command == "/fatiar":
             if arg.casefold() == "off":
                 self.slice_line = None
@@ -542,7 +513,7 @@ class Session:
                 raise ValueError(usage)
             if colon and path:
                 scope = self.checked_scope(path)
-            result = _run([*args, f"--scope={scope}", f"--slice={arg}"])
+            result = committed_slice(GitScope(self.repo, scope, self.data_dir).revision(), int(arg))
             if colon and path and (scope != self.scope or not self.use_sources):  # the slice worked: now switch
                 self.apply_scope(scope)
             if result is not None:
@@ -563,26 +534,23 @@ class Session:
                     emit(Spans((("accent", _path_label(result["path"])), ("muted", f" · {result['commit'][:12]}"))),
                          *(_numbered(row["line"], row["text"]) for row in result["lines"]))
             return
-        filters, arg = filter_argument(arg)
-        args.extend(filters)
+        values, arg = filter_argument(arg)
         scope = self.scope
         if arg is not None and arg.isascii() and arg.isdecimal():
             if len(arg) > 18:
                 raise ValueError("Orçamento de análise inválido.")
-            args.append(f"--review-bytes={arg}")
+            values["review_bytes"] = int(arg)
         elif arg is not None:
             scope = _scope(arg.replace("\\", "/"))
             if self.scope != "." and scope != self.scope and not scope.startswith(self.scope + "/"):
                 raise ValueError("O caminho está fora do escopo selecionado. Consulte /escopo.")
         if scope == "." and self.scope == ".":
             scope = self.repo.resolve().relative_to(repository_root(self.repo)).as_posix()
-        if self.investigation_id:
-            args.append(f"--case-id={self.investigation_id}")
         label = "Analyzing the repository" if scope == "." else f"Analyzing {display_path(scope)}"
         with _working(label) as waiting:
             if not getattr(waiting, "active", False):  # the progress line already shows the operation
                 activity(f"Analyzing {display_path(scope)} at the local commit…")
-            result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
+            result = self.repository_action("analyze", scope=scope, case_id=self.investigation_id, **values)
         if result is not None:
             self.audit_id = result["audit_id"]
             self.last_ast_usage = result["resource_usage"]
@@ -798,7 +766,7 @@ def _initial_command(state: Session, command: tuple[str, str], console, *, autho
     return False
 
 
-def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = cli.DEFAULT_MODEL,
+def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = DEFAULT_MODELS["codex"],
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
             authorized: bool = False, include_config: bool = False, case_id: str | None = None,

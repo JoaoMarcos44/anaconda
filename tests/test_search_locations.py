@@ -4,13 +4,14 @@ from unittest.mock import patch
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation
 from anaconda_harness.experiment_data import fixture_repository
 
 
 @pytest.fixture(autouse=True)
 def offline():
-    with (patch.object(cli, "review", side_effect=AssertionError("provider")),
+    with (patch.object(repository_actions.codex, "review", side_effect=AssertionError("provider")),
           patch.object(conversation.Prompt, "submit", side_effect=AssertionError("model"))):
         yield
 
@@ -94,7 +95,7 @@ def test_preserve_truncation_without_repeating_a_long_path(tmp_path, capsys):
 
 @pytest.mark.parametrize("args", [["--doctor"], ["--rules"], ["--repo", ".", "--scope", ".", "--authorized"]])
 def test_reject_compact_without_search_before_any_action(capsys, args):
-    with patch.object(cli, "_repository_action", side_effect=AssertionError("unexpected repository action")):
+    with patch.object(repository_actions, "run", side_effect=AssertionError("unexpected repository action")):
         assert cli.main([*args, "--format", "compact"]) == 1
     output, error = capsys.readouterr()
     assert not output and "--search" in error and "compact" in error
@@ -103,7 +104,7 @@ def test_reject_compact_without_search_before_any_action(capsys, args):
 def test_locations_preserve_the_same_authorization_requirement(project, capsys):
     args, _ = project
     args.remove("--authorized")
-    with patch.object(cli, "search_index", side_effect=AssertionError("unexpected search")):
+    with patch.object(repository_actions, "search_index", side_effect=AssertionError("unexpected search")):
         assert cli.main([*args, "--search", "checkout", "--format", "compact"]) == 1
     output, error = capsys.readouterr()
     assert not output and "--authorized" in error

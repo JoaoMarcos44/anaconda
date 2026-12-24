@@ -16,7 +16,6 @@ from .review import DEFAULT_MODELS, SKILLS
 from .static_rules import BY_ID
 
 DEFAULT_MODEL = DEFAULT_MODELS["codex"]
-_AUTHORIZE_ANALYSIS = "Para analisar outro repositório, acrescente --authorized (confirma que você pode ler esse código)."
 
 
 def _choices(values) -> str:

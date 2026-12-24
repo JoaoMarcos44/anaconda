@@ -159,13 +159,10 @@ def _omitted(paths) -> str:
 
 
 def _auto(session) -> None:
-    options = [o for o in session.review_options() if not o.startswith("--lente=")]
+    settings = session.review_settings() | {"lenses": ()}
     from .terminal import _working
     with _working("Procurando sinais das lentes"):
-        result = session.run_cli([f"--repo={session.repo}", f"--scope={session.scope}", "--authorized",
-                                  *options, "--plan", "--lentes-auto"])
-    if result is None:
-        return
+        result = session.repository_action("plan", **settings, auto_lenses=True)
     selection = result["lens_selection"]
     if _rich():
         _rich_auto(selection)

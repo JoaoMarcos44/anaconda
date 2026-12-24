@@ -96,6 +96,8 @@ Saving a completed audit still records its metrics in the same transaction as th
 
 ## Shell and interactive console
 
+`repository_actions.py` runs every operation over a commit: policy, search, index, local analysis, comparison, plan, privacy preview and audit. The command line and the console both build a `RepositoryRequest` and call `run`. The module reads no arguments and prints nothing, and its errors reach the caller unchanged. Add an operation there first, then expose it in `cli.py` and `terminal.py`. The console does not import `cli.py`.
+
 `cli_arguments.py` builds the argument parser, handles shell path conversions and translates aliases. Canonical spellings, parameter translations and command descriptions remain in `commands.py`. Use `cli.py` to follow a one-shot invocation into a service.
 
 `terminal.Session` owns session state, including the current repository, history, approval flow and navigation. Its command handlers operate on that same session.
