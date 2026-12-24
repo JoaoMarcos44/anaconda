@@ -7,7 +7,7 @@ from . import answer_ui, theme
 from .commands import COMPACT_WORDS
 from .conversation import MAX_PAIRS, SourceContext
 from .display import safe_text as _safe
-from .i18n import word
+from .i18n import tr, word
 from .provider_usage import TOTAL_INPUT, token_counts
 from .review import DESTINATIONS
 from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
@@ -119,9 +119,16 @@ def preview_prompt(session: Session, question: str, *, include_tokens: bool = Fa
         for path, lines in preview.lines_by_path:
             where = "whole file" if lines is None else "lines " + _ranges(lines)
             blocks.append(Item(f"{_path_label(path)} ({where})"))
+        blocks += _source_notes(preview.notes)
     if preview.turns or preview.excerpts:
         blocks.append(Line("Use /clear keep 0 to remove previous turns and excerpts while keeping Git context.", "muted"))
     emit(*blocks, Note("No data was sent.", "info"))
+
+
+def _source_notes(notes) -> list[Block]:
+    """What the sources leave out, in the words the model reads."""
+    shown = (tr(_safe(note)) for note in notes)
+    return [Note(text[:1].upper() + text[1:] + ".", "warn") for text in shown if text]
 
 
 def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ...] = ()) -> None:
@@ -145,6 +152,7 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
     for path, lines in context.restorable:
         blocks.append(Note(f"Imports in {_path_label(path)} covered by dependencies may be sent if a dependency "
                            "is omitted. Lines: " + ", ".join(map(str, lines)), "info"))
+    blocks += _source_notes(context.notes)
     if context.may_reduce:
         subset = "these lines" if excerpts else ("these files" if len(context.paths) > 1 else "this file")
         blocks.append(Note(f"The size limit may restrict the request to part of {subset}.", "warn"))

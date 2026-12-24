@@ -5,11 +5,14 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from copy import copy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
-from . import chat_context, chat_history, claude_code, codex, envelope, java_context, privacy, question_focus, scope_lookup, snapshot as snapshots
+from . import (
+    chat_context, chat_history, claude_code, codex, envelope, file_overview, java_context, privacy, question_focus,
+    scope_lookup, snapshot as snapshots,
+)
 from .display import Cancelled, activity
 from .ledger import conversation_receipt
 from .locking import audit_lock
@@ -29,19 +32,23 @@ from .chat_context import (
     _sized,
 )
 from .context_callers import (
-    _definition_alone, _files_naming, _homonyms, _inferred_target, _oversized_note, _name_note,
-    _with_companions, _with_named_callers, _without_secrets,
+    _definition_alone, _files_naming, _homonyms, _inferred_target, _name_note, _oversized_note, _with_companions,
+    _with_named_callers, _without_secrets,
 )
 from .context_files import (
     _capture_limit, _cited_data_files, _cited_scope, _data_blocks, _imported_names as _imported_names, _is_data,
     _whole_files_context, _with_referenced_data, _without_frames,
 )
+from .partial_sources import (
+    _attach_citations, _oversized_context, _overview, _usage_context, _with_notes, _with_oversized,
+)
 from .question_target import (
     _AdjacentNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
     _SOURCE_SUFFIXES, _TraceFrame, _frame_file as _frame_file, _frame_match as _frame_match,
     _guard_java_signature, _question_frames, _question_target, _reordered_caller, _single_symbol,
-    separate_scripts,
+    quote_paths, separate_scripts,
 )
+from .question_usage import asked_usage
 from .target_context import (
     _UnresolvedName, _WholeFile, _covered_imports as _covered_imports, _cross_file_context,
     _dependency_payload as _dependency_payload, _java_excerpt as _java_excerpt, _java_reference_context,
@@ -56,6 +63,7 @@ MAX_QUESTION_BYTES = MAX_REPLY_BYTES
 # Experimental C5 switch for slicing targets and dependencies by question focus.
 # Disabled because development precision rose from 0.51 to 0.58 while complete cases fell from 25 to 21.
 QUESTION_FOCUS = False
+_OVERVIEW_FILES = 4
 
 
 def _runs(numbers, order):
@@ -128,12 +136,20 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         matches = {p for p in (literal, f"{index.scope}/{literal}") if p in names}
         if not matches and "/" not in filename:
             matches = {p for p in names if PurePosixPath(p).name == literal}
+        if not matches and snapshots.secret_name(literal):
+            raise ValueError("O arquivo citado tem nome de credencial, como token ou password, e fica fora da leitura. "
+                             "Cole na pergunta o trecho que pode ser enviado.")
         if len(matches) != 1:
             raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
         path, = matches
-        if path in index.size_limits:
-            raise _capture_limit(index.size_limits[path])
+        if path in index.size_limits and len(filenames) == 1 and functions and not scoped_java and (
+                context := _oversized_context(index, revision, budget, path, functions)):
+            return context, functions
         requested.add(path)
+    if beyond := sorted(requested & index.size_limits.keys()):
+        if not functions and (context := _overview(index, revision, budget, sorted(requested), question)):
+            return context, functions
+        raise _capture_limit(index.size_limits[beyond[0]], excerpt=not functions)
     extensions = (".java",) if qualified else (".py", ".java")
     paths = sorted(requested) if requested else [
         p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
@@ -205,6 +221,8 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
                     and not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=functions[0])):
                 context = _with_python_support(context, path, source, functions[0], budget, python_trees[path])
             return _question_focus(context, index, path, source, functions[0], question), functions
+    if filenames and not functions and (context := file_overview.select(revision, files, budget, question)):
+        return context, functions
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
                          "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
@@ -221,27 +239,6 @@ def _slice_context(revision: Revision, budget: int) -> SourceContext:
     if _sized(text) > budget:
         raise ValueError("A fatia excede o orçamento de contexto. Ajuste /orcamento.")
     return SourceContext(revision, (revision.scope,), text, tuple(number for number, _ in lines))
-
-
-def _attach_citations(context, note, data_text, data_rows):
-    """Keep required blocks and absence notes on every smaller approved selection."""
-    if context is None:
-        return None
-    body = context.text.partition("\n")[2] if context.text.startswith(envelope.LEGEND_HEAD) else context.text
-    text = "\n".join(part for part in (note, body, data_text) if part)
-    rows = (*context.lines_by_path, *data_rows)
-
-    def fallback():
-        return _attach_citations(context.fallback_context, note, data_text, data_rows)
-
-    def fit(limit):
-        return _attach_citations(context.fit_factory(limit - overhead), note, data_text, data_rows)
-
-    result = replace(context, text=text, paths=tuple(path for path, _ in rows), lines_by_path=rows,
-                     base_context=None, fallback_factory=fallback if context.may_reduce else None,
-                     fit_factory=fit if context.fit_factory else None)
-    overhead = result.size_bytes - context.size_bytes
-    return result
 
 
 def _with_cited_data(revision, budget, target, data_names, **options):
@@ -294,9 +291,19 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     if index.scope in index.size_limits and (not filenames or scoped_java):
-        raise _capture_limit(index.size_limits[index.scope])
+        asked = () if scoped_java else tuple(functions) or question_focus.named_words(question, _SOURCE_SUFFIXES)
+        if asked and (context := _oversized_context(index, revision, budget, index.scope, asked)):
+            return context
+        if not asked and not scoped_java and (context := _overview(index, revision, budget, [index.scope], question)):
+            return context
+        raise _capture_limit(index.size_limits[index.scope], excerpt=not asked and not scoped_java)
+    if not index.entries and not index.size_limits and snapshots.secret_name(index.scope):
+        raise ValueError("O escopo tem nome de credencial, como token ou password, e fica fora da leitura. "
+                         "Cole na pergunta o trecho que pode ser enviado.")
     if scoped_java and index.scope not in index.entries:
         raise ValueError("O arquivo Java selecionado está ausente ou fora dos limites de captura.")
+    if not scoped_java and (context := _usage_context(index, revision, budget, filenames, question)) is not None:
+        return context
     started = time.monotonic()
     inferred = None if scoped_java else _inferred_target(index, question, target)
     if inferred is not None and time.monotonic() - started < chat_context._INFERENCE_SECONDS / 2:
@@ -308,8 +315,10 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             context = None
         if context is not None:
             context = _with_referenced_data(_with_companions(context, companions, budget), revision, budget, cited_paths)
-            return context if filenames else _with_oversized_note(context, index, (definition.name,), budget)
-    if previous is not None and not any(target):
+            asked = question_focus.named_words(question, _SOURCE_SUFFIXES)
+            return context if filenames else _with_oversized(
+                context, index, (definition.name, *asked), [(definition.path, definition.leaf)], budget)
+    if previous is not None and previous.paths and not any(target):
         # An unproven follow-up must not widen the selection to the entire scope.
         return previous
     cited = target
@@ -320,20 +329,22 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                                                   scoped_java=scoped_java, question=question)
         except _UnresolvedName:
             frames = tuple(name for name in cited[0] if isinstance(name, _Frame))
-            if not scoped_java and not filenames and not _NEW_JAVA_METHOD_PREFIX.search(question) and (
+            java = any(path.casefold().endswith(".java") for path in index.entries)
+            new_method = java and _NEW_JAVA_METHOD_PREFIX.search(question)
+            if not scoped_java and not filenames and not new_method and (
                     context := _homonyms_context(index, revision, budget, functions, question)) is not None:
                 return context
             # Java and new-method proposals keep their hard errors: a missing name there may be a new method
             # only one cited Java file authorizes.
-            if (scoped_java or not functions or len(frames) != len(cited[0]) or _NEW_JAVA_METHOD_PREFIX.search(question)
-                    or any(path.casefold().endswith(".java") for path in index.entries)):
+            if scoped_java or java or not functions or len(frames) != len(cited[0]) or _NEW_JAVA_METHOD_PREFIX.search(question):
                 if not scoped_java and not filenames:
                     _oversized_note(index, functions, required=True)  # Say which file has it, when one does.
                 raise
             return _unnamed_context(revision, budget, frames, question, cited_paths, names=functions)
         context = _with_named_callers(index, question, resolved, context, budget, previous=previous)
         context = _with_referenced_data(context, revision, budget, cited_paths)
-        return context if filenames or scoped_java else _with_oversized_note(context, index, resolved, budget)
+        known = [(context.paths[0], scope_lookup.split(name)[1]) for name in resolved]
+        return context if filenames or scoped_java else _with_oversized(context, index, resolved, known, budget)
     # Only the whole-file plan may drop files to make room for a long question.
     if plan_limit is not None:
         budget = min(budget, plan_limit)
@@ -349,7 +360,10 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if large:
         # A capture holds a small part of a large scope: try the files the question is about before any other.
         ranking = scope_lookup.ranked(index, order, question, names)
-        about, note = ranking.files, note or _name_note(ranking, names)
+        about, note = ranking.files, "\n".join(filter(None, (_name_note(ranking, names), note)))
+        if ranking.absent and not about:
+            # Nothing in the scope answers. Any other file would only cost tokens and suggest that it does.
+            return _attach_citations(SourceContext(revision, (), ""), note, "", ())
 
     def render(files: dict[str, str]) -> str:
         return _source_json(files)
@@ -370,6 +384,12 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         if selected:
             break
     if not selected:
+        # Every file is larger than the budget: outline the ones the question is about, or the first ones.
+        paths = [p for p in inventory_order({**index.entries, **index.oversized}, {}) if p not in cited_paths]
+        if ranking := scope_lookup.ranked(index, [p for p in paths if p in index.entries], question, names).files:
+            paths = ranking
+        if context := _overview(index, revision, budget, paths[:_OVERVIEW_FILES], question):
+            return context
         raise ValueError("Nenhum arquivo elegível cabe no contexto. Ajuste /escopo ou /orcamento.")
     _refuse_secrets(selected)
 
@@ -386,16 +406,6 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     return _attach_citations(context, notes, "", ()) if notes else context
 
 
-def _with_oversized_note(context, index, names, budget):
-    """The name also has a definition in a file too large to send: the one in the context is not the only one."""
-    try:
-        note = _oversized_note(index, names)
-    except ValueError:
-        return context  # The context already has a definition.
-    noted = _attach_citations(context, note, "", ()) if note else context
-    return noted if noted.size_bytes <= budget else context
-
-
 def _homonyms_context(index, revision, budget, names, question):
     """Each of the few definitions that share a name in a large scope, or None to keep the whole-file plan."""
     try:
@@ -405,15 +415,17 @@ def _homonyms_context(index, revision, budget, names, question):
     if found is None:
         return None
     target, source, others = found
-    if not others:
-        _refuse_secrets({target.path: source})  # The only definition: say why it cannot go.
+    # The first one is a file without a possible secret when there is any. Otherwise every definition is blocked.
+    _refuse_secrets({target.path: source})
     try:
         context, _ = _targeted_context(index, revision, budget, ((target.path,), (target.name,)), question=question)
     except Exception:  # noqa: BLE001 - its dependencies are not proven and the whole file does not fit
         context = _definition_alone(revision, target, source, budget)
     if context is None:
-        return None
-    return _with_oversized_note(_with_companions(context, others, budget), index, names, budget)
+        # Found, but not even its signature fits. Other files would not answer.
+        raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
+    definitions = [(d.path, d.leaf) for d in (target, *(d for d, *_ in others))]
+    return _with_notes(_with_companions(context, others, budget), index, names, definitions, budget)
 
 
 def _unnamed_context(revision, budget, frames, question, cited_paths=(), names=()):
@@ -545,15 +557,15 @@ class Prompt:
 
 
 def _scoped_file(revision: Revision | None, name: str) -> bool:
-    """Whether the scope has a file with this name. Only asked about a name that mixes scripts."""
+    """Whether the scope has a file with this name. Only asked about a name that mixes scripts or has odd characters."""
     if revision is None:
         return False
     try:
-        entries = inventory(revision.location, revision.scope, permits=revision.policy.includes).entries
+        paths = inventory(revision.location, revision.scope, permits=revision.policy.includes).resolution_paths
     except Exception:  # noqa: BLE001 - building the context reports the same failure with its next step
         return False
     name = name.replace("\\", "/")
-    return any(path == name or path.endswith("/" + name) for path in entries)
+    return any(path == name or path.endswith("/" + name) for path in paths)
 
 
 def source_budget(settings: ChatSettings, question: str) -> int:
@@ -572,6 +584,7 @@ class PromptPreview:
     lines_by_path: tuple[tuple[str, tuple[int, ...] | None], ...]
     prompt_tokens: int | None = None
     excerpts: int = 0
+    notes: tuple[str, ...] = ()
 
 
 @dataclass
@@ -618,7 +631,7 @@ class Conversation:
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
         typed, in_scope = question, partial(_scoped_file, revision)
-        question = separate_scripts(question, in_scope)
+        question = separate_scripts(quote_paths(question, in_scope), in_scope)
         target = _question_target(question, go_scope=revision.scope) if revision and revision.line is None else ((), ())
         if target[1] and _NEW_JAVA_METHOD_PREFIX.search(question) and any(
             not path.casefold().endswith(".java") for path in target[0]
@@ -647,7 +660,7 @@ class Conversation:
         compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames
                           and not symbols and not self.target[1]
                           and all(isinstance(p, _Frame) for p in (*paths, *self.target[0])))
-        last_question = separate_scripts(self.history[-1][0], in_scope) if self.history else ""
+        last_question = separate_scripts(quote_paths(self.history[-1][0], in_scope), in_scope) if self.history else ""
         # The adjacent name can be a definition in this file or a caller elsewhere.
         # Resolve again before retaining an approval for the same names and path.
         compare_caller = (
@@ -671,14 +684,16 @@ class Conversation:
         if repeats_approved_symbols and context is not None:
             # A new caller can change the evidence even when the operator omits the approved path.
             target, frames = self.target, self._frames
-        if context is None or resolve_again or (
+        if context is None or not context.paths or resolve_again or (
             revision.line is None and (not any(target) or _single_symbol(symbols))
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
-        ):
+        ) or revision.line is None and asked_usage(question) not in (None, asked_usage(last_question)):
             remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
-            available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
+            # A file chosen as the scope is a target.
+            chosen = any(target) or PurePosixPath(revision.scope).suffix.casefold() in SOURCE_EXTENSIONS
+            available = remaining if chosen else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:
                 reuse = not any(target) or (self.approved and not resolve_again)
                 with reuse_module_trees(), snapshots.reuse_question_blobs():
@@ -739,7 +754,8 @@ class Conversation:
         selected = prompt.sources
         return PromptPreview(size, selected.size_bytes if selected else 0, prompt.history_bytes, len(history),
                              revision.commit if revision else None, selected.lines_by_path if selected else (),
-                             count_tokens(prompt.text) if count_tokens is not None else None, len(prompt.excerpts))
+                             count_tokens(prompt.text) if count_tokens is not None else None, len(prompt.excerpts),
+                             selected.notes if selected else ())
 
     def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
             *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
@@ -781,4 +797,5 @@ class Conversation:
         self.last_elapsed_ms = elapsed if type(elapsed) is int and elapsed >= 0 else None
         return {"answer": answer, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(prompt.sources.paths) if prompt.sources else [],
+                **({"source_notes": list(prompt.sources.notes)} if prompt.sources and prompt.sources.notes else {}),
                 "prompt_bytes": size, "provider_usage": usage, **metadata}

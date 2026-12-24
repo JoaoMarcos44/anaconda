@@ -33,14 +33,8 @@ def project(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("scope, question, limit", [
-    ("src", "Explique loja.py", 48),
-    ("src", "Explique total() em loja.py", 48),
-    ("src", "Explique total() em src/loja.py", 48),
-    ("src", "Veja src/loja.py:1", 48),
-    ("src", 'File "/build/src/loja.py", line 1, in total', 48),
-    ("src/loja.py", "Explique total()", 64),
-    ("src/loja.py", "Explique total() em src/loja.py", 64),
-    ("src/medio.py", "Explique src/medio.py", 48),
+    ("src", "Explique ausente() em src/loja.py", 48),
+    ("src/loja.py", "Explique ausente()", 64),
     ("src/Produto.java", "Explique total() em src/Produto.java", 48),
     ("src/Produto.java", "Explique o método `Produto.total` em src/Produto.java", 96),
     ("src", "Veja src/dados.json", 48),
@@ -56,6 +50,33 @@ def test_size_exclusion_never_selects_an_unrelated_smaller_file(project, scope, 
     with pytest.raises(ValueError, match=f"limite de {limit} KiB"):
         chat.ask(question, settings, source, confirm=lambda _: pytest.fail("unexpected confirmation"))
     assert not chat.history and not chat.approved and not profile.exists()
+
+
+@pytest.mark.parametrize("scope, question", [
+    ("src", "Explique total() em loja.py"),
+    ("src", "Explique total() em src/loja.py"),
+    ("src", "Veja src/loja.py:1"),
+    ("src", 'File "/build/src/loja.py", line 1, in total'),
+    ("src/loja.py", "Explique total()"),
+    ("src/loja.py", "Explique `total`"),
+    ("src/loja.py", "Explique total() em src/loja.py"),
+])
+def test_function_of_an_oversized_file_goes_alone(project, scope, question):
+    """The file stays above the capture limit. Only the lines of the named function can leave it."""
+    repo, profile = project
+    preview = Conversation().preview(question, ChatSettings(budget=300_000), GitScope(repo, scope, profile))
+    assert preview.lines_by_path == (("src/loja.py", (1,)),) and preview.source_bytes < 500
+
+
+@pytest.mark.parametrize("scope, question, path", [
+    ("src", "Explique loja.py", "src/loja.py"), ("src", "Veja src/loja.py:2", "src/loja.py"),
+    ("src/loja.py", "Explique src/loja.py", "src/loja.py"), ("src/loja.py", "Explique este arquivo", "src/loja.py"),
+    ("src/medio.py", "Explique src/medio.py", "src/medio.py"),
+])
+def test_oversized_file_is_explained_by_its_own_outline(project, scope, question, path):
+    repo, profile = project
+    preview = Conversation().preview(question, ChatSettings(budget=300_000), GitScope(repo, scope, profile))
+    assert preview.lines_by_path == ((path, (1,)),) and preview.source_bytes < 500
 
 
 @pytest.mark.parametrize("question", ["Veja fora.py", "Veja src/.oculto.py", "Veja nao_existe.py"])

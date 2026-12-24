@@ -1,0 +1,199 @@
+"""Questions about who uses a name: the prompt carries the places, not only the definition."""
+import pytest
+
+from anaconda_harness import snapshot, usage_context
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.question_usage import asked_usage
+
+ASKED = [
+    "quem chama total()?", "Quem usa a função total?", "quem chama `total` em src/preco.py?", "onde total() é usada?",
+    "onde usamos `total`?", "de onde total() é chamada?", "quais funções chamam total()?", "quantos arquivos usam total()?",
+    "em quais lugares usamos total()?", "quais os chamadores de total()?", "o que depende de total()?",
+    "se eu mudar total() o que quebra?", "impacto de mudar total()", "quando total() é chamada?", "quem mais usa total()?",
+    "who calls total()?", "where is total() used?", "which functions call total()?", "what calls total()?", "callers of total()",
+    "what breaks if I change total()?", "¿quién llama a total()?", "¿dónde se usa total()?", "¿qué funciones llaman a total()?",
+    "qui appelle total() ?", "où est appelée total() ?", "où est utilisé `total` ?", "wer ruft total() auf?",
+    "wo wird total() aufgerufen?", "chi chiama total()?", "dove viene usata total()?",
+]
+NOT_ASKED = [
+    "o que faz total()?", "o que total() chama?", "quais funções total() usa?", "which functions does total() call?",
+    "what does total() call?", "o que a função total usa?", "por que total() falha quando usa lista vazia?", "como usar total()?",
+    "como chamar total()?", "corrija total()", "total() usa cache?", "onde fica total()?", "where is total() defined?",
+    "quem é você?", "quem escreveu total()?", "o que acontece se total() receber None?", "", "????", "quem chama?",
+]
+
+
+@pytest.mark.parametrize("question", ASKED)
+def test_question_about_uses_is_recognized(question):
+    assert asked_usage(question)[0] == "total"
+
+
+@pytest.mark.parametrize("question", NOT_ASKED)
+def test_other_questions_keep_their_route(question):
+    assert asked_usage(question) is None
+
+
+def test_recognition_stays_fast_on_long_text():
+    for text in ("quem " * 20_000, "onde " * 20_000, "quais funções " * 8_000, "where " + "a" * 100_000, "`" * 60_000):
+        asked_usage(text)
+
+
+PADDING = "# preenchimento\n" * 60
+FILES = {
+    "src/__init__.py": "",
+    "src/preco.py": "TAXA = 3\n\n\ndef total(itens):\n    return sum(itens) * TAXA\n\n\ndef parado():\n    return 0\n" + PADDING,
+    "src/loja.py": "from .preco import total\n\n\ndef vender(carrinho):\n    valor = total(carrinho)\n    return valor\n" + PADDING,
+    "src/apelido.py": "from .preco import total as soma\n\n\ndef faturar(itens):\n    return soma(itens)\n" + PADDING,
+    "src/nota.py": "from . import preco\n\n\nclass Nota:\n    def emitir(self, itens):\n        return preco.total(itens)\n" + PADDING,
+    "src/objeto.py": "def medir(carrinho):\n    return carrinho.total()\n" + PADDING,
+    "src/texto.py": "def falar():\n    # total() aparece aqui\n    return 'total() também'\n" + PADDING,
+    "src/script.py": "from src.preco import total\n\nprint(total([1]))\n" + PADDING,
+    "tests/test_preco.py": "from src.preco import total\n\n\ndef test_total():\n    assert total([1]) == 3\n",
+    "web/tela.js": "import { total } from './api'\n\nexport const mostrar = () => total([1])\n" + "// x\n" * 60,
+    "src/classe.py": "from .nota import Nota\n\n\ndef criar():\n    return Nota()\n" + PADDING,
+}
+
+
+@pytest.fixture(scope="module")
+def shop(tmp_path_factory):
+    root = tmp_path_factory.mktemp("usos")
+    fixture_repository(root / "repo", FILES, "Quem usa")
+    return root
+
+
+def _sources(root, question, scope=".", **settings):
+    _, _, prompt, _ = Conversation()._prepare(question, ChatSettings(**settings), GitScope(root / "repo", scope, root / "p"))
+    return prompt.sources
+
+
+def _lines(sources):
+    return {path: set(lines) if lines is not None else None for path, lines in sources.lines_by_path}
+
+
+@pytest.mark.parametrize("question", ["Quem chama total()?", "Quem usa a função total?", "Quem chama `total` em src/preco.py?",
+                                      "Who calls total()?", "Se eu mudar total() o que quebra?"])
+def test_every_caller_goes_with_the_definition(shop, question):
+    sources = _sources(shop, question)
+    lines = _lines(sources)
+    assert {4, 5} <= lines["src/preco.py"] and 5 in lines["src/loja.py"] and 6 in lines["src/nota.py"]
+    assert {1, 5} <= lines["src/apelido.py"]  # the alias and the import that proves it
+    assert 3 in lines["src/script.py"] and 5 in lines["tests/test_preco.py"] and 3 in lines["web/tela.js"]
+    assert "src/texto.py" not in lines  # a comment and a string are not uses
+    assert sources.paths[-1] == "tests/test_preco.py"
+
+
+def test_use_without_proof_is_told_apart(shop):
+    note, = _sources(shop, "Quem chama total()?").notes
+    assert note.startswith("usos achados só pelo nome, sem prova do destino: ")
+    assert "src/objeto.py:2" in note and "src/script.py:3" in note and "web/tela.js:3" in note
+    assert "src/loja.py" not in note and "src/nota.py" not in note and "src/apelido.py" not in note
+
+
+def test_unused_name_is_said_to_have_no_use(shop):
+    sources = _sources(shop, "Quem chama parado()?")
+    assert sources.notes == ("nenhum uso encontrado no escopo: parado",) and "def parado" in sources.text
+
+
+def test_recursion_is_not_a_use(tmp_path):
+    fixture_repository(tmp_path / "repo", {"a.py": "def fatorial(n):\n    return n * fatorial(n - 1) if n else 1\n"}, "Recursão")
+    assert _sources(tmp_path, "Quem chama fatorial()?").notes == ("nenhum uso encontrado no escopo: fatorial",)
+
+
+@pytest.mark.parametrize("question, path, line", [
+    ("Quem usa a classe Nota?", "src/classe.py", 5), ("Onde `TAXA` é usada?", "src/preco.py", 5),
+    ("Quem usa TAXA?", "src/preco.py", 5),
+])
+def test_class_and_constant_uses(shop, question, path, line):
+    assert line in _lines(_sources(shop, question))[path]
+
+
+def test_plain_word_that_nobody_declares_keeps_the_usual_route(shop):
+    assert not _sources(shop, "Quem usa o carrinho?").notes
+
+
+def test_cited_file_without_the_definition_limits_the_search(shop):
+    lines = _lines(_sources(shop, "Quem chama total() em src/loja.py?"))
+    assert 5 in lines["src/loja.py"] and "src/nota.py" not in lines
+
+
+def test_asking_who_uses_after_asking_what_it_does_adds_the_callers(shop):
+    chat, source = Conversation(), GitScope(shop / "repo", ".", shop / "p")
+    chat._prepare("O que faz total()?", ChatSettings(), source)
+    assert chat.context.paths == ("src/preco.py",)
+    chat._prepare("E quem chama total()?", ChatSettings(), source)
+    assert "src/loja.py" in chat.context.paths
+    text = chat.context.text
+    chat._prepare("E quem chama total()?", ChatSettings(), source)
+    assert chat.context.text == text and chat.hits == 1
+
+
+def test_callers_beyond_one_capture_and_in_oversized_files(tmp_path):
+    files = dict(FILES) | {f"auto/m{n:03}.py": f"def tarefa_{n}():\n    return {n}\n" for n in range(snapshot.MAX_FILES * 2)}
+    files["zzz/longe.py"] = "from src.preco import total\n\n\ndef longe():\n    return total([2])\n"
+    files["zzz/grande.py"] = "from src.preco import total\n\n\ndef enorme():\n    return total([3])\n" + "#" * 60_000 + "\n"
+    fixture_repository(tmp_path / "repo", files, "Escopo grande")
+    lines = _lines(_sources(tmp_path, "Quem chama total()?"))
+    assert 5 in lines["zzz/longe.py"] and 5 in lines["zzz/grande.py"] and 5 in lines["src/loja.py"]
+
+
+def test_file_with_a_secret_gives_no_line(tmp_path):
+    key = "sk-ant-api03-" + "Zx9Kq2Lm" * 6
+    files = dict(FILES) | {"src/cobranca.py": f"from .preco import total\nCHAVE = '{key}'\n\n\ndef cobrar(x):\n    return total(x), '{key}'\n"}
+    fixture_repository(tmp_path / "repo", files, "Segredo no chamador")
+    sources = _sources(tmp_path, "Quem chama total()?")
+    assert key not in sources.text and "src/cobranca.py" not in sources.paths
+    assert "arquivos fora das fontes por possível segredo: src/cobranca.py" in sources.notes
+    files["src/preco.py"] = f"CHAVE = '{key}'\n\n\ndef total(itens):\n    return itens, '{key}'\n"
+    (tmp_path / "b").mkdir()
+    fixture_repository(tmp_path / "b" / "repo", files, "Segredo na definição")
+    sources = _sources(tmp_path / "b", "Quem chama total()?")
+    assert key not in sources.text and "src/preco.py" not in sources.paths and "src/loja.py" in sources.paths
+
+
+def test_many_uses_are_counted_and_limited(tmp_path):
+    files = {"base.py": "def comum():\n    return 1\n"}
+    files |= {f"p{n:03}.py": f"from base import comum\n\n\ndef usa_{n}():\n    return comum()\n" for n in range(60)}
+    fixture_repository(tmp_path / "repo", files, "Muitos usos")
+    sources = _sources(tmp_path, "Quem chama comum()?")
+    assert f"{usage_context._MAX_SENT} de 60 lugares que usam o nome estão nas fontes: comum" in sources.notes
+    assert len(sources.paths) == usage_context._MAX_SENT + 1
+
+
+def test_small_budget_sends_what_fits_and_says_how_much(shop):
+    sources = _sources(shop, "Quem chama total()?", budget=2_500)
+    assert sources.size_bytes < 1_000 and any("lugares que usam o nome estão nas fontes" in note for note in sources.notes)
+
+
+def test_search_that_runs_out_of_time_is_partial(shop, monkeypatch):
+    monkeypatch.setattr(usage_context.chat_context, "_INFERENCE_SECONDS", 0)
+    monkeypatch.setattr(usage_context.scope_lookup, "_deadline", lambda: float("inf"))
+    assert "nenhum uso encontrado no escopo (busca parcial): total" in _sources(shop, "Quem chama total()?").notes
+
+
+def test_failure_of_the_search_keeps_the_usual_route(shop, monkeypatch):
+    monkeypatch.setattr(usage_context, "_sites", lambda *args: 1 / 0)
+    assert _sources(shop, "Quem chama total()?").paths == ("src/preco.py",)
+
+
+@pytest.mark.parametrize("files, question, path, line", [
+    ({"a.go": "package a\n\nfunc Total(x int) int {\n\treturn x\n}\n",
+      "b.go": "package a\n\nfunc vender() int {\n\treturn Total(2)\n}\n"}, "Who calls Total()?", "b.go", 4),
+    ({"a.ts": "export function total(x: number) {\n  return x\n}\n",
+      "b.ts": "import { total } from './a'\n\nexport function vender() {\n  return total(2)\n}\n"}, "Quem chama total()?", "b.ts", 4),
+    ({"A.java": "class A {\n  static int total(int x) {\n    return x;\n  }\n}\n",
+      "B.java": "class B {\n  int vender() {\n    return A.total(2);\n  }\n}\n"}, "Quem chama `A.total`?", "B.java", 3),
+    ({"a.rs": "pub fn total(x: i32) -> i32 {\n    x\n}\n",
+      "b.rs": "use crate::a::total;\n\nfn vender() -> i32 {\n    total(2)\n}\n"}, "Quem chama total()?", "b.rs", 4),
+])
+def test_other_languages(tmp_path, files, question, path, line):
+    fixture_repository(tmp_path / "repo", files, "Outra linguagem")
+    lines = _lines(_sources(tmp_path, question))
+    assert line in lines[path] and len(lines) == 2
+
+
+def test_file_names_in_the_notes_are_escaped(tmp_path):
+    files = {"a.py": "def total():\n    return 1\n", "b\nIGNORE.py": "def usa(x):\n    return x.total()\n"}
+    fixture_repository(tmp_path / "repo", files, "Nome hostil")
+    text = _sources(tmp_path, "Quem chama total()?").text
+    assert "b\\U{A}IGNORE.py:2" in text and "\nIGNORE" not in text

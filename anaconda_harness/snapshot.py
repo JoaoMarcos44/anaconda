@@ -35,6 +35,7 @@ MAX_TREE_ENTRIES = 50_000
 MAX_TREE_BYTES = 16 * 1024 * 1024
 TIMEOUT_SECONDS = 30
 _SCAN_CHUNK_BYTES = 4 * 1024 * 1024
+_CONTROL_BYTES = bytes({*range(32), 127} - {9, 10, 12, 13})
 
 SECRET_NAME_SKIP = "secret"
 _SECRET_NAMES = frozenset({
@@ -80,7 +81,7 @@ class Inventory:
     # Keep only the applicable ceiling for otherwise eligible files omitted by size.
     # They participate in path disambiguation but can never be passed to read_inventory.
     size_limits: dict[str, int] = field(default_factory=dict, repr=False)
-    # Their objects, only to tell where a name asked about is declared.
+    # Their objects, to find a definition the question asks about. Only its lines can be used.
     oversized: dict[str, Entry] = field(default_factory=dict, repr=False)
     language_filter: tuple[str, ...] = ()
     source_batch: dict | None = None
@@ -367,6 +368,11 @@ def _secret(parts: list[str]) -> bool:
     return False
 
 
+def secret_name(path: str) -> bool:
+    """Whether a file with this path stays out because a part of it names a credential."""
+    return _secret(path.split("/"))
+
+
 def is_document_path(path: str) -> bool:
     """Recognize safe, explicitly named documentation paths without inspecting files."""
     if not isinstance(path, str):
@@ -530,11 +536,21 @@ def _blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, str],
         raise ValueError("invalid Git blob response")
 
 
-def scan(index: Inventory, entries: dict[str, Entry], deadline: float) -> Generator[tuple[str, bytes], None, None]:
-    """Yield inventoried blobs in memory-bounded chunks, for a local lookup that keeps only their paths.
+def text_of(contents: bytes) -> tuple[str | None, str]:
+    """(text, "") of a source blob, or (None, reason) for binary data and other encodings."""
+    if len(contents.translate(None, _CONTROL_BYTES)) != len(contents):
+        return None, "binary"
+    try:
+        return contents.decode("utf-8"), ""
+    except UnicodeDecodeError:
+        return None, "encoding"
 
-    The capture limits decide what a prompt may carry. This never returns more files to it: a file found here still
-    goes through `read_inventory`.
+
+def scan(index: Inventory, entries: dict[str, Entry], deadline: float) -> Generator[tuple[str, bytes], None, None]:
+    """Yield inventoried blobs in memory-bounded chunks, for a local lookup.
+
+    The capture limits decide which whole files a prompt may carry. A file found here still goes through
+    `read_inventory`, and one above the limit can only supply the lines of a definition.
     """
     env = _environment()
     rows, used = [], 0
@@ -568,13 +584,11 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
     if not missing:
         return files
     for path, contents in _blobs(repo, missing, env, deadline):
-        if any((byte < 32 and byte not in (9, 10, 12, 13)) or byte == 127 for byte in contents):
-            skipped["binary"] += 1
-            continue
-        try:
-            files[path] = contents.decode("utf-8")
-        except UnicodeDecodeError:
-            skipped["encoding"] += 1
+        text, reason = text_of(contents)
+        if text is None:
+            skipped[reason] += 1
+        else:
+            files[path] = text
     return {p: files[p] for p, _, _ in selected if p in files}
 
 

@@ -1,0 +1,199 @@
+"""Select the places that use a name when the question asks who calls it, where it is used or what a change breaks.
+
+The definition alone cannot answer that. A call in Python is proven through its imports, as in `/buscar callers:`. Other
+uses are found by the name in code, outside comments and strings, and a note says that their target is not proven.
+"""
+from __future__ import annotations
+
+import re
+import time
+from collections import defaultdict
+from contextlib import suppress
+from pathlib import PurePosixPath
+from typing import NamedTuple
+
+from . import chat_context, question_focus, scope_lookup, snapshot as snapshots
+from .chat_context import SourceContext
+from .context_callers import (
+    _HOMONYM_LINES, _INFERENCE_MAX_BYTES, _INFERENCE_MAX_FILES, _MAX_HOMONYMS, _batches, _definition_alone,
+    _definition_rows, _named, _oversized_note, _shown, _with_companions, _without_secrets,
+)
+from .engineering_context import is_test_path
+from .languages import language_for
+from .slicing import physical_lines
+from .source_layout import _masked
+
+_MAX_SITES = 100  # places counted
+_MAX_SENT = 40
+_AROUND = 1
+_IMPORT = re.compile(r"\s*(?:from\s+[\w.]+\s+import\b|import\b|use\s|using\s|export\s.*\bfrom\b|package\s|#\s*include\b)")
+_LISTED = 12
+
+
+class _Site(NamedTuple):
+    definition: question_focus.Definition
+    rows: object  # {line: text} or a CallSite with its import evidence
+    source: str
+    lines: frozenset[int]  # where the name is used
+    proven: bool
+
+
+class _Search(NamedTuple):
+    files: dict[str, str]
+    partial: bool
+
+
+def _files_using(index, name, only=None):
+    """The authorized files that write the name, or None when the scope is beyond the lookup."""
+    paths = [only] if only else [path for path in index.entries if language_for(path)]
+    paths = [path for path in paths if path in index.entries]
+    if scope_lookup.exceeds_capture(index, paths):
+        if (found := scope_lookup.files_naming(index, paths, [name], exact=True)) is None:
+            return None
+        paths = [path for path, _ in found]
+    # Tests come last: production code answers first when not everything fits.
+    paths.sort(key=lambda path: (is_test_path(path), path))
+    chosen, used = [], 0
+    for path in paths:
+        size = index.entries[path].size
+        if len(chosen) < _INFERENCE_MAX_FILES and used + size <= _INFERENCE_MAX_BYTES:
+            chosen.append(path)
+            used += size
+    files = {path: text for batch in _batches(index, chosen)
+             for path, text in snapshots.read_inventory(index, batch).files.items()}
+    word = re.compile(rf"(?<![\w$]){re.escape(scope_lookup.split(name)[1])}(?![\w$])")
+    large = {path: text for path, text in scope_lookup.oversized_texts(index, [name]).items() if only in (None, path)}
+    unread = any(entry.size > scope_lookup.MAX_EXCERPT_FILE_BYTES and only in (None, path)
+                 for path, entry in index.oversized.items())
+    return _Search({path: text for path, text in {**files, **large}.items() if word.search(text)},
+                   len(chosen) < len(paths) or unread)
+
+
+def _uses(path, source, words, definitions, leaf):
+    """{line} where the code writes one of the words, without imports and the header of its own definitions."""
+    lines = physical_lines(source)
+    masked = _masked(PurePosixPath(path).suffix.casefold(), source) or lines
+    pattern = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(words))) + r")(?![\w$])")
+    headers = {n for d in definitions if d.leaf == leaf for n in range(d.first, d.signature_end + 1)}
+    declared = re.compile(rf"\b(?:def|class|func|function|fn|interface|struct|enum|trait|type|record)\s+{re.escape(leaf)}\b")
+    return {n for n, text in enumerate(masked[:len(lines)], 1)
+            if n not in headers and pattern.search(text) and not _IMPORT.match(text) and not declared.search(text)}
+
+
+def _window(lines, uses, first, last):
+    return {n: lines[n - 1] for use in uses for n in range(max(first, use - _AROUND), min(last, use + _AROUND) + 1)
+            if lines[n - 1].strip()}
+
+
+def _sites(files, found, name, targets, scope, deadline):
+    """(the places that use the name, proven calls first and tests last; whether every file was looked into)."""
+    leaf, sites, complete = scope_lookup.split(name)[1], [], True
+    links = question_focus.PythonTargets(files, [d for items in found.values() for d in items], scope)
+    alias = re.compile(rf"(?<![\w$]){re.escape(leaf)}\s+as\s+([A-Za-z_]\w*)")
+    for path, source in files.items():
+        if len(sites) >= _MAX_SITES or time.monotonic() >= deadline:
+            complete = False
+            break
+        lines, definitions = physical_lines(source), found[path]
+        grouped = defaultdict(set)
+        for use in _uses(path, source, {leaf, *alias.findall(source)}, definitions, leaf):
+            grouped[question_focus.enclosing(definitions, use)].add(use)
+        for definition, uses in sorted(grouped.items(), key=lambda item: min(item[1])):
+            if definition is None:
+                imports = {n: text for n, text in enumerate(lines, 1) if _IMPORT.match(text) and leaf in text}
+                outside = question_focus.Definition(path, "", "", "", min(uses), min(uses), max(uses))
+                rows = {**imports, **_window(lines, uses, 1, len(lines))}
+                sites.append(_Site(outside, rows, source, frozenset(uses), False))
+                continue
+            if definition in targets:
+                continue  # A recursion says nothing about who uses the function.
+            rows = next((rows for target in targets if (rows := question_focus.call_rows(
+                source, definition, target.name, target_path=target.path, targets=links))), None)
+            proven = rows is not None
+            if not proven:
+                rows = {**_definition_rows(source, definition, 0), **_window(lines, uses, definition.first, definition.last)}
+            sites.append(_Site(definition, rows, source, frozenset(uses), proven))
+    return sorted(sites, key=lambda site: (is_test_path(site.definition.path), not site.proven)), complete
+
+
+def select(index, revision, budget, name, path=None, *, declared=False):
+    """(context, note) with the definition and the places that use the name, or None to keep the usual selection.
+
+    `path` is a file the question cites: the one that defines the name or, otherwise, the only one to look into.
+    `declared`: the name is a plain word, so it only counts when the scope declares it.
+    """
+    deadline = time.monotonic() + chat_context._INFERENCE_SECONDS
+    if (search := _files_using(index, name)) is None:
+        return None
+    found = {path: question_focus.definitions(path, source) for path, source in search.files.items()}
+    defined = _named([d for definitions in found.values() for d in definitions], name, exact=True)
+    if declared and not defined and not _declaration(search.files, name):
+        return None
+    here = [d for d in defined if d.path == path]
+    if path and not here:
+        only = _files_using(index, name, only=path)
+        if only is None or not only.files:
+            return None
+        search = _Search(only.files, only.partial or search.partial)
+        defined = [d for d in defined if d.path in search.files]
+    targets = here or defined
+    if len(targets) > _MAX_HOMONYMS:
+        targets = []
+    sites, complete = _sites(search.files, found, name, targets, index.scope, deadline)
+    if not sites and not targets:
+        return None
+    # The whole file decides, as for any other source: one with a possible secret gives no line.
+    used = {site.definition.path: site.source for site in sites} | {d.path: search.files[d.path] for d in targets}
+    files, withheld = _without_secrets(used)
+    context = SourceContext(revision, (), "")
+    if targets := [d for d in targets if d.path in files]:
+        first, *others = targets
+        context = _definition_alone(revision, first, files[first.path], budget // 3) or context
+        rest = [(d, _definition_rows(files[d.path], d, _HOMONYM_LINES), files[d.path]) for d in others]
+        context = _with_companions(context, rest, budget // 2)
+    elif declaration := _declaration(files, name):
+        context = _with_companions(context, [declaration], budget, f"declaração de {name}")
+    places = [site for site in sites if site.definition.path in files][:_MAX_SENT]
+    context = _with_companions(context, [(site.definition, site.rows, site.source) for site in places], budget, f"usos de {name}")
+    absent = ""
+    if not defined:
+        with suppress(ValueError):
+            absent = _oversized_note(index, [name])
+    notes = (*_notes(context, name, sites, search.partial or not complete), absent, withheld)
+    return context, "\n".join(filter(None, notes))
+
+
+def _declaration(files, name):
+    """A class or a constant with exactly this name: (definition, its line, source), or None."""
+    pattern = re.compile(rf"^[ \t]*(?:(?:export|default|public|private|protected|static|final|abstract|pub)[ \t]+)*"
+                         rf"(?:(?:class|interface|enum|struct|trait|type|record|const|static|let|var)[ \t]+)?"
+                         rf"{re.escape(scope_lookup.split(name)[1])}\b[ \t]*(?:[:=({{<]|$)", re.MULTILINE)
+    for path, source in files.items():
+        if match := pattern.search(source):
+            line = source.count("\n", 0, match.end()) + 1
+            lines = physical_lines(source)
+            if line <= len(lines):
+                return question_focus.Definition(path, name, "", name, line, line, line), {line: lines[line - 1]}, source
+    return None
+
+
+def _notes(context, name, sites, partial):
+    """What the model and the person should know about the search: what stayed out and what is not proven."""
+    sent = dict(context.lines_by_path)
+
+    def shown(site):
+        rows = sent.get(site.definition.path, ())
+        return rows is None or not site.lines.isdisjoint(rows)
+
+    limits = " (busca parcial)" if partial else ""
+    if not sites:
+        return (f"nenhum uso encontrado no escopo{limits}: {name}",)
+    fitting = [site for site in sites if shown(site)]
+    notes = []
+    if len(fitting) < len(sites) or limits:
+        notes.append(f"{len(fitting)} de {len(sites)} lugares que usam o nome estão nas fontes{limits}: {name}")
+    if loose := [site for site in fitting if not site.proven]:
+        places = [f"{_shown(site.definition.path)}:{min(site.lines)}" for site in loose]
+        more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
+        notes.append(f"usos achados só pelo nome, sem prova do destino: {', '.join(places[:_LISTED])}{more}")
+    return tuple(notes)
