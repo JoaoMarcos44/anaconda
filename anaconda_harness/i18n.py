@@ -192,7 +192,8 @@ def say(text: str, **options) -> None:
 # Words of ours that are too short for a catalogue entry, because they can also be somebody's file or folder.
 _WORDS = {
     "unavailable": {"pt": "indisponível"}, "default": {"pt": "padrão"}, "error": {"pt": "erro"},
-    "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
+    "chamada perigosa": {"en": "dangerous call"}, "função envolvente": {"en": "wrapper function"},
+    "proteção": {"en": "guard"}, "origem de dados": {"en": "data source"}, "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
     "complete": {"pt": "completar"}, "completar": {"en": "complete"},
     "indisponível": {"en": "not available"}, "sim": {"en": "yes"}, "não": {"en": "no"}, "nenhum": {"en": "none"},
     "nenhuma": {"en": "none"}, "geral": {"en": "general"}, "atual": {"en": "current"}, "desatualizado": {"en": "out of date"}, "achado": {"en": "finding"}, "achados": {"en": "findings"},

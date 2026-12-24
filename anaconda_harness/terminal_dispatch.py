@@ -13,7 +13,7 @@ from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
-from .i18n import choose, language, say, tr, word
+from .i18n import ENVIRONMENT, choose, language, say, tr, word
 from .inspection import repository_report
 from .languages import filter_argument
 from .local_tools import benchmark, benchmark_cases
@@ -101,11 +101,16 @@ def _configure_files(session: Session, arg):
         emit(Field("Configurações explícitas", state))
 
 
-def _configure_language(arg):
+def _configure_language(arg, *, one_shot: bool = False):
     if arg:
         choose(arg.casefold())
-    emit(Field("Interface language", "português" if language() == "pt" else "English"),
-         Line("The model answers in the language of your question.", "muted"))
+    blocks = [Field("Interface language", "português" if language() == "pt" else "English"),
+              Line("The model answers in the language of your question.", "muted")]
+    if arg and arg.casefold() != "auto":
+        setting = f"{ENVIRONMENT}={arg.casefold()}"
+        blocks.append(Line(f"This applies only to this command. To keep it, set {setting} in your system." if one_shot else
+                           f"This applies to this session. To keep it, set {setting} in your system.", "muted"))
+    emit(*blocks)
 
 
 def _configure_sources(session: Session, arg):
@@ -378,7 +383,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command == "/config":
         _configure_files(session, arg)
     elif command == "/idioma":
-        _configure_language(arg)
+        _configure_language(arg, one_shot=session.one_shot)
     elif command == "/contexto":
         _configure_sources(session, arg)
     elif command == "/repo":

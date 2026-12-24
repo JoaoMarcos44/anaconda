@@ -23,7 +23,7 @@ def _active(session) -> str:
 
 def _displayed_active(session) -> str:
     """Rich: the lens titles people read (the IDs stay in the plain text and in /lentes)."""
-    return ", ".join(_safe(_lens_title(ident)) for ident in session.lenses) or word("nenhuma")
+    return ", ".join(tr(_safe(_lens_title(ident))) for ident in session.lenses) or word("nenhuma")
 
 
 def _rich() -> bool:
@@ -117,12 +117,16 @@ _FILES = 8  # files per lens in the rich view
 _OMITTED = 5  # unsupported files named before "e mais N"
 
 
+def _role(name: str) -> str:
+    return word(_ROLES[name]) if name in _ROLES else _safe(name)
+
+
 def _signal(text: str) -> str:
     """``app/db.py:4 (sink)`` -> ``app/db.py:4 (chamada perigosa)``."""
     finding = _SIGNAL.fullmatch(text)
     if finding is None:
         return _safe(text)
-    return f"{_safe(finding['caminho'])}:{finding['linha']} ({_ROLES.get(finding['papel'], _safe(finding['papel']))})"
+    return f"{_safe(finding['caminho'])}:{finding['linha']} ({_role(finding['papel'])})"
 
 
 def _by_file(signals) -> dict[str, tuple[list[int], list[str]]]:
@@ -136,7 +140,7 @@ def _by_file(signals) -> dict[str, tuple[list[int], list[str]]]:
         lines, roles = groups.setdefault(finding["caminho"], ([], []))
         if int(finding["linha"]) not in lines:
             lines.append(int(finding["linha"]))
-        role = _ROLES.get(finding["papel"], finding["papel"])
+        role = _role(finding["papel"])
         if role not in roles:
             roles.append(role)
     return groups
@@ -193,7 +197,7 @@ def _rich_auto(selection: dict) -> None:
         groups = sorted(((path, (sorted(lines), roles)) for path, (lines, roles) in _by_file(signals).items()),
                         key=lambda group: report_ui.natural(group[0]))
         for path, (lines, roles) in groups[:_FILES]:
-            where = (f"linha {lines[0]}" if len(lines) == 1 else "linhas " + ", ".join(map(str, lines))) if lines else ""
+            where = tr(f"linha {lines[0]}" if len(lines) == 1 else "linhas " + ", ".join(map(str, lines))) if lines else ""
             blocks.append(Spans((("", "  "), ("muted", theme.glyph("bullet", theme.mode()) + " "),
                                  ("accent", _safe(path)), ("", f"  {where}" if where else ""),
                                  ("muted", f"  ({', '.join(roles)})" if roles else "")), hang=4))

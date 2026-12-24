@@ -346,11 +346,11 @@ def _forensic_blocks(result: dict) -> list:
             samples = [f"{_safe(symbol_label(span))} {span['line']}–{span['end_line']}"
                        for span in item["spans"][:4]]
             others = len(item["spans"]) - len(samples) + item["omitted_spans"]
-            blocks.append(Line("    " + ", ".join(samples) + (f" and {others} more" if others else ""), "muted"))
+            blocks.append(Line("    " + ", ".join(samples) + (tr(f" and {others} more") if others else ""), "muted"))
         if imports := item.get("imports"):
             samples = [f"{_safe(ref['module'])} ({ref['line']})" for ref in imports[:3]]
             others = len(imports) - len(samples) + item.get("omitted_imports", 0)
-            blocks.append(Line("    Imports · " + ", ".join(samples) + (f" and {others} more" if others else ""), "muted"))
+            blocks.append(Line("    Imports · " + ", ".join(samples) + (tr(f" and {others} more") if others else ""), "muted"))
     return blocks
 
 
@@ -406,8 +406,9 @@ def _show_index(result: dict) -> None:
         blocks.append(Note("Showing the first 60. Use Tab in /read for the remaining paths.", "info"))
     skipped = result["skipped"]
     if skipped:
-        details = ", ".join(f"{_ROUTINE_SKIPS[reason][count != 1] if reason in _ROUTINE_SKIPS else _omission(reason, False)}: "
-                            f"{_safe(count)}" for reason, count in skipped.items())
+        labels = {reason: _ROUTINE_SKIPS[reason][count != 1] if reason in _ROUTINE_SKIPS else _omission(reason, False)
+                  for reason, count in skipped.items()}
+        details = ", ".join(f"{tr(labels[reason])}: {_safe(count)}" for reason, count in skipped.items())
         blocks.append(Field("Excluded", details, tone="warn"))
     else:
         blocks.append(Field("Excluded", "none recorded", tone="muted"))
@@ -560,7 +561,7 @@ def _search_scope_hint(coverage: dict, one_shot: bool) -> Note | None:
     if not reasons:
         return None
     action = "Repeat the search with --scope PATH" if one_shot else "Use /scope PATH and repeat /search"
-    detail = ", ".join(reasons)
+    detail = ", ".join(map(tr, reasons))
     hint = f" {action} to focus on one directory or file." if narrow else ""
     return Note(f"Partial search · {detail}.{hint}", "warn")
 

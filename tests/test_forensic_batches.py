@@ -89,8 +89,9 @@ def test_batch_preserves_policy_language_and_size_omissions_without_reading_blob
     root = Path("synthetic")
     candidates, skipped = snapshot._candidates(root, "e" * 40, ".", {}, 0, False,
                                                lambda path: path != "src/blocked.py", False)
-    entries, size_limits = snapshot._metadata(root, candidates, skipped, {}, 0)
-    index = snapshot.Inventory(root, "e" * 40, ".", entries, dict(skipped), size_limits)
+    entries, size_limits, oversized = snapshot._metadata(root, candidates, skipped, {}, 0)
+    index = snapshot.Inventory(root, "e" * 40, ".", entries, dict(skipped), size_limits, oversized)
+    assert list(index.oversized) == ["src/huge.py"] and not index.for_languages(("Rust",)).oversized
     filtered = index.for_languages(("Python",))
     monkeypatch.setattr(snapshot, "_run", lambda *_args, **_kwargs: pytest.fail("blob access"))
 

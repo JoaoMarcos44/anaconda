@@ -77,7 +77,7 @@ def _limits(budgets) -> str:
     return " · ".join(limits) or tr("sem limite")
 
 
-def _summary(state) -> list:
+def _summary(state, provider: str) -> list:
     """Rich /caso: the case at a glance; the full state stays in /caso-exportar and in plain mode."""
     commit = state.get("commit") or ""
     current = state.get("current_commit") or commit  # a case just created is at HEAD
@@ -88,7 +88,7 @@ def _summary(state) -> list:
     if state.get("stale"):
         following = "confira commit e política antes de continuar (rebase com /caso-evento)"
     elif state["status"] == "active":
-        following = "/auditar ou digite uma pergunta"
+        following = "digite uma pergunta" if provider == "codex" else "/auditar ou digite uma pergunta"
     else:
         following = f"/caso-retomar {_safe(state['id'])}"
     return [Title(f"Caso {_safe(state['id'])}"), Field("Situação", status),
@@ -193,7 +193,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             raise ValueError(message)
         state = select_case(session, case_id)
         if theme.mode().rich:
-            emit(*_summary(state))
+            emit(*_summary(state, session.provider))
         else:
             show(state)
         return
@@ -209,10 +209,17 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
                                       hypothesis=data["hypothesis"], contract=data["contract"], budgets=data.get("budgets"))
         _set_case(session, state)
         if theme.mode().rich:
-            emit(Note(f"Caso criado: {short_case(state['id'])}", "ok"), *_summary(state))
+            emit(Note(f"Caso criado: {short_case(state['id'])}", "ok"), *_summary(state, session.provider))
         else:
             show(state)
         return
+
+    def report(message: str, state) -> None:
+        """Rich: what happened and the case at a glance. Plain: the whole record, for scripts."""
+        if theme.mode().rich:
+            emit(Note(message, "ok"), *_summary(state, session.provider))
+        else:
+            show(state)
 
     state = _active(session, arg if command == "/caso-retomar" else None,
                     export=command == "/caso-exportar")
@@ -225,26 +232,30 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
         _preserve_pending_capacity(state, data["request_id"])
         result = investigations.update(session.data_dir, session.repo, state["id"], data["event"],
                                        request_id=data["request_id"])
-        show(result)
+        report("Evento registrado no caso.", result)
     elif command == "/caso-retomar":
         if state["stale"]:
             raise ValueError("O caso está desatualizado; revise commit e política antes de retomá-lo.")
         for audit_id in state["unlinked_audits"]:
             state = investigations.link_audit(session.data_dir, session.repo, state["id"], audit_id, request_id=audit_id)
             emit(Note(f"Auditoria recuperada e vinculada ao caso: {audit_id}", "ok"))
-        if state["status"] == "active":
+        resumed = state["status"] != "active"
+        if not resumed:
             emit(Note("O caso já está ativo.", "info"))
         else:
             state = investigations.update(session.data_dir, session.repo, state["id"], {"type": "resume"},
                                           request_id="console-" + uuid4().hex)
         _set_case(session, state)
+        if theme.mode().rich:
+            emit(*([Note("Caso retomado.", "ok")] if resumed else []), *_summary(state, session.provider))
+            return
         show({"Caso": state["id"], "Status": state["status"], "Hipótese": state["hypothesis"],
               "Próxima ação": state["next_action"] or "Não registrada."})
         emit(Line("Detalhes do caso: /caso", "muted"))
     elif command == "/caso-vincular":
         _preserve_pending_capacity(state, "link-" + arg, audit_id=arg)
-        show(investigations.link_audit(session.data_dir, session.repo, state["id"], arg,
-                                       request_id="link-" + arg))
+        report(f"Análise vinculada ao caso: {arg}", investigations.link_audit(
+            session.data_dir, session.repo, state["id"], arg, request_id="link-" + arg))
     elif command == "/caso-exportar":
         content = _case_markdown(session.data_dir, session.repo, state)
         destination = Path(arg or f"anaconda-{state['id']}.md").expanduser()

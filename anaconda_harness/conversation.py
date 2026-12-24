@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
-from . import chat_context, chat_history, claude_code, codex, envelope, java_context, privacy, question_focus, snapshot as snapshots
+from . import chat_context, chat_history, claude_code, codex, envelope, java_context, privacy, question_focus, scope_lookup, snapshot as snapshots
 from .display import Cancelled, activity
 from .ledger import conversation_receipt
 from .locking import audit_lock
@@ -28,7 +28,10 @@ from .chat_context import (
     _json as _json, _merged_block as _merged_block, _numbered_source as _numbered_source, _refuse_secrets,
     _sized,
 )
-from .context_callers import _inferred_target, _with_companions, _with_named_callers
+from .context_callers import (
+    _definition_alone, _files_naming, _homonyms, _inferred_target, _oversized_note, _name_note,
+    _with_companions, _with_named_callers, _without_secrets,
+)
 from .context_files import (
     _capture_limit, _cited_data_files, _cited_scope, _data_blocks, _imported_names as _imported_names, _is_data,
     _whole_files_context, _with_referenced_data, _without_frames,
@@ -136,8 +139,13 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         p for p in inventory_order(available, {}) if p.casefold().endswith(extensions)
     ]
     oversized = paths == [index.scope] and available[index.scope].size > MAX_FILE_BYTES
-    snapshot = (snapshots.read_inventory(index, paths, exact_python=not exact_java, exact_java=exact_java)
-                if oversized else snapshots.read_inventory(index, paths))
+    naming = None if requested or not functions else _files_naming(index, paths, functions)
+    if naming is not None:
+        paths = list(naming)
+        snapshot = snapshots.Snapshot(index.repo, index.commit, index.scope, naming, dict(index.skipped))
+    else:
+        snapshot = (snapshots.read_inventory(index, paths, exact_python=not exact_java, exact_java=exact_java)
+                    if oversized else snapshots.read_inventory(index, paths))
     if not requested.issubset(snapshot.files):
         raise ValueError("Um arquivo citado ficou fora dos limites de captura. Confira /indexar e /escopo.")
     if qualified and not filenames and set(paths) - snapshot.files.keys():
@@ -269,7 +277,7 @@ def _with_cited_data(revision, budget, target, data_names, **options):
 
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
                    question: str = "", previous: SourceContext | None = None,
-                   plan_limit: int | None = None, cited_paths=()) -> SourceContext:
+                   plan_limit: int | None = None, cited_paths=(), names=()) -> SourceContext:
     if revision.line is not None:
         return _slice_context(revision, budget)
     filenames, functions = target
@@ -299,7 +307,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         except Exception:  # noqa: BLE001 - an implied target never fails a question the previous route answers
             context = None
         if context is not None:
-            return _with_referenced_data(_with_companions(context, companions, budget), revision, budget, cited_paths)
+            context = _with_referenced_data(_with_companions(context, companions, budget), revision, budget, cited_paths)
+            return context if filenames else _with_oversized_note(context, index, (definition.name,), budget)
     if previous is not None and not any(target):
         # An unproven follow-up must not widen the selection to the entire scope.
         return previous
@@ -311,29 +320,55 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                                                   scoped_java=scoped_java, question=question)
         except _UnresolvedName:
             frames = tuple(name for name in cited[0] if isinstance(name, _Frame))
+            if not scoped_java and not filenames and not _NEW_JAVA_METHOD_PREFIX.search(question) and (
+                    context := _homonyms_context(index, revision, budget, functions, question)) is not None:
+                return context
             # Java and new-method proposals keep their hard errors: a missing name there may be a new method
             # only one cited Java file authorizes.
             if (scoped_java or not functions or len(frames) != len(cited[0]) or _NEW_JAVA_METHOD_PREFIX.search(question)
                     or any(path.casefold().endswith(".java") for path in index.entries)):
+                if not scoped_java and not filenames:
+                    _oversized_note(index, functions, required=True)  # Say which file has it, when one does.
                 raise
-            return _unnamed_context(revision, budget, frames, question, cited_paths)
+            return _unnamed_context(revision, budget, frames, question, cited_paths, names=functions)
         context = _with_named_callers(index, question, resolved, context, budget, previous=previous)
-        return _with_referenced_data(context, revision, budget, cited_paths)
+        context = _with_referenced_data(context, revision, budget, cited_paths)
+        return context if filenames or scoped_java else _with_oversized_note(context, index, resolved, budget)
     # Only the whole-file plan may drop files to make room for a long question.
     if plan_limit is not None:
         budget = min(budget, plan_limit)
     # An unresolved name may fall through to the whole-file plan. Explicit data already has a block.
     if cited_paths and not index.entries.keys() - cited_paths:
         return SourceContext(revision, (), "")
+    names = tuple(names) or question_focus.named_words(question, _SOURCE_SUFFIXES)
+    if not cited_paths and (context := _homonyms_context(index, revision, budget, names, question)) is not None:
+        return context
+    note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]
-    snapshot = snapshots.read_inventory(index, order)
+    about, large = [], scope_lookup.exceeds_capture(index, order)
+    if large:
+        # A capture holds a small part of a large scope: try the files the question is about before any other.
+        ranking = scope_lookup.ranked(index, order, question, names)
+        about, note = ranking.files, note or _name_note(ranking, names)
 
     def render(files: dict[str, str]) -> str:
         return _source_json(files)
 
     if budget < len(render({}).encode("utf-8")):
         raise ValueError("O orçamento é insuficiente para incluir fontes. Consulte /orcamento.")
-    selected, _ = plan(snapshot.files, budget, {}, render, scope=index.scope)
+    selected, notes = {}, note
+    for paths in filter(None, (about, order)):
+        files = snapshots.read_inventory(index, paths).files
+        # One file with a possible secret does not block a large scope: it stays out, and the model is told so.
+        files, omitted = _without_secrets(files) if large else (files, "")
+        notes = "\n".join(filter(None, (note, omitted)))
+        available = budget - (len(notes.encode("utf-8")) + 1 if notes else 0)
+        if available < len(render({}).encode("utf-8")):
+            break
+        rank = {path: position for position, path in enumerate(about)}
+        selected, _ = plan(files, available, {}, render, scope=index.scope, rank=rank)
+        if selected:
+            break
     if not selected:
         raise ValueError("Nenhum arquivo elegível cabe no contexto. Ajuste /escopo ou /orcamento.")
     _refuse_secrets(selected)
@@ -346,11 +381,42 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                 chosen = candidate
         return SourceContext(revision, tuple(chosen), render(chosen)) if chosen else None
 
-    return SourceContext(revision, tuple(selected), render(selected),
-                         fit_factory=fit_whole_files if len(selected) > 1 else None)
+    context = SourceContext(revision, tuple(selected), render(selected),
+                            fit_factory=fit_whole_files if len(selected) > 1 else None)
+    return _attach_citations(context, notes, "", ()) if notes else context
 
 
-def _unnamed_context(revision, budget, frames, question, cited_paths=()):
+def _with_oversized_note(context, index, names, budget):
+    """The name also has a definition in a file too large to send: the one in the context is not the only one."""
+    try:
+        note = _oversized_note(index, names)
+    except ValueError:
+        return context  # The context already has a definition.
+    noted = _attach_citations(context, note, "", ()) if note else context
+    return noted if noted.size_bytes <= budget else context
+
+
+def _homonyms_context(index, revision, budget, names, question):
+    """Each of the few definitions that share a name in a large scope, or None to keep the whole-file plan."""
+    try:
+        found = _homonyms(index, names)
+    except Exception:  # noqa: BLE001 - a refinement over untrusted text: the whole-file plan answers instead
+        return None
+    if found is None:
+        return None
+    target, source, others = found
+    if not others:
+        _refuse_secrets({target.path: source})  # The only definition: say why it cannot go.
+    try:
+        context, _ = _targeted_context(index, revision, budget, ((target.path,), (target.name,)), question=question)
+    except Exception:  # noqa: BLE001 - its dependencies are not proven and the whole file does not fit
+        context = _definition_alone(revision, target, source, budget)
+    if context is None:
+        return None
+    return _with_oversized_note(_with_companions(context, others, budget), index, names, budget)
+
+
+def _unnamed_context(revision, budget, frames, question, cited_paths=(), names=()):
     """An absent or ambiguous name is dropped: the frames alone answer first, then what a question naming nothing
     gets (inference, then the whole-scope plan). Both stay within the same authorized scope."""
     if frames:
@@ -358,7 +424,7 @@ def _unnamed_context(revision, budget, frames, question, cited_paths=()):
             return _build_context(revision, budget, (frames, ()), question=question, cited_paths=cited_paths)
         except ValueError:
             pass  # The frames alone do not fit or resolve: the question is answered as if it named nothing.
-    return _build_context(revision, budget, ((), ()), question=question, cited_paths=cited_paths)
+    return _build_context(revision, budget, ((), ()), question=question, cited_paths=cited_paths, names=names)
 
 
 def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:

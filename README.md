@@ -114,7 +114,7 @@ Start ANACONDA in a trusted directory and select an authorized Git repository. R
 
 Use **`/forensics`** to inspect all supported source languages in scope. The report distinguishes structural parsing from text inspection and records locations, declared imports and SHA-256 hashes for selected files. Local inspection reads committed files without running the project or contacting a model. It skips compiled binaries. See [language coverage and limitations](docs/skills.md#inspect-a-source-repository).
 
-For large repositories, start with **`/index --batch=1`**. Use the reported batch count to step through the rest. Apply the same selection to **`/forensics --batch=1`** and **`/search --batch=1 defs:total`**.
+In a scope larger than one capture, questions and **`/search`** read the files that declare or mention the term first. To cover a large repository completely, start with **`/index --batch=1`**. Use the reported batch count to step through the rest. Apply the same selection to **`/forensics --batch=1`** and **`/search --batch=1 defs:total`**.
 
 ## Guia em português
 

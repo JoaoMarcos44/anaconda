@@ -1,12 +1,13 @@
 """Resolve inferred declarations and the callers relevant to the question."""
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import replace
 from functools import cache
 from itertools import chain
 
-from . import chat_context, cross_file, privacy, question_focus, snapshot as snapshots
+from . import chat_context, cross_file, envelope, privacy, question_focus, scope_lookup, snapshot as snapshots
 from .planning import inventory_order
 from .slicing import physical_lines
 from .snapshot import MAX_FILES, MAX_TOTAL_BYTES
@@ -19,6 +20,8 @@ _INFERENCE_SUFFIXES = (".py", ".java", ".ts", ".tsx", ".go", ".rs")
 _INFERENCE_MAX_FILES = 128
 _INFERENCE_MAX_BYTES = 4 * MAX_TOTAL_BYTES
 _COMPANION_LINES = 40
+_MAX_HOMONYMS = 6
+_HOMONYM_LINES = 120
 
 
 def _read_all(index, paths):
@@ -36,15 +39,108 @@ def _read_all(index, paths):
     return files if files.keys() == set(paths) else None
 
 
+def _files_naming(index, paths, functions):
+    """In a scope larger than one capture, the text of every file that may define one of the functions; else None."""
+    if not scope_lookup.exceeds_capture(index, paths):
+        return None
+    chosen = scope_lookup.narrowed(index, paths, functions, fits=lambda found: _within_inference(index, found))
+    return None if chosen is None else _read_all(index, chosen)
+
+
+def _homonyms(index, names):
+    """In a scope larger than one capture, the few definitions with the asked names: (first, its source, the others).
+
+    A name alone does not say which one the question means. Each answers with its own path, so none is guessed.
+    """
+    paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES)]
+    if not names or not paths or (files := _files_naming(index, paths, names)) is None:
+        return None
+    found = [d for path, source in files.items() for d in question_focus.definitions(path, source)]
+    chosen = []
+    for owner, leaf in map(scope_lookup.split, names):
+        same = [d for d in found if d.leaf == leaf and (not owner or d.owner == owner) and d not in chosen]
+        if len(chosen) + len(same) <= _MAX_HOMONYMS:
+            # `name()` more often means the function of a module than a method.
+            chosen += sorted(same, key=lambda d: bool(d.owner))
+    if not chosen:
+        return None
+    blocked = {d.path for d in chosen if privacy.privacy_flags({d.path: files[d.path]})}
+    target, *others = sorted(chosen, key=lambda d: d.path in blocked)
+    return target, files[target.path], [
+        (d, _definition_rows(files[d.path], d, _HOMONYM_LINES), files[d.path]) for d in others]
+
+
+def _definition_alone(revision, definition, source, budget):
+    """The definition itself when its dependencies cannot be proven and the whole file does not fit."""
+    lines = physical_lines(source)
+    rows = _definition_rows(source, definition, _HOMONYM_LINES)
+    if definition.owner:
+        header = re.compile(rf"\b(?:class|struct|interface|enum|trait|impl|object|record)\b.*\b{re.escape(definition.owner)}\b")
+        above = next((n for n in range(definition.first - 1, 0, -1) if header.search(lines[n - 1])), None)
+        if above is not None:
+            rows = {above: lines[above - 1], **rows}
+    text = chat_context._numbered_source(f"definição sem análise de dependências: {definition.name}",
+                                         {"path": definition.path, "lines": list(rows.items())})
+    context = SourceContext(revision, (definition.path,), text, tuple(rows))
+    return context if context.size_bytes <= budget else None
+
+
+def _shown(path):
+    """A path in a line of ours: a file name can hold a line break, a control character or a credential."""
+    return envelope.escape(privacy.display_path(path))
+
+
+def _oversized_note(index, names, *, required=False):
+    """Tell the model that an asked name is in a file too large to send.
+
+    It is an error when no other file writes the name or when the question cannot do without it.
+    """
+    if (home := scope_lookup.oversized_home(index, names)) is None:
+        return ""
+    name, path, declared_elsewhere, written_elsewhere = home
+    limit = index.size_limits[path] // 1024
+    if written_elsewhere and not required:
+        which = "outra definição" if declared_elsewhere else "definição"
+        return f"{which} fora das fontes, em arquivo acima de {limit} KiB: {name} em {_shown(path)}"
+    message = f"`{name}` está em {_shown(path)}, que passa do limite de {limit} KiB por arquivo e não entra no contexto."
+    if path.casefold().endswith(".py") and index.oversized[path].size <= snapshots.MAX_EXACT_PYTHON_BYTES:
+        message += f" Use /escopo {_shown(path)} e pergunte por {scope_lookup.split(name)[1]}()."
+    raise ValueError(message)
+
+
+def _name_note(ranking, names):
+    """Tell the model that the asked name is absent, or too common for the sources to say which one is meant."""
+    named = ", ".join(names[:3])
+    if ranking.absent:
+        return f"nome não encontrado nos arquivos do escopo: {named}"
+    if ranking.homes > _MAX_HOMONYMS:
+        return (f"nome definido em {ranking.homes} arquivos do escopo, aqui só parte deles; peça o arquivo para "
+                f"responder com certeza: {named}")
+    return ""
+
+
+def _without_secrets(files):
+    """The files without a possible secret and a line naming the others."""
+    flagged = [path for path, text in files.items() if privacy.privacy_flags({path: text})]
+    if not flagged:
+        return files, ""
+    named = ", ".join(map(_shown, flagged[:3])) + (f" e mais {len(flagged) - 3}" if len(flagged) > 3 else "")
+    return ({path: text for path, text in files.items() if path not in flagged},
+            f"arquivos fora das fontes por possível segredo: {named}")
+
+
+def _definition_rows(source, definition, limit=_COMPANION_LINES):
+    """The whole definition when short, otherwise its signature."""
+    lines = physical_lines(source)
+    last = definition.last if definition.last - definition.first < limit else definition.signature_end
+    return {n: lines[n - 1] for n in range(definition.first, last + 1) if lines[n - 1].strip()}
+
+
 def _companion_rows(source, companion, target, targets, question):
     """A caller of the target sends its call sites; any other named symbol its definition when short."""
     rows = question_focus.call_rows(source, companion, target.name, target_path=target.path,
                                     targets=targets, question=question)
-    if rows:
-        return rows
-    lines = physical_lines(source)
-    last = companion.last if companion.last - companion.first < _COMPANION_LINES else companion.signature_end
-    return {n: lines[n - 1] for n in range(companion.first, last + 1) if lines[n - 1].strip()}
+    return rows or _definition_rows(source, companion)
 
 
 def _frame_rows(source, definition, line):
@@ -94,13 +190,22 @@ def _frame_target(index, question, deadline):
     return target, [(d, _frame_rows(sources[d.path], d, line), sources[d.path]) for d, line in callers]
 
 
-def _named_in_scope(index, question, deadline, *, callee=None):
+def _within_inference(index, paths):
+    return (len(paths) <= _INFERENCE_MAX_FILES
+            and sum(index.entries[p].size for p in paths) <= _INFERENCE_MAX_BYTES)
+
+
+def _named_in_scope(index, question, deadline, *, callee=None, target_path=None):
     """Unique definitions in mention order, files read and Python import targets, or None."""
     if not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=callee):
         return None
     paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES)]
-    if (not paths or len(paths) > _INFERENCE_MAX_FILES
-            or sum(index.entries[p].size for p in paths) > _INFERENCE_MAX_BYTES):
+    if paths and not _within_inference(index, paths):
+        # Every file that writes one of the names is read, so a single definition is the only one in the scope.
+        names = question_focus.named_words(question, _SOURCE_SUFFIXES)
+        paths = scope_lookup.narrowed(index, paths, names, fits=lambda chosen: _within_inference(index, chosen),
+                                      keep=target_path, deadline=deadline)
+    if not paths:
         return None
     files = _read_all(index, paths)
     if files is None:
@@ -153,7 +258,8 @@ def _with_named_callers(index, question, functions, context, budget, *, previous
     try:
         # Python can check the caller's binding against the already selected file.
         callee = functions[0] if context.paths[0].casefold().endswith(".py") else None
-        located = _named_in_scope(index, question, time.monotonic() + chat_context._INFERENCE_SECONDS, callee=callee)
+        located = _named_in_scope(index, question, time.monotonic() + chat_context._INFERENCE_SECONDS, callee=callee,
+                                  target_path=context.paths[0])
         if located is None:
             # An unresolved mention does not supersede an approved caller.
             # Its underlying target must still match and the whole selection must fit.
