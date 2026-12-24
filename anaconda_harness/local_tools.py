@@ -11,12 +11,12 @@ import platform
 import sys
 from typing import Any
 
-from . import claude_code, codex
+from . import claude_code, codex, providers
 from ._version import package_version as package_version
 from .bounded_io import read_limited, regular_input as regular_input
 from .calibration import score_calibration
 from .paired_controls import score_controls
-from .review import provider_capabilities, unique_object
+from .review import unique_object
 from .snapshot import _git_executable
 
 
@@ -42,10 +42,10 @@ def doctor() -> dict[str, Any]:
         "executables": executables,
         "providers": {"codex": {"cli_available": executables["codex"]["available"],
                                 "checksum_configured": bool(os.environ.get("ANACONDA_CODEX_SHA256")),
-                                "capabilities": provider_capabilities("codex")},
+                                "capabilities": providers.get("codex").capabilities()},
                       "claude-code": {"cli_available": executables["claude"]["available"],
                                       "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256")),
-                                      "capabilities": provider_capabilities("claude-code")}},
+                                      "capabilities": providers.get("claude-code").capabilities()}},
     }
 
 

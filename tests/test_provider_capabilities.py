@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from anaconda_harness import codex, local_tools, review
+from anaconda_harness import codex, local_tools, providers
 from anaconda_harness.review import ProviderError
 
 
@@ -15,19 +15,19 @@ from anaconda_harness.review import ProviderError
     ("claude-code", "response", True, "response"),
 ])
 def test_capabilities_describe_actual_transport(provider, chat_identity, audit_supported, audit_check):
-    capabilities = review.provider_capabilities(provider)
+    capabilities = providers.get(provider).capabilities()
     assert capabilities["conversation"]["supported"] is True
     assert capabilities["conversation"]["identity_check"] == chat_identity
     assert capabilities["formal_audit"]["supported"] is audit_supported
     assert capabilities["formal_audit"]["identity_check"] == audit_check
     assert all(isinstance(item["reason"], str) and item["reason"] for item in capabilities.values())
     capabilities["formal_audit"]["supported"] = not audit_supported
-    assert review.provider_capabilities(provider)["formal_audit"]["supported"] is audit_supported
+    assert providers.get(provider).capabilities()["formal_audit"]["supported"] is audit_supported
 
 
 def test_unknown_provider_is_not_reported_as_supported():
     with pytest.raises(ValueError):
-        review.provider_capabilities("unknown")
+        providers.get("unknown")
 
 
 def test_doctor_reuses_capabilities_without_starting_clients_or_network(monkeypatch):
@@ -40,7 +40,7 @@ def test_doctor_reuses_capabilities_without_starting_clients_or_network(monkeypa
     monkeypatch.setattr(local_tools.claude_code, "installed_path", lambda: None)
     report = local_tools.doctor()
     for provider in ("codex", "claude-code"):
-        assert report["providers"][provider]["capabilities"] == review.provider_capabilities(provider)
+        assert report["providers"][provider]["capabilities"] == providers.get(provider).capabilities()
         assert report["providers"][provider]["cli_available"] is False
     json.dumps(report)
 

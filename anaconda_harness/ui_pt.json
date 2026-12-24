@@ -144,6 +144,7 @@
  "Choose one batch number, starting at 1.": "Escolha um número de lote, a partir de 1.",
  "Choose only one proposal to repair.": "Escolha só uma proposta para corrigir.",
  "Claude Code (local CLI)": "Claude Code (CLI local)",
+ "Claude Code does not take a reasoning level or a Codex access program.": "O Claude Code não aceita nível de raciocínio nem programa de acesso do Codex.",
  "Claude Code supports formal reviews when the response confirms the requested model.": "O Claude Code aceita revisão formal quando a resposta confirma o modelo pedido.",
  "Clear the chat and cached context.": "Limpar a conversa e o contexto em cache.",
  "Clear the current line or cancel the operation.": "Limpar a linha ou cancelar a operação.",

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import cli_views, repository_actions, sarif, source_offer, theme
+from . import cli_views, providers, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
@@ -263,8 +263,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
-            if args.provider == "claude-code" and not args.authorized:
-                raise ValueError("Para enviar uma pergunta ao Claude Code, informe --authorized.")
+            if providers.get(args.provider).needs_consent and not args.authorized:
+                raise ValueError(f"Para enviar uma pergunta ao {providers.get(args.provider).label}, informe --authorized.")
             if args.repo is not None and not args.authorized:
                 raise ValueError("Para incluir o código do repositório na pergunta, acrescente --authorized "
                                  "(confirma que você pode ler esse código).")

@@ -13,14 +13,14 @@ import time
 from typing import TypedDict
 import unicodedata
 
-from . import claude_code, codex, engineering_context, scope_lookup, snapshot
+from . import engineering_context, providers, scope_lookup, snapshot
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
-from .provenance import Reply, finish, require_identity
+from .provenance import Reply, require_identity
 from .review import validate_settings
 from .sandbox_git import (
     UNFINISHED_CODE, UNPROVEN_CODE, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
@@ -337,18 +337,8 @@ def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | No
         validate_effort(provider, model, effort)
     if deadline is not None and time.monotonic() >= deadline:
         raise ValueError("O prazo de geração terminou. Nada foi enviado.")
-    if provider == "claude-code":
-        reply = claude_code.complete(prompt, model, authorized=True)
-    else:
-        native: dict = {}
-        options: _SendOptions = {}
-        if effort is not None:
-            options["effort"] = effort
-        if deadline is not None:
-            options["deadline"] = deadline
-        text, usage = codex.complete(prompt, model, blue, schema=PATCH_SCHEMA, execution=native, **options)
-        reply = Reply(text, usage, native)
-    finish(reply, model)
+    reply = providers.get(provider).complete(prompt, model, authorized=True, blue=blue, effort=effort, deadline=deadline,
+                                             schema=PATCH_SCHEMA)
     if reply.execution["identity_status"] == "mismatch":
         require_identity(model, reply.execution)
     return reply

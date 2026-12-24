@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, conversation
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.terminal import Session
@@ -18,7 +18,7 @@ def run():
 
     measured = []
     with tempfile.TemporaryDirectory(prefix=".tmp-r4-probe-", dir=Path.cwd()) as folder, \
-         patch.object(repository_actions.codex, "review", side_effect=unexpected), \
+         patch.object(providers.codex, "review", side_effect=unexpected), \
          patch.object(conversation.Prompt, "submit", side_effect=unexpected):
         root = Path(folder)
         for count in (1, 4, 24):

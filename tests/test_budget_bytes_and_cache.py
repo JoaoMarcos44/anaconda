@@ -6,10 +6,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, conversation, envelope, inspection, ledger, session_state
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import save
+from anaconda_harness.provenance import Reply
 from anaconda_harness.review import DEFAULT_MODELS
 from anaconda_harness.terminal import Session
 
@@ -19,9 +20,9 @@ def local_only(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("unexpected real provider or audit callback")
 
-    monkeypatch.setattr(repository_actions.codex, "review", unexpected)
-    monkeypatch.setattr(conversation.codex, "complete", unexpected)
-    monkeypatch.setattr(conversation.claude_code, "complete", unexpected)
+    monkeypatch.setattr(providers.codex, "review", unexpected)
+    monkeypatch.setattr(providers.codex, "complete", unexpected)
+    monkeypatch.setattr(providers.claude_code, "complete", unexpected)
 
 
 @pytest.fixture
@@ -261,10 +262,10 @@ def test_cache_duration_matches_simulated_receipt(tmp_path, monkeypatch, capsys,
 
     def claude(prompt, model, *, authorized):
         assert authorized
-        return conversation.Reply("Resposta local.", None, {"elapsed_ms": 37, "provider_calls": 0, "simulated": True})
+        return Reply("Resposta local.", None, {"elapsed_ms": 37, "provider_calls": 0, "simulated": True})
 
     transport = Mock(side_effect=codex if provider == "codex" else claude)
-    monkeypatch.setattr(conversation.codex if provider == "codex" else conversation.claude_code, "complete", transport)
+    monkeypatch.setattr(providers.codex if provider == "codex" else providers.claude_code, "complete", transport)
     profile = tmp_path / "profile"
     session = Session(provider=provider, model=DEFAULT_MODELS[provider], data_dir=profile)
     session.ask("Qual prazo?", authorized=True)

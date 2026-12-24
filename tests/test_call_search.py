@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, console_ui, conversation, retrieval, snapshot, terminal
 from anaconda_harness.experiment_data import fixture_repository
 
@@ -14,7 +14,7 @@ def offline(monkeypatch):
     def reject(*args, **kwargs):
         pytest.fail("Call searches must stay local")
 
-    monkeypatch.setattr(repository_actions.codex, "review", reject)
+    monkeypatch.setattr(providers.codex, "review", reject)
     monkeypatch.setattr(conversation.Prompt, "submit", reject)
 
 

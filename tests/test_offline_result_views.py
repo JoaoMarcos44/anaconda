@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, terminal, terminal_reports
 
 
@@ -127,7 +127,7 @@ def test_recorded_inputs_use_local_views_without_git_or_providers(tmp_path, caps
     monkeypatch.setattr("subprocess.Popen", reject)
     monkeypatch.setattr("socket.socket", reject)
     monkeypatch.setattr(terminal, "repository_root", reject)
-    monkeypatch.setattr(repository_actions.codex, "review", reject)
+    monkeypatch.setattr(providers.codex, "review", reject)
     data, expected = {
         "benchmark": ({"cases": {"a": {"expected_findings": ["x"]}}, "groups": {"g": {"a": []}},
                        "calibration": {"observations": {"o": {"case": "a", "finding": "x"}},
@@ -158,7 +158,7 @@ def test_help_and_real_checkout_examples_work_offline_without_profile(
     monkeypatch.setattr("subprocess.Popen", reject)
     monkeypatch.setattr("socket.socket", reject)
     monkeypatch.setattr(terminal, "repository_root", reject)
-    monkeypatch.setattr(repository_actions.codex, "review", reject)
+    monkeypatch.setattr(providers.codex, "review", reject)
     # Run the literal relative examples from a sandbox copy of the checked-out inputs.
     source = Path(__file__).resolve().parents[1] / "benchmarks" / filename
     local = tmp_path / "benchmarks" / filename

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli
 from anaconda_harness.validation import minimize
 
@@ -171,7 +171,7 @@ def test_cli_returns_synthetic_recorded_result_without_provider(tmp_path, capsys
     def no_provider(*args, **kwargs):
         raise AssertionError("the offline CLI must not invoke a provider")
 
-    monkeypatch.setattr(repository_actions.codex, "review", no_provider)
+    monkeypatch.setattr(providers.codex, "review", no_provider)
     assert cli.main(["--minimize", str(path), "--format", "json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["reduced"] == ["e", "f"]

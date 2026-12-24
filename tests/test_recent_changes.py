@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import changes_context, envelope, snapshot
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.policy import set_policy
@@ -429,8 +430,7 @@ def test_the_uses_respect_the_policy_the_secrets_and_the_budget(shop):
 
 def test_the_conversation_moves_between_the_changes_and_the_code(repo, monkeypatch):
     sent, asked = [], []
-    from anaconda_harness import conversation
-    monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *a, **k: (sent.append(prompt) or "Certo.", None))
+    monkeypatch.setattr(providers.codex, "complete", lambda prompt, *a, **k: (sent.append(prompt) or "Certo.", None))
     chat, scope = Conversation(), GitScope(repo.path, ".", repo.profile)
 
     def ask(question):

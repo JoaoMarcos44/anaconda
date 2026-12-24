@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, claude_code, codex, envelope, file_overview, java_context, privacy, question_focus,
+    changes_context, chat_context, chat_history, envelope, file_overview, java_context, privacy, providers, question_focus,
     scope_lookup, snapshot as snapshots,
 )
 from .display import Cancelled, activity
@@ -19,8 +19,8 @@ from .locking import audit_lock
 from .planning import inventory_order, plan
 from .policy import ScopePolicy as ScopePolicy
 from .privacy import privacy_flags as privacy_flags
-from .provenance import Reply, finish, require_identity
-from .review import AUDIT_PROVIDERS, DEFAULT_MODELS as DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES
+from .provenance import require_identity
+from .review import DEFAULT_MODELS as DEFAULT_MODELS, MAX_REPLY_BYTES
 from .python_parsing import reuse_module_trees
 from .slicing import committed_slice
 from .snapshot import MAX_FILE_BYTES, SOURCE_EXTENSIONS, inventory, read_inventory as read_inventory
@@ -543,27 +543,19 @@ class Prompt:
         return size
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
-        if settings.provider == "claude-code" and not authorized:
-            raise ValueError("Autorize explicitamente o envio da pergunta ao Claude Code.")
+        provider = providers.get(settings.provider)
+        if provider.needs_consent and not authorized:
+            raise ValueError(f"Autorize explicitamente o envio da pergunta ao {provider.label}.")
         revision = self.sources.revision if self.sources else None
         profile = data_dir if data_dir is not None else revision.profile if revision else Path(".anaconda")
         selection_id = self.sources.selection_id if self.sources else None
-        with conversation_receipt(profile, provider=AUDIT_PROVIDERS[settings.provider], model=settings.model,
+        with conversation_receipt(profile, provider=provider.client, model=settings.model,
                                   commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
             level = f" · {settings.effort}" if settings.effort else ""
             from .motion import HINT
-            activity(f"Contacting {DESTINATIONS[settings.provider]} · {settings.model}{level} · {HINT}")
-            if settings.provider == "claude-code":
-                reply = claude_code.complete(self.text, settings.model, authorized=authorized)
-            else:
-                native = {}
-                if settings.effort:
-                    answer, usage = codex.complete(self.text, settings.model, settings.blue, execution=native,
-                                                   effort=settings.effort)
-                else:
-                    answer, usage = codex.complete(self.text, settings.model, settings.blue, execution=native)
-                reply = Reply(answer, usage, native)
-            finish(reply, settings.model)
+            activity(f"Contacting {provider.destination} · {settings.model}{level} · {HINT}")
+            reply = provider.complete(self.text, settings.model, authorized=authorized, blue=settings.blue,
+                                      effort=settings.effort)
             execution.update(reply.execution, usage=reply.usage)
             if execution["identity_status"] == "mismatch":
                 require_identity(settings.model, execution)
@@ -777,7 +769,7 @@ class Conversation:
         """Send one operator question. Only completed turns enter the history."""
         revision, history, prompt, size = self._prepare(question, settings, source)
         authorized = self.approved
-        if (self.context or settings.provider == "claude-code") and not authorized:
+        if (self.context or providers.get(settings.provider).needs_consent) and not authorized:
             if confirm is None or not confirm(self.context):
                 raise Cancelled("Cancelado. Nada foi enviado.")
             authorized = True

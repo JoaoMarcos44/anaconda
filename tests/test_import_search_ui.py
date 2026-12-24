@@ -5,7 +5,7 @@ from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, console_ui, conversation, retrieval, terminal
 from anaconda_harness.experiment_data import fixture_repository
 
@@ -15,7 +15,7 @@ def sample(tmp_path, monkeypatch):
     def reject(*args, **kwargs):
         pytest.fail("Import search must be local")
 
-    monkeypatch.setattr(repository_actions.codex, "review", reject)
+    monkeypatch.setattr(providers.codex, "review", reject)
     monkeypatch.setattr(conversation.Prompt, "submit", reject)
     repo = tmp_path / "repo"
     fixture_repository(repo, {"src/local.py": "# import math\nimport math as m\nfrom math import pi\n",

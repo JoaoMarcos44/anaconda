@@ -3,6 +3,7 @@ import hashlib
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation, envelope, python_bindings, python_closure, slicing
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_data import fixture_repository
@@ -568,7 +569,7 @@ def test_named_python_reuses_approved_body_when_module_imports_no_longer_fit(tmp
     for layer in (slicing, python_bindings, python_closure):
         monkeypatch.setattr(layer, "parse_source", parse_once)
     monkeypatch.setattr("anaconda_harness.snapshot.read_inventory", capture)
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     chat, settings = Conversation(), ChatSettings(budget=budget)
 
     def confirm(context):

@@ -1,7 +1,8 @@
 """Committed Java fixtures shared by excerpt, routing and proposal tests."""
 import pytest
 
-from anaconda_harness import cli, conversation, envelope
+from anaconda_harness import providers
+from anaconda_harness import cli, envelope
 from anaconda_harness.experiment_data import fixture_repository
 
 
@@ -63,5 +64,5 @@ def java_cli(tmp_path, monkeypatch):
         return cli.main(["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile"),
                          "--authorized", "--format", "json", "--budget-bytes", str(budget), "--prompt", question])
 
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     return repo, run, sent

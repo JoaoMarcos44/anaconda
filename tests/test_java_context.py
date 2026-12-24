@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import cli, conversation, envelope, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
@@ -23,7 +24,7 @@ def test_cli_sends_java_evidence_and_keeps_original_file(java_repo, monkeypatch)
         sent.append(prompt)
         return proposal, None
 
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     answer = []
     args = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile),
             "--authorized", "--format", "json", "--prompt", f"Reescreva calcular() em {PATH}."]
@@ -45,7 +46,7 @@ def test_cli_suggests_java_method_when_file_exceeds_budget(tmp_path, monkeypatch
         sent.append(prompt)
         return "Proposta Java.", None
 
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     args = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile"),
             "--budget-bytes", "2600", "--format", "json"]
     assert cli.main([*args, "--authorized", "--prompt", f"Confira calcular em {PATH}."]) == 1
@@ -96,7 +97,7 @@ class Alvo {
         return "Java.", None
 
     monkeypatch.setattr("anaconda_harness.java_context.find_methods", find_methods)
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     monkeypatch.setattr("builtins.input", lambda _: "sim")
     chat = conversation.Conversation()
     session = terminal.Session(data_dir=profile)

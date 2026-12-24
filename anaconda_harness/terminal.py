@@ -12,7 +12,7 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import codex, motion, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch, terminal_history, theme
+from . import motion, providers, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch, terminal_history, theme
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .development_intent import keep_local, request_intent
@@ -25,7 +25,7 @@ from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .reader import LookupCache, RevisionChanged, read_source
 from .review import (
-    DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, provider_capabilities, validate_settings,
+    DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, validate_settings,
 )
 from .slicing import committed_slice
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
@@ -77,10 +77,7 @@ def _confirm_send() -> bool:
 
 def _client_present(provider: str) -> bool:
     """Presence only (PATH lookup): integrity is still checked by the provider before any call."""
-    if provider == "claude-code":
-        from . import claude_code
-        return claude_code.installed_path() is not None
-    return provider != "codex" or codex.installed_path() is not None
+    return provider not in providers.PROVIDERS or providers.get(provider).installed_path() is not None
 
 
 client_present = _client_present  # the suite replaces this hook: CI machines have no Codex
@@ -160,8 +157,7 @@ class Session:
 
     def ask(self, question: str, *, authorized: bool = False):
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
-            client = "Claude Code" if self.provider == "claude-code" else "Codex CLI"
-            raise ValueError(_CLIENT_MISSING.format(client=client))
+            raise ValueError(_CLIENT_MISSING.format(client=providers.get(self.provider).label))
         chat, source = self.chat, self.chat_source()
         if source is None and not authorized and (source := source_offer.offered(self, question)):
             chat = Conversation()
@@ -173,7 +169,7 @@ class Session:
         # Prompt.submit announces the provider when the local checks and consent are complete.
         if source is not None:
             label = "Preparing Git sources"
-        elif self.provider == "claude-code" and not authorized:
+        elif providers.get(self.provider).needs_consent and not authorized:
             label = "Preparing question"
         else:
             label = f"Contacting {DESTINATIONS.get(self.provider, self.provider)}"
@@ -392,8 +388,7 @@ class Session:
             _show_plan(self.repository_action("plan", **settings))
             self._plan_secrets(settings)
         else:
-            if self.provider == "codex":
-                codex.require_identity_transport()
+            providers.get(self.provider).require_audit()
             preview = self.repository_action("privacy", **settings)
             blocks = [Line(""), Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)),
                       Field("Repositório", _path_label(self.repo)), Field("Histórico local", _path_label(self.data_dir)),
@@ -447,7 +442,7 @@ class Session:
                 blocks = [Field("Destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model))]
             else:
                 blocks = [Field("Destination", f"{DESTINATIONS[self.provider]} · Model: {_safe(self.model)}")]
-            capabilities = provider_capabilities(self.provider)
+            capabilities = providers.get(self.provider).capabilities()
             for key, label in (("conversation", "Chat"), ("formal_audit", "Formal review")):
                 capability = capabilities[key]
                 supported = capability["supported"]

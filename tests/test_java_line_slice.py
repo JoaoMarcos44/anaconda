@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import cli, conversation, java_context, slicing, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import set_policy
@@ -165,7 +166,7 @@ def test_java_slice_rejects_ambiguous_outside_invalid_and_unavailable_parser(jav
 def test_java_slice_consent_budget_and_checkpoint(java_project, monkeypatch):
     repo, profile, _ = java_project
     sent, confirmed = [], []
-    monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Feito.", None))
+    monkeypatch.setattr(providers.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Feito.", None))
     scope = conversation.GitScope(repo, PATH, profile, 7)
     with pytest.raises(ValueError, match="(?i)cancelado"):
         conversation.Conversation().ask("Explique esta linha.", conversation.ChatSettings(), scope,

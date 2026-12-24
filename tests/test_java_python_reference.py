@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation, envelope, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
@@ -30,7 +31,7 @@ def mixed_repo(tmp_path, monkeypatch):
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     commit = fixture_repository(repo, {JAVA_PATH: JAVA, PYTHON_PATH: PYTHON}, "Mixed references")
     sent = []
-    monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "OK", None))
+    monkeypatch.setattr(providers.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "OK", None))
     return repo, profile, commit, sent
 
 

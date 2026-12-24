@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from anaconda_harness import providers
 from anaconda_harness import repository_actions
 from anaconda_harness import cli, terminal, theme
 from anaconda_harness.experiment_data import fixture_repository
@@ -18,7 +19,7 @@ class TerminalLocalViewsTests(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("builtins.input", side_effect=commands), \
              patch.object(repository_actions, "run", side_effect=results) as run, \
-             patch.object(repository_actions.codex, "review", side_effect=AssertionError("unexpected provider")), \
+             patch.object(providers.codex, "review", side_effect=AssertionError("unexpected provider")), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = terminal.session()
         return code, stdout.getvalue(), stderr.getvalue(), run.call_args_list

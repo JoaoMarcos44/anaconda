@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation, envelope, processes, typescript_context
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
@@ -199,7 +200,7 @@ def test_typescript_followup_never_drops_used_imports_to_fit(tmp_path, monkeypat
         return True
 
     monkeypatch.setattr(processes, "capture", capture_once)
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     chat = conversation.Conversation()
     settings = conversation.ChatSettings(budget=budget)
     first_result = chat.ask(first, settings, scope, confirm=confirm)
@@ -267,7 +268,7 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
         previews.append(context)
         return True
 
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     settings = conversation.ChatSettings(budget=2800)
     scope = conversation.GitScope(repo, path, profile)
     session = conversation.Conversation()

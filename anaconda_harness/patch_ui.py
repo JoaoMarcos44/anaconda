@@ -7,7 +7,7 @@ import re
 import shlex
 import sys
 
-from . import console_ui, implementation, motion, theme
+from . import console_ui, implementation, motion, providers, theme
 from .display import Cancelled, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
@@ -105,7 +105,7 @@ def _context_blocks(preparation) -> list[theme.Block]:
 def _rich_summary(session, preparation) -> None:
     blocks = [Title("Patch request"), Field("Destination", DESTINATIONS[session.provider]),
               Field("Model", _safe(session.model))]
-    if session.provider == "codex":
+    if not providers.get(session.provider).reports_model:
         blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
     tests = ", ".join(preparation.tests) or "only new tests from the patch"
     blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
@@ -129,7 +129,7 @@ def _summary(session, preparation) -> None:
         _rich_summary(session, preparation)
         return
     blocks = [Line(""), Field("Destination", f"{DESTINATIONS[session.provider]} · {_safe(session.model)}")]
-    if session.provider == "codex":
+    if not providers.get(session.provider).reports_model:
         blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
     blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
                Field("Authorized directory", _safe(display_path(str(preparation.location)))),

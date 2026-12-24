@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import cli, console_ui, conversation, lens_ui, motion, terminal, theme
 from anaconda_harness.commands import COMMANDS
 from anaconda_harness.display import human_error
@@ -169,7 +170,7 @@ def test_declined_audit_is_an_info_note_and_the_prompt_is_standard(project, monk
     commit(repo)
     prompts = []
     monkeypatch.setattr(console_ui, "ask", lambda prompt: prompts.append(prompt) or "")
-    monkeypatch.setattr(terminal.codex, "require_identity_transport", lambda: None)
+    monkeypatch.setattr(providers.codex, "require_identity_transport", lambda: None)
     out = _console([f'/repo "{repo}"', "/provedor claude-code", "/auditar"], profile, monkeypatch, capsys)
     assert prompts == ["Type yes to send (Enter cancels): "]
     assert "Cancelled. Nothing was sent." in out
