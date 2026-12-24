@@ -21,13 +21,61 @@ def _ts_declaration(statement):
     return statement.child_by_field_name("declaration") if statement.type == "export_statement" else statement
 
 
+def _ts_required(statement):
+    """[(binding pattern, exported name or None for the whole module, module text)] of `const { a } = require("m")`."""
+    found = []
+    if statement.type not in {"lexical_declaration", "variable_declaration"}:
+        return found
+    for declarator in statement.named_children:
+        value = declarator.child_by_field_name("value") if declarator.type == "variable_declarator" else None
+        name = None
+        if value is not None and value.type == "member_expression":
+            name, value = value.child_by_field_name("property").text, value.child_by_field_name("object")
+        if value is None or value.type != "call_expression" or value.child_by_field_name("function").text != b"require":
+            return []
+        arguments = value.child_by_field_name("arguments").named_children
+        if len(arguments) != 1 or arguments[0].type != "string":
+            return []
+        found.append((declarator.child_by_field_name("name"), name, arguments[0].text[1:-1]))
+    return found
+
+
+def _ts_required_names(pattern, name):
+    """(local name, exported name or None for the module) of each binding of one `require`."""
+    if pattern.type == "identifier":
+        yield pattern.text, name
+    elif pattern.type == "object_pattern":
+        for part in pattern.named_children:
+            local = part.child_by_field_name("value") if part.type == "pair_pattern" else (
+                part.child_by_field_name("left") if part.type == "object_assignment_pattern" else part)
+            if local is not None and local.type in {"identifier", "shorthand_property_identifier_pattern"}:
+                key = part.child_by_field_name("key") if part.type == "pair_pattern" else local
+                yield local.text, key.text
+
+
+def _ts_is_import(node):
+    return node.type == "import_statement" or bool(_ts_required(node))
+
+
+def _ts_exported(statement):
+    """(name, whether it is a function) of `exports.name = ...` and `module.exports.name = ...`."""
+    node = statement.named_children[0] if statement.type == "expression_statement" and statement.named_children else None
+    left = node.child_by_field_name("left") if node is not None and node.type == "assignment_expression" else None
+    if left is None or left.type != "member_expression" or left.child_by_field_name("object").text not in {
+            b"exports", b"module.exports"}:
+        return None
+    return left.child_by_field_name("property"), node.child_by_field_name("right").type in {"arrow_function", "function_expression"}
+
+
 def _ts_definitions(root):
     definitions = {}
     for statement in root.named_children:
         node = _ts_declaration(statement)
-        if node is None:
+        if node is None or _ts_required(node):
             continue
-        if node.type in _TS_FUNCTIONS | _TS_TYPES:
+        if exported := _ts_exported(node):
+            entries = [exported]
+        elif node.type in _TS_FUNCTIONS | _TS_TYPES:
             entries = [(node.child_by_field_name("name"), node.type in _TS_FUNCTIONS)]
         elif node.type in {"lexical_declaration", "variable_declaration"}:
             entries = [(declarator.child_by_field_name("name"), (value := declarator.child_by_field_name("value"))
@@ -36,7 +84,7 @@ def _ts_definitions(root):
         else:
             continue
         for name, function in entries:
-            if name is not None and name.type in {"identifier", "type_identifier"}:
+            if name is not None and name.type in {"identifier", "type_identifier", "property_identifier"}:
                 definitions.setdefault(name.text, []).append((statement, function))
     return definitions
 
@@ -197,7 +245,7 @@ def _ts_closure(root, found, starts):
     definitions = _ts_definitions(root)
     definitions.pop(owner, None)
     imports = [statement for statement in root.named_children
-               if (node := _ts_declaration(statement)) is not None and node.type == "import_statement"]
+               if (node := _ts_declaration(statement)) is not None and _ts_is_import(node)]
     nodes = [node for node, _ in seeds] + _closure(seeds, _ts_references, definitions)
     closure = core | extra | {line for node in nodes if node.parent.type in {"program", "class_body"}
                       for line in _lines_for_node(node, starts)}
@@ -224,6 +272,8 @@ def _selected_lines(source, symbol, tsx, *, relevant=False):
 
 
 def _ts_import_bindings(statement):
+    for pattern, name, _ in _ts_required(statement):
+        yield from (local for local, _ in _ts_required_names(pattern, name))
     for clause in statement.named_children:
         if clause.type not in {"import_clause", "import_require_clause"}:
             continue
@@ -256,13 +306,13 @@ def _ts_line_groups(root, starts):
 
 def _ts_import_lines(root, selected_starts, starts):
     lines = set()
-    allowed = {"import_statement", "comment", "empty_statement", ";"}
+    allowed = {"comment", "empty_statement", ";"}
     for group in _ts_line_groups(root, starts):
         if not any(node.start_byte in selected_starts for node, _ in group) or any(
-            node.type not in allowed for node, _ in group
+            node.type not in allowed and not _ts_is_import(node) for node, _ in group
         ):
             continue
-        included = {line for node, span in group if node.type == "import_statement" for line in span}
+        included = {line for node, span in group if _ts_is_import(node) for line in span}
         first_span, last_span = group[0][1], group[-1][1]
         # A comment sharing a line must fit entirely inside the original import lines.
         if len(included) == last_span[-1] - first_span[0] + 1:
@@ -298,6 +348,8 @@ def _ts_import_origins(root):
     """Local import binding -> (exported name or None for a namespace, module text)."""
     origins = {}
     for statement in root.named_children:
+        for pattern, name, module in _ts_required(statement):
+            origins.update((local, (exported, module)) for local, exported in _ts_required_names(pattern, name))
         module = statement.child_by_field_name("source") if statement.type == "import_statement" else None
         clauses = [clause for clause in statement.named_children if clause.type == "import_clause"] if module else []
         for entry in (entry for clause in clauses for entry in clause.named_children):

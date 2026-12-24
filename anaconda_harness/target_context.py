@@ -9,6 +9,7 @@ from functools import cached_property
 from pathlib import PurePosixPath
 
 from . import chat_context, cross_file, envelope, java_context
+from .languages import SCRIPT_SUFFIXES
 from .review import ProviderError
 from .slicing import (
     _additional_python_rows, _bounded_source_variants, _conversation_source_variants, parse_source, physical_lines,
@@ -284,8 +285,7 @@ def _rust_target_context(revision, path, source, name, budget):
 _FILE_TARGET_CONTEXT = {
     ".go": _go_target_context,
     ".rs": _rust_target_context,
-    ".ts": _typescript_target_context,
-    ".tsx": _typescript_target_context,
+    **dict.fromkeys(SCRIPT_SUFFIXES, _typescript_target_context),
 }
 
 

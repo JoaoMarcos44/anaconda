@@ -76,8 +76,7 @@ def typescript_excerpt(source, path, symbol, repo):
 
 def typescript_excerpt_variants(source, path, symbol, repo, *, relevant=False):
     """Return target and all imports, optionally including relevant imports between them."""
-    suffix = ".tsx" if Path(path).suffix.casefold() == ".tsx" else ".ts"
-    return _excerpt_variants(source, suffix, symbol, repo, relevant=relevant)
+    return _excerpt_variants(source, _dependency_suffix(path), symbol, repo, relevant=relevant)
 
 
 def go_excerpt(source, symbol, repo):
@@ -153,7 +152,9 @@ _DEPENDENCY_KINDS = {"tipo", "constante", "chamada", "membro", "referência"}
 
 def _dependency_suffix(path):
     suffix = Path(path).suffix.casefold()
-    return suffix if suffix in _GRAMMARS else ".ts"
+    if suffix in _GRAMMARS:
+        return suffix
+    return ".ts" if suffix in (".mts", ".cts") else ".tsx"  # Any JavaScript file may hold JSX.
 
 
 def _dependency_result(result, lines):

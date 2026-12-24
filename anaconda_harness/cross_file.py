@@ -11,12 +11,13 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
 from hashlib import sha256
 from importlib import import_module
 from pathlib import PurePosixPath
 
 from .architecture import _aliases, _module, _relative_base
+from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags
 from .python_parsing import parse_module
 from .snapshot import read_inventory
@@ -149,8 +150,12 @@ def _python(cited, item):
     return options or OUTSIDE
 
 
+_TYPED = {".ts", ".tsx", ".mts", ".cts"}
+_TYPED_TWINS = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
+
+
 def _typescript(cited, item):
-    """Only relative imports: the module file, a .tsx twin or the directory index."""
+    """Only relative imports: the module file, with or without its extension, or the directory index."""
     if not item.origin:
         return NOT_IMPORTED
     if not item.origin.startswith(("./", "../")):
@@ -158,8 +163,51 @@ def _typescript(cited, item):
     base = _join(cited.directory, item.origin)
     if not base:
         return OUTSIDE
-    found = _unique(cited, (base + ".ts", base + ".tsx", base + "/index.ts", base + "/index.tsx"))
+    suffix = PurePosixPath(base).suffix.casefold()
+    if suffix in SCRIPT_SUFFIXES:
+        # TypeScript writes the extension of the generated file: `./tax.js` is `tax.ts`.
+        typed, plain = [base[:-len(suffix)] + twin for twin in _TYPED_TWINS.get(suffix, ())], [base]
+    else:
+        typed, plain = ([base + end for end in (*suffixes, *("/index" + suffix for suffix in suffixes))]
+                        for suffixes in ((".ts", ".tsx"), (".js", ".jsx")))
+    # A module next to its generated file is the one of the importer's own language.
+    first, second = (typed, plain) if PurePosixPath(cited.path).suffix.casefold() in _TYPED else (plain, typed)
+    if (found := _unique(cited, first)) == OUTSIDE:
+        found = _unique(cited, second)
     return found if found in (OUTSIDE, AMBIGUOUS) else ((found, item.name),)
+
+
+@lru_cache(maxsize=64)
+def _script_modules(source):
+    """((imported names, whether the whole module comes, module text), ...) of the static imports of one script."""
+    found = []
+    starts = ("import ", "import\t", "import{", "const ", "let ", "var ")
+    for statement in statements(source, starts, ("'", '"', ";", ")")):
+        if "require" not in statement and not statement.lstrip().startswith("import"):
+            continue
+        if (parsed := ts_import(statement.replace("import{", "import {", 1))) is None:
+            continue
+        clause, module = parsed
+        inner = re.search(r"\{([^{}]*)\}", clause)
+        names = {re.sub(r"^\s*type\s+", "", part).split(" as ")[0].strip() for part in inner[1].split(",")} if inner else set()
+        found.append((frozenset(names), "* as " in clause, module))
+    return tuple(found)
+
+
+def script_links(path, source, name, target, entries, scope="."):
+    """Whether the script file `path` imports `name` from the `target` file, by name or through the whole module.
+
+    A default import and a barrel that exports the name again prove nothing here.
+    """
+    cited = None
+    for names, whole, module in _script_modules(source):
+        if name not in names and not whole:
+            continue
+        cited = cited or _Cited(path, frozenset(entries), scope)
+        found = _typescript(cited, Unresolved(name, "chamada", module))
+        if isinstance(found, tuple) and found[0][0] == target:
+            return True
+    return False
 
 
 def _rust_root(cited):
@@ -249,7 +297,8 @@ def _java(cited, item):
     return found if found in (OUTSIDE, AMBIGUOUS) else ((found, item.name),)
 
 
-_RESOLVERS = {".py": _python, ".ts": _typescript, ".tsx": _typescript, ".rs": _rust, ".go": _go, ".java": _java}
+_RESOLVERS = {".py": _python, ".rs": _rust, ".go": _go, ".java": _java,
+              **dict.fromkeys(SCRIPT_SUFFIXES, _typescript)}
 
 
 def _safe(path, entries):
@@ -406,8 +455,8 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
     return dependencies, omitted
 
 
-_FAMILIES = {".py": (".py",), ".ts": (".ts", ".tsx"), ".tsx": (".ts", ".tsx"), ".rs": (".rs",),
-             ".go": (".go",), ".java": (".java",)}
+_FAMILIES = {".py": (".py",), ".rs": (".rs",), ".go": (".go",), ".java": (".java",),
+             **dict.fromkeys(SCRIPT_SUFFIXES, SCRIPT_SUFFIXES)}
 _CACHE: ContextVar[dict | None] = ContextVar("cross_file_cache", default=None)
 
 
@@ -567,7 +616,7 @@ _CONSTANT_DEFINITIONS = {
     ".rs": r"\b(?:const|static)\s+{0}\s*:|\benum\s+{0}\b",
     ".java": r"\bfinal\b[^=(]*\b{0}\s*=|\benum\s+{0}\b",
 }
-_CONSTANT_DEFINITIONS[".tsx"] = _CONSTANT_DEFINITIONS[".ts"]
+_CONSTANT_DEFINITIONS.update(dict.fromkeys(SCRIPT_SUFFIXES, _CONSTANT_DEFINITIONS[".ts"]))
 
 
 def _python_imported(source):
@@ -581,7 +630,7 @@ def _python_imported(source):
 
 def _script_imported(source):
     found = []
-    for statement in statements(source, ("import ", "import\t", "import{"), ("'", '"', ";")):
+    for statement in statements(source, ("import ", "import\t", "import{", "const {", "let {", "var {"), ("'", '"', ";", ")")):
         parsed = ts_import(statement.replace("import{", "import {", 1))
         if parsed is None:
             continue
@@ -615,7 +664,7 @@ def imported_values(path, source, unresolved):
     suffix = PurePosixPath(path).suffix.casefold()
     if suffix == ".py":
         found = _python_imported(source)
-    elif suffix in (".ts", ".tsx"):
+    elif suffix in SCRIPT_SUFFIXES:
         found = _script_imported(_normalized(source))
     elif suffix == ".rs":
         found = _rust_imported(_normalized(source))
@@ -650,7 +699,7 @@ _MAX_STATEMENT = 6
 _MAX_ARGUMENTS = 3
 _ARGUMENT_WINDOW = 30
 _TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*\.py$|_test\.(?:py|go)$|"
-                        r"\.(?:test|spec)\.tsx?$|Tests?\.java$")
+                        r"\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.java$")
 _MODIFIERS = r"(?:(?:public|private|protected|static|final|abstract|synchronized|native|default|async|readonly|override)\s+)*"
 _CONTROL = re.compile(r"^\s*(?:if|for|while|switch|catch|return|new|throw|else|do|try|case|await|yield)\b")
 _FUNCTION_HEADERS = {
@@ -660,7 +709,7 @@ _FUNCTION_HEADERS = {
     ".ts": re.compile(r"\bfunction\b|=>\s*\{\s*$|^\s*" + _MODIFIERS + r"[\w$]+\s*(?:<[^>]*>)?\([^;]*\)\s*(?::[^;=]*)?\{\s*$"),
     ".java": re.compile(r"^\s*(?:@\w+\s+)*" + _MODIFIERS + r"(?:<[^>]*>\s*)?(?:[\w.<>\[\], ?]+\s+)?\w+\s*\([^;]*$"),
 }
-_FUNCTION_HEADERS[".tsx"] = _FUNCTION_HEADERS[".ts"]
+_FUNCTION_HEADERS.update(dict.fromkeys(SCRIPT_SUFFIXES, _FUNCTION_HEADERS[".ts"]))
 _OWNER_HEADER = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:pub(?:\([^)]*\))?\s+)?" + _MODIFIERS
                            + r"(?:sealed\s+)?(?:class|interface|enum|record|impl|object|trait)\b")
 
@@ -673,7 +722,7 @@ _NAME_PREFIX = {
                       + r"|(?:const|let|var)\s+)$"),
     ".java": re.compile(r"^\s*(?:@\w+\s+)*" + _MODIFIERS + r"(?:<[^>]*>\s*)?(?:[\w.<>\[\], ?]+\s+)?$"),
 }
-_NAME_PREFIX[".tsx"] = _NAME_PREFIX[".ts"]
+_NAME_PREFIX.update(dict.fromkeys(SCRIPT_SUFFIXES, _NAME_PREFIX[".ts"]))
 _PRODUCER_PATTERNS = {
     ".py": r"(?<![\w.]){0}\s*\(",
     ".ts": r"\bnew\s+{0}\s*[(<]|:\s*{0}\s*=(?![=>])|\bas\s+{0}\b|\bsatisfies\s+{0}\b",
@@ -681,7 +730,7 @@ _PRODUCER_PATTERNS = {
     ".go": r"(?<![\w\].*]){0}\s*\{{",
     ".rs": r"(?<![\w:]){0}\s*\{{",
 }
-_PRODUCER_PATTERNS[".tsx"] = _PRODUCER_PATTERNS[".ts"]
+_PRODUCER_PATTERNS.update(dict.fromkeys(SCRIPT_SUFFIXES, _PRODUCER_PATTERNS[".ts"]))
 _NOT_PRODUCER_PREFIX = re.compile(r"(?:\)|->|\bimpl|\bfor|\bstruct|\benum|\bunion|\btrait|\btype|\bclass|\bdef|>)\s*$")
 _LOCAL_TYPE = r"(?:class|struct|interface|enum|record|type|trait)\s+{0}\b"
 

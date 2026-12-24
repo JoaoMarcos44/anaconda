@@ -5,9 +5,12 @@ import ast
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from operator import eq
 from pathlib import PurePosixPath
 
+from . import script_definitions
+from .languages import SCRIPT_SUFFIXES
 from .slicing import parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized
 
@@ -16,7 +19,7 @@ def _ascii(text):
     return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
 
 
-_DEFINITION_SUFFIXES = frozenset({".py", ".java", ".ts", ".tsx", ".go", ".rs"})
+_DEFINITION_SUFFIXES = frozenset({".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES})
 _HEADER_LINES = 16
 _GO_FUNC = re.compile(r"[ \t]*func\b[ \t]*(?:\([ \t]*(?:[\w$]+[ \t]+)?(?:\*[ \t]*)?([A-Za-z_]\w*)[ \t]*"
                       r"(?:\[[^\]]*\][ \t]*)?\)[ \t]*)?([A-Za-z_]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(")
@@ -26,8 +29,6 @@ _RUST_IMPL = re.compile(r"[ \t]*(?:unsafe[ \t]+)?impl\b")
 _RUST_IMPL_NAME = re.compile(r"[ \t]*+&?[ \t]*+(?:\w+::)*([A-Za-z_]\w*)")
 _TS_FUNCTION = re.compile(r"[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?function\b[ \t]*(?:\*[ \t]*)?"
                           r"([A-Za-z_$][\w$]*)")
-_TS_ARROW = re.compile(r"[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)[ \t]*(?::[^=]*)?=[ \t]*"
-                       r"(?:async[ \t]+)?(?:function\b|\([^)]*\)[ \t]*(?::[^=]*)?=>|[A-Za-z_$][\w$]*[ \t]*=>)")
 _TYPE_HEADER = re.compile(r"\b(?:class|interface|enum|record|object|trait)[ \t]+([A-Za-z_$][\w$]*)")
 _ANNOTATION = re.compile(r"[ \t]*@[\w.]+(?:\([^)]*\))?")
 _TYPE_TOKEN = re.compile(r"[\w$<>\[\],.?]+")
@@ -132,26 +133,15 @@ def _c_like_definition(suffix, text, owner):
     if suffix == ".rs":
         found = _RUST_FN.match(text)
         return (owner, found.group(1)) if found else None
-    if suffix in (".ts", ".tsx"):
-        found = _TS_FUNCTION.match(text) or (None if owner else _TS_ARROW.match(text))
-        if found:
+    if suffix in SCRIPT_SUFFIXES:
+        if found := _TS_FUNCTION.match(text):
             return "", found.group(1)
     if not owner:
         return None
+    if suffix in SCRIPT_SUFFIXES and "<" in text.partition("(")[0]:
+        return None  # `pick<M extends Exact<...>>(` needs the brackets, which script_definitions follows.
     name = _declared_member(text)
     return (owner, name) if name else None
-
-
-def _brace_pairs(masked):
-    """One pass: (line, column) of each `{` -> (line, column) of its matching `}`."""
-    pairs, stack = {}, []
-    for number, line in enumerate(masked, 1):
-        for column, char in enumerate(line):
-            if char == "{":
-                stack.append((number, column))
-            elif char == "}" and stack:
-                pairs[stack.pop()] = (number, column)
-    return pairs
 
 
 def _brace_span(masked, pairs, start):
@@ -174,14 +164,15 @@ def _brace_span(masked, pairs, start):
     return None
 
 
+@lru_cache(maxsize=64)  # One question looks into the same file once for each function it follows.
 def _c_like_definitions(path, suffix, source):
     masked = _masked(suffix, source)
     if masked is None:
-        return []
-    pairs = _brace_pairs(masked)
+        return ()
+    pairs, script = script_definitions.bracket_pairs(masked), suffix in SCRIPT_SUFFIXES
     found, containers, number = [], [], 1
     while number <= len(masked):
-        while containers and containers[-1][1] < number:
+        while containers and containers[-1][1] < number:  # (name, last line, whether it is an object literal)
             containers.pop()
         text = masked[number - 1]
         if len(text) > _MAX_LINE:
@@ -191,9 +182,20 @@ def _c_like_definitions(path, suffix, source):
         header = (_rust_impl(text) if suffix == ".rs" else None) or (
             _TYPE_HEADER.search(text) if suffix != ".go" else None)
         declared = None if header else _c_like_definition(suffix, text, owner)
-        span = _brace_span(masked, pairs, number) if header or declared else None
+        if script and containers and containers[-1][2] and not header and not declared and (member := _declared_member(text)):
+            declared = owner, member  # `export default { close() { ... } }` has no name of its own.
+        if script and declared:
+            name_end = re.search(rf"(?<![\w$]){re.escape(declared[1])}(?=[ \t]*[(<])", text)
+            span = script_definitions.body_span(masked, pairs, number, name_end.end()) if name_end else None
+        else:
+            span = _brace_span(masked, pairs, number) if header or declared else None
+        if script and not span and not header:
+            if other := script_definitions.find(masked, pairs, number, containers[-1][::2] if containers else None):
+                *declared, span = other
+            elif opened := script_definitions.object_header(masked, pairs, number):
+                containers.append((*opened, True))
         if header and span:
-            containers.append((header.group(1), span[1][0]))
+            containers.append((header.group(1), span[1][0], False))
         elif declared and span:
             declared_owner, leaf = declared
             name = f"{declared_owner}.{leaf}" if declared_owner else leaf
@@ -201,7 +203,7 @@ def _c_like_definitions(path, suffix, source):
             found.append(Definition(path, name, declared_owner, leaf, number, signature_end, last, (left, right)))
             number = last
         number += 1
-    return found
+    return tuple(found)
 
 
 def definitions(path, source):
@@ -209,7 +211,7 @@ def definitions(path, source):
     suffix = PurePosixPath(path).suffix.casefold()
     if suffix == ".py":
         return _python_definitions(path, source)
-    return _c_like_definitions(path, suffix, source) if suffix in _DEFINITION_SUFFIXES else []
+    return list(_c_like_definitions(path, suffix, source)) if suffix in _DEFINITION_SUFFIXES else []
 
 
 def enclosing(found, line):

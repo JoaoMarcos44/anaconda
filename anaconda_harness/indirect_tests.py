@@ -1,0 +1,90 @@
+"""Tests that reach a function through the functions that call it, for "which tests cover total()?".
+
+A function with no test of its own is often covered by the test of its caller. The way up is short and bounded, and each
+step needs either a call proven through the imports or a name that the scope defines only once.
+"""
+from __future__ import annotations
+
+import time
+from typing import NamedTuple
+
+from . import question_focus
+from .context_callers import _named, _shown
+from .languages import SCRIPT_SUFFIXES
+
+_MAX_CALLERS = 8
+_MAX_DEPTH = 3
+_LISTED = 8
+
+
+class _Reach(NamedTuple):
+    steps: list  # the sites on the way: each one calls the previous function
+    tests: list  # (name of the function that the test calls, site)
+    complete: bool
+
+
+def _proven(site):
+    """Only Python and scripts are followed through the imports. In other languages the call proves the name, not its file."""
+    return site.proven and site.definition.path.casefold().endswith((".py", *SCRIPT_SUFFIXES))
+
+
+def _callers(sites, found, name):
+    """The functions of production code that call the name."""
+    from . import usage_context
+    seen, chosen = set(), []
+    alone = len(_named([d for items in found.values() for d in items], name, exact=True)) == 1
+    for site in sites:
+        definition = site.definition
+        if not definition.leaf or usage_context._is_test(definition.path) or definition in seen or not (alone or _proven(site)):
+            continue
+        seen.add(definition)
+        chosen.append(site)
+    return chosen
+
+
+def reach(index, name, sites, found, deadline) -> _Reach:
+    """Follow the callers of `name` up to the tests."""
+    from . import usage_context  # it uses this module
+    steps, tests, complete = [], [], True
+    waiting = [(site,) for site in _callers(sites, found, name)]
+    known = {way[-1].definition for way in waiting}
+    direct = {site.definition for site in sites if usage_context._is_test(site.definition.path)}
+    followed = 0
+    while waiting:
+        way = waiting.pop(0)
+        if followed >= _MAX_CALLERS or time.monotonic() >= deadline:
+            return _Reach(steps, tests, False)
+        followed += 1
+        caller = way[-1].definition
+        if (search := usage_context._files_using(index, caller.name)) is None:
+            complete = False
+            continue
+        here = {}
+        for path, source in search.files.items():
+            if time.monotonic() >= deadline:
+                return _Reach(steps, tests, False)
+            here[path] = question_focus.definitions(path, source)
+        same = _named([d for items in here.values() for d in items], caller.leaf, exact=True)
+        targets = [d for d in same if d.path == caller.path and d.name == caller.name]
+        uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline)
+        complete = complete and whole and not search.partial
+        trusted = [site for site in uses if len(same) == 1 or _proven(site)]
+        reached = [site for site in trusted if usage_context._is_test(site.definition.path) and site.definition not in direct]
+        if reached:
+            steps.extend(step for step in way if step not in steps)
+            tests.extend((caller.name, site) for site in reached)
+            direct.update(site.definition for site in reached)
+        if len(way) < _MAX_DEPTH:
+            above = [site for site in _callers(trusted, here, caller.name) if site.definition not in known]
+            known.update(site.definition for site in above)
+            waiting.extend((*way, site) for site in above)
+    return _Reach(steps, tests, complete)
+
+
+def note(name: str, found: _Reach) -> str:
+    """Which tests arrive, and through which function."""
+    if not found.tests:
+        return ""
+    places = [f"{_shown(site.definition.path)}:{min(site.lines)} ({_shown(caller)})" for caller, site in found.tests]
+    more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
+    return f"testes que chegam a {name} por quem a chama: {', '.join(places[:_LISTED])}{more}"

@@ -241,9 +241,9 @@ Um arquivo maior que o limite de leitura ou que o orçamento também pode respon
 - A pergunta sobre o arquivo, como `Explique src/loja.py`, envia uma visão geral: imports, constantes, cabeçalhos de classe e todas as assinaturas. As funções ligadas à pergunta e as mais curtas entram inteiras enquanto couberem.
 - Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
 
-Perguntas como `Quem chama total()?`, `Onde TAXA é usada?` ou `Se eu mudar total(), o que quebra?` enviam a definição e os lugares que usam o nome, com testes por último. Em Python, a chamada é comprovada pelos imports. Os outros usos são achados pelo nome no código, sem contar comentários e textos, e o aviso lista os que não têm prova do destino.
+Perguntas como `Quem chama total()?`, `Onde TAXA é usada?` ou `Se eu mudar total(), o que quebra?` enviam a definição e os lugares que usam o nome, com testes por último. Em Python, JavaScript e TypeScript, a chamada é comprovada pelos imports, incluindo `require`. Os outros usos são achados pelo nome no código, sem contar comentários e textos, e o aviso lista os que não têm prova do destino.
 
-`Quais testes cobrem total()?` mostra só os usos em arquivos de teste, ou avisa que nenhum chama a função diretamente.
+`Quais testes cobrem total()?` mostra só os usos em arquivos de teste, ou avisa que nenhum chama a função diretamente. Também mostra os testes que chegam a ela por quem a chama, em até três passos, com o nome da função que cada teste usa.
 
 As fontes vêm sempre do último commit. Se um arquivo escolhido foi editado depois, a confirmação avisa que essas alterações não vão na pergunta. O console compara os bytes por conta própria e não executa filtros configurados no repositório.
 
@@ -474,11 +474,11 @@ A seleção é estática. Se uma coleção for substituída, uma chave for dinâ
 
 Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo com `/escopo` e pergunte por uma única função. Se o arquivo passar de 48 KiB, o contexto é enviado como um recorte numerado da função, limitado a 48 KiB e sujeito à confirmação e ao orçamento da conversa.
 
-### Recortar uma função TypeScript
+### Recortar uma função TypeScript ou JavaScript
 
-No checkout do ANACONDA, execute `python -m pip install ".[typescript]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.ts` ou `.tsx` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.
+No checkout do ANACONDA, execute `python -m pip install ".[typescript]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs` ou `.cjs` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.
 
-Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
+Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante ou a `exports.nome`. Um `require` com texto literal vale como import. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
 
 ### Recortar uma função Go
 

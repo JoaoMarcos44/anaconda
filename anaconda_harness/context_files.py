@@ -4,9 +4,11 @@ from __future__ import annotations
 import ast
 import re
 import time
+from itertools import chain
 from pathlib import PurePosixPath
 
 from . import chat_context, cross_file, envelope, privacy, question_focus, snapshot as snapshots
+from .languages import SCRIPT_SUFFIXES
 from .review import ProviderError
 from .slicing import parse_source, physical_lines
 from .snapshot import CITED_DATA_EXTENSIONS, _scope, inventory
@@ -61,9 +63,10 @@ def _check_deadline(deadline):
 
 
 _WHOLE_DEFINITIONS = 8
-_DEFINITION_SCRIPTS = (".py", ".ts", ".tsx", ".go", ".rs")
+_DEFINITION_SCRIPTS = (".py", ".go", ".rs", *SCRIPT_SUFFIXES)
 _TS_NAMED_IMPORT = re.compile(r"""^[ \t]*import[ \t]+(?:type[ \t]+)?\{([^{}]{0,4000})\}[ \t]*from[ \t]*['"]([^'"\n]+)['"]""",
                               re.MULTILINE)
+_JS_REQUIRED = re.compile(r"""^[ \t]*(?:const|let|var)[ \t]*\{([^{}]{0,4000})\}[ \t]*=[ \t]*require\([ \t]*['"]([^'"\n]+)['"]""", re.MULTILINE)
 _RUST_PATH_USE = re.compile(r"^[ \t]*(?:pub(?:\([^)\n]*\))?[ \t]+)?use[ \t]+((?:crate|super|self)(?:::\w+)*)::"
                             r"(?:\{([^{}]{0,4000})\}|(\w+))[ \t]*;", re.MULTILINE)
 _JAVA_TYPE_IMPORT = re.compile(r"^[ \t]*import[ \t]+((?:\w+\.)+([A-Z]\w*))[ \t]*;", re.MULTILINE)
@@ -97,10 +100,10 @@ def _imported_names(path, source):
             first = source.count("\n", 0, match.start()) + 1
             return range(first, first + match.group(0).count("\n") + 1)
 
-        if suffix in (".ts", ".tsx"):
-            for match in _TS_NAMED_IMPORT.finditer(source):
+        if suffix in SCRIPT_SUFFIXES:
+            for match in chain(_TS_NAMED_IMPORT.finditer(source), _JS_REQUIRED.finditer(source)):
                 for part in match[1].split(","):
-                    original, _, local = (item.strip() for item in part.replace("type ", "").partition(" as "))
+                    original, _, local = (item.strip() for item in part.replace("type ", "").replace(":", " as ").partition(" as "))
                     if original:
                         entries.append((original, local or original, match[2], lines_of(match)))
         elif suffix == ".rs":
