@@ -36,6 +36,15 @@ _AROUND_NAME = tuple(re.compile(pattern) for pattern in (
     r"aufgerufen)",
     r"\bimpacto?\s+(?:de|em|ao|of|on)\b", r"\b(?:o\s+que|what)\s+(?:quebra|quebraria|breaks|would\s+break)\b",
 ))
+_TEST = r"(?:testes?|tests?|pruebas?|essais?|tester)"
+# "Quais testes cobrem total()?" and "total() tem teste?", but not "crie testes para total()".
+_ABOUT_TESTS = tuple(re.compile(pattern) for pattern in (
+    rf"(?<!\bpor )\b(?:quais|que|qual|quantos|existem?|tem|ha|which|what|how many|are there|is there|any|hay|cuales|cuantas|quels?|welche)\s+"
+    rf"(?:\w+\s+){{0,2}}?{_TEST}\b",
+    rf"\b(?:tem|possui|tiene|has|have)\s+(?:\w+\s+)?{_TEST}\b",
+    r"\b(?:e|esta|estao|is|are|esta|est|wird)\s+(?:\w+\s+)?(?:testad[ao]s?|cobert[ao]s?|tested|covered|probad[ao]s?|testee?|getestet)\b",
+    r"\b(?:is|are)\b[^.;\n]{0,80}?\b(?:tested|covered)\b",
+))
 _PLAIN = re.compile(r"\s*(?:(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der|den|l')\s+)?"
                     r"(?:(?:funcao|metodo|classe|constante|variavel|funcion|clase|function|method|class|constant|variable|"
                     r"fonction|methode|funzione|funktion|klasse)\s+)?`?((?:[a-z_$][\w$]*(?:\.|::))?[a-z_$][\w$]*)`?")
@@ -44,6 +53,21 @@ _PLAIN = re.compile(r"\s*(?:(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der
 def _folded(question):
     """Lower case without accents, one character for each one, so positions stay the same."""
     return "".join((_ascii(char) or " ")[0].lower() for char in question)
+
+
+_COMPARES = re.compile(r"\b(?:compar\w*|diferenc\w*|difference|differ\w*|diferenci\w*|versus|vs|vergleich\w*|unterschied\w*|"
+                       r"confront\w*|equivalentes?|equivalent|semelhan\w*|parecid\w*)\b")
+
+
+def asks_comparison(question):
+    """Whether every name the question writes matters, not only the first one."""
+    return _COMPARES.search(_folded(question)) is not None
+
+
+def asks_about_tests(question):
+    """Whether the uses that matter are the ones in tests."""
+    folded = _folded(question)
+    return any(pattern.search(folded) for pattern in _ABOUT_TESTS)
 
 
 def asked_usage(question):
@@ -57,7 +81,7 @@ def asked_usage(question):
     for mark in sorted(marks, key=lambda match: match.start()):
         if after := next((name for start, name in names if start >= mark.end() - 1), None):
             return after, True
-    if any(pattern.search(folded) for pattern in _AROUND_NAME) and names:
+    if names and any(pattern.search(folded) for pattern in (*_AROUND_NAME, *_ABOUT_TESTS)):
         return names[0][1], True
     for mark in marks:
         if plain := _PLAIN.match(folded, mark.end()):

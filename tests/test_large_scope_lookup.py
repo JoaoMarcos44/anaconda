@@ -242,6 +242,17 @@ def test_question_naming_two_functions_sends_both(large):
     assert sorted(paths) == ["loja/a_texto.py", "web/cache.py", "web/z_texto.py"]
 
 
+@pytest.mark.parametrize("question", ["Compare cotar() com `Caixa.fechar`", "Compare `Caixa.fechar` com cotar()",
+                                      "Qual a diferença entre cotar() e Caixa.fechar()?", "What is the difference between cotar() and `Caixa.fechar`?"])
+def test_comparison_never_drops_a_name(large, tmp_path, question):
+    small = {path: FILES[path] for path in ("loja/frete.py", "loja/pagamento.py", "web/cache.py")}
+    fixture_repository(tmp_path / "repo", small, "Pequeno")
+    for root in (large, tmp_path):
+        text = _sources(root, question).text
+        assert "return base * peso" in text and "return 31" in text
+    assert _paths(_sources(large, "Explique cotar() para `Caixa.fechar`")) == ["loja/frete.py"]
+
+
 def test_very_common_name_tells_the_model_that_the_sources_are_partial(tmp_path):
     files = {f"pacote/k{n}.py": f"def executar():\n    return {n}\n" for n in range(snapshot.MAX_FILES + 5)}
     fixture_repository(tmp_path / "repo", files, "Nome comum")
@@ -371,14 +382,14 @@ def test_policy_keeps_denied_files_out_of_the_lookup(tmp_path):
 
 
 @pytest.mark.parametrize("query, path, line", [
-    ("cotar", "loja/frete.py", 1), ("defs:cotar", "loja/frete.py", 1), ("callers:colossal", None, None),
-    ("defs:resumir", "web/z_texto.py", 1), ("imports:lib.enorme", "web/usa.py", 1), ("tempo limite", "web/cache.py", 1),
+    ("cotar", "loja/frete.py", 1), ("defs:cotar", "loja/frete.py", 1), ("callers:colossal", "web/usa.py", 5), ("defs:gigante", "lib/grande.py", 1),
+    ("defs:Leitor::abrir", "lib/metodo.py", 6), ("defs:resumir", "web/z_texto.py", 1), ("imports:lib.enorme", "web/usa.py", 1), ("tempo limite", "web/cache.py", 1),
 ])
 def test_search_reads_the_matching_files_first(large, query, path, line):
     report = search_index(snapshot.inventory(large / "repo", "."), query)
     assert report["coverage"]["unread_files"] > 0
     hits = {(hit["path"], hit["start_line"]) for hit in report["results"]}
-    assert (path, line) in hits if path else not hits
+    assert (path, line) in hits
 
 
 def test_patch_request_carries_the_files_it_is_about(large):

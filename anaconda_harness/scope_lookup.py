@@ -14,13 +14,11 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from . import chat_context, question_focus, snapshot as snapshots
-from .snapshot import MAX_FILES, MAX_TOTAL_BYTES
+from .snapshot import MAX_EXCERPT_FILE_BYTES as MAX_EXCERPT_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
 
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_PATHS = 20_000
 _MAX_OVERSIZED_BYTES = 1024 * 1024
-# A larger file is only searched. Up to this size its definitions are parsed, and one of them can be sent alone.
-MAX_EXCERPT_FILE_BYTES = 256 * 1024
 _MAX_TERMS = 24
 _MAX_NAMES = 12
 _MAX_COUNT = 4
@@ -198,6 +196,12 @@ def oversized_home(index, names, sent=()):
             declared, path = homes[loose]
             return declared if loose else name, path, elsewhere, bool(sent) or bool(found)
     return None
+
+
+def declares(path, source, names):
+    """Whether the file may declare one of the names."""
+    wanted = _Names(names)
+    return bool(wanted) and wanted.may_be_declared_in(path, source.lower().encode("utf-8"))
 
 
 def _declared(wanted, path, contents, name):

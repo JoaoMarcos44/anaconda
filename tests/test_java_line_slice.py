@@ -7,7 +7,9 @@ import pytest
 from anaconda_harness import cli, conversation, java_context, slicing, terminal
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import set_policy
-from anaconda_harness.snapshot import MAX_EXACT_JAVA_BYTES, MAX_FILE_BYTES, _environment, _git_executable, inventory
+from anaconda_harness.snapshot import (
+    MAX_EXACT_JAVA_BYTES, MAX_EXCERPT_FILE_BYTES, MAX_FILE_BYTES, _environment, _git_executable, inventory,
+)
 
 
 PATH = "src/Conversor.java"
@@ -29,7 +31,7 @@ def java_project(tmp_path):
         "src/Aninhada.java": ("class Aninhada {\n    void a() {\n        class Local {\n"
                               "            int b() { return 1; }\n        }\n    }\n}\n"),
         "src/Bom.java": "\ufeffpackage demo;\nclass Bom {\n    int a() { return 1; }\n}\n",
-        "src/Grande.java": "class Grande {\n    int a() { return 1; }\n}\n" + "// xxxxxxxxxx\n" * 8000,
+        "src/Grande.java": "class Grande {\n    int a() { return 1; }\n}\n" + "// xxxxxxxxxx\n" * 20_000,
         "src/Invalida.java": "class Invalida { void quebrado( }\n",
         "src/python.py": "def dobro(x):\n    valor = x * 2\n    return valor\n",
     }, "Java line slice")
@@ -53,7 +55,8 @@ def large_java_source(size):
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
-@pytest.mark.parametrize("size", [MAX_FILE_BYTES, MAX_FILE_BYTES + 1, 77_327, MAX_EXACT_JAVA_BYTES])
+@pytest.mark.parametrize("size", [MAX_FILE_BYTES, MAX_FILE_BYTES + 1, 77_327, MAX_EXACT_JAVA_BYTES,
+                                  MAX_EXACT_JAVA_BYTES + 1, MAX_EXCERPT_FILE_BYTES])
 def test_java_slice_large_exact_file_uses_committed_physical_lines(tmp_path, size):
     path = "src/Grande.java"
     repo, profile = tmp_path / "repo", tmp_path / "profile"
@@ -71,24 +74,33 @@ def test_java_slice_large_exact_file_uses_committed_physical_lines(tmp_path, siz
     assert (path in inventory(repo, "src").entries) == (size <= MAX_FILE_BYTES)
 
 
-def test_java_slice_above_exact_limit_rejects_before_parsing(tmp_path, monkeypatch):
+def test_java_slice_above_the_excerpt_limit_rejects_before_parsing(tmp_path, monkeypatch):
     path = "src/Grande.java"
     repo, profile = tmp_path / "repo", tmp_path / "profile"
-    fixture_repository(repo, {path: large_java_source(MAX_EXACT_JAVA_BYTES + 1)}, "Oversized Java slice")
+    fixture_repository(repo, {path: large_java_source(MAX_EXCERPT_FILE_BYTES + 1)}, "Oversized Java slice")
     monkeypatch.setattr(slicing, "find_methods", lambda *_args, **_kwargs: pytest.fail("Parser não deve executar"))
     revision = conversation.GitScope(repo, path, profile, 6).revision()
-    with pytest.raises(ValueError, match="elegível"):
+    with pytest.raises(ValueError, match="passa de 256 KiB"):
         slicing.committed_slice(revision, 6)
 
 
-def test_python_slice_keeps_general_file_limit(tmp_path, monkeypatch):
+def test_python_slice_above_the_excerpt_limit_rejects(tmp_path, monkeypatch):
     path = "src/grande.py"
     repo, profile = tmp_path / "repo", tmp_path / "profile"
-    source = "def calcular():\n    return 1\n#" + "x" * MAX_FILE_BYTES
+    source = "def calcular():\n    return 1\n#" + "x" * MAX_EXCERPT_FILE_BYTES
     fixture_repository(repo, {path: source}, "Oversized Python slice")
     monkeypatch.setattr(slicing, "slice_text", lambda *_args: pytest.fail("Parser não deve executar"))
     revision = conversation.GitScope(repo, path, profile, 2).revision()
-    with pytest.raises(ValueError, match="elegível"):
+    with pytest.raises(ValueError, match="passa de 256 KiB"):
+        slicing.committed_slice(revision, 2)
+
+
+def test_slice_of_a_large_unreadable_file_does_not_blame_its_size(tmp_path):
+    path = "src/grande.py"
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, {path: "def calcular():\n    return 1\n#\0" + "x" * MAX_FILE_BYTES}, "Binary Python slice")
+    revision = conversation.GitScope(repo, path, profile, 2).revision()
+    with pytest.raises(ValueError, match="não está disponível"):
         slicing.committed_slice(revision, 2)
 
 

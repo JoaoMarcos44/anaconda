@@ -28,6 +28,7 @@ _MAX_SENT = 40
 _AROUND = 1
 _IMPORT = re.compile(r"\s*(?:from\s+[\w.]+\s+import\b|import\b|use\s|using\s|export\s.*\bfrom\b|package\s|#\s*include\b)")
 _LISTED = 12
+_TEST_FILE = re.compile(r"(?:^|/)(?:__tests__|specs?)/|[._-](?:test|spec)\.\w+$|_test\.go$|Tests?\.(?:java|kt|cs|scala)$")
 
 
 class _Site(NamedTuple):
@@ -52,7 +53,7 @@ def _files_using(index, name, only=None):
             return None
         paths = [path for path, _ in found]
     # Tests come last: production code answers first when not everything fits.
-    paths.sort(key=lambda path: (is_test_path(path), path))
+    paths.sort(key=lambda path: (_is_test(path), path))
     chosen, used = [], 0
     for path in paths:
         size = index.entries[path].size
@@ -113,14 +114,15 @@ def _sites(files, found, name, targets, scope, deadline):
             if not proven:
                 rows = {**_definition_rows(source, definition, 0), **_window(lines, uses, definition.first, definition.last)}
             sites.append(_Site(definition, rows, source, frozenset(uses), proven))
-    return sorted(sites, key=lambda site: (is_test_path(site.definition.path), not site.proven)), complete
+    return sorted(sites, key=lambda site: (_is_test(site.definition.path), not site.proven)), complete
 
 
-def select(index, revision, budget, name, path=None, *, declared=False):
+def select(index, revision, budget, name, path=None, *, declared=False, tests=False):
     """(context, note) with the definition and the places that use the name, or None to keep the usual selection.
 
     `path` is a file the question cites: the one that defines the name or, otherwise, the only one to look into.
     `declared`: the name is a plain word, so it only counts when the scope declares it.
+    `tests`: the question asks which tests cover the name, so only the uses in tests go.
     """
     deadline = time.monotonic() + chat_context._INFERENCE_SECONDS
     if (search := _files_using(index, name)) is None:
@@ -142,6 +144,8 @@ def select(index, revision, budget, name, path=None, *, declared=False):
     sites, complete = _sites(search.files, found, name, targets, index.scope, deadline)
     if not sites and not targets:
         return None
+    if tests:
+        sites = [site for site in sites if _is_test(site.definition.path)]
     # The whole file decides, as for any other source: one with a possible secret gives no line.
     used = {site.definition.path: site.source for site in sites} | {d.path: search.files[d.path] for d in targets}
     files, withheld = _without_secrets(used)
@@ -159,8 +163,15 @@ def select(index, revision, budget, name, path=None, *, declared=False):
     if not defined:
         with suppress(ValueError):
             absent = _oversized_note(index, [name])
-    notes = (*_notes(context, name, sites, search.partial or not complete), absent, withheld)
+    partial = search.partial or not complete
+    if tests and not sites:
+        found_nothing = f"nenhum teste do escopo chama diretamente{' (busca parcial)' if partial else ''}: {name}"
+    notes = ((found_nothing,) if tests and not sites else _notes(context, name, sites, partial)) + (absent, withheld)
     return context, "\n".join(filter(None, notes))
+
+
+def _is_test(path):
+    return is_test_path(path) or _TEST_FILE.search(path) is not None
 
 
 def _declaration(files, name):

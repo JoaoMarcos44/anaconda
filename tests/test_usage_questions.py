@@ -4,7 +4,7 @@ import pytest
 from anaconda_harness import snapshot, usage_context
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
-from anaconda_harness.question_usage import asked_usage
+from anaconda_harness.question_usage import asked_usage, asks_about_tests
 
 ASKED = [
     "quem chama total()?", "Quem usa a função total?", "quem chama `total` em src/preco.py?", "onde total() é usada?",
@@ -37,6 +37,23 @@ def test_other_questions_keep_their_route(question):
 def test_recognition_stays_fast_on_long_text():
     for text in ("quem " * 20_000, "onde " * 20_000, "quais funções " * 8_000, "where " + "a" * 100_000, "`" * 60_000):
         asked_usage(text)
+
+
+ABOUT_TESTS = [
+    "quais testes cobrem total()?", "total() tem teste?", "tem algum teste para total()?", "total() é testada?",
+    "existem testes de total()?", "que testes faltam para total()?", "which tests cover total()?", "is total() tested?",
+]
+
+
+@pytest.mark.parametrize("question", ABOUT_TESTS)
+def test_question_about_tests_is_recognized(question):
+    assert asked_usage(question) == ("total", True) and asks_about_tests(question)
+
+
+@pytest.mark.parametrize("question", ["crie testes para total()", "write tests for total()", "por que o teste de total() falha?",
+                                      "corrija total() e adicione testes", "rode os testes de total()"])
+def test_requests_that_mention_tests_keep_their_route(question):
+    assert asked_usage(question) is None
 
 
 PADDING = "# preenchimento\n" * 60
@@ -88,6 +105,20 @@ def test_use_without_proof_is_told_apart(shop):
     assert note.startswith("usos achados só pelo nome, sem prova do destino: ")
     assert "src/objeto.py:2" in note and "src/script.py:3" in note and "web/tela.js:3" in note
     assert "src/loja.py" not in note and "src/nota.py" not in note and "src/apelido.py" not in note
+
+
+def test_only_tests_answer_which_tests_cover_a_name(shop):
+    sources = _sources(shop, "Quais testes cobrem total()?")
+    assert sources.paths == ("src/preco.py", "tests/test_preco.py") and sources.notes == ()
+    assert _sources(shop, "parado() tem teste?").notes == ("nenhum teste do escopo chama diretamente: parado",)
+
+
+@pytest.mark.parametrize("path", ["web/total.test.ts", "web/__tests__/total.ts", "web/total.spec.ts"])
+def test_test_files_of_web_projects_are_recognized(tmp_path, path):
+    files = {"web/total.ts": "export function total(x: number) {\n  return x\n}\n", "web/tela.ts": "export const tela = () => total(1)\n",
+             path: "import { total } from '../total'\nit('soma', () => expect(total(1)).toBe(1))\n"}
+    fixture_repository(tmp_path / "repo", files, "Testes web")
+    assert _sources(tmp_path, "Quais testes cobrem total()?").paths == ("web/total.ts", path)
 
 
 def test_unused_name_is_said_to_have_no_use(shop):
