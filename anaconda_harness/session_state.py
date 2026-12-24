@@ -14,6 +14,7 @@ from review_ledger.storage import MIN_SQLITE_VERSION, now
 from . import policy, snapshot
 from .languages import language_for
 from .ledger import _store
+from .ledger_store import damaged_database
 from .privacy import privacy_flags
 from .reader import _safe_path
 from .review import validate_settings
@@ -191,8 +192,9 @@ def _read(data_dir: Path, root: Path) -> dict:
         raise LedgerError("unsupported_sqlite", "SQLite 3.35 or newer is required")
     store._preflight_journal()
     try:
-        with closing(sqlite3.connect(store.path.as_uri() + "?mode=ro", uri=True,
-                                     timeout=store.busy_timeout_ms / 1000, isolation_level=None)) as conn:
+        with damaged_database(store.path), closing(sqlite3.connect(
+                store.path.as_uri() + "?mode=ro", uri=True, timeout=store.busy_timeout_ms / 1000,
+                isolation_level=None)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")
             store._journal_mode(conn)
