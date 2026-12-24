@@ -9,10 +9,11 @@ from pathlib import Path
 from . import motion, theme
 from .commands import (
     COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, ENGLISH_HELP, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
-    KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, portuguese_name, shown_description, shown_param, unknown_command,
+    KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, english_name, portuguese_name,
+    shown_description, shown_param, unknown_command,
 )
-from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe
-from .i18n import language, tr, usage as tr_usage, using
+from .display import Cancelled, ErrorContext, readable, safe_text as _safe, source_error
+from .i18n import language, tr, usage as tr_usage, using, word
 from .privacy import display_path
 from .report_ui import STATES
 from .review import DESTINATIONS
@@ -50,17 +51,17 @@ def _working(label: str, *, prompt: bool = False):
 
 
 def _yes(flag) -> str:
-    return "sim" if flag else "não"
+    return word("sim" if flag else "não")
 
 
 def _heading(text: str) -> Line | Title:
     """A list heading: ``Texto:`` in plain, a subtitle in rich."""
-    return Title(text, level=2) if _rich() else Line(text + ":")
+    return Title(text, level=2) if _rich() else Line(tr(text) + ":")
 
 
 def _none(feminine: bool = False) -> Line:
     """The rich empty state of a list (``nenhuma`` for a feminine noun)."""
-    return Line("  nenhuma" if feminine else "  nenhum", "muted")
+    return Line("  " + word("nenhuma" if feminine else "nenhum"), "muted")
 
 
 def _count(number, singular: str, plural: str) -> str:
@@ -84,12 +85,17 @@ def _amount(number) -> str:
 
 
 def _when(value) -> str:
-    """``12/12 03:46`` in local time for a recorded ISO timestamp (``12/12/2025 03:46`` in another year)."""
+    """``12/12 03:46`` in local time for a recorded ISO timestamp (``12/12/2025 03:46`` in another year).
+
+    English screens show ``2025-12-12 03:46``, because the order of day and month differs between countries.
+    """
     try:
         moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return _safe(value)
     local = moment.astimezone() if moment.tzinfo else moment
+    if language() == "en":
+        return local.strftime("%Y-%m-%d %H:%M")
     return local.strftime("%d/%m %H:%M" if local.year == datetime.now().year else "%d/%m/%Y %H:%M")
 
 
@@ -107,6 +113,10 @@ _HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe, /ajuda investigaç
 
 def _usage(name: str) -> tuple[str, str]:
     """The Portuguese name first; the English one stays valid and is named after the description."""
+    if language() == "en":
+        alias = english_name(name)
+        param, description = ENGLISH_HELP[alias]
+        return f"{alias} {param}".rstrip(), description
     param, description = shown_param(name), shown_description(name)
     if name in PORTUGUESE_NAMES:
         return f"{PORTUGUESE_NAMES[name]} {param}".rstrip(), f"{description} (ou {name})"
@@ -171,7 +181,7 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
                 print(f"{tr_usage(usage)} — {tr(description)}")
             if name in COMMAND_EXAMPLES:
                 console, shell = COMMAND_EXAMPLES[name]
-                emit(Line(f"  Exemplo: {console} (no terminal: {shell})", "muted"))
+                emit(Line(f"  Exemplo: {tr_usage(tr(console))} (no terminal: {tr_usage(tr(shell))})", "muted"))
         return
     rich = _rich()
     blocks = [Title("Comandos da sessão")]
@@ -179,7 +189,8 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
         blocks += [Title("Exemplos para copiar", level=2), Commands(HELP_EXAMPLES, column=29, fixed=True)]
     if rich and short:
         for group, commands in COMMAND_GROUPS.items():
-            blocks += [Title(group, level=2), command_index(map(portuguese_name, commands))]
+            named = english_name if language() == "en" else portuguese_name
+            blocks += [Title(group, level=2), command_index(map(named, commands))]
         emit(*blocks, Line(""), Line(_HELP_GROUPS_FOOTER, "muted"))
         return
     for group, commands in COMMAND_GROUPS.items():
@@ -190,12 +201,15 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
     emit(*blocks)
 
 
+_OWN_TEXT = {"notice", "hypothesis", "text", "observation", "recommendation", "contract", "reason"}  # often a message of ours
+
+
 def _field(label: str, item, indent: str, rich: bool, key: object = "") -> Field:
     if isinstance(item, str):
         shown = _PORTUGUESE_VALUES.get(key, {}).get(item) if language() == "pt" else None
-        return Field(label, shown or _safe(item), indent, data=not shown)
+        return Field(label, shown or _safe(item), indent, data=not shown and key not in _OWN_TEXT)
     if item is None:
-        return Field(label, "indisponível", indent, tone="muted")
+        return Field(label, word("indisponível"), indent, tone="muted")
     if isinstance(item, (list, dict)):
         return Field(label, "—", indent, tone="muted")
     if rich and isinstance(item, bool):
@@ -256,6 +270,8 @@ _PORTUGUESE_VALUES = {
 
 _DOCTOR_VALUES = {"unavailable": "indisponível", "preflight": "conferida antes do envio",
                   "response": "conferida na resposta"}
+_ENGLISH_DOCTOR_VALUES = {"unavailable": "not available", "preflight": "checked before sending",
+                          "response": "checked in the answer"}
 
 
 def _doctor_screen(value, plain: bool = False):
@@ -269,7 +285,9 @@ def _doctor_screen(value, plain: bool = False):
         return [_doctor_screen(item, plain) for item in value]
     if plain and isinstance(value, bool):
         return _yes(value)
-    return _DOCTOR_VALUES.get(value) or tr(value) if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    return (_ENGLISH_DOCTOR_VALUES if language() == "en" else _DOCTOR_VALUES).get(value) or tr(value)
 
 
 def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
@@ -309,7 +327,7 @@ def _field_blocks(value, indent: str, rich: bool) -> list:
                 blocks.append(Line(""))  # records are easier to tell apart
             blocks += _field_blocks(item, indent, rich)
         return blocks
-    return [Item(_safe(value), indent) if rich else Line(f"{indent}• {_safe(value)}")]
+    return [Item(_safe(value), indent) if rich else Line(f"{indent}• {tr(_safe(value))}")]
 
 
 def _fields(value, indent="") -> None:
@@ -370,15 +388,16 @@ _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Dig
 
 def _error_blocks(exc, repo: Path | None = None) -> list:
     """Plain: ``ANACONDA: mensagem``. Rich: ``✗ mensagem`` and the instruction muted on the line below."""
-    text = human_error(_safe(exc), console=True, repo=repo, context=ErrorContext.of(exc))
+    source = source_error(_safe(exc), console=True, repo=repo, context=ErrorContext.of(exc))
+    text = tr(source)
     if isinstance(exc, Cancelled):  # the person said no: information, not a failure
         return [Note(text, "info")]
     if not _rich():
         return [Note(f"ANACONDA: {text}", "error")]
-    unknown = _UNKNOWN.fullmatch(text)
+    unknown = _UNKNOWN.fullmatch(source)
     if unknown:
         dot = theme.glyph("dot", theme.mode())
-        hint = f" {dot} quis dizer {unknown.group(1)}?" if unknown.group(1) else ""
-        return [Note("Comando desconhecido" + hint, "error"), Line("  Digite /ajuda para ver os comandos.", "muted")]
+        hint = f" {dot} {tr(f'quis dizer {tr_usage(unknown[1])}?')}" if unknown[1] else ""
+        return [Note(tr("Comando desconhecido") + hint, "error"), Line("  Digite /ajuda para ver os comandos.", "muted")]
     message, *rest = _INSTRUCTION.split(text, maxsplit=1)
     return [Note(message, "error"), *([Line("  " + rest[0], "muted")] if rest else [])]

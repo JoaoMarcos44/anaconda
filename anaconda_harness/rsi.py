@@ -21,6 +21,7 @@ from typing import Callable, Sequence
 from . import codex_models, implementation
 from .engineering_context import is_test_path
 from .display import safe_text
+from .i18n import say, tr
 from .contained_files import regular_file
 from .ledger import patch_attempt, transition_patch
 from .locking import audit_lock
@@ -667,7 +668,7 @@ def _status(args) -> int:
         print(json.dumps({"status": "verified", "total": total, "last_sha256": last_digest if total else None,
                           "recent": summary}))
         return 0
-    print(f"RSI journal verified: {total} entries ({safe_text(path)}).")
+    say(f"RSI journal verified: {total} entries ({safe_text(path)}).")
     for entry in summary:
         print(f"  {entry['seq']:>4} {safe_text(entry['tipo']):<9} "
               f"{safe_text(entry['patch_id'])} {safe_text(entry['detalhe'])}")
@@ -678,7 +679,7 @@ def _status_error(output_format: str, state: str, message: str) -> int:
     if output_format == "json":
         print(json.dumps({"status": state, "message": message}))
     else:
-        print(message, file=sys.stderr if state == "unreadable" else sys.stdout)
+        say(message, file=sys.stderr if state == "unreadable" else sys.stdout)
     return 1
 
 
@@ -699,13 +700,13 @@ def _terminal_diff(diff: str) -> str:
 
 
 def _approve_patch_cli(diff: str, sha256: str) -> bool:
-    print("\nReview this proposed diff before allowing any execution or edits.")
+    say("\nReview this proposed diff before allowing any execution or edits.")
     print(f"SHA-256: {sha256}")
     visible = _terminal_diff(diff)
     print(visible, end="" if visible.endswith("\n") else "\n")
     expected = f"{PATCH_APPROVAL} {sha256[:12]}"
     try:
-        response = input(f"Type {expected} to run this patch in a disposable worktree: ")
+        response = input(tr(f"Type {expected} to run this patch in a disposable worktree: "))
     except EOFError:
         response = ""
     return response.strip() == expected
@@ -714,9 +715,9 @@ def _approve_patch_cli(diff: str, sha256: str) -> bool:
 def _cycle(args) -> int:
     if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
         if args.preview:
-            print("anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.", file=sys.stderr)
+            say("anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.", file=sys.stderr)
             return 2
-        print("anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.", file=sys.stderr)
+        say("anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.", file=sys.stderr)
         return 2
     model = args.model if args.model is not None else implementation_default(args.provider)
     validate_settings(args.provider, model, args.blue, None)
@@ -724,7 +725,7 @@ def _cycle(args) -> int:
         codex_models.validate_effort(args.provider, model, args.effort)
     budget = Budget(args.max_cycles, args.max_tokens, args.max_cost, args.deadline)
     if args.max_output < 1 or not math.isfinite(args.usd_per_mtok) or args.usd_per_mtok <= 0:
-        print("--max-output and --usd-per-mtok must be positive and finite. Nothing was sent.", file=sys.stderr)
+        say("--max-output and --usd-per-mtok must be positive and finite. Nothing was sent.", file=sys.stderr)
         return 2
     if args.dev_set is not None:
         _verify_dev_set(repository_root(args.repo), args.dev_set)
@@ -745,43 +746,43 @@ def _cycle(args) -> int:
     if not math.isfinite(reserve_cost):
         raise ValueError("The estimated budget must be finite.")
     if args.preview:
-        print("Local RSI cycle preview")
-        print(f"Commit: {safe_text(preparation.commit)}")
-        print(f"Model: {safe_text(model)} · {args.provider}")
-        print("Selected production files:")
+        say("Local RSI cycle preview")
+        say(f"Commit: {safe_text(preparation.commit)}")
+        say(f"Model: {safe_text(model)} · {args.provider}")
+        say("Selected production files:")
         for path in preparation.targets:
             if not is_test_path(path):
                 print(f"  - {safe_text(path)}")
         other_files = tuple(path for path in preparation.targets if is_test_path(path))
         if other_files:
-            print("Existing tests in the selection:")
+            say("Existing tests in the selection:")
             for path in other_files:
                 print(f"  - {safe_text(path)}")
         if preparation.neighbors:
-            print("Related signatures (read-only):")
+            say("Related signatures (read-only):")
             for path in preparation.neighbors:
                 print(f"  - {safe_text(path)}")
-        print("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
-    print(f"Budget: up to {budget.max_cycles} cycles, {budget.max_tokens} tokens, "
+        say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
+    say(f"Budget: up to {budget.max_cycles} cycles, {budget.max_tokens} tokens, "
           f"USD {budget.max_cost_usd:.2f}, deadline {budget.timeout_s:.0f} s.")
     if args.effort is not None:
-        print(f"Requested effort: {safe_text(args.effort)}.")
+        say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
-            print("Persistent can use more tokens. The budget applies between cycles. "
+            say("Persistent can use more tokens. The budget applies between cycles. "
                   "A single response can still exceed the estimate.")
-    print(f"Estimate: ~{estimated} input tokens + up to {args.max_output} output tokens per cycle "
+    say(f"Estimate: ~{estimated} input tokens + up to {args.max_output} output tokens per cycle "
           f"(~USD {reserve_cost:.2f}). Up to ~{reserve * budget.max_cycles} tokens across {budget.max_cycles} "
           f"cycles. Provider: {args.provider}.")
     if args.preview:
-        print("Preview complete. Nothing was sent or executed.")
+        say("Preview complete. Nothing was sent or executed.")
         return 0
-    print("Execution notice: " + LIMITATIONS[0] + ".")
+    say("Execution notice: " + LIMITATIONS[0] + ".")
     try:
-        response = input(f"Type {CONFIRMATION} to start: ")
+        response = input(tr(f"Type {CONFIRMATION} to start: "))
     except EOFError:
         response = ""
     if response.strip() != CONFIRMATION:
-        print("Cancelled. Nothing was sent.")
+        say("Cancelled. Nothing was sent.")
         return 1
     effort_options = {}
     if args.effort is not None:
@@ -800,11 +801,11 @@ def _cycle(args) -> int:
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
                                expected_commit=preparation.commit)
-    print(f"Stopped: {report.stop}. Baseline: {report.base.to_record()}. Tokens: {report.tokens}. "
+    say(f"Stopped: {report.stop}. Baseline: {report.base.to_record()}. Tokens: {report.tokens}. "
           f"Estimated cost: USD {report.cost_usd:.2f}.")
     for c in report.cycles:
         print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(c.reasons)[:200])}")
-    print("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")
+    say("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")
     return 0
 
 
@@ -814,19 +815,19 @@ def implementation_default(provider: str) -> str:
 
 
 def main_cli(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="anaconda rsi", description="Preview and review changes to ANACONDA under a fixed budget.")
+    parser = argparse.ArgumentParser(prog="anaconda rsi", description=tr("Preview and review changes to ANACONDA under a fixed budget."))
     sub = parser.add_subparsers(dest="action", required=True)
-    status = sub.add_parser("status", help="verify the local journal and show recent entries")
+    status = sub.add_parser("status", help=tr("verify the local journal and show recent entries"))
     status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
-    status.add_argument("--format", choices=("text", "json"), default="text", help="journal output format")
-    cycle = sub.add_parser("cycle", aliases=["ciclo"], help="preview or run a budgeted cycle")
+    status.add_argument("--format", choices=("text", "json"), default="text", help=tr("journal output format"))
+    cycle = sub.add_parser("cycle", aliases=["ciclo"], help=tr("preview or run a budgeted cycle"))
     cycle.add_argument("--repo", type=Path)
     cycle.add_argument("--dev-set", type=Path)
     cycle.add_argument("--scope")
     cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
-                       help="preview locally without submitting requests or running the project")
+                       help=tr("preview locally without submitting requests or running the project"))
     cycle.add_argument("--target", "--alvo", dest="target", action="append", default=[],
-                       help="select a production file in scope. Repeat for more files")
+                       help=tr("select a production file in scope. Repeat for more files"))
     cycle.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
     cycle.add_argument("--max-cycles", "--max-ciclos", type=int, default=3)
     cycle.add_argument("--max-tokens", type=int, default=200_000)
@@ -834,15 +835,15 @@ def main_cli(argv: Sequence[str]) -> int:
     cycle.add_argument("--deadline", "--prazo", type=float, default=7200.0)
     cycle.add_argument("--usd-per-mtok", "--usd-por-mtok", type=float, default=USD_PER_MILLION_TOKENS)
     cycle.add_argument("--max-output", "--max-saida", type=int, default=MAX_OUTPUT_TOKENS,
-                       help="reserve this many output tokens per cycle")
+                       help=tr("reserve this many output tokens per cycle"))
     cycle.add_argument("--provider", choices=("claude-code", "codex"), default="claude-code")
     cycle.add_argument("--model")
-    cycle.add_argument("--effort", "--esforco", dest="effort", help="reasoning level. Use persistent only with gpt-6.3-astra")
+    cycle.add_argument("--effort", "--esforco", dest="effort", help=tr("reasoning level. Use persistent only with gpt-6.3-astra"))
     cycle.add_argument("--blue", action="store_true")
     cycle.add_argument("--authorized", action="store_true")
     args = parser.parse_args(list(argv))
     try:
         return _status(args) if args.action == "status" else _cycle(args)
     except (ValueError, OSError) as exc:
-        print(f"Error: {safe_text(exc)}", file=sys.stderr)
+        say(f"Error: {safe_text(exc)}", file=sys.stderr)
         return 1

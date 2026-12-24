@@ -17,6 +17,7 @@ from .codex import review
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
+from .i18n import tr
 from .inspection import audit_markdown
 from .integrity import verify_seal
 from .ledger import audit_attempt, load, recent_attempts, save
@@ -675,12 +676,12 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
                 cli_views.print_json(result)
         return 0
     except _CommandTypo as exc:
-        _fail(f"ANACONDA: {safe_text(exc)}")
+        _fail(f"ANACONDA: {tr(safe_text(exc))}")
         return 2  # a usage error, like argparse's
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         text = safe_text(exc)
         _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, context=ErrorContext.of(exc))}")
         return 1
     except KeyboardInterrupt:
-        _fail("ANACONDA: revisão interrompida.")
+        _fail(tr("ANACONDA: revisão interrompida."))
         return 130

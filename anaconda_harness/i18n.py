@@ -1,13 +1,15 @@
-"""Interface language: which one to use, and the Portuguese catalogue for messages written in English.
+"""Interface language: which one to use, and the catalogues for messages written in the other one.
 
-The code keeps one source text per message. ``tr`` picks what people read, at the last step before the terminal, so
-JSON output, exported reports, stored records, prompts and exception texts never change with the language.
+The code keeps one source text per message, in English or in Portuguese. ``tr`` picks what people read, at the last step
+before the terminal, so JSON output, exported reports, stored records, prompts and exception texts never change with the
+language.
 
 The language comes from ``/idioma`` (this session), ``ANACONDA_LANG`` (``pt``, ``en`` or ``auto``) or the system, in this
-order. Portuguese systems get Portuguese. Any other language keeps the source texts. The model is a separate matter: it
-answers in the language of the question (see ``chat_context``).
+order. Portuguese systems get Portuguese and every other one gets English. ``ANACONDA_LANG=source`` shows the texts as
+written in the code: the tests use it. The model is a separate matter: it answers in the language of the question (see
+``chat_context``).
 
-Catalogue (``ui_pt.json``): source text to translation. In the source, ``{}`` is any text and ``{#}`` a number; ``{0}``,
+Catalogues (``ui_pt.json``, ``ui_en.json``): source text to translation. In the source, ``{}`` is any text and ``{#}`` a number; ``{0}``,
 ``{1}``... in the translation reuse them, translated too when the catalogue has them. A lone lowercase word is never an
 entry, because ``source`` can be somebody's folder: write ``{#} sources`` or the label with its value, ``Scope: root``.
 """
@@ -37,6 +39,7 @@ _MAX_DEPTH = 3
 _GROUPED = re.compile(r"\d{1,3}(?:,\d{3})+")
 _NUMBER = re.compile(r"\d[\d.,]*")
 _HOLE = re.compile(r"\{#?\}")
+_SENTENCE = re.compile(r"(?<=[.?!]) (?=\S)")
 _choice = ""
 
 
@@ -67,11 +70,11 @@ def _chosen() -> str:
     if _choice:
         return "" if _choice == "auto" else _choice
     code = _code(os.environ.get(ENVIRONMENT, ""))
-    return code if code in LANGUAGES else ""
+    return code if code in (*LANGUAGES, "source") else ""
 
 
 def language() -> str:
-    """The interface language: ``pt`` or ``en``."""
+    """The interface language: ``pt`` or ``en`` (or ``source`` in the tests)."""
     return _chosen() or ("pt" if system_language() == "pt" else "en")
 
 
@@ -126,58 +129,87 @@ class _Template:
         return found if fits else None
 
 
-@lru_cache(maxsize=1)
-def _catalogue() -> tuple[dict[str, str], tuple[_Template, ...]]:
-    data = json.loads(Path(__file__).with_name("ui_pt.json").read_text(encoding="utf-8"))
+@lru_cache(maxsize=len(LANGUAGES))
+def _catalogue(target: str) -> tuple[dict[str, str], tuple[_Template, ...]]:
+    try:
+        data = json.loads(Path(__file__).with_name(f"ui_{target}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # an incomplete install, or `anaconda update` replacing the files: use the source texts
+        data = {}
     templates = [_Template(source, target) for source, target in data.items() if _HOLE.search(source)]
     # The template with more words of its own wins: "{} of {} UTF-8 bytes" before "{} UTF-8 bytes".
     templates.sort(key=lambda template: -template.weight)
     return {source: target for source, target in data.items() if not _HOLE.search(source)}, tuple(templates)
 
 
-def _portuguese(text: str, depth: int) -> str:
-    exact, templates = _catalogue()
+def _translated(text: str, target: str, depth: int = 0) -> str:
+    exact, templates = _catalogue(target)
     if text in exact:
         return exact[text]
-    if depth and _GROUPED.fullmatch(text):
+    if depth and target == "pt" and _GROUPED.fullmatch(text):
         return text.replace(",", ".")
     if depth >= _MAX_DEPTH:
         return text
     for template in templates:
         if (holes := template.holes(text)) is not None:
-            return template.target.format(*(_portuguese(hole, depth + 1) for hole in holes))
+            return template.target.format(*(_translated(hole, target, depth + 1) for hole in holes))
     return text
+
+
+def _sentence(text: str, target: str) -> str:
+    shown = _translated(text, target)
+    if shown == text and "; " in text:  # a list of reasons
+        shown = "; ".join(_translated(part, target) for part in text.split("; "))
+    return shown
 
 
 def tr(text: object) -> str:
     """The message in the interface language. Text outside the catalogue comes back unchanged."""
-    value = str(text)
-    if not value or len(value) > _MAX_TEXT or language() != "pt":
+    value, target = str(text), language()
+    if not value or len(value) > _MAX_TEXT or target == "source":
         return value
     if value.startswith("/") and " " not in value:
         return value  # A path such as /test is data. Commands go through usage().
-    shown = _portuguese(value, 0)
-    if shown == value:
-        shown = _syntax(value) or value
-    if shown == value and value != (core := value.strip()) and core:  # indented lines share one entry
-        start = value.index(core)
-        shown = value[:start] + _portuguese(core, 0) + value[start + len(core):]
-    return shown
+    core = value.strip()
+    if not core:
+        return value
+    shown = _translated(value, target)
+    if shown != value:
+        return shown
+    shown = _translated(core, target)  # indented lines share one entry
+    if shown == core:
+        shown = _syntax(core, target)
+    if not shown:  # a message with a next step added to it
+        shown = " ".join(_sentence(part, target) for part in _SENTENCE.split(core))
+    start = value.index(core)
+    return value[:start] + shown + value[start + len(core):]
 
 
-_WORDS = {"unavailable": "indisponível", "default": "padrão", "error": "erro"}
+def say(text: str, **options) -> None:
+    """``print`` for a message of a command that has no console screen."""
+    print(tr(text), **options)
+
+
+# Words of ours that are too short for a catalogue entry, because they can also be somebody's file or folder.
+_WORDS = {
+    "unavailable": {"pt": "indisponível"}, "default": {"pt": "padrão"}, "error": {"pt": "erro"},
+    "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
+    "complete": {"pt": "completar"}, "completar": {"en": "complete"},
+    "indisponível": {"en": "not available"}, "sim": {"en": "yes"}, "não": {"en": "no"}, "nenhum": {"en": "none"},
+    "nenhuma": {"en": "none"}, "geral": {"en": "general"}, "atual": {"en": "current"}, "desatualizado": {"en": "out of date"}, "achado": {"en": "finding"}, "achados": {"en": "findings"},
+}
 
 
 def word(name: str) -> str:
-    """A word of ours that would be too short for ``tr``, where only the caller knows that it is not data."""
-    return _WORDS[name] if language() == "pt" else name
+    """One of ``_WORDS`` in the interface language. Only the caller knows that it is not data."""
+    return _WORDS[name].get(language(), name)
 
 
 def tr_field(label: object, value: object) -> tuple[str, str]:
     """A label and its value. The pair comes first: a value such as ``off`` only has a meaning next to its label."""
-    if language() != "pt":
+    target = language()
+    if target == "source":
         return str(label), str(value)
-    pair = _catalogue()[0].get(f"{label}: {value}")
+    pair = _catalogue(target)[0].get(f"{label}: {value}")
     if pair:
         name, _, shown = pair.partition(": ")
         return name, shown
@@ -196,25 +228,32 @@ _ARGUMENTS = {
 _KEYWORDS = {"/budget": {"preview": "prever"}, "/clear": {"keep": "manter"}, "/lenses": {"coverage": "cobertura"},
              "/compact": {"preview": "previa", "keep": "manter"}, "/investigate": {"create": "criar", "details": "detalhes"},
              "/login": {"sign-in": "entrar", "device": "dispositivo"}}
-_WORD = re.compile(r"(?:--)?[A-Za-z_][A-Za-z_-]*")
+_WORD = re.compile(r"(?:--)?[^\W\d][\w-]*")
 _USE = re.compile(r"Use ((?:/|anaconda )\S.*?)\.(?: See (\S.*?)\.)?")
 _NO_ARGUMENTS = re.compile(r"((?:/|anaconda )\S+) takes no arguments\. See (\S.*?)\.")
 
 
-def _syntax(text: str) -> str:
+def _syntax(text: str, target: str) -> str:
     """The errors that quote the syntax of any command, or empty."""
     if match := _USE.fullmatch(text):
-        return f"Use {usage(match[1])}." + (f" Veja {usage(match[2])}." if match[2] else "")
-    if match := _NO_ARGUMENTS.fullmatch(text):
+        see = "Veja" if target == "pt" else "See"
+        return f"Use {usage(match[1])}." + (f" {see} {usage(match[2])}." if match[2] else "")
+    if target == "pt" and (match := _NO_ARGUMENTS.fullmatch(text)):
         return f"{usage(match[1])} não recebe argumentos. Veja {usage(match[2])}."
     return ""
 
 
+def _inverted(words: dict[str, str]) -> dict[str, str]:
+    return {shown: source for source, shown in words.items()}
+
+
 def usage(text: str) -> str:
     """A command and its arguments as people type them in the interface language."""
-    if language() != "pt":
+    target = language()
+    if target == "source":
         return text
-    from .commands import portuguese_name  # lazy: commands is heavier than this module
+    from .commands import english_name, portuguese_name  # lazy: commands is heavier than this module
+    named = portuguese_name if target == "pt" else english_name
     head, separator, rest = text.partition(" ")
     shell = head == "anaconda" and bool(rest)
     if shell and (rest.startswith(("-", "[")) or rest.partition(" ")[0].isupper()):
@@ -223,11 +262,11 @@ def usage(text: str) -> str:
         if shell:
             head, separator, rest = rest.partition(" ")
         head = "/" + head.removeprefix("/")
-        keywords = _KEYWORDS.get(head, {})
-        if head == "/help" and rest and not rest.isupper():
-            rest = "teclas" if rest == "keys" else portuguese_name("/" + rest)[1:]
-        head = "anaconda " + portuguese_name(head)[1:] if shell else portuguese_name(head)
+        keywords = _KEYWORDS.get(english_name(head), {})
+        if head in {"/help", "/ajuda"} and rest and not rest.isupper() and not rest.startswith("["):
+            rest = {"keys": "teclas"}.get(rest, named("/" + rest)[1:]) if target == "pt" else named("/" + rest)[1:]
+        head = "anaconda " + named(head)[1:] if shell else named(head)
     else:
         return text
-    words = {**_ARGUMENTS, **keywords}
+    words = {**_ARGUMENTS, **keywords} if target == "pt" else _inverted({**_ARGUMENTS, **keywords})
     return head + separator + _WORD.sub(lambda match: words.get(match[0], match[0]), rest)
