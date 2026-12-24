@@ -47,19 +47,20 @@ def inspect_saved(session: Session, command, arg):
         rows = history(session.data_dir, root, directory=session.repo, include_selection=True,
                        include_rule_ids=_rich())
         if not rows:
-            emit(Note("Nenhuma auditoria encontrada para este repositório.", "info"),
-                 *([Line(_cli(_EMPTY["/historico"], session.one_shot), "muted")] if _rich() else []))
-        if rows and _rich():
+            emit(Note("No saved analyses for this repository.", "info"),
+                 Line(_cli(_EMPTY["/historico"], session.one_shot), "muted"))
+            return
+        if _rich():
             emit(*_history_blocks(session, rows))
             return
         blocks = []
         for row in rows:
-            selection = {"partial": "parcial", "selected_scope": "escopo selecionado"}.get(
-                row["selection_status"], "não informada")
+            selection = {"partial": "partial", "selected_scope": "selected scope"}.get(
+                row["selection_status"], "not recorded")
             blocks.append(Spans((("accent", f"{_safe(row['audit_id'])}  "), ("muted", f"{_when(row['started_at'])}  "),
                                  ("", f"{_path_label(row['scope'])}  {_safe(row['model'])}  "),
                                  ("warn" if row["selection_status"] == "partial" else "muted",
-                                  f"seleção: {selection}")), hang=2))
+                                  f"selection: {selection}")), hang=2))
         emit(*blocks)
     elif command == "/exportar":
         # Validate the ID before using it in a filename.
@@ -146,15 +147,15 @@ def _state_blocks(session: Session, decision: dict) -> list:
 
 
 def _history_blocks(session: Session, rows: list) -> list:
-    """Rich /historico: ``▸ Histórico  N análises`` and one compact line per analysis."""
-    blocks = [Title("Histórico", note=_count(len(rows), "análise", "análises"))]
+    """Show one compact line for each saved analysis."""
+    blocks = [Title("Analysis history", note=_count(len(rows), "analysis", "analyses"))]
     for row in rows:
         parts = [("", "  "), ("muted", f"{_when(row['started_at'])}  "), ("accent", f"{_short_audit(row['audit_id'])}  "),
-                 ("", f"{_method(row)}  "), ("muted", "escopo: "), ("", _path_label(row["scope"]))]
+                 ("", f"{_method(row)}  "), ("muted", "scope: "), ("", _path_label(row["scope"]))]
         if row.get("selection_status") == "partial":
-            parts.append(("warn", "  seleção: parcial"))
+            parts.append(("warn", "  selection: partial"))
         blocks.append(Spans(tuple(parts), hang=4))
-    return blocks + [Line(_cli("o rastro termina aqui — /analisar continua", session.one_shot), "muted")]
+    return blocks + [Line(_cli("Use /report AUDIT_ID to open a saved analysis.", session.one_shot), "muted")]
 
 
 def latest_audit(session: Session) -> str | None:

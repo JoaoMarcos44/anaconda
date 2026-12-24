@@ -178,7 +178,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         self.assertEqual(pages[1], pages[12])
         for page in (pages[5], pages[6], pages[7], pages[9]):
             self.assertIn("Daybreak Blue", page)
-        self.assertIn("Cancelado. Nada foi enviado.", pages[8])
+        self.assertIn("Cancelled. Nothing was sent.", pages[8])
         self.assertEqual(requests, [("fixture-model", True), ("fixture-model", False)])
 
     def test_previous_coverage_does_not_cross_repositories_with_identical_blobs(self):
@@ -230,7 +230,7 @@ class ConsoleFlowsTests(unittest.TestCase):
                 f"/repo {repo}", f"/estado {finding_id}", "/sair",
             ], args=args)
         self.assertEqual((code, error), (0, ""))
-        self.assertIn("Claude Code (CLI local)", output)
+        self.assertIn("Claude Code (local CLI)", output)
         self.assertIn("evidence-review", output)
         self.assertIn("same_line", output)
         self.assertIn("outro repositório", output)

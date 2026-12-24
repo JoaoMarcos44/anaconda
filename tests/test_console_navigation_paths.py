@@ -105,10 +105,10 @@ def test_compact_index_and_reading_keep_short_counts_on_one_line(session, rich_t
     session.execute("/escopo src/itens")
     session.execute("/indexar")
     index = capsys.readouterr().out
-    assert any("elegíveis" in line.lower() and line.endswith(" 1") for line in index.splitlines())
+    assert any("eligible" in line.lower() and line.endswith(" 1") for line in index.splitlines())
     session.execute("/ler src/itens/base.py")
     page = capsys.readouterr().out
-    assert "1 linha" in page and "1 linhas" not in page
+    assert "1 line" in page and "1 lines" not in page
 
 
 def test_spaces_inside_quotes_are_significant_for_paths_but_not_for_settings(session):

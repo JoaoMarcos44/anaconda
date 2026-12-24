@@ -9,7 +9,7 @@ from difflib import get_close_matches
 from pathlib import Path
 
 from .cli_help import Parser
-from .commands import (COMMANDS, ENGLISH_COMMANDS, PORTUGUESE_NAMES, SOURCE_PATH_COMMANDS, command_name,
+from .commands import (COMMANDS, ENGLISH_TOPICS, SOURCE_PATH_COMMANDS, SUGGESTION_NAMES, command_name,
                        english_alias, parse_command)
 from .local_tools import package_version
 from .review import DEFAULT_MODELS, SKILLS
@@ -20,109 +20,126 @@ _AUTHORIZE_ANALYSIS = "Para analisar outro repositório, acrescente --authorized
 
 
 def _choices(values) -> str:
-    """Human list of argparse choices for a help text: "a, b ou c"."""
+    """Human list of argparse choices for a help text: "a, b or c"."""
     values = list(values)
-    return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " ou " + values[-1]
+    return values[0] if len(values) == 1 else ", ".join(values[:-1]) + " or " + values[-1]
 
 
 def _build_parser() -> Parser:
     parser = Parser(prog="anaconda", allow_abbrev=False)
     parser.add_argument("--version", action="version", version="%(prog)s " + (package_version() or "(checkout local)"),
-                        help="mostrar a versão e sair")
-    parser.add_argument("words", nargs="*", metavar="TEXTO", help="comando da sessão ou pergunta ao modelo")
+                        help="show the version and exit")
+    parser.add_argument("words", nargs="*", metavar="TEXT", help="session command or question for the model")
 
-    mode = parser.section("Modos (escolha um)").add_mutually_exclusive_group()
-    mode.add_argument("--console", action="store_true", help="abrir uma sessão e aplicar um comando inicial opcional")
-    mode.add_argument("--doctor", action="store_true", help="conferir a instalação local")
-    mode.add_argument("--skills", action="store_true", help="listar os focos de revisão disponíveis")
-    mode.add_argument("--rules", action="store_true", help="listar regras AST locais")
+    mode = parser.section("Modes (choose one)").add_mutually_exclusive_group()
+    mode.add_argument("--console", action="store_true", help="open a session and apply an optional initial command")
+    mode.add_argument("--doctor", action="store_true", help="check the local installation")
+    mode.add_argument("--models", action="store_true", help="list Codex models as JSON for ChatGPT login")
+    mode.add_argument("--skills", action="store_true", help="list the available review focuses")
+    mode.add_argument("--rules", action="store_true", help="list local AST rules")
     mode.add_argument("--attempts", nargs="?", const="", metavar="ATTEMPT_ID",
-                      help="consultar as últimas 100 tentativas de revisão e recibos de conversa do perfil ou um ID")
-    mode.add_argument("--report", metavar="AUDIT_ID", help="recuperar relatório salvo")
-    mode.add_argument("--status", metavar="FINDING_ID", help="consultar estado e histórico")
-    mode.add_argument("--transition", metavar="FINDING_ID", help="registrar decisão humana")
-    mode.add_argument("--claims", metavar="AUDIT_ID", help="consultar o grafo de hipóteses: o que foi suspeitado, com quais evidências e decisões")
-    mode.add_argument("--verify-evidence", metavar="AUDIT_ID", help="verificar a integridade do relatório")
-    mode.add_argument("--minimize", type=Path, metavar="JSON", help="reduzir um caso com resultados registrados")
-    mode.add_argument("--ochiai", type=Path, metavar="JSON", help="classificar linhas pela cobertura importada (Ochiai: quanto mais testes "
-                           "reprovados passam pela linha, maior a nota)")
-    mode.add_argument("--benchmark", type=Path, metavar="RESULTADOS_JSON", help="pontuar resultados offline")
-    mode.add_argument("--benchmark-cases", action="store_true", help="mostrar os casos do corpus sem o gabarito")
+                      help="view the profile's last 100 review attempts and conversation receipts, or one ID")
+    mode.add_argument("--report", metavar="AUDIT_ID", help="retrieve a saved report")
+    mode.add_argument("--status", metavar="FINDING_ID", help="view status and history")
+    mode.add_argument("--transition", metavar="FINDING_ID", help="record a human decision")
+    mode.add_argument("--claims", metavar="AUDIT_ID", help="view the hypothesis graph: suspicions, evidence, and decisions")
+    mode.add_argument("--verify-evidence", metavar="AUDIT_ID", help="verify report integrity")
+    mode.add_argument("--minimize", type=Path, metavar="JSON", help="minimize a case with recorded results")
+    mode.add_argument("--ochiai", type=Path, metavar="JSON", help="rank lines by imported coverage (Ochiai: the more failed tests "
+                           "pass through a line, the higher the score)")
+    mode.add_argument("--benchmark", type=Path, metavar="RESULTS_JSON", help="score results offline")
+    mode.add_argument("--benchmark-cases", action="store_true", help="show corpus cases without the answer key")
 
-    action = parser.section("Ações no repositório (escolha uma)").add_mutually_exclusive_group()
-    action.add_argument("--plan", action="store_true", help="planejar em modo offline")
-    action.add_argument("--privacy", action="store_true", help="avaliar localmente o lote que seria enviado")
-    action.add_argument("--analyze", action="store_true", help="registrar uma análise AST local pelo catálogo de regras")
-    action.add_argument("--index", action="store_true", help="listar o inventário autorizado sem ler o conteúdo")
-    action.add_argument("--search", metavar="CONSULTA", help="search text, calls:NAME or callers:NAME in the local commit")
-    action.add_argument("--compare", metavar="AUDIT_ID", help="conferir citações salvas contra HEAD")
-    action.add_argument("--policy", action="store_true", help="consultar política de escopo do perfil")
-    action.add_argument("--set-policy", action="store_true", help="substituir política de escopo do repositório")
-    action.add_argument("--prompt", metavar="TEXTO", help="enviar uma pergunta e imprimir a resposta")
+    action = parser.section("Repository actions (choose one)").add_mutually_exclusive_group()
+    action.add_argument("--plan", action="store_true", help="plan offline")
+    action.add_argument("--privacy", action="store_true", help="evaluate locally the batch that would be sent")
+    action.add_argument("--analyze", "--forense", "--forensic", action="store_true",
+                        help="record a local source analysis and apply AST rules to Python files")
+    action.add_argument("--index", action="store_true", help="list the authorized inventory without reading content")
+    action.add_argument("--search", metavar="QUERY",
+                        help="search text, defs:NAME@PATH or imports:MODULE in the commit. calls:NAME and callers:NAME use Python")
+    action.add_argument("--compare", metavar="AUDIT_ID", help="check local source citations and hashes against HEAD")
+    action.add_argument("--policy", action="store_true", help="view the profile's scope policy")
+    action.add_argument("--set-policy", action="store_true", help="replace the repository scope policy")
+    action.add_argument("--prompt", metavar="TEXT", help="send a question and print the answer")
 
-    repo = parser.section("Repositório e seleção")
-    repo.add_argument("--repo", type=Path, metavar="CAMINHO", help="repositório Git da operação ou do console")
-    repo.add_argument("--scope", metavar="CAMINHO", help="arquivo ou diretório relativo ao repositório em HEAD")
+    repo = parser.section("Repository and selection")
+    repo.add_argument("--repo", type=Path, metavar="PATH", help="Git repository for the operation or console")
+    repo.add_argument("--scope", metavar="PATH", help="file or directory relative to the repository at HEAD")
     repo.add_argument("--authorized", action="store_true",
-                      help="confirmar autorização do escopo e, na auditoria online, do envio ao provedor")
+                      help="confirm authorization for the scope and, for online audits, sending to the provider")
     repo.add_argument("--include-config", action="store_true",
-                      help="incluir uma configuração explícita de HEAD ou .github/workflows")
-    repo.add_argument("--target", action="append", metavar="CAMINHO",
-                      help="priorizar um arquivo da hipótese e suas dependências locais")
-    repo.add_argument("--config-path", action="append", metavar="CAMINHO",
-                      help="acrescentar uma configuração literal à seleção do commit")
-    repo.add_argument("--case-id", metavar="ID", help="usar o contexto e o orçamento de uma investigação persistida")
+                      help="include an explicit configuration from HEAD or .github/workflows")
+    repo.add_argument("--target", action="append", metavar="PATH",
+                      help="prioritize a hypothesis file and its local dependencies. With implement, equivalent to --alvo")
+    repo.add_argument("--config-path", action="append", metavar="PATH",
+                      help="add a literal configuration to the commit selection")
+    repo.add_argument("--case-id", metavar="ID", help="use the context and budget of a saved investigation")
 
-    local = parser.section("Análise local")
-    local.add_argument("--review-bytes", type=int, metavar="BYTES", help="orçamento em bytes de fonte da análise AST")
-    local.add_argument("--rule", choices=BY_ID, action="append", metavar="REGRA",
-                       help=f"restringir regras da análise ({_choices(BY_ID)}), repetível")
-    local.add_argument("--test-results", type=Path, metavar="ARQUIVO_JSON", help="usar cobertura de testes do mesmo commit na análise")
-    local.add_argument("--slice", type=int, metavar="LINHA", help="isolar o contexto de uma linha Python ou Java no escopo")
+    local = parser.section("Local analysis")
+    local.add_argument("--language", "--linguagem", action="append", metavar="NAME",
+                       help="filter --forensic, --search, or --index by languages or extensions, such as Rust,Java or .ts")
+    local.add_argument("--batch", "--lote", type=int, metavar="N",
+                       help="select a source batch for --forensic, --search, or --index, starting at 1")
+    local.add_argument("--review-bytes", type=int, metavar="BYTES", help="local analysis byte budget")
+    local.add_argument("--rule", choices=BY_ID, action="append", metavar="RULE",
+                       help=f"restrict analysis rules ({_choices(BY_ID)}), repeatable")
+    local.add_argument("--test-results", type=Path, metavar="JSON_FILE", help="use test coverage from the same commit in the analysis")
+    local.add_argument("--slice", type=int, metavar="LINE", help="isolate context around a source line in scope")
 
-    provider = parser.section("Revisão e provedor")
-    provider.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", metavar="PROVEDOR",
-                          help=f"provedor da revisão: {_choices(DEFAULT_MODELS)} (padrão codex)")
-    provider.add_argument("--model", metavar="MODELO", help="modelo solicitado ao provedor")
-    provider.add_argument("--skill", choices=SKILLS, metavar="FOCO",
-                          help="foco aplicado à revisão; veja os focos disponíveis com --skills")
+    provider = parser.section("Review and provider")
+    provider.add_argument("--provider", choices=DEFAULT_MODELS, default="codex", metavar="PROVIDER",
+                          help=f"review provider: {_choices(DEFAULT_MODELS)} (default: codex)")
+    provider.add_argument("--model", metavar="MODEL", help="model requested from the provider")
+    provider.add_argument("--effort", "--esforco", metavar="LEVEL",
+                          help="Codex effort advertised in /models. Persistent requires gpt-6.3-astra")
+    provider.add_argument("--skill", choices=SKILLS, metavar="FOCUS",
+                          help="review focus to apply. See --skills for available focuses")
     provider.add_argument("--budget-bytes", "--budget-tokens", dest="budget_tokens", metavar="BYTES", type=int,
-                          default=32_000, help="reserva do prompt local, uma unidade por byte UTF-8 (padrão 32000)")
+                          default=32_000, help="local prompt budget, one unit per UTF-8 byte (default: 32000)")
     provider.add_argument("--blue", action="store_true",
-                          help="solicitar o programa oficial Daybreak Blue do Codex (acesso especial da conta; "
-                               "o provedor confirma a habilitação)")
+                          help="request the official Codex Daybreak Blue program (special account access required). "
+                               "The provider confirms enablement")
     provider.add_argument("--expect-selection", metavar="SHA256",
-                          help="enviar somente o lote e destino identificados pela prévia --privacy")
+                          help="send only the batch and destination identified by the --privacy preview")
 
-    lens = parser.section("Lentes")
+    lens = parser.section("Lenses")
     lens.add_argument("--lente", "--lens", action="append", metavar="ID",
-                      help="aplicar a lente de uma família ou CWE à revisão, repetível")
+                      help="apply a family or CWE lens to the review, repeatable")
     lens.add_argument("--lentes-auto", "--auto-lenses", action="store_true",
-                      help="selecionar lentes pelos sinais do inventário autorizado")
-    lens.add_argument("--cobertura", "--coverage", action="store_true", help="com lentes: mostrar a cobertura do catálogo")
+                      help="select lenses using signals from the authorized inventory")
+    lens.add_argument("--cobertura", "--coverage", action="store_true", help="with lenses: show catalog coverage")
 
-    policy = parser.section("Política de envio")
-    policy.add_argument("--allow-path", action="append", metavar="CAMINHO", help="caminho relativo permitido na política, repetível")
-    policy.add_argument("--deny-path", action="append", metavar="CAMINHO", help="caminho relativo excluído da política, repetível")
-    policy.add_argument("--send-mode", choices=("allow", "deny"), metavar="MODO",
-                        help="política de envio ao provedor: allow ou deny")
+    policy = parser.section("Send policy")
+    policy.add_argument("--allow-path", action="append", metavar="PATH", help="relative path allowed by the policy, repeatable")
+    policy.add_argument("--deny-path", action="append", metavar="PATH", help="relative path excluded by the policy, repeatable")
+    policy.add_argument("--send-mode", choices=("allow", "deny"), metavar="MODE",
+                        help="provider send policy: allow or deny")
 
-    decisions = parser.section("Decisões e patches")
-    decisions.add_argument("--to", metavar="ESTADO", help="estado solicitado pelo operador")
-    decisions.add_argument("--note", metavar="NOTA", help="justificativa da transição")
-    decisions.add_argument("--testes", "--tests", action="append", metavar="CAMINHO",
-                           help="com implementar: alvo pytest extra a rodar após revisão em /aplicar, repetível")
+    decisions = parser.section("Decisions and patches")
+    decisions.add_argument("--to", metavar="STATE", help="state requested by the operator")
+    decisions.add_argument("--note", metavar="NOTE", help="reason for the transition")
+    decisions.add_argument("--previa", "--preview", action="store_true",
+                           help="with create or implement, plan locally without creating files or sending the request")
+    decisions.add_argument("--alvo", action="append", metavar="PATH",
+                           help="with implement: limit edits to an existing file in scope, repeatable")
+    decisions.add_argument("--novo", "--new-file", action="append", metavar="PATH.py",
+                           help="with create or implement, request a new Python module in scope, repeatable")
+    decisions.add_argument("--corrigir", "--repair", action="append", metavar="PATCH_ID",
+                           help="with implement, repair a rejected proposal while preserving the reviewed tests")
+    decisions.add_argument("--testes", "--tests", action="append", metavar="PATH",
+                           help="with implement, extra pytest target to test or apply after review, repeatable")
     decisions.add_argument("--yes-i-reviewed", metavar="PATCH_ID",
-                           help="com aplicar: confirmar sem terminal interativo repetindo o ID completo do patch")
+                           help="with test or apply, confirm the review by repeating the full patch ID")
 
-    output = parser.section("Saída e dados")
-    output.add_argument("--format", choices=("json", "markdown", "text", "sarif", "compact"), metavar="FORMATO",
-                        help="json, markdown, text ou sarif. Use compact com --search para ver só as localizações")
-    output.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"), metavar="DIRETORIO",
-                        help="pasta onde o ANACONDA guarda as análises (padrão: .anaconda no diretório atual)")
-    output.add_argument("--evidence-file", type=Path, metavar="ARQUIVO_JSON", help="incluir registros de evidência em --claims")
-    output.add_argument("--expected-root", metavar="RAIZ", help="comparar a raiz Merkle (impressão digital do relatório salvo) com uma cópia "
-                             "independente")
+    output = parser.section("Output and data")
+    output.add_argument("--format", choices=("json", "markdown", "text", "sarif", "compact"), metavar="FORMAT",
+                        help="json, markdown, text or sarif. Use compact with --search to show only locations")
+    output.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"), metavar="DIRECTORY",
+                        help="directory where ANACONDA stores reviews (default: .anaconda in the current directory)")
+    output.add_argument("--evidence-file", type=Path, metavar="JSON_FILE", help="include evidence records in --claims")
+    output.add_argument("--expected-root", metavar="ROOT", help="compare the Merkle root (saved report's fingerprint) with an "
+                             "independent copy")
     return parser
 
 
@@ -160,12 +177,10 @@ def _command_typo(text: str) -> str | None:
         return None
     if not all(_argument_like(word) for word in words[1:]):
         return None
-    names = [name[1:] for name in (*COMMANDS, *PORTUGUESE_NAMES.values())]
-    names.extend(alias[1:] for alias, (name, _, _) in ENGLISH_COMMANDS.items() if name[1:] not in _NOT_SUGGESTED)
-    if command_name(word)[1:] in names:
+    if command_name(word) in COMMANDS:
         return None
-    close = get_close_matches(word, [name for name in names if name not in _NOT_SUGGESTED], n=1,
-                              cutoff=TYPO_CUTOFF)
+    allowed = [name[1:] for name in SUGGESTION_NAMES if command_name(name)[1:] not in _NOT_SUGGESTED]
+    close = get_close_matches(word, allowed, n=1, cutoff=TYPO_CUTOFF)
     return close[0] if close else None
 
 
@@ -176,6 +191,9 @@ class _CommandTypo(ValueError):
 def _reject_typo(args, question: str) -> None:
     """Right before a positional line would go to the model: stop if it looks like a mistyped command."""
     if args.prompt is None and (typo := _command_typo(question)):
+        if "/" + typo in ENGLISH_TOPICS:
+            raise _CommandTypo(f"Unknown command: {question.split()[0]}. Did you mean anaconda {typo}? "
+                               'To ask the model, use anaconda --prompt "..."')
         raise _CommandTypo(f"Comando desconhecido: {question.split()[0]}. Você quis dizer anaconda {typo}? "
                            'Para perguntar ao modelo, use anaconda --prompt "..."')
 
@@ -229,7 +247,11 @@ def _undo_msys_words(words: list[str]) -> list[str]:
     else:
         # Never "use anaconda NAME": an unknown NAME without slash would go to the model as a question.
         typo = _command_typo(name)
-        hint = f" Você quis dizer anaconda {typo}?" if typo else ""
+        if not typo:
+            raise _CommandTypo(f"Unknown command: /{name}. Use anaconda help to see commands.")
+        if "/" + typo in ENGLISH_TOPICS:
+            raise _CommandTypo(f"Unknown command: /{name}. Did you mean anaconda {typo}? Use anaconda help.")
+        hint = f" Você quis dizer anaconda {typo}?"
         raise _CommandTypo(f"Comando desconhecido: /{name}.{hint} Use anaconda ajuda para ver os comandos.")
     rest = list(words[1:])
     if command_name(first) == "/ajuda":
@@ -245,7 +267,10 @@ def _cli_alias(words: list[str] | None) -> list[str] | None:
             and command_name(words[0]) in SOURCE_PATH_COMMANDS):
         words = [words[0], f'"{words[1]}"']
     if words and len(words) > 1 and not words[0].startswith(("/", "-")):
-        if english_alias(words[0]) or (command_name(words[0]) in COMMANDS and all(
+        # Let the console parser distinguish "skills off" from "skills available for testing?".
+        if english_alias(words[0]) == "/skills" and not _argument_like(words[1]):
+            return words
+        if english_alias(words[0]) or command_name(words[0]) == "/criar" or (command_name(words[0]) in COMMANDS and all(
                 _argument_like(word) for word in words[1:])):
             return ["/" + words[0], *words[1:]]
     return words
@@ -267,6 +292,8 @@ def _command_help(argv: list[str]) -> list[str]:
         command = parse_command(" ".join(restored)) if restored else None
     except (SystemExit, ValueError):
         return argv
-    if command is None or argv.index(words[0]) > flags[-1]:
+    if not restored or command is None or argv.index(words[0]) > flags[-1]:
         return argv
-    return ["ajuda", english_alias(restored[0]) or command[0]]
+    if "/" + restored[0].removeprefix("/").casefold() in ENGLISH_TOPICS:
+        return ["help", restored[0]]
+    return ["ajuda", command[0]]

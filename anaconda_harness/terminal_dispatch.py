@@ -10,10 +10,11 @@ from typing import TYPE_CHECKING
 from . import claude_code, cli_views, codex, motion, terminal_history, theme
 from .architecture import module_graph
 from .claims import claim_graph
-from .commands import COMMANDS, PORTUGUESE_NAMES, SOURCE_PATH_COMMANDS, shown_param
+from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
 from .inspection import repository_report
+from .languages import filter_argument
 from .local_tools import benchmark, benchmark_cases
 from .locking import audit_lock
 from .review import DESTINATIONS, validate_settings
@@ -24,8 +25,9 @@ from .reader import LookupCache
 from .triage import AstCache
 
 from .terminal_reports import (
-    _by_path, _search_fragments, _search_hint, _search_location, _search_scope_hint, _short_audit, _show_architecture,
-    _show_program, _show_report, _skip_label, _unresolved_label,
+    _batch_lines, _by_path, _search_fragments, _search_function_hint, _search_hint, _search_location, _search_scope_hint,
+    _short_audit, _show_architecture, _show_benchmark, _show_minimum, _show_program, _show_report, _skip_label,
+    _unresolved_label,
 )
 from .terminal_views import (
     _CONFIG_NOTE, _EMPTY, _argument, _count, _fields, _help, _path_label, _rich,
@@ -36,32 +38,51 @@ if TYPE_CHECKING:
     from .terminal import Session
 
 
+def _codex_login_ready(session: Session) -> None:
+    if session.one_shot:
+        command = "anaconda --console models"
+    elif session.provider == "codex":
+        command = "/models"
+    else:
+        command = "/provider codex and then /models"
+    emit(Note("Codex confirmed the local ChatGPT login.", "ok"),
+         Line(f"To choose an OpenAI model, use {command}.", "muted"))
+
+
 def _login(session: Session, arg):
     login_args = arg.casefold().split() if arg else []
     if not login_args:
         validate_settings(session.provider, session.model, session.blue, session.skill)
     if login_args in (["entrar"], ["codex", "entrar"], ["dispositivo"], ["codex", "dispositivo"]):
+        session.reset_models()
         if login_args[-1] == "dispositivo":
             codex.login_chatgpt(device=True)
         else:
-            emit(Note("Iniciando autenticação do Codex pelo cliente oficial.", "info"))
+            emit(Note("Starting sign-in through the official Codex client.", "info"))
             codex.login_chatgpt()
-        emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"))
+        _codex_login_ready(session)
     elif login_args not in ([], ["codex"], ["claude-code"]):
-        raise ValueError(f"Use {'anaconda login' if session.one_shot else '/login'} {shown_param('/login')}.")
+        raise ValueError(f"Use {'anaconda login' if session.one_shot else '/login'} {ENGLISH_HELP['/login'][0]}.")
     elif (login_args[0] if login_args else session.provider) == "claude-code":
         emit(Title("Claude Code", note="claude auth status", lead=False) if _rich()
              else Line("Claude Code · claude auth status"))
         _fields(claude_code.authentication_status())
-        emit(Line("Para entrar no Claude Code, use claude auth login no terminal.", "muted"))
-    elif codex.logged_in():
-        emit(Note("Login local do Codex confirmado pelo ChatGPT.", "ok"),
-             Line("Para iniciar o login, use /login entrar ou anaconda codex login.", "muted"))
+        emit(Line("To sign in to Claude Code, run claude auth login in your shell.", "muted"))
     else:
-        browser = "anaconda codex login" if session.one_shot else "/login entrar"
-        device = "anaconda login dispositivo" if session.one_shot else "/login dispositivo"
-        raise ValueError("O Codex CLI não confirmou um login local pelo ChatGPT. "
-                         f"Use {browser} para entrar pelo navegador. Em um terminal remoto, use {device}.")
+        confirmed = False
+        try:
+            confirmed = codex.logged_in()
+        finally:
+            if not confirmed:
+                session.reset_models()
+        if confirmed:
+            _codex_login_ready(session)
+            emit(Line("To start sign-in, use /login sign-in or anaconda codex login.", "muted"))
+            return
+        browser = "anaconda codex login" if session.one_shot else "/login sign-in"
+        device = "anaconda login device" if session.one_shot else "/login device"
+        raise ValueError("Codex could not confirm a local ChatGPT login. "
+                         f"Use {browser} to sign in through a browser. In a remote terminal, use {device}.")
 
 
 def _configure_files(session: Session, arg):
@@ -82,42 +103,57 @@ def _configure_files(session: Session, arg):
 def _configure_sources(session: Session, arg):
     if arg:
         if arg.casefold() not in {"on", "off"}:
-            raise ValueError("Use /contexto [on|off].")
+            raise ValueError("Use /context [on|off].")
         enabled = arg.casefold() == "on"
         if enabled != session.use_sources:
-            restart_chat(session.chat)
+            restart_chat(session.chat, english=True)
             session.use_sources = enabled
-    emit(Field("Fontes Git na conversa", f"{'ativas' if session.use_sources else 'desativadas'}.",
+    emit(Field("Git sources in chat", "on" if session.use_sources else "off",
                tone="ok" if session.use_sources else "muted"))
 
 
 def _search(session: Session, arg):
-    with _working("Buscando no commit local"):
-        found = session.run_cli([f"--repo={session.repo}", f"--scope={session.scope}", "--authorized", f"--search={arg}"])
+    filters, arg = filter_argument(arg)
+    if not arg:
+        raise ValueError("Enter a search query after the language filter.")
+    with _working("Searching the local commit"):
+        found = session.run_cli([f"--repo={session.repo}", f"--scope={session.scope}", "--authorized",
+                                 *filters, f"--search={arg}"])
+    if found is None:
+        return
     if _rich():
         theme.emit_fragments(_search_fragments(found, arg, session.one_shot))
         return
     coverage = found["coverage"]
-    files = _count(coverage["eligible_files"], "arquivo pesquisado", "arquivos pesquisados")
-    results = _count(coverage["candidate_results"], "resultado", "resultados")
+    files = _count(coverage["eligible_files"], "file searched", "files searched")
+    results = _count(coverage["candidate_results"], "result", "results")
     blocks = [Line(f"Commit {found['commit'][:12]} · {coverage['searchable_files']}/{files} · "
                    f"{coverage['returned_results']}/{results}", "muted")]
+    blocks += _batch_lines(coverage)
     shown = 0
     for hit in _by_path(found["results"]):
         blocks.append(Spans((("accent", _search_location(hit)),
                              ("", f"  {_safe(hit['snippet'])}")), hang=2))
         for relation in hit["relations"][:2]:
-            blocks.append(Line(f"  chamada {_path_label(relation['source_path'])}:{relation['source_line']} -> "
+            blocks.append(Line(f"  call {_path_label(relation['source_path'])}:{relation['source_line']} -> "
                                f"{_path_label(relation['target_path'])}:{relation['target_line']}", "muted"))
             shown += 1
     if any(hit.get("snippet_truncated") for hit in found["results"]):
         blocks.append(_search_hint(session.one_shot))
     if hint := _search_scope_hint(coverage, session.one_shot):
         blocks.append(hint)
+    if function_hint := _search_function_hint(found, arg, session.one_shot):
+        blocks.append(function_hint)
+    if found.get("direction") == "imports":
+        emit(*blocks, Field("Imports", coverage["matched_imports"]))
+        return
+    if found.get("direction") == "defs":
+        emit(*blocks, Field("Definitions", coverage.get("matched_declarations", coverage["matched_functions"])))
+        return
     if "matched_functions" in coverage:
         blocks.append(Line(f"Matching functions: {coverage['matched_functions']}", "muted"))
-    blocks.append(Line(f"Relações confirmadas: {coverage['relations']} · Exibidas: {shown} · "
-                       f"Omitidas: {coverage['relations'] - shown} · "
+    blocks.append(Line(f"Confirmed relations: {coverage['relations']} · Shown: {shown} · "
+                       f"Omitted: {coverage['relations'] - shown} · "
                        f"{_unresolved_label(found)}: {coverage['unresolved_calls']}", "muted"))
     emit(*blocks)
 
@@ -147,11 +183,11 @@ def _architecture(session: Session):
 def _checkpoint(session: Session, command, arg):
     objective = None
     if arg:
-        if arg.casefold() == "sem-objetivo":
+        if arg.casefold() in {"sem-objetivo", "clear-objective"}:
             objective = ""
         else:
             action, *rest = arg.split(maxsplit=1)
-            if action.casefold() != "objetivo" or not rest:
+            if action.casefold() not in {"objetivo", "objective"} or not rest:
                 raise ValueError(f"Use /checkpoint {shown_param(command)}.")
             objective = rest[0]
     stored = checkpoint(session.data_dir, session.repo, session.scope, session.model, session.budget,
@@ -164,6 +200,7 @@ def _checkpoint(session: Session, command, arg):
 
 
 def _resume(session: Session):
+    session.reset_models()
     saved = resume(session.data_dir, session.repo)
     session.investigation_id = saved.get("investigation_id")
     session.scope, session.model, session.budget = saved["scope"], saved["model"], saved["budget_tokens"]
@@ -207,67 +244,85 @@ def _resume(session: Session):
         emit(Note("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.", "warn"))
 
 
+def _english_name(command: str) -> str:
+    return next(key for key in ENGLISH_HELP if command_name(key) == command)
+
+
+def _usage_error(command: str, *, one_shot: bool, extra: bool) -> ValueError:
+    """Quote the same English syntax as /help, in the form accepted by this interface."""
+    alias = _english_name(command)
+    prefix = "anaconda " if one_shot else "/"
+    name = prefix + alias[1:]
+    if extra:
+        return ValueError(f"{name} takes no arguments. See {prefix}help {alias[1:]}.")
+    extra_hint = f" See {prefix}findings." if alias == "/status" else ""
+    return ValueError(f"Use {name} {ENGLISH_HELP[alias][0]}.{extra_hint}")
+
+
 def execute_command(session: Session, command: str, value: str, *, authorized: bool = False):
     param, _ = COMMANDS[command]
+    if command == "/compact":
+        from .terminal_chat import compact_chat
+        return compact_chat(session, value)
     if command == "/orcamento" and value:
         action, *rest = value.split(maxsplit=1)
         action = action.casefold()
         if action in {"prever", "tokens"}:
             if not rest:
-                raise ValueError(f"Use /orcamento {action} TEXTO.")
+                raise ValueError(f"Use /budget {'preview' if action == 'prever' else 'tokens'} TEXT.")
             session.preview_prompt(rest[0], include_tokens=action == "tokens")
             return
     if command == "/limpar" and value:
         if session.one_shot:
-            raise ValueError("Use /limpar manter N dentro da sessão interativa.")
+            raise ValueError("Use /clear keep N in the interactive console.")
         match = re.fullmatch(r"manter\s+(0|[1-9][0-9]*)", value.strip(), re.I)
         if not match or len(match[1]) > len(str(MAX_PAIRS)) or int(match[1]) > MAX_PAIRS:
-            raise ValueError(f"Use /limpar manter N com N de 0 a {MAX_PAIRS}.")
+            raise ValueError(f"Use /clear keep N with N from 0 to {MAX_PAIRS}.")
         history = session.chat.history
         before = len(history)
         del history[:max(0, before - int(match[1]))]
-        emit(Note(f"Turnos mantidos: {len(history)} de {before}. Contexto preservado.", "ok"))
+        session.chat.excerpts = ()
+        emit(Note(f"Kept {len(history)} of {before} full turn{'s' if before != 1 else ''}. Git context preserved.", "ok"))
         return
-    if command == "/checkpoint":
+    if command in {"/checkpoint", "/indexar"}:
         param = shown_param(command)
     if value and not param:
-        raise ValueError(f"{command} não recebe argumentos. Veja /ajuda ou use /perguntar TEXTO.")
+        if command == "/context-window":
+            raise ValueError("/context-window takes no arguments. Use /budget tokens TEXT to preview a question.")
+        raise _usage_error(command, one_shot=session.one_shot, extra=True)
     if command == "/perguntar" and value:
         session.ask(value, authorized=authorized)
         return
     # A patch request is free text. Its opening quote may be part of a code example.
-    arg = value if command == "/implementar" else _argument(
+    arg = value if command in {"/implementar", "/criar"} else _argument(
         value, with_line=command in {"/ler", "/fatiar"}, preserve_spaces=command in SOURCE_PATH_COMMANDS)
     if not arg and param and (value or not param.startswith("[")):
-        if command == "/estado":
-            raise ValueError("Use /estado ID_DO_ACHADO (veja /achados).")
-        raise ValueError(f"Use {command} {shown_param(command)}.")
+        raise _usage_error(command, one_shot=session.one_shot, extra=False)
     if arg and param.lstrip("[").startswith("AUDIT_ID"):
         arg = terminal_history.resolve_audit_argument(session, arg)
     if param.startswith("[AUDIT_ID") and not arg:
         arg = session.audit_id
         # A new console session reuses the last analysis; a one-shot command keeps its error (and exit code).
-        if not arg and command in {"/findings", "/relatorio"} and not session.investigation_id and not session.one_shot:
+        use_latest = command in {"/findings", "/relatorio"} and not session.investigation_id and not session.one_shot
+        if not arg and use_latest:
             arg = terminal_history.latest_audit(session)
             if arg:
-                emit(Line(f"usando a última análise ({_short_audit(arg)})", "muted"))
+                emit(Line(f"Using the latest analysis ({_short_audit(arg)})", "muted"))
         if not arg:
-            name = PORTUGUESE_NAMES.get(command, command)
-            if session.scope != "." and not session.investigation_id:  # /escopo forgets another scope's analysis
-                raise ValueError(f"Ainda não há análise para o escopo {_path_label(session.scope)}. Rode /analisar "
-                                 f"ou use {name} ID (veja /historico).")
-            if session.one_shot:
-                raise ValueError(f"Use anaconda {name[1:]} ID_DA_ANÁLISE — veja anaconda historico.")
-            raise ValueError(f"Use {name} ID_DA_ANÁLISE. Consulte os IDs em /historico.")
+            prefix = "anaconda " if session.one_shot else "/"
+            name = prefix + _english_name(command)[1:]
+            action = (f"No analysis found for scope {_path_label(session.scope)}. Run /analyze or use"
+                      if use_latest and session.scope != "." else "Use")
+            raise ValueError(f"{action} {name} AUDIT_ID. See {prefix}history for saved analysis IDs.")
     if command == "/sair":
         if _rich():
             minutes = int((time.monotonic() - session.started) // 60)
             theme.emit_fragments(motion.farewell(theme.mode(), session.commands_run, minutes))
         else:
-            emit(Line("Até logo.", "muted"))
+            emit(Line("Goodbye.", "muted"))
         return False
     if command == "/ajuda":
-        _help(arg)
+        _help(arg, active_skill=session.skill)
     elif command == "/update":
         from .updater import update_package
         update_package()
@@ -295,11 +350,14 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             handle_investigate(session, arg, authorized=authorized)
         else:
             handle_classify(session, arg)
-    elif command in {"/implementar", "/aplicar", "/descartar", "/patches"}:
+    elif command in {"/criar", "/implementar", "/testar", "/aplicar", "/descartar", "/patches"}:
         from .patch_ui import handle_patch
         handle_patch(session, command, arg, authorized=authorized)
     elif command == "/cache":
         session.show_cache()
+    elif command == "/context-window":
+        from .context_window import show_window
+        show_window(session)
     elif command == "/limpar":
         session.chat = Conversation()
         session.identity_warned = False  # a new conversation: the full warning again
@@ -308,21 +366,24 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         session.last_ast_usage = None
         if session.clear_input_history:
             session.clear_input_history()
-        emit(Note("Histórico do modelo e cache de contexto descartados.", "ok"))
+        emit(Note("Cleared the chat and cached context.", "ok"))
     elif command == "/config":
         _configure_files(session, arg)
     elif command == "/contexto":
         _configure_sources(session, arg)
     elif command == "/repo":
         session.select_repository(Path(arg))
-        emit(Note(f"Repositório selecionado: {_path_label(session.repo)}", "ok"))
+        emit(Note(f"Repository selected: {_path_label(session.repo)}", "ok"))
         if (hint := repository_hint(session.repo, console=True)) is not None:  # no commit yet: say how
             emit(Note(hint, "warn"))
-        elif not _rich():  # rich mode shows its own "Próximo:" after the command
-            emit(Line("  Próximo passo: /analisar, /escopo PASTA ou digite uma pergunta.", "muted"))
+        elif not _rich():  # Rich mode supplies its own hint after the command.
+            emit(Line("  Use /analyze to inspect the code, /scope PATH to narrow the selection or ask a question.", "muted"))
     elif command == "/escopo":
         session.apply_scope(session.checked_scope(arg))
-    elif command in {"/provedor", "/modelo", "/daybreak", "/skill", "/orcamento"}:
+    elif command == "/modelos":
+        from .model_ui import show_models
+        show_models(session)
+    elif command in {"/provedor", "/modelo", "/esforco", "/daybreak", "/skill", "/orcamento"}:
         session.configure_review(command, arg)
     elif command == "/ler":
         session.read_page(arg)
@@ -331,7 +392,12 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             session.read_page(session.page["path"], session.page)
         else:
             emit(Note("Nenhuma página seguinte. Use /ler CAMINHO.", "info"))
-    elif command in {"/indexar", "/privacidade", "/politica", "/cobertura"}:
+    elif command == "/indexar":
+        filters, extra = filter_argument(arg)
+        if extra:
+            raise ValueError("Use /index without a path. Filter with --language=NAME or --batch=N.")
+        session.view(command, filters)
+    elif command in {"/privacidade", "/politica", "/cobertura"}:
         session.view(command)
     elif command == "/buscar":
         _search(session, arg)
@@ -344,6 +410,8 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         result = session.run_cli(args[command])
         if result is not None and command == "/regras":
             emit(*cli_views.rules_blocks(result["rules"]))
+        elif result is not None and command == "/minimizar":
+            _show_minimum(result)
         elif result is not None:
             _fields(result)
     elif command in {"/vinculos", "/vincular", "/integridade"}:
@@ -365,7 +433,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command == "/doctor":
         session.show_diagnostics()
     elif command == "/benchmark":
-        _fields(benchmark(Path(arg)) if arg else benchmark_cases())
+        _show_benchmark(benchmark(Path(arg)) if arg else benchmark_cases())
     elif command == "/relatorio":
         report = repository_report(session.data_dir, repository_root(session.repo), arg, directory=session.repo)
         _show_report(report, session.data_dir, session.one_shot)

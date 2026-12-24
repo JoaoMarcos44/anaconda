@@ -353,7 +353,7 @@ def test_chained_journal_records_network_limit_and_detects_changes(environment):
     entries = journal(profile)
     assert rsi.verify_journal(path) == len(entries) == 4
     assert [e["tipo"] for e in entries] == ["inicio", "base", "ciclo", "fim"]
-    assert "rede" in entries[0]["dados"]["limitacoes"][0]
+    assert "network" in entries[0]["dados"]["limitacoes"][0]
     assert entries[0]["dados"]["orcamento"] == {
         "max_ciclos": 1, "max_tokens": 10_000, "max_custo_usd": 10.0, "prazo_s": 600.0,
     }
@@ -417,8 +417,8 @@ def test_cli_unauthorized_cycle_sends_nothing(environment):
 def test_cli_cycle_shows_budget_and_requires_confirmation(environment):
     with patch.object(rsi, "execute_cycle") as execute, patch.object(rsi.implementation, "send") as send:
         code, output, _, seen = call(args_cycle(environment, "--authorized"), ["não"])
-    assert code != 0 and "Nada foi enviado" in output
-    assert seen and "3 ciclos" in seen[0] and "0.50" in seen[0] and "tokens" in seen[0]
+    assert code != 0 and "Cancelled. Nothing was sent." in output
+    assert seen and "3 cycles" in seen[0] and "0.50" in seen[0] and "tokens" in seen[0]
     execute.assert_not_called()
     send.assert_not_called()
 
@@ -444,7 +444,7 @@ def test_cli_confirmed_cycle_runs_with_budget(environment):
 def test_cli_status_verifies_journal(environment):
     run_fixture(environment, Fakes(diff_level(complete=6)))
     code, output, _, _ = call(["rsi", "status", "--ledger-dir", str(environment[2])])
-    assert code == 0 and "íntegro" in output and "VALIDADO" in output
+    assert code == 0 and "RSI journal verified" in output and "VALIDADO" in output
 
 
 def test_cli_status_reads_journal_once(tmp_path):
@@ -922,7 +922,8 @@ def test_journal_preserves_unicode_separators_in_reasons(tmp_path):
 
 
 def test_limitations_describe_heuristic_suite_gate():
-    assert any("suíte" in item and "heurístic" in item and "/aplicar" in item for item in rsi.LIMITATIONS)
+    assert any("test suite" in item and "heuristic" in item and "review" in item and "/apply" in item
+               for item in rsi.LIMITATIONS)
 
 
 def test_generator_adds_max_output_without_usage(monkeypatch, tmp_path):

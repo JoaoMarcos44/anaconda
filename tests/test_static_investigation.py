@@ -167,10 +167,10 @@ def test_console_accounts_for_local_cache_separately_from_provider_tokens(projec
     assert terminal.session(data_dir=profile) == 0
     output = capsys.readouterr().out
     # The AST counts left the /analisar screen (simplified layout) and live in /cache.
-    assert "ASTs na última análise local: preparadas 2 · reutilizadas 0" in output
-    assert "ASTs na última análise local: preparadas 0 · reutilizadas 2" in output
-    assert "cache de AST da sessão: 2/32" in output and "cache de AST da sessão: 0/32" in output
-    assert "Tokens lidos do cache na última resposta: não informado" in output
+    assert "Last local analysis: parsed 2 · reused 0" in output
+    assert "Last local analysis: parsed 0 · reused 2" in output
+    assert "Session AST cache: 2/32" in output and "Session AST cache: 0/32" in output
+    assert "Tokens read from cache: unavailable" in output
 
 
 def test_privacy_syntax_dirty_code_and_budget_are_accounted(project, capsys):
@@ -268,7 +268,7 @@ def test_console_and_cli_slice_deliver_only_selected_lines_after_consent(project
     assert "valor + 2" in prompt and "45678" not in prompt
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"/repo {repo}\n/escopo src/a.py\n/fatiar 7\nPor quê?\nsim\n/sair\n"))
     assert terminal.session(data_dir=profile) == 0
-    assert "Linhas da fatia: 3, 5, 7" in capsys.readouterr().out
+    assert "Selected lines: 3, 5, 7" in capsys.readouterr().out
     set_policy(profile, repo, ["src"], [], False)
     with pytest.raises(ValueError, match="política"):
         Conversation().ask("pergunta", ChatSettings(), GitScope(repo, "src/a.py", profile, 7), confirm=lambda _: True)
@@ -285,7 +285,7 @@ def test_resumed_terminal_preserves_slice_until_explicitly_cleared(project, monk
         monkeypatch.setattr(sys, "stdin", io.StringIO(script + "\n"))
         assert terminal.session(data_dir=profile) == 0
     output = capsys.readouterr().out
-    assert "Fatia de contexto na linha 7" in output and "Linhas da fatia: 3, 5, 7" in output
+    assert "Fatia de contexto na linha 7" in output and "Selected lines: 3, 5, 7" in output
     assert transport.call_count == 2
     sliced, whole = (call.args[0] for call in transport.call_args_list)
     assert "valor + 2" in sliced and "45678" not in sliced and "45678" in whole

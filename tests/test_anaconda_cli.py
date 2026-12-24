@@ -27,7 +27,9 @@ class AnacondaTests(unittest.TestCase):
                 )
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 self.assertIn("ANACONDA", completed.stdout.upper())
-                self.assertIn("/ajuda", completed.stdout.lower())
+                self.assertIn("/help", completed.stdout.lower())
+                self.assertIn("/skill", completed.stdout.lower())
+                self.assertIn("/context-window", completed.stdout.lower())
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

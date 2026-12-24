@@ -37,7 +37,7 @@ def test_cli_preview_uses_neither_client_nor_receipt(project, capsys, provider):
                      "--repo", str(project.location), "--scope", project.scope, "--ledger-dir", str(project.profile)])
     captured = capsys.readouterr()
     assert code == 0 and not captured.err
-    assert "Nada foi enviado" in captured.out and "32000 bytes UTF-8" in captured.out
+    assert "No data was sent" in captured.out and "32000 UTF-8 bytes" in captured.out
     assert "src/loja.py" in captured.out and "src/extra.py" not in captured.out
     assert project.revision().commit in captured.out
     assert "return 17" not in captured.out and "maçã" not in captured.out
@@ -91,8 +91,9 @@ def test_preview_counts_serialized_utf8_and_only_the_pairs_that_fit(monkeypatch,
     assert preview.history_bytes == session.budget - required and preview.turns == 1
     session.execute("/orcamento prever " + question)
     output = capsys.readouterr().out
-    assert f"{session.budget} de {session.budget} bytes UTF-8" in output
-    assert f"{preview.history_bytes} bytes UTF-8" in output and "1 de 2 turnos" in output
+    assert f"{session.budget} of {session.budget} UTF-8 bytes" in output
+    assert f"{preview.history_bytes} UTF-8 bytes" in output and "1 of 2 full turns" in output
+    assert "/clear keep 0" in output
     assert "Resposta." not in output and "🌱" not in output
     assert session.chat.history == history and session.chat.last_prompt_bytes is None
     sent = []
@@ -142,7 +143,7 @@ def test_history_can_be_dropped_without_losing_git_context(project, monkeypatch,
     question = "E agora?"
     before = chat.preview(question, settings, project)
     session.execute("/limpar manter 0")
-    assert "Turnos mantidos: 0 de 2" in capsys.readouterr().out
+    assert "Kept 0 of 2 full turns. Git context preserved." in capsys.readouterr().out
     assert not chat.history and chat.approved and chat.context is approved
     after = chat.ask(question, settings, project)
     assert after["prompt_bytes"] == before.prompt_bytes - before.history_bytes
@@ -192,9 +193,9 @@ def test_local_token_preview_respects_the_budget_and_does_not_print_the_question
     args = ["--repo", str(project.location), "--scope", project.scope, "--ledger-dir", str(project.profile)]
     assert cli.main([*args, command, "tokens", question]) == 0
     output = capsys.readouterr().out
-    assert "612" in output and method in output and "bytes UTF-8" in output
-    assert ("estimativa" in output.casefold()) is (method == "bytes/4")
-    assert "Nada foi enviado" in output and "src/loja.py" in output
+    assert "612" in output and method in output and "UTF-8 bytes" in output
+    assert ("estimate" in output.casefold()) is (method == "bytes/4")
+    assert "No data was sent" in output and "src/loja.py" in output
     assert "return 17" not in output and question not in output
     count.assert_called_once()
     wire, = count.call_args.args

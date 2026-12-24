@@ -1,0 +1,76 @@
+{"patterns":[".adb",".ads"],"symbol":"Soma","line":1,"source":"function Soma (N : Integer) return Integer is\nbegin\n return N + N;\nend Soma;\n"}
+{"patterns":[".asm",".s"],"symbol":"soma","line":3,"source":"section .text\nglobal soma\nsoma:\n ret\n"}
+{"patterns":[".astro"],"symbol":"soma","line":2,"source":"---\nfunction soma(x: number) { return x; }\n---\n<main>{soma(2)}</main>\n<script>\nfunction dobro() {return 1;}\n</script>"}
+{"patterns":[".bash",".sh"],"symbol":"soma","line":1,"source":"soma() {\n  printf 'valor'\n}\n"}
+{"patterns":[".bat",".cmd"],"symbol":"soma","line":4,"source":"@echo off\ncall :soma\nexit /b\n:soma\necho 42\nexit /b\n"}
+{"patterns":[".c"],"symbol":"soma","line":1,"source":"int soma(int n) {\n return n+n;\n}\n"}
+{"patterns":[".cbl",".cob"],"symbol":"HELLO","line":2,"source":"       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n           DISPLAY \"HELLO\".\n           STOP RUN.\n"}
+{"patterns":[".cc",".cpp",".cxx",".h",".hh",".hpp",".hxx"],"symbol":"soma","line":2,"source":"struct Conta {\n    int soma() const;\n};\n"}
+{"patterns":[".cjs",".js",".jsx",".mjs"],"symbol":"soma","line":1,"source":"export const soma = n => n+n;\n"}
+{"patterns":[".clj",".cljc",".cljs"],"symbol":"soma","line":1,"source":"(defn soma [a b]\n  (+ a b))\n"}
+{"patterns":[".cmake","CMakeLists.txt"],"symbol":"soma","line":1,"source":"function(soma ARG)\n  message(\"hello\")\nendfunction()\n"}
+{"patterns":[".coffee"],"symbol":null,"line":null,"source":"dobro = (n) -> n * 2\n"}
+{"patterns":[".cr"],"symbol":null,"line":null,"source":"def dobro(n)\n  n * 2\nend\n"}
+{"patterns":[".cs"],"symbol":"Soma","line":2,"source":"class Conta {\n    public int Soma(int n) { return n+n; }\n}\n"}
+{"patterns":[".css"],"symbol":"item","line":1,"source":".item {\n color: red;\n}\n#total { display: flex; }\narticle { margin: 0; }\n@media screen {\n .row > span { background: white; }\n}"}
+{"patterns":[".cts",".mts",".ts"],"symbol":"soma","line":1,"source":"export function soma(n: number): number {return n+n;}\n"}
+{"patterns":[".cu",".cuh"],"symbol":"soma","line":1,"source":"__global__ void soma(int x) {\n  int n = x;\n}\n"}
+{"patterns":[".d"],"symbol":"soma","line":1,"source":"int soma(int n) { return n+n; }"}
+{"patterns":[".dart"],"symbol":"soma","line":1,"source":"int soma(int n) {\n  return n+n;\n}\nclass Total {\n  int dobro(int n) => n*2;\n}"}
+{"patterns":[".dpr",".pas"],"symbol":"Soma","line":2,"source":"program Total;\nfunction Soma(n: integer): integer;\nbegin\n  Soma := n+n;\nend;\nbegin\nend.\n"}
+{"patterns":[".elm"],"symbol":"soma","line":3,"source":"module Total exposing (soma)\n\nsoma n =\n    n + n\n"}
+{"patterns":[".erl"],"symbol":"soma","line":2,"source":"-module(soma).\nsoma(N) -> N + N.\n"}
+{"patterns":[".ex",".exs"],"symbol":"total","line":2,"source":"defmodule Soma do\n  def total(n), do: n\nend\n"}
+{"patterns":[".f",".f03",".f08",".f90",".f95",".for"],"symbol":"soma","line":1,"source":"function soma(n)\n   integer :: n, soma\n   soma = n + n\nend function soma\n"}
+{"patterns":[".fish"],"symbol":"soma","line":1,"source":"function soma\n    echo 'ok'\nend\n"}
+{"patterns":[".fs",".fsx"],"symbol":"soma","line":2,"source":"module Mod\nlet soma n = n + n\n"}
+{"patterns":[".fsi"],"symbol":"soma","line":2,"source":"module Conta\nval soma : int -> int -> int\n"}
+{"patterns":[".gd"],"symbol":"soma","line":1,"source":"func soma(n: int) -> int:\n    return n + n\n"}
+{"patterns":[".gleam"],"symbol":"soma","line":1,"source":"pub fn soma(a: Int, b: Int) -> Int {\n  a + b\n}\n"}
+{"patterns":[".go"],"symbol":"Soma","line":2,"source":"package demo\nfunc Soma(n int) int {\n    return n+n\n}\n"}
+{"patterns":[".gql",".graphql",".graphqls"],"symbol":"Livro","line":1,"source":"type Livro {\n  nome: String!\n}\nquery Catalogo { livros { nome } }\n"}
+{"patterns":[".gradle",".groovy","Jenkinsfile"],"symbol":"soma","line":2,"source":"class Conta {\n    int soma(int n) {return n+n;}\n}\n"}
+{"patterns":[".hrl"],"symbol":"item","line":2,"source":"-define(PI, 3.14).\n-record(item, {name, value}).\n"}
+{"patterns":[".hs"],"symbol":"soma","line":2,"source":"module Soma where\nsoma a b = a + b\n"}
+{"patterns":[".htm",".html"],"symbol":"soma","line":6,"source":"<!doctype html>\n<html>\n<body>\n<div id=\"item\" class=\"note\">Exemplo</div>\n<script type=\"module\">\nexport function soma() { return 1; }\n</script>\n<style>.note { color: red; }</style>\n</body>\n</html>"}
+{"patterns":[".hx"],"symbol":"soma","line":2,"source":"class Conta {\n  public static function soma(n:Int):Int {\n    return n;\n  }\n}\n"}
+{"patterns":[".java"],"symbol":"soma","line":2,"source":"class Total {\n  public int soma(int n) { return n; }\n}\n"}
+{"patterns":[".jl"],"symbol":"soma","line":1,"source":"function soma(a, b)\n a+b\nend\ndobro(x) = x+x\n"}
+{"patterns":[".kt",".kts"],"symbol":"soma","line":1,"source":"fun soma(n: Int): Int = n\nclass Total {\n  fun dobro(n: Int): Int { return n + n }\n}\n"}
+{"patterns":[".lhs"],"symbol":null,"line":null,"source":"Exemplo de Haskell literário\n\n> dobro n = n * 2\n"}
+{"patterns":[".lisp",".lsp"],"symbol":"soma","line":1,"source":"(defun soma (n) (+ n n))\n"}
+{"patterns":[".lua"],"symbol":"soma","line":1,"source":"local function soma(n)\n  return n\nend\nfunction Total:dobro(n)\n  return n+n\nend\n"}
+{"patterns":[".luau"],"symbol":"soma","line":1,"source":"local function soma(a: number, b: number): number\n    return a+b\nend\n"}
+{"patterns":[".m"],"symbol":"soma","line":1,"source":"function x = soma(a, b)\nx = a + b;\nend\n"}
+{"patterns":[".ml"],"symbol":"soma","line":1,"source":"let soma a b = a + b\nlet dobro = fun n -> n + n\n"}
+{"patterns":[".mli"],"symbol":"soma","line":1,"source":"val soma : int -> int -> int\n"}
+{"patterns":[".mm"],"symbol":"soma","line":2,"source":"@implementation Total\n- (int)soma:(int)n { return n; }\n@end\nint dobro(int n) {return n;}\n"}
+{"patterns":[".nim",".nims"],"symbol":"dobro","line":1,"source":"proc dobro(n: int): int = n * 2\n"}
+{"patterns":[".php",".php5",".php7",".php8",".phtml"],"symbol":"soma","line":2,"source":"<?php\nfunction soma($n) { return $n; }\nclass Total {\n  public function dobro($n) { return $n + $n; }\n}\n"}
+{"patterns":[".pl",".pm"],"symbol":"soma","line":1,"source":"sub soma {\n  return 1;\n}\n"}
+{"patterns":[".prisma"],"symbol":"Item","line":1,"source":"model Item {\n id Int @id\n}\n"}
+{"patterns":[".proto"],"symbol":"Soma","line":2,"source":"syntax = \"proto3\";\nmessage Soma {\n string n = 1;\n}\n"}
+{"patterns":[".ps1",".psm1"],"symbol":"Soma-Valor","line":1,"source":"function Soma-Valor {\n    return 1\n}\n"}
+{"patterns":[".py",".pyw"],"symbol":"soma","line":1,"source":"def soma(n):\n    return n + n\n"}
+{"patterns":[".pyi"],"symbol":"soma","line":1,"source":"def soma(n: int) -> int: ...\n"}
+{"patterns":[".r"],"symbol":"soma","line":1,"source":"soma <- function(a,b) {\n  a+b\n}\ndobro = function(n) n*2\n"}
+{"patterns":[".rake",".rb","Rakefile"],"symbol":"soma","line":1,"source":"def soma(n)\n  n\nend\nclass Total\n  def self.dobro(n)\n    n+n\n  end\nend\n"}
+{"patterns":[".rs"],"symbol":"soma","line":3,"source":"pub struct Conta { pub n: i32 }\nimpl Conta {\n    pub fn soma(&self) -> i32 { self.n }\n}\n"}
+{"patterns":[".scala"],"symbol":"soma","line":2,"source":"object Total {\n  def soma(n: Int): Int = n\n}\n"}
+{"patterns":[".scss"],"symbol":"dobro","line":4,"source":"@mixin centered {\n margin: auto;\n}\n@function dobro($n) { @return $n*2; }\n.item { @include centered; }"}
+{"patterns":[".sol"],"symbol":"soma","line":3,"source":"pragma solidity ^0.8.0;\ncontract Total {\n function soma(uint a, uint b) public pure returns (uint) {return a + b;}\n}\n"}
+{"patterns":[".sql"],"symbol":"items","line":1,"source":"CREATE TABLE catalog.items (\n id int,\n nome varchar(50)\n);\nCREATE VIEW totals AS SELECT count(*) FROM catalog.items;\nCREATE FUNCTION soma(a int, b int) RETURNS int AS $$ SELECT a+b; $$ LANGUAGE SQL;\nCREATE INDEX item_idx ON items (nome);"}
+{"patterns":[".sv",".svh"],"symbol":"soma","line":1,"source":"module soma(output logic out);\n  assign out = 0;\nendmodule\n"}
+{"patterns":[".svelte"],"symbol":"soma","line":2,"source":"<script lang=\"ts\">\nfunction soma(x: number) { return x; }\n</script>\n<p>{soma(2)}</p>\n<style>.note {color:red}</style>"}
+{"patterns":[".swift"],"symbol":"soma","line":1,"source":"func soma(_ n: Int) -> Int { return n }\nstruct Total {\n  func dobro(_ n: Int) -> Int { return n + n }\n}\n"}
+{"patterns":[".tcl"],"symbol":"soma","line":1,"source":"proc soma {n} {\n  return $n\n}\n"}
+{"patterns":[".tsx"],"symbol":"Badge","line":1,"source":"export function Badge() {\n  return <span>ok</span>;\n}\n"}
+{"patterns":[".vala"],"symbol":null,"line":null,"source":"int dobro (int n) { return n * 2; }\n"}
+{"patterns":[".vb"],"symbol":"Soma","line":2,"source":"Module Totais\n    Public Function Soma(ByVal n As Integer) As Integer\n        Return n + n\n    End Function\nEnd Module\n"}
+{"patterns":[".vbs"],"symbol":null,"line":null,"source":"Function Dobro(n)\n  Dobro = n * 2\nEnd Function\n"}
+{"patterns":[".vhd",".vhdl"],"symbol":"soma","line":1,"source":"entity soma is\nend soma;\n"}
+{"patterns":[".vue"],"symbol":"soma","line":3,"source":"<template><section>{{ total }}</section></template>\n<script setup lang=\"ts\">\nfunction soma(x: number) { return x; }\n</script>\n<style scoped>.note {color:red}</style>\n"}
+{"patterns":[".zig"],"symbol":"soma","line":1,"source":"pub fn soma(n: i32) i32 {\n    return n;\n}\n"}
+{"patterns":[".zsh"],"symbol":"soma","line":1,"source":"soma() {\n echo ok\n}\n"}
+{"patterns":["Dockerfile","Containerfile"],"symbol":"dependencies","line":1,"source":"FROM alpine AS dependencies\nWORKDIR /app\nCOPY . /app\n"}
+{"patterns":["GNUmakefile","Makefile"],"symbol":"build","line":1,"source":"build:\n\tprintf 'build'\n\ntest:\n\tprintf 'ok'\n"}

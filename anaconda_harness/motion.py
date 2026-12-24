@@ -32,9 +32,9 @@ _SNAKE_SMALL_ASCII = ("#o*", " #o", "*o#", "o# ")
 _RUN_CELLS = 16
 DELAY = 0.3  # a quick operation draws nothing
 INTERVAL = 0.1  # 10 fps
-HINT = "Ctrl+C cancela"
+HINT = "Ctrl+C cancels"
 _MOTION_ENV = ("ANACONDA_REDUCED_MOTION", "ANACONDA_NO_ANIMATION")
-_CANCEL_SUFFIX = " · Ctrl+C cancela"
+_CANCEL_SUFFIX = " · " + HINT
 _current: list["Waiting"] = []
 
 
@@ -136,10 +136,10 @@ def _snake_run(start: int, width: int, length: int, m: theme.Mode) -> list[tuple
 def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str = "Aguardando",
                   *, static: bool = False, prompt: bool = False) -> list[tuple[str, str]]:
     """Keep the last column free so the terminal never wraps the status onto another line."""
-    from .console_ui import _fit_fragments
+    from .console_hints import fit_fragments
 
     def fit(parts):
-        return _fit_fragments(parts, width - 1, ellipsis="…" if m.unicode else ".")
+        return fit_fragments(parts, width - 1, ellipsis="…" if m.unicode else ".")
 
     if width < theme.MIN_WIDTH:
         if width < 4:
@@ -163,7 +163,7 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
         label_room = room - theme.cells(duration)
         if label_room >= min(6, theme.cells(label)):
             parts.append(("", gap))
-            parts += _fit_fragments([("", label)], label_room, ellipsis="…" if m.unicode else ".")
+            parts += fit_fragments([("", label)], label_room, ellipsis="…" if m.unicode else ".")
             if duration:
                 parts.append(("class:muted", duration))
         elif when:
@@ -359,9 +359,9 @@ def intro_frames(width: int, m: theme.Mode) -> list[list[tuple[str, str]]]:
 
 def farewell(m: theme.Mode, commands: int, minutes: int) -> list[tuple[str, str]]:
     """A perched crow and the session counts, omitting zero values."""
-    counts = [f"{commands} comando{'s' if commands != 1 else ''}" if commands else "", f"{minutes} min" if minutes else ""]
+    counts = [f"{commands} command{'s' if commands != 1 else ''}" if commands else "", f"{minutes} min" if minutes else ""]
     counts = f" {theme.glyph('dot', m)} ".join(item for item in counts if item)
     shades = theme.scales(len(counts))
-    return [("", "  "), ("class:accent", theme.glyph("crow", m)), ("", "  Até logo."),
+    return [("", "  "), ("class:accent", theme.glyph("crow", m)), ("", "  Goodbye."),
             *([("", "  ")] if counts else []), *((f"class:{style}", char) for style, char in zip(shades, counts)),
             ("", "\n")]

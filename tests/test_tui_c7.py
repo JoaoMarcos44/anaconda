@@ -118,10 +118,10 @@ def test_rejected_apply_shows_situation_output_and_next_step(environment, monkey
     with pytest.raises(ValueError) as caught:
         patch_ui.handle_patch(session, "/aplicar", patch_id)
     message = str(caught.value)
-    assert message.startswith("Patch REJEITADO após os testes revisados: testes reprovados (código 1)")
-    assert "Próximo: /implementar de novo, ajustando o pedido ou --testes=CAMINHO." in message
+    assert message.startswith("Patch REJECTED after reviewed tests: testes reprovados (código 1)")
+    assert "Next: /implement again, adjusting the request or --tests=PATH." in message
     out = capsys.readouterr().out
-    assert "código 1 em 1.5 s" in out and "(últimos 1500 caracteres)" in out
+    assert "exit code 1 in 1.5 s" in out and "(last 1500 characters)" in out
     assert "FIM\\u001b[2J" in out and "\x1b" not in out
 
 
@@ -136,13 +136,14 @@ def test_apply_runs_the_reviewed_tests_under_the_crow_after_confirming(environme
     monkeypatch.setattr(implementation, "apply", lambda *a, **k: order.append("aplicar"))
     patch_ui.handle_patch(session, "/aplicar", patch_id)
     assert order[:2] == ["input", "input"]
-    assert order[2][0] == "testes" and order[2][1][-1][1].startswith("Rodando os testes revisados")
+    assert order[2][0] == "testes" and order[2][1][-1][1].startswith("Running reviewed tests")
     assert order[3] == "aplicar"
 
 
 def test_implement_asks_the_provider_under_the_crow(monkeypatch, crow, capsys):
     preparation = SimpleNamespace(root="repo", commit="c" * 40, bytes=10, estimated_tokens=3, tests=(),
-                                  targets=("calc.py",), mapping=("calc.py",), location="repo")
+                                  targets=("calc.py",), mapping=("calc.py",), location="repo",
+                                  new_files=(), neighbors=(), suggested_tests=())
     monkeypatch.setattr(implementation, "prepare", lambda *a, **k: preparation)
     calls = []
 
@@ -152,11 +153,11 @@ def test_implement_asks_the_provider_under_the_crow(monkeypatch, crow, capsys):
                                tests=None)
     monkeypatch.setattr(implementation, "implement", implement)
     session = SimpleNamespace(repo="repo", scope=".", data_dir="d", include_config=False, provider="codex",
-                              model="gpt-x", blue=False)
+                              model="gpt-x", blue=False, effort=None)
     patch_ui.handle_patch(session, "/implementar", "corrigir", authorized=True)
-    assert calls[0][-1][0] == "start" and calls[0][-1][1].startswith("Pedindo o patch ao Codex CLI")
+    assert calls[0][-1][0] == "start" and calls[0][-1][1].startswith("Requesting patch from Codex CLI")
     short = implementation.short_id("patch_" + "a" * 32)
-    assert f"Próximo: /aplicar {short} ou /descartar {short}" in capsys.readouterr().out  # item 16
+    assert f"Next: /test {short}, /apply {short} or /discard {short}" in capsys.readouterr().out
 
 
 def test_applied_patch_lists_files_and_how_to_review_or_undo(environment, monkeypatch, capsys):
@@ -165,9 +166,9 @@ def test_applied_patch_lists_files_and_how_to_review_or_undo(environment, monkey
     monkeypatch.setattr(implementation, "verify_after_review", lambda *a: ([], {}))
     patch_ui.handle_patch(session, "/aplicar", patch_id)
     out = capsys.readouterr().out
-    assert "Alterados: calc.py" in out and "Revisar: git diff" in out
-    expected = "Desfazer (sh/Bash): git --literal-pathspecs restore -- calc.py" if os.name == "posix" \
-        else "Desfazer: restaure com o Git os arquivos listados em Alterados."
+    assert "Changed files: calc.py" in out and "Review: git diff" in out
+    expected = "Undo (sh/Bash): git --literal-pathspecs restore -- calc.py" if os.name == "posix" \
+        else "Undo: use Git to restore the files listed under Changed files."
     assert expected in out
     assert "a + b" in (session.repo / "calc.py").read_text(encoding="utf-8")
 
@@ -181,8 +182,8 @@ def test_applied_files_come_from_the_record_and_are_quoted(environment):
     if os.name == "posix":
         assert "git --literal-pathspecs restore -- calc.py 'a b.py'" in text
     else:
-        assert "Desfazer: restaure com o Git os arquivos listados em Alterados." in text
-    assert "remova manualmente os caminhos listados em Novos" in text
+        assert "Undo: use Git to restore the files listed under Changed files." in text
+    assert "manually remove the paths listed under New files" in text
 
 
 # Item 5 covers case and checkpoint errors.
@@ -364,13 +365,14 @@ def test_rich_answer_has_header_code_indent_footer_and_short_repeat_warning(monk
     first = capsys.readouterr().out
     session.ask("segunda")
     second = capsys.readouterr().out
-    assert "── Resposta · Codex CLI · gpt-x" in first
+    assert "── Answer · Codex CLI · gpt-x" in first
     assert "      codigo()" in first
-    assert "Fontes: 1 arquivo · 2 KB · commit abcdef123456" in first and "Próximo:" in first
-    assert "Identidade do modelo inconclusiva nesta resposta de conversa." in first
-    assert "Identidade do modelo inconclusiva nesta resposta de conversa." not in second
-    assert "inconclusiva" in second
-    assert crow[0] == ("start", "Consultando Codex CLI · Ctrl+C cancela")  # item 16
+    assert "Sources: 1 file · 2,048 UTF-8 bytes · commit abcdef123456" in first
+    assert "/read src/a.py:12" in first and "/clear" in first
+    assert "Could not verify the model used for this answer." in first
+    assert "Could not verify the model used for this answer." not in second
+    assert "Model identity still unverified." in second
+    assert crow[0] == ("start", "Contacting Codex CLI · Ctrl+C cancels")  # item 16
 
 
 @pytest.mark.parametrize("reset", ["/limpar", "/modelo gpt-y", "/provedor claude-code"])
@@ -382,7 +384,7 @@ def test_full_identity_warning_returns_after_reset(monkeypatch, capsys, rich_tty
     session.execute(reset)
     capsys.readouterr()
     session.ask("segunda")
-    assert "Identidade do modelo inconclusiva nesta resposta de conversa." in capsys.readouterr().out
+    assert "Could not verify the model used for this answer." in capsys.readouterr().out
 
 
 def test_rich_answer_marks_citations_in_accent(rich_tty):
@@ -395,7 +397,7 @@ def test_plain_answer_is_unchanged(monkeypatch, capsys):
     session = terminal.Session()
     monkeypatch.setattr(session.chat, "ask", lambda *a, **k: _answer("texto"))
     session.ask("pergunta")
-    assert capsys.readouterr().out == "Identidade do modelo inconclusiva nesta resposta de conversa.\ntexto\n"
+    assert capsys.readouterr().out == "Could not verify the model used for this answer.\ntexto\n"
 
 
 @pytest.mark.parametrize("command", ["/config on", "/contexto on", "/modelo gpt-y", "/orcamento 1000",
@@ -404,9 +406,11 @@ def test_restart_notice_only_with_history(command, capsys):
     session = terminal.Session()
     session.chat.history.append(("p", "r"))
     session.execute(command)
-    assert "A conversa recomeçou: as perguntas anteriores não serão enviadas." in capsys.readouterr().out
+    notice = ("A new chat started." if command.startswith(("/skill", "/modelo", "/contexto", "/orcamento"))
+              else "A conversa recomeçou: as perguntas anteriores não serão enviadas.")
+    assert notice in capsys.readouterr().out
     session.execute(command.replace(" on", " off") if " on" in command else command)
-    assert "A conversa recomeçou" not in capsys.readouterr().out
+    assert notice not in capsys.readouterr().out
 
 
 def test_case_switch_announces_restart(case_repo, capsys):
@@ -421,7 +425,7 @@ def test_secret_answer_is_announced_as_not_kept(monkeypatch, capsys):
     session = terminal.Session()
     monkeypatch.setattr(session.chat, "ask", lambda *a, **k: {"answer": 'password = "Sentinela-Nao-Real-123"'})
     session.ask("pergunta")
-    assert "Esta resposta não entra no histórico (possível segredo)." in capsys.readouterr().out
+    assert "Possible sensitive data. This answer was left out of chat history." in capsys.readouterr().out
 
 
 def test_sources_confirmation_rich_shows_size_ranges_and_scope(capsys, rich_tty, monkeypatch):
@@ -430,18 +434,21 @@ def test_sources_confirmation_rich_shows_size_ranges_and_scope(capsys, rich_tty,
         revision=SimpleNamespace(root="repo", commit="c" * 40, scope="src"), paths=("src/a.py",),
         reference_paths=(), lines_by_path=(("src/a.py", (1, 2, 4, 5, 6, 7, 8, 9)),), restorable=(),
         may_reduce=False, size_bytes=4200)
-    monkeypatch.setattr(terminal, "_ask", lambda prompt: "sim")
+    prompts = []
+    monkeypatch.setattr(terminal, "_ask", lambda prompt: prompts.append(prompt) or "yes")
     assert session.confirm_sources(context) is True
     out = capsys.readouterr().out
-    assert "4,2 KB de 32 KB" in out and "1–2, 4–9" in out
-    assert "Vale para as próximas perguntas desta conversa; /contexto off para parar." in out
+    assert "4,200 of 32,000 UTF-8 bytes" in out and "1–2, 4–9" in out
+    assert "Use these sources for this chat?" in out
+    assert "Approval covers future questions in this chat. Use /context off to stop." in out
+    assert prompts == ["Type yes to send (Enter cancels): "]
 
 
 def test_later_questions_say_the_approved_sources_are_reused(monkeypatch, capsys, rich_tty, crow):
     session = terminal.Session()
     monkeypatch.setattr(session.chat, "ask", lambda *a, **k: _answer(selected=["a.py", "b.py"]))
     session.ask("pergunta")
-    assert "Com as fontes aprovadas (2 arquivos)." in capsys.readouterr().out
+    assert "Using approved sources (2 files)." in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- item 14: CLI --authorized
@@ -601,4 +608,4 @@ def test_repo_rich_shows_a_single_next_step(case_repo, capsys, rich_tty):
     repo, profile, _ = case_repo
     terminal.Session(data_dir=profile).execute(f'/repo "{repo}"')
     out = capsys.readouterr().out
-    assert out.count("Próximo") == 1
+    assert out.count("Use /analyze") == 1 and out.count("/scope PATH") == 1

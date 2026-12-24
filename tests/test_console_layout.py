@@ -31,9 +31,9 @@ def test_welcome_leaves_room_for_the_complete_prompt(width, provider):
     assert all(get_cwidth(line) <= width for line in lines)
     assert len(lines) + 1 + 5 <= 23  # space, framed input with context, toolbar
     assert any(line.strip().endswith("loja") and "…" in line for line in lines)
-    assert "raiz" in text.lower() and provider in text and DEFAULT_MODELS[provider] in text
-    actions = lines[lines.index("▸ Para começar") + 1:]
-    assert [line.split()[0] for line in actions] == ["/login", "/analisar", "/perguntar", "/ajuda"]
+    assert "root" in text.lower() and provider in text and DEFAULT_MODELS[provider] in text
+    actions = lines[lines.index("▸ Get started") + 1:]
+    assert [line.split()[0] for line in actions] == ["/login", "/analyze", "/skill", "/help"]
 
 
 def test_input_frame_uses_one_editing_row_at_rest_and_expands_for_wrapped_text():
@@ -87,7 +87,8 @@ def test_path_hint_names_the_required_command_without_truncation(width):
             pipe.send_text(command + "\r")
             assert ui.read("loja", ".", "modelo") == command
             hint = "".join(value for _, value in ui._toolbar())
-            assert "Tab" in hint and "/indexar" in hint and "…" not in hint
+            required = "/index" if command in ("/slice ", "/read ") else "/indexar"
+            assert "Tab" in hint and required in hint.split() and "…" not in hint
             assert get_cwidth(hint) <= width
 
 
@@ -120,14 +121,14 @@ def test_idle_bar_keeps_source_state_alongside_the_shortcuts(width, provider, so
 
 
 def test_animation_prioritizes_the_operation_and_duration_over_an_incomplete_hint():
-    label = "Preparando fontes Git · Ctrl+C cancela"
+    label = "Preparing Git sources · Ctrl+C cancels"
     for width in (38, 44, 55, 80):
         frame = motion.spinner_frame(3, 12, width, theme.Mode(rich=True), label)
         text = "".join(value for _, value in frame)
         assert "•▼•" in text and "12 s" in text and get_cwidth(text) < width
-        assert "Ctrl" not in text or text.endswith("Ctrl+C cancela")
+        assert "Ctrl" not in text or text.endswith("Ctrl+C cancels")
         if width >= 44:
-            assert "Preparando fontes Git" in text
+            assert "Preparing Git sources" in text
 
 
 @pytest.mark.parametrize(("command", "usage"), [("/ler", "/ler CAMINHO[:LINHA]"), ("/read", "/read PATH[:LINE]")])
@@ -156,7 +157,7 @@ def test_command_hints_never_cut_off_an_argument_or_leave_brackets_open(width, c
             for command in ("/login", "/checkpoint"):
                 ui._session.default_buffer.reset(document=Document(command))
                 hint = "".join(text for _, text in ui._toolbar())
-                help_line = hint[hint.index("/ajuda "):].strip()
+                help_line = hint[hint.index("/help "):].strip()
                 terminal.Session().execute(help_line)
                 assert command in capsys.readouterr().out
 
@@ -225,7 +226,7 @@ def test_reduced_motion_keeps_the_prompt_visible_and_still_explains_cancellation
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
         ui.welcome("loja", ".", "modelo")
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream.getvalue())
-    assert "sem animação" in text and len(text.strip().splitlines()) + 6 <= size.rows
+    assert "reduced motion" in text and len(text.strip().splitlines()) + 6 <= size.rows
     status = motion.spinner_frame(0, 0, 80, theme.Mode(rich=True),
-                                  "Preparando fontes Git · Ctrl+C cancela", static=True)
-    assert "Ctrl+C cancela" in "".join(value for _, value in status)
+                                  "Preparing Git sources · Ctrl+C cancels", static=True)
+    assert "Ctrl+C cancels" in "".join(value for _, value in status)

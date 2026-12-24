@@ -1,0 +1,6 @@
+{"conditions":["limite","arredondar","cor"],"failure_id":"total-incorreto","observations":[
+  {"conditions":["limite","arredondar","cor"],"outcome":"fail","failure_id":"total-incorreto"},
+  {"conditions":["limite","arredondar"],"outcome":"fail","failure_id":"total-incorreto"},
+  {"conditions":["limite"],"outcome":"pass"},
+  {"conditions":["arredondar"],"outcome":"pass"}
+]}

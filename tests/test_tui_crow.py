@@ -42,11 +42,11 @@ def test_ctrl_c_on_empty_prompt_still_interrupts():  # Round 5 uses two keypress
 
 
 @pytest.mark.parametrize("line, note", [
-    ("uma pergunta livre", "Pergunta cancelada."),
-    ("/perguntar algo", "Pergunta cancelada."),
-    ("/analisar", "Análise cancelada."),
-    ("/auditar", "Auditoria cancelada."),
-    ("/login entrar", "Login cancelado."),
+    ("uma pergunta livre", "Question cancelled."),
+    ("/perguntar algo", "Question cancelled."),
+    ("/analisar", "Analysis cancelled."),
+    ("/auditar", "Review cancelled."),
+    ("/login entrar", "Login cancelled."),
 ])
 def test_ctrl_c_during_a_command_cancels_only_the_command(line, note, monkeypatch, capsys):
     session = terminal.Session()
@@ -72,7 +72,7 @@ def test_session_loop_continues_after_a_cancelled_question(monkeypatch, capsys):
     monkeypatch.setattr(terminal.Conversation, "ask", interrupt)
     assert terminal.session() == 0
     out = capsys.readouterr().out
-    assert "Pergunta cancelada." in out and "Até logo." in out
+    assert "Question cancelled." in out and "Goodbye." in out
 
 
 # ---------------------------------------------------------------- P0-2 / P1-1 crow and palette
@@ -154,7 +154,7 @@ def test_spinner_frame_fits_every_width(color, unicode):
                 if not unicode:
                     assert text.isascii()
     wide = _text(motion.spinner_frame(2, 12, 80, theme.Mode(rich=True), "Consultando codex"))
-    assert wide.startswith("  ◢•▼•◣  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancela")
+    assert wide.startswith("  ◢•▼•◣  Consultando codex · 12 s") and wide.rstrip().endswith("Ctrl+C cancels")
     assert "Ctrl+C" not in _text(motion.spinner_frame(0, 5, 39, theme.Mode(rich=True), "Consultando codex"))
     assert _text(motion.spinner_frame(0, 5, 20, theme.Mode(rich=True), "x")).strip().startswith("╲•▼•╱")
     narrow = _text(motion.spinner_frame(2, 68, 24, theme.Mode(rich=True), "Indexando o commit local"))
@@ -169,9 +169,9 @@ def test_progress_snake_runs_through_the_gap_without_moving_the_timer_or_hint(un
     lanes = []
     for tick in range(33):
         line = _text(motion.spinner_frame(tick, 12, 80, mode, "Indexando"))
-        assert line.startswith(prefix + "  ") and line.endswith("  Ctrl+C cancela")
+        assert line.startswith(prefix + "  ") and line.endswith("  Ctrl+C cancels")
         assert get_cwidth(line) == 79
-        lane = line[len(prefix):-len("Ctrl+C cancela")]
+        lane = line[len(prefix):-len("Ctrl+C cancels")]
         assert lane.count(head) == 1 and lane.count(pellet) <= 1
         assert len(lane.replace(pellet, "").replace(" ", "")) == 7
         lanes.append(lane)
@@ -375,7 +375,7 @@ def test_ask_pauses_the_snake_while_confirming(monkeypatch):
 
     monkeypatch.setattr(session.chat, "ask", ask)
     session.ask("pergunta")
-    assert events == [("start", "Consultando Codex CLI · Ctrl+C cancela"), ("pause",), ("confirm",), ("resume",), ("stop",)]
+    assert events == [("start", "Contacting Codex CLI · Ctrl+C cancels"), ("pause",), ("confirm",), ("resume",), ("stop",)]
 
 
 # ---------------------------------------------------------------- P0-3 erros
@@ -401,7 +401,7 @@ from anaconda_harness.commands import COMMAND_GROUPS, first_steps  # noqa: E402
 
 def test_first_steps_are_ordered_and_free_of_jargon():
     steps = first_steps()
-    assert [usage for usage, _ in steps][:3] == ["/login entrar", "/analisar", "/perguntar TEXTO"]
+    assert [usage for usage, _ in steps][:3] == ["/login sign-in", "/analyze", "/skill"]
     text = " ".join(description for _, description in steps).casefold()
     assert not any(word in text for word in ("ledger", "lente", "envelope"))
     assert first_steps("claude-code")[0][0] == "/login claude-code"
@@ -424,11 +424,11 @@ def test_next_step_hint_only_in_rich(rich_tty, monkeypatch, capsys, tmp_path):
     session = terminal.Session(repo=tmp_path)
     monkeypatch.setattr(session, "execute_command", lambda *args, **kw: None)
     session.execute("/analisar")
-    assert "Próximo:" in capsys.readouterr().out
+    assert "Use /report for details or /lenses auto for a local review." in capsys.readouterr().out
     rich_tty  # noqa: B018
     monkeypatch.setattr(terminal, "_rich", lambda: False)
     session.execute("/analisar")
-    assert "Próximo:" not in capsys.readouterr().out
+    assert capsys.readouterr().out == ""
 
 
 # Reviewer checklist, items 2 through 4
@@ -521,14 +521,14 @@ def test_prompt_arrow_warns_after_a_failure_and_recovers():
         assert console._message()[-1] == ("class:prompt", "› ")
 
 
-def test_farewell_rich_counts_and_plain_is_unchanged(rich_tty, capsys):
+def test_farewell_rich_counts_in_english(rich_tty, capsys):
     session = terminal.Session()
     session.execute("/contexto")
     session.execute("/sair")
     out = capsys.readouterr().out
-    assert "🐦‍⬛  Até logo.  1 comando" in out and "min" not in out
-    assert _text(motion.farewell(theme.Mode(rich=True), 0, 0)) == "  🐦‍⬛  Até logo.\n"
-    assert _text(motion.farewell(theme.Mode(rich=True, unicode=False), 3, 12)).startswith("  ('v')  Até logo.  3 comandos | 12 min")
+    assert "🐦‍⬛  Goodbye.  1 command" in out and "min" not in out
+    assert _text(motion.farewell(theme.Mode(rich=True), 0, 0)) == "  🐦‍⬛  Goodbye.\n"
+    assert _text(motion.farewell(theme.Mode(rich=True, unicode=False), 3, 12)).startswith("  ('v')  Goodbye.  3 commands | 12 min")
 
 
 def test_toolbar_puts_the_destination_first():
@@ -560,12 +560,12 @@ def test_activity_during_the_crow_becomes_its_label_and_never_hits_stderr(monkey
     monkeypatch.setattr(sys, "stderr", Err())
     waiting, buffer = _waiting(delay=60)
     with waiting:
-        display.activity("Consultando Codex · gpt · Ctrl+C cancela")
+        display.activity("Contacting Codex · gpt · Ctrl+C cancels")
         waiting.tick()
     assert log == []
-    assert "Consultando Codex · gpt" in buffer.getvalue() and "para cancelar" not in buffer.getvalue()
-    display.activity("Consultando Codex · gpt · Ctrl+C cancela")  # Preserve the previous behavior without the crow.
-    assert "".join(text for _, text in log) == "Consultando Codex · gpt · Ctrl+C cancela\n"
+    assert "Contacting Codex · gpt" in buffer.getvalue() and "para cancelar" not in buffer.getvalue()
+    display.activity("Contacting Codex · gpt · Ctrl+C cancels")  # Preserve the previous behavior without the crow.
+    assert "".join(text for _, text in log) == "Contacting Codex · gpt · Ctrl+C cancels\n"
 
 
 def test_crow_reads_the_width_on_every_tick(monkeypatch):
@@ -576,7 +576,7 @@ def test_crow_reads_the_width_on_every_tick(monkeypatch):
     waiting = motion.Waiting("Consultando codex", output=output, m=theme.Mode(rich=True, width=80), delay=60)
     with waiting:
         waiting.tick()
-        assert "Ctrl+C cancela" in buffer.getvalue()
+        assert "Ctrl+C cancels" in buffer.getvalue()
         mark = len(buffer.getvalue())
         columns[0] = 30
         waiting.tick()
@@ -686,7 +686,7 @@ def test_ctrl_c_in_apply_warns_about_a_partial_patch(monkeypatch, capsys):
     monkeypatch.setattr(patch_ui, "handle_patch", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
     assert session.execute("/aplicar abc") is None
     out = capsys.readouterr().out
-    assert "git status" in out and "em parte" in out
+    assert "git status" in out and "git diff" in out and "partially applied" in out
 
 
 def test_hidden_break_refusal_names_the_character_and_line():
@@ -700,5 +700,5 @@ def test_hidden_break_refusal_names_the_character_and_line():
 def test_short_placeholder_on_narrow_terminals():
     with create_pipe_input() as pipe:
         wide, narrow = _console(pipe, columns=80), _console(pipe, columns=30)
-    assert _text(wide._placeholder()) == "Digite um comando ou uma pergunta"
-    assert _text(narrow._placeholder()) == "Comando ou pergunta"
+    assert _text(wide._placeholder()) == "Ask a question or type /skill"
+    assert _text(narrow._placeholder()) == "Command or question"

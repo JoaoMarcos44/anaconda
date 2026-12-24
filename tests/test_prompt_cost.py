@@ -3,17 +3,17 @@ import json
 import re
 
 from anaconda_harness import claude_code, conversation
-from anaconda_harness.commands import COMMANDS
+from anaconda_harness.commands import COMMANDS, ENGLISH_HELP, command_name
 from anaconda_harness.review import INSTRUCTIONS, SCHEMA
 
-# The original guide used 1,929 bytes, including 1,205 bytes of commands.
-GUIDE_CEILING = 1700
+# Preserve the source space available before the English guide and skill shortcuts.
+GUIDE_CEILING = 1654
 INSTRUCTIONS_CEILING = 950
-OPAQUE = re.compile(r"\b(?:[A-Z]+_)?ID\b|JSON|\bARQUIVO\b")
+OPAQUE = re.compile(r"\b(?:[A-Z]+_)?ID\b|JSON|\bFILE\b")
 
 
 def _command_rows():
-    return conversation._GUIDE.split("detalhes):\n", 1)[1].splitlines()
+    return conversation._GUIDE.split("details):\n", 1)[1].splitlines()
 
 
 def test_guide_fits_its_byte_ceiling_and_is_deterministic():
@@ -21,29 +21,33 @@ def test_guide_fits_its_byte_ceiling_and_is_deterministic():
     assert conversation.ChatSettings().instructions == conversation.ChatSettings(budget=1).instructions
 
 
-def test_every_command_stays_recommendable_by_name():
-    tokens = set(" ".join(_command_rows()).split())
-    assert set(COMMANDS) <= tokens
+def test_every_command_has_one_recommended_english_name():
+    names = [token for token in " ".join(_command_rows()).split() if token.startswith("/")]
+    assert len(names) == len(COMMANDS)
+    assert set(names) <= ENGLISH_HELP.keys()
+    assert {command_name(name) for name in names} == set(COMMANDS)
+    assert {"/skill", "/analyze", "/compact", "/context-window"} <= set(names)
 
 
 def test_fillable_arguments_keep_their_exact_syntax():
     rows = _command_rows()
-    for name, (arguments, _) in COMMANDS.items():
-        if arguments and not OPAQUE.search(arguments):
+    names = set(" ".join(rows).split())
+    for name, (arguments, _) in ENGLISH_HELP.items():
+        if name in names and arguments and not OPAQUE.search(arguments):
             assert f"{name} {arguments}" in rows
 
 
 def test_opaque_local_identifiers_point_to_local_help():
     rows = _command_rows()
-    assert "/ajuda COMANDO" in conversation._GUIDE
-    for name, (arguments, _) in COMMANDS.items():
+    assert "/help COMMAND" in conversation._GUIDE
+    for name, (arguments, _) in ENGLISH_HELP.items():
         if OPAQUE.search(arguments):
             assert f"{name} {arguments}" not in "\n".join(rows)
 
 
 def test_audit_instructions_fit_ceiling_and_keep_behaviour_limits():
     assert len(INSTRUCTIONS.encode("utf-8")) <= INSTRUCTIONS_CEILING
-    for limit in ("eight", "4000", "2000", "32", "16", "1-based", "null", "Portuguese",
+    for limit in ("eight", "4000", "2000", "32", "16", "1-based", "null", "English",
                   "exploits", "empty findings", "missing dependencies", "uncertainty"):
         assert INSTRUCTIONS.count(limit) >= 1, limit
 

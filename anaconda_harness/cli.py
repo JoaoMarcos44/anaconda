@@ -26,14 +26,15 @@ from .planning import inventory_order, plan
 from .policy import policy_for, set_policy
 from .privacy import display_path, privacy_flags
 from .provenance import digest, finish, require_identity
-from .reporting import compare_evidence
+from .reporting import compare_evidence, source_digests
 from .retrieval import search_index, search_locations
 from .review import (
     AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, TIMEOUT_SECONDS, render_prompt,
     unique_object, validate_settings,
 )
 from .slicing import committed_slice, physical_lines
-from .snapshot import _scope, inventory, read_inventory, repository_root
+from .languages import language_for, language_selection
+from .snapshot import DEFAULT_REVIEW_BYTES, _scope, inventory, read_inventory, repository_root
 from .static_rules import catalog
 from .triage import analyze
 from .validation import minimize, ochiai
@@ -236,12 +237,20 @@ def _repository_action(args):
                           include_config=include_config)
         if index.repo != root:
             raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
+        if args.language:
+            index = index.for_languages(args.language)
+        if args.batch is not None:
+            index = index.for_batch(args.batch)
         if args.search is not None:
             if args.lookup_cache is not None:
                 args.lookup_cache.bind(index, authorized_repo, index.scope, args.ledger_dir, policy, include_config)
             result = search_index(index, args.search, cache=args.lookup_cache)
             return search_locations(result) if args.format == "compact" else result
         stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
+        if args.language:
+            stamp["language_filter"] = list(args.language)
+        if index.source_batch is not None:
+            stamp["source_batch"] = index.source_batch
         if case is not None:
             if case["commit"] != index.commit:
                 raise ValueError("O commit mudou durante a seleção. Retome a investigação antes de continuar.")
@@ -249,14 +258,17 @@ def _repository_action(args):
         if include_config:
             stamp["include_config"] = True
         if args.analyze:
-            review_bytes = args.review_bytes if args.review_bytes is not None else 32000
+            review_bytes = args.review_bytes if args.review_bytes is not None else DEFAULT_REVIEW_BYTES
             if case:
                 allowance = case["budget_status"]["analyzed_bytes"]
                 if allowance["limit"] is not None:
                     if not allowance["remaining"]:
                         raise ValueError("Orçamento acumulado indisponível ou esgotado: analyzed_bytes")
                     review_bytes = min(review_bytes, allowance["remaining"])
-            local_targets = [p for p in targets if p.casefold().endswith(".py") and PurePosixPath(p).is_relative_to(scope)]
+            local_targets = [p for p in targets if PurePosixPath(p).is_relative_to(scope)
+                             and (not args.language or language_for(p) in args.language)
+                             and (args.batch is None or p in index.entries)
+                             and (p.casefold().endswith(".py") if args.rule else language_for(p))]
             report = analyze(index, policy, args.ledger_dir, budget=review_bytes, required=local_targets,
                              investigation_id=args.case_id, rule_ids=args.rule, results_path=args.test_results,
                              cache=args.ast_cache)
@@ -265,7 +277,9 @@ def _repository_action(args):
                                           request_id=report["audit_id"])
             return report
         if args.index:
+            from .forensics import language_counts
             return {**stamp, "mode": "offline_index", "eligible_count": len(index.entries), "skipped": index.skipped,
+                    "languages": language_counts(index.entries),
                     "files": [{"path": p, "oid": e.oid, "bytes": e.size} for p, e in index.entries.items()]}
         if original is not None:
             cited = {ref["path"] for finding in original["findings"]
@@ -274,7 +288,9 @@ def _repository_action(args):
             if configs:
                 from .hypothesis import composite_inventory
                 index, _ = composite_inventory(args.repo, index, configs, args.ledger_dir, missing_ok=True)
-            snap = read_inventory(index, sorted(index.entries, key=lambda p: p not in cited))
+            recorded = source_digests(original)
+            paths = [p for p in index.entries if recorded is None or p in recorded]
+            snap = read_inventory(index, sorted(paths, key=lambda p: p not in cited))
             return compare_evidence(original, snap)
         lens_ids, lens_selection, use_index = _lens_ids(args.lente), None, False
         if args.lentes_auto:
@@ -392,15 +408,37 @@ def _patch_command(args, command):
     name = command[0] if command else None
     if args.testes and name != "/implementar":
         raise ValueError("--testes se aplica somente a anaconda implementar.")
-    if args.yes_i_reviewed is not None and (name != "/aplicar"
+    if args.alvo and name != "/implementar":
+        raise ValueError("--alvo exige anaconda implementar e um pedido.")
+    if args.corrigir and (name != "/implementar" or len(args.corrigir) != 1
+                          or not re.fullmatch(r"(?:patch_[0-9a-f]{32}|[0-9a-f]{8})", args.corrigir[0])):
+        raise ValueError("Use implementar --corrigir PATCH_ID PEDIDO com um ID completo ou curto.")
+    if (args.novo or args.previa) and name not in {"/criar", "/implementar"}:
+        raise ValueError("--previa e --novo exigem anaconda criar ou implementar.")
+    if args.yes_i_reviewed is not None and (name not in {"/aplicar", "/testar"}
                                             or not re.fullmatch(r"patch_[0-9a-f]{32}", args.yes_i_reviewed)):
-        raise ValueError("--yes-i-reviewed se aplica somente a anaconda aplicar e exige o ID completo do patch.")
-    if name == "/implementar":
-        if (not args.console and not args.authorized) or (args.authorized and (args.repo is None or not args.scope)):
-            raise ValueError("Para pedir um patch pela CLI, informe --repo, --scope e --authorized. Nada foi enviado.")
+        raise ValueError("--yes-i-reviewed exige testar ou aplicar e o ID completo do patch.")
+    if name == "/criar":
+        if args.scope is not None or args.include_config:
+            raise ValueError("Use criar com uma pasta pai em --repo, sem --scope nem --include-config.")
+    elif name == "/implementar":
+        if not args.previa and ((not args.console and not args.authorized)
+                                or (args.authorized and (args.repo is None or not args.scope))):
+            raise ValueError("Requesting a patch requires --repo, --scope and --authorized. "
+                             "Use anaconda implement --preview TEXT for a local preview. Nothing was sent.")
         if any(re.search(r"\s", target) for target in args.testes or ()):
             raise ValueError("Alvo de teste inválido: espaços em branco não são permitidos.")
-        prefix = " ".join(f"--testes={target}" for target in args.testes or ())
+    if name in {"/criar", "/implementar"}:
+        options = ["--previa"] if args.previa else []
+        if args.corrigir:
+            options.append(f"--corrigir={args.corrigir[0]}")
+        for flag, paths in (("alvo", args.alvo), ("novo", args.novo)):
+            for path in paths or ():
+                if not path.strip() or '"' in path or not path.isprintable():
+                    raise ValueError(f"Caminho inválido em --{flag}.")
+                options.append(f'--{flag}="{path}"')
+        options.extend(f"--testes={target}" for target in args.testes or ())
+        prefix = " ".join(options)
         if prefix:
             return name, f"{prefix} {command[1]}"
     return command
@@ -439,10 +477,14 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
                              "use --expected-root com --claims ou --verify-evidence.")
         repo_action = any((args.analyze, args.plan, args.compare is not None, args.search is not None,
                            args.index, args.privacy, args.policy, args.set_policy))
+        if args.models and (args.provider != "codex" or args.blue or args.model is not None
+                            or args.scope is not None or repo_action):
+            raise ValueError("--models consulta o catálogo do Codex. Use sem seleção de modelo ou escopo.")
         if args.slice is not None and (repo_action or args.repo is None or not args.authorized or not args.scope):
             raise ValueError("--slice exige --repo, --scope e --authorized e aceita uma pergunta opcional.")
         other_mode = any((args.attempts is not None, args.rules, args.minimize, args.ochiai, args.claims is not None,
-                          args.verify_evidence is not None, args.doctor, args.skills, args.benchmark is not None, args.benchmark_cases,
+                          args.verify_evidence is not None, args.doctor, args.models, args.skills,
+                          args.benchmark is not None, args.benchmark_cases,
                           args.report is not None, args.status is not None, args.transition is not None))
         if other_mode and args.repo is not None:
             raise ValueError("Escolha uma única operação. Este comando não aceita --repo.")
@@ -450,6 +492,22 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
         if args.prompt is not None and positional is not None:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
         command = parse_command(positional) if positional is not None else None
+        if args.batch is not None:
+            if args.batch < 1:
+                raise ValueError("The first batch number is 1.")
+            if command and command[0] in {"/analisar", "/buscar", "/indexar"}:
+                command = (command[0], f"--lote={args.batch} {command[1]}".rstrip())
+            elif not (args.analyze or args.index or args.search is not None):
+                raise ValueError("Use --batch with --forensic, --search or --index.")
+        if args.language:
+            args.language = language_selection(args.language)
+            if command and command[0] in {"/analisar", "/buscar", "/indexar"}:
+                labels = ",".join(args.language).replace(" ", "_")
+                command = (command[0], f"--linguagem={labels} {command[1]}".rstrip())
+            elif not (args.analyze or args.index or args.search is not None):
+                raise ValueError("Use --language with --forensic, --search or --index.")
+            if args.rule and args.language != ("Python",):
+                raise ValueError("Local rules require --language=Python.")
         if args.cobertura:
             if command is None or command[0] != "/lentes" or command[1]:
                 raise ValueError("--cobertura se aplica somente a anaconda lentes.")
@@ -461,6 +519,9 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
             raise ValueError("--lente e --lentes-auto se aplicam a --plan, --privacy ou à auditoria "
                              "com --repo, --scope e --authorized. No console, use /lentes e /investigar.")
         question = args.prompt if args.prompt is not None else (None if command else positional)
+        if command and command[0] == "/implementar" and args.target:
+            args.alvo = [*(args.alvo or ()), *args.target]
+            args.target = None
         if args.target or args.config_path or args.case_id is not None:
             case_commands = {"/caso", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar", "/checkpoint",
                              "/plano", "/privacidade", "/auditar", "/analisar"}
@@ -476,10 +537,15 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
         # An explicit question has identical consent and output semantics in both shell spellings.
         if command is not None and command[0] == "/perguntar":
             if not command[1].strip():
-                raise ValueError("Use /perguntar TEXTO.")
+                raise ValueError("Use anaconda ask TEXT.")
             question, command = command[1], None
             args.prompt = question  # Explicit questions may discuss a misspelled command.
         command = _patch_command(args, command)
+        if args.effort is not None:
+            if not (args.console or question is not None or command and command[0] in {"/implementar", "/criar"}):
+                raise ValueError("Use --effort with a question, --console, create or implement.")
+            from .codex_models import validate_effort
+            validate_effort(args.provider, args.model or DEFAULT_MODELS[args.provider], args.effort)
         if args.console or command is not None:
             if (other_mode or repo_action
                     or args.slice is not None or args.expect_selection is not None
@@ -504,7 +570,7 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
                            skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
                            command=command, keep_open=args.console, authorized=args.authorized,
                            include_config=args.include_config, case_id=args.case_id,
-                           reviewed=args.yes_i_reviewed)
+                           reviewed=args.yes_i_reviewed, effort=args.effort)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
@@ -542,7 +608,7 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
         validate_settings(args.provider, args.model, args.blue, args.skill)
         if question is not None:
             _reject_typo(args, question)
-            settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens)
+            settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens, args.effort)
             source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice, args.include_config) if args.repo is not None else None
             result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized, data_dir=args.ledger_dir)
         elif args.slice is not None:
@@ -559,6 +625,9 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
             result = verify_seal(load(args.ledger_dir, args.verify_evidence), args.expected_root)
         elif args.doctor:
             result = doctor()
+        elif args.models:
+            from .codex_models import catalog as codex_catalog
+            result = codex_catalog()
         elif args.skills:
             result = SKILLS
         elif args.benchmark_cases:

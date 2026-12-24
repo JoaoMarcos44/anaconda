@@ -1,4 +1,4 @@
-"""Human-facing argparse surface: sectioned Portuguese help and short error messages.
+"""Human-facing argparse surface: sectioned English help and short error messages.
 
 The parse semantics live in ``cli._build_parser``; this module only changes how the
 parser presents itself. ``--version`` keeps argparse's own formatter, so it stays
@@ -19,53 +19,27 @@ from .display import safe_text
 
 HELP_POSITION_MAX = 32  # wide help: the description column of argparse
 HELP_POSITION_MIN = 18  # narrow help: never squeeze the description column below this
-TITLE_USAGE = "Uso"
-TITLE_ARGUMENTS = "Argumentos"
-TITLE_OPTIONS = "Opções"
-TITLE_EXAMPLES = "Exemplos"
+TITLE_USAGE = "Usage"
+TITLE_ARGUMENTS = "Arguments"
+TITLE_OPTIONS = "Options"
+TITLE_EXAMPLES = "Examples"
 SUGGEST_CUTOFF = 0.75  # "--rep" -> "--repo", but not "--foo" -> "--to" nor "--bogus" -> "--blue"
 HELP_COMMAND = "anaconda --help"
-START = "Comece por: anaconda (abre o console) · anaconda analisar . · anaconda ajuda"
+START = "Try anaconda to open the console · anaconda forensics . · anaconda skill · anaconda help"
 
 USAGE = (
-    ("anaconda", "abrir o console"),
-    ("anaconda COMANDO [ARGS]", "executar um comando da sessão, como anaconda ajuda"),
-    ("anaconda [opções] [TEXTO]", "executar uma operação de script ou enviar uma pergunta"),
+    ("anaconda", "open the console"),
+    ("anaconda COMMAND [ARGS]", "run a session command, such as anaconda skill"),
+    ("anaconda [OPTIONS] [TEXT]", "run a script operation or send a question"),
 )
 EXAMPLES = (
-    ("anaconda update", "atualizar a instalação do ANACONDA"),
-    ("anaconda analisar .", "analisar o código Python do diretório atual"),
-    ("anaconda ajuda analisar", "ver a ajuda de um comando da sessão"),
-    ("anaconda rsi status", "conferir o diário local de autoaprimoramento"),
-    ('anaconda --console "Como funciona o cache?"', "abrir o console com uma pergunta inicial"),
+    ("anaconda skill", "open the skill tutorial"),
+    ("anaconda update", "update the installation of ANACONDA"),
+    ("anaconda forensics .", "inspect source code in the current directory"),
+    ("anaconda help forensics", "show help for a session command"),
+    ("anaconda rsi status", "check the local self-improvement log"),
+    ('anaconda --console "How does the cache work?"', "open the console with an initial question"),
 )
-
-# argparse messages (3.12-3.14) -> Portuguese. Applied in order, each at most once.
-_MESSAGES = (
-    (r"^argument (\S+): ", r"argumento \1: "),
-    (r"unrecognized arguments: (.*)$", lambda match: (
-        "argumento não reconhecido: " if len(match.group(1).split()) == 1 else "argumentos não reconhecidos: ")
-        + match.group(1)),
-    (r"expected one argument", "esperava um argumento"),
-    (r"expected at most one argument", "esperava no máximo um argumento"),
-    (r"expected at least one argument", "esperava ao menos um argumento"),
-    (r"expected (\d+) arguments?", r"esperava \1 argumento(s)"),
-    (r"invalid choice: (.*) \(choose from (.*)\)$", r"escolha inválida: \1 (opções: \2)"),
-    (r"not allowed with argument ", "não permitido junto com o argumento "),
-    (r"the following arguments are required: ", "os seguintes argumentos são obrigatórios: "),
-    (r"one of the arguments (.*) is required", r"um dos argumentos \1 é obrigatório"),
-    (r"ambiguous option: (\S+) could match ", r"opção ambígua: \1 pode corresponder a "),
-    (r"invalid int value: ", "valor inteiro inválido: "),
-    (r"invalid (\S+) value: ", r"valor inválido para \1: "),
-    (r"ignored explicit argument ", "argumento explícito ignorado: "),
-)
-
-
-def translate(message: str) -> str:
-    for pattern, replacement in _MESSAGES:
-        message = re.sub(pattern, replacement, message, count=1)
-    return message
-
 
 def _suggestion(message: str, options: list[str]) -> str:
     """The option closest to the first unknown ``--word``, or ""."""
@@ -88,9 +62,9 @@ def _suggestion(message: str, options: list[str]) -> str:
 def hint_parts(suggestion: str) -> tuple[tuple[str, str], ...]:
     """The line under an argparse error, as ``(token, text)`` spans (tokens are ours)."""
     if suggestion:
-        return (("", "Você quis dizer "), ("accent", suggestion), ("", "?  Use "), ("accent", HELP_COMMAND),
+        return (("", "Did you mean "), ("accent", suggestion), ("", "?  Use "), ("accent", HELP_COMMAND),
                 ("", "."))
-    return ("", "Use "), ("accent", HELP_COMMAND), ("", " para ver as opções.")
+    return ("", "Use "), ("accent", HELP_COMMAND), ("", " to see the options.")
 
 
 class _Formatter(argparse.HelpFormatter):
@@ -110,7 +84,7 @@ class Parser(argparse.ArgumentParser):
         self._sections: list[argparse._ArgumentGroup] = []  # display order
         self._positionals.title = TITLE_ARGUMENTS
         self._optionals.title = TITLE_OPTIONS
-        self.add_argument("-h", "--help", action="help", help="mostrar esta ajuda e sair")
+        self.add_argument("-h", "--help", action="help", help="show this help and exit")
 
     def section(self, title: str) -> argparse._ArgumentGroup:
         group = self.add_argument_group(title)
@@ -155,12 +129,15 @@ class Parser(argparse.ArgumentParser):
     def error(self, message):
         message = safe_text(message)
         options = [s for action in self._actions for s in action.option_strings]
-        hint = hint_parts(_suggestion(message, options))
+        if message.startswith("argument --skill:"):
+            hint = (("", "Use "), ("accent", "anaconda skill"), ("", " to see the available review focuses."))
+        else:
+            hint = hint_parts(_suggestion(message, options))
         if theme.mode(sys.stderr).rich:
-            theme.emit(theme.Note(translate(message), kind="error"), theme.Spans((("", "  "), *hint), hang=2),
+            theme.emit(theme.Note(message, kind="error"), theme.Spans((("", "  "), *hint), hang=2),
                        stream=sys.stderr)
         else:
-            print(f"{self.prog}: erro: {translate(message)}", file=sys.stderr)
+            print(f"{self.prog}: error: {message}", file=sys.stderr)
             print("".join(text for _, text in hint), file=sys.stderr)
         self.exit(2)
 

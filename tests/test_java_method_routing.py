@@ -181,7 +181,7 @@ def test_console_new_java_method_requires_confirmation(java_repo, monkeypatch, c
         f"/perguntar {question}\nnão\n/perguntar {question}\nsim\n/sair\n"))
     assert cli.main(["--console", "--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile)]) == 0
     output = capsys.readouterr().out
-    assert output.count("Usar estas fontes") == 2 and "cancelado" in output.casefold()
+    assert output.count("Use these sources for this chat?") == 2 and "Cancelled. Nothing was sent." in output
     assert output.count(PATH) >= 2 and "Proposta Java." in output
     assert len(sent) == len(recent_attempts(profile)) == 1
 

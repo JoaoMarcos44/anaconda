@@ -1,6 +1,7 @@
 """Local, static exports of audit observations and their literal evidence."""
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import ntpath
@@ -8,6 +9,8 @@ import os
 import re
 import unicodedata
 
+from .integrity import LOCAL_METHODS
+from .privacy import privacy_flags
 from .snapshot import _scope
 from .slicing import physical_lines
 
@@ -28,6 +31,41 @@ def _literal(value) -> str:
         for char in text
     )
     return _MARKDOWN.sub(r"\\\1", html.escape(text, quote=False))
+
+
+def symbol_label(span):
+    name = span.get("name") or "method"
+    return f"{span['owner']}::{name}" if span.get("owner") else name
+
+
+def source_mode(item):
+    modes = {"tree_sitter": "Tree-sitter", "java_methods": "Java methods", "python_ast": "Python AST"}
+    if item.get("mode") in modes:
+        return modes[item["mode"]]
+    return {"parser_unavailable": "text (parser unavailable)",
+            "parse_error": "text (structure unconfirmed)"}.get(item.get("reason"), "text")
+
+
+def _source_inventory(files):
+    lines = ["", "## Fontes do commit", "Os hashes SHA-256 usam os bytes originais de cada arquivo lido."]
+    for item in files:
+        lines.append(f"- {_literal(item['path'])} · {_literal(item['language'])} · {_literal(source_mode(item))}"
+                     f" · {_literal(item['lines'])} linhas · {_literal(item['bytes'])} bytes")
+        lines.append(f"  - SHA-256 {_literal(item['sha256'])}")
+        if references := item.get("imports"):
+            lines.append("  - Importações declaradas, sem resolução dos destinos")
+            for ref in references:
+                lines.append(f"    - {_literal(ref['module'])} · linha {_literal(ref['line'])}")
+            if item.get("omitted_imports"):
+                lines.append(f"    - Outras referências omitidas por limite de exibição: {_literal(item['omitted_imports'])}")
+        for span in item["spans"]:
+            label = symbol_label(span)
+            shared = " · linha compartilhada" if span.get("isolated") is False else ""
+            lines.append(f"  - {_literal(label)} ({_literal(span['kind'])}) · "
+                         f"linhas {_literal(span['line'])}–{_literal(span['end_line'])}{shared}")
+        if item["omitted_spans"]:
+            lines.append(f"  - Outros intervalos omitidos por limite de exibição: {_literal(item['omitted_spans'])}")
+    return lines
 
 
 def _citation(value):
@@ -157,7 +195,7 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
 
     coverage = report.get("coverage")
     coverage = coverage if isinstance(coverage, dict) else {}
-    local = report.get("method") == "static_ast"
+    local = report.get("method") in LOCAL_METHODS
     submitted = coverage.get("scanned" if local else "submitted")
     lines.extend(["", "## Escopo e cobertura", "Arquivos analisados localmente:" if local else "Arquivos enviados para inspeção:"])
     if isinstance(submitted, list):
@@ -214,8 +252,14 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
         lines.append("Omissões: não informadas.")
 
     lines.extend(["", "## Resumo", _literal(report.get("summary"))])
+    if batch := coverage.get("source_batch"):
+        lines.append(f"Lote {int(batch['number'])} de {int(batch['count'])} · {int(batch['files'])} de "
+                     f"{int(batch['eligible_files'])} fontes elegíveis antes da leitura.")
+    evidence = report.get("forensics")
+    if local and evidence and evidence["files"]:
+        lines.extend(_source_inventory(evidence["files"]))
     complexity = report.get("cyclomatic_complexity")
-    if local and isinstance(complexity, dict):
+    if local and isinstance(complexity, dict) and (report.get("method") == "static_ast" or report.get("rule_ids")):
         lines.extend([
             "", "## Complexidade ciclomática",
             "Origem: AST local dos arquivos selecionados, sem execução do código.",
@@ -407,6 +451,37 @@ def _valid_path(path) -> bool:
             and all(part not in {"", ".", ".."} for part in path.split("/")))
 
 
+def source_digests(report):
+    """Read a sealed local manifest without trusting it to authorize new paths."""
+    if report.get("provider") != "local" or report.get("method") not in LOCAL_METHODS or "forensics" not in report:
+        return None
+    evidence = report["forensics"]
+    if not isinstance(evidence, dict) or not isinstance(evidence.get("files"), list):
+        raise ValueError("Inventário de fontes inválido.")
+    scope = _scope(report.get("scope"))
+    originals = {}
+    for item in evidence["files"]:
+        if not isinstance(item, dict):
+            raise ValueError("Referência de fonte inválida.")
+        path, digest = item.get("path"), item.get("sha256")
+        if (not _valid_path(path) or not _within_scope(path, scope) or path in originals
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError("Caminho ou SHA-256 inválido na análise local.")
+        originals[path] = digest
+    return originals
+
+
+def _compare_sources(originals, files):
+    rows = []
+    for path in sorted(originals.keys() & files.keys()):
+        current = hashlib.sha256(files[path].encode("utf-8")).hexdigest()
+        status = "unchanged" if current == originals[path] else "changed"
+        rows.append({"path": path, "status": status, "original_sha256": originals[path], "current_sha256": current})
+    changed = sum(row["status"] == "changed" for row in rows)
+    return {"files": rows, "unchanged": len(rows) - changed, "changed": changed,
+            "unavailable": len(originals) - len(rows)}
+
+
 def compare_evidence(report: dict, snapshot) -> dict:
     """Compare recorded quotes with a supplied snapshot, without I/O or state changes.
 
@@ -450,7 +525,11 @@ def compare_evidence(report: dict, snapshot) -> dict:
         return _within_scope(path, current_scope) or path in configs
 
     # The local AST records physical source lines; extra references keep their existing rules.
-    local_ast = report.get("provider") == "local" and report.get("method") == "static_ast"
+    local_ast = report.get("provider") == "local" and report.get("method") in LOCAL_METHODS
+    originals = source_digests(report)
+    if originals is not None:
+        files = {path: source for path, source in files.items()
+                 if path in originals and covered(path) and not privacy_flags({path: source})}
 
     def compare_quote(evidence, *, local_primary=False):
         path, line, quote = evidence.get("path"), evidence.get("line"), evidence.get("quote")
@@ -509,9 +588,12 @@ def compare_evidence(report: dict, snapshot) -> dict:
         "audit_id": report.get("audit_id"), "repository": repository,
         "original_commit": original_commit, "current_commit": current_commit,
         "original_scope": original_scope, "current_scope": current_scope,
+        **({"source_comparison": _compare_sources(originals, files)} if originals is not None else {}),
         "coverage": {"submitted": sorted(path for path in files if covered(path)),
                      "skipped": dict(sorted(skipped.items()))},
         "limitations": [
+            *(["Os hashes cobrem apenas os arquivos originais disponíveis e autorizados em HEAD. "
+               "Indisponibilidade não confirma remoção."] if originals is not None else []),
             "A comparação verifica apenas a presença literal no snapshot fornecido, sem executar o alvo.",
             "Evidência alterada ou fora da cobertura não demonstra correção da hipótese.",
             "Ocorrências repetidas impedem associar a citação a uma única localização.",

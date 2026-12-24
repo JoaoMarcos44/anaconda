@@ -1,0 +1,412 @@
+"""Offline checks for RSI planning and focused candidate boundaries."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness import codex_models, rsi
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.policy import ScopePolicy
+from anaconda_harness.provenance import Reply
+
+
+@pytest.fixture
+def planning(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    plan = SimpleNamespace(
+        root=repo,
+        commit="a" * 40,
+        targets=("pkg/target.py", "pkg/other.py"),
+        neighbors=("pkg/helper.py",),
+        prompt="conteúdo de código que não deve aparecer na prévia",
+        policy=ScopePolicy(allow_send=False),
+        estimated_tokens=123,
+    )
+    prepare = Mock(return_value=plan)
+    monkeypatch.setattr(rsi, "repository_root", lambda _repo: repo)
+    monkeypatch.setattr(rsi.implementation, "prepare", prepare)
+    monkeypatch.setattr(rsi.implementation, "send", Mock(side_effect=AssertionError("envio inesperado")))
+    monkeypatch.setattr(rsi, "execute_cycle", Mock(side_effect=AssertionError("execução inesperada")))
+    monkeypatch.setattr(rsi, "record", Mock(side_effect=AssertionError("diário inesperado")))
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("confirmação inesperada")))
+    return repo, tmp_path / "profile", prepare, plan
+
+
+@pytest.mark.parametrize("action, flag", [("ciclo", "--previa"), ("cycle", "--preview")])
+def test_preview_reports_focused_plan_without_side_effects(planning, capsys, action, flag):
+    repo, profile, prepare, plan = planning
+    result = rsi.main_cli([action, "--repo", str(repo), "--scope", "pkg", "--ledger-dir", str(profile),
+                           flag, "--alvo", "pkg/target.py", "--target", "pkg/other.py", "--model", "model-x"])
+    output = capsys.readouterr().out
+    assert result == 0
+    assert all(item in output for item in ("pkg/target.py", "pkg/other.py", "pkg/helper.py", "read-only",
+                                           plan.commit, "model-x", "123", "blocked"))
+    assert "Local RSI cycle preview" in output and "Nothing was sent or executed." in output
+    assert plan.prompt not in output
+    assert prepare.call_args.kwargs == {"target_paths": ("pkg/target.py", "pkg/other.py"), "preview": True}
+    assert not profile.exists()
+    rsi.implementation.send.assert_not_called()
+    rsi.execute_cycle.assert_not_called()
+    rsi.record.assert_not_called()
+
+
+def test_local_cycle_help_explains_english_options(capsys):
+    with pytest.raises(SystemExit) as exit_code:
+        rsi.main_cli(["cycle", "--help"])
+    assert exit_code.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    for term in ("--preview", "--target", "production file", "reasoning level", "without submitting"):
+        assert term in help_text
+    assert "gpt-6.3-astra" in help_text and "persistent" in help_text
+
+
+@pytest.mark.parametrize("missing", ["repo", "scope"])
+def test_preview_requires_repo_and_scope(planning, missing):
+    repo, _, prepare, _ = planning
+    args = ["ciclo", "--preview"]
+    if missing != "repo":
+        args += ["--repo", str(repo)]
+    if missing != "scope":
+        args += ["--scope", "pkg"]
+    assert rsi.main_cli(args) != 0
+    prepare.assert_not_called()
+
+
+def test_rsi_accepts_windows_relative_selection(planning):
+    repo, _, prepare, plan = planning
+    plan.targets = ("pkg/target.py",)
+    assert rsi.main_cli(["ciclo", "--previa", "--repo", str(repo), "--scope", r".\pkg",
+                         "--alvo", r".\pkg\target.py"]) == 0
+    assert prepare.call_args.args[1] == "pkg"
+    assert prepare.call_args.kwargs["target_paths"] == ("pkg/target.py",)
+
+
+def test_rsi_inventory_preserves_utf8_names_without_including_directories(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"src/cálculo.py": "VALUE = 1\n", "src/loja antiga.py": "VALUE = 2\n"}, "loja")
+    assert rsi._inventory(repo, rsi._head(repo)) == {"src/cálculo.py", "src/loja antiga.py"}
+
+
+def test_rsi_inventory_reads_the_whole_tree_beyond_the_command_output_limit(tmp_path):
+    from anaconda_harness.sandbox_git import OUTPUT_LIMIT
+
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"modulo.py": "VALUE = 1\n"}, "base")
+    blob = rsi._git(repo, ["rev-parse", "HEAD:modulo.py"]).output.strip()
+    # A large Git tree can share one blob. No need to create the working files.
+    paths = [f"modulo_{n:05d}_para_verificar_a_selecao_de_arquivos.py" for n in range(1500)]
+    assert len("\n".join(paths)) > OUTPUT_LIMIT
+    entries = "".join(f"100644 blob {blob}\t{path}\0" for path in paths)
+    tree = rsi._git(repo, ["mktree", "-z"], entries.encode("utf-8"))
+    assert tree.code == 0
+    assert rsi._inventory(repo, tree.output.strip()) == set(paths)
+
+
+@pytest.mark.parametrize("target", ["tests/test_old.py", "pkg/tests/example.py", "pkg/test_unit.py"])
+def test_explicit_targets_must_be_production_files(planning, target):
+    repo, _, prepare, _ = planning
+    assert rsi.main_cli(["cycle", "--repo", str(repo), "--scope", "pkg", "--preview", "--target", target]) != 0
+    prepare.assert_not_called()
+
+
+def test_preview_verifies_optional_seal_and_rejects_overlap(planning, tmp_path):
+    repo, _, prepare, _ = planning
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    (dev / "case.txt").write_text("fixture", encoding="utf-8")
+    base = ["ciclo", "--preview", "--repo", str(repo), "--scope", "pkg", "--dev-set"]
+    assert rsi.main_cli([*base, str(dev)]) != 0
+    prepare.assert_not_called()
+    rsi.seal_dataset(dev)
+    assert rsi.main_cli([*base, str(dev)]) == 0
+    assert prepare.call_count == 1
+    inside = repo / "dev"
+    inside.mkdir()
+    rsi.seal_dataset(inside)
+    assert rsi.main_cli([*base, str(inside)]) != 0
+    assert rsi.main_cli([*base, str(tmp_path)]) != 0
+    assert prepare.call_count == 1
+
+
+@pytest.mark.parametrize("field", ["max_cost_usd", "timeout_s", "max_cycles", "max_tokens"])
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+def test_budget_rejects_nonfinite_values(field, number):
+    values = dict(max_cycles=1, max_tokens=100, max_cost_usd=1.0, timeout_s=60.0)
+    values[field] = number
+    with pytest.raises(ValueError):
+        rsi.Budget(**values)
+
+
+@pytest.mark.parametrize("flag", ["--max-cost", "--deadline", "--usd-per-mtok"])
+@pytest.mark.parametrize("number", ["nan", "inf", "-inf"])
+def test_preview_rejects_nonfinite_budget_before_preparation(planning, flag, number):
+    repo, _, prepare, _ = planning
+    assert rsi.main_cli(["cycle", "--repo", str(repo), "--scope", "pkg", "--preview", f"{flag}={number}"]) != 0
+    prepare.assert_not_called()
+
+
+@pytest.mark.parametrize("options", [["--model", "modelo inválido"], ["--model", ""],
+                                     ["--provider", "claude-code", "--blue"]])
+def test_invalid_model_or_provider_fails_before_planning(planning, options):
+    repo, _, prepare, _ = planning
+    assert rsi.main_cli(["ciclo", "--repo", str(repo), "--scope", "pkg", "--previa", *options]) != 0
+    prepare.assert_not_called()
+
+
+def test_generator_passes_the_same_focused_targets_to_preparation(monkeypatch, tmp_path):
+    plan = SimpleNamespace(prompt="pedido", estimated_tokens=123, commit="a" * 40,
+                           targets=("pkg/target.py",))
+    prepare = Mock(return_value=plan)
+    monkeypatch.setattr(rsi.implementation, "prepare", prepare)
+    monkeypatch.setattr(rsi.implementation, "send", lambda *_: Reply("sem patch", {}, {}))
+    generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="m",
+                                            target_paths=("pkg/target.py",), expected_commit=plan.commit)
+    generate("pedido")
+    assert prepare.call_args.kwargs["target_paths"] == ("pkg/target.py",)
+
+
+@pytest.mark.parametrize("commit, targets", [("b" * 40, ("pkg/target.py",)),
+                                             ("a" * 40, ("pkg/other.py",))])
+def test_generator_rejects_changed_commit_or_targets_before_send(monkeypatch, tmp_path, commit, targets):
+    plan = SimpleNamespace(prompt="pedido", estimated_tokens=123, commit=commit, targets=targets)
+    monkeypatch.setattr(rsi.implementation, "prepare", Mock(return_value=plan))
+    send = Mock(side_effect=AssertionError("envio inesperado"))
+    monkeypatch.setattr(rsi.implementation, "send", send)
+    generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="m",
+                                            target_paths=("pkg/target.py",), expected_commit="a" * 40)
+    with pytest.raises(ValueError):
+        generate("pedido")
+    send.assert_not_called()
+
+
+def test_generator_rejects_changed_unfocused_selection_before_send(monkeypatch, tmp_path):
+    plan = SimpleNamespace(prompt="pedido", estimated_tokens=123, commit="a" * 40, targets=("pkg/other.py",))
+    monkeypatch.setattr(rsi.implementation, "prepare", Mock(return_value=plan))
+    send = Mock(side_effect=AssertionError("envio inesperado"))
+    monkeypatch.setattr(rsi.implementation, "send", send)
+    generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="m",
+                                            expected_commit=plan.commit, expected_targets=("pkg/target.py",))
+    with pytest.raises(ValueError):
+        generate("pedido")
+    send.assert_not_called()
+
+
+def test_preview_rejects_unrequested_files_in_focused_selection(planning):
+    repo, _, prepare, _ = planning
+    assert rsi.main_cli(["cycle", "--repo", str(repo), "--scope", "pkg", "--preview",
+                         "--target", "pkg/target.py"]) != 0
+    prepare.assert_called_once()
+
+
+def test_real_cycle_passes_estimated_targets_and_commit_to_execution(planning, monkeypatch):
+    repo, profile, prepare, plan = planning
+    plan.policy = ScopePolicy()
+    plan.targets = ("pkg/target.py",)
+    dev = repo.parent / "dev"
+    dev.mkdir()
+    (dev / "case.txt").write_text("fixture", encoding="utf-8")
+    rsi.seal_dataset(dev)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "RSI")
+    report = rsi.Report(rsi.Metrics(1, 1.0, 1.0, 1), (), "max_ciclos", 0, 0.0)
+    execute = Mock(return_value=report)
+    monkeypatch.setattr(rsi, "execute_cycle", execute)
+    assert rsi.main_cli(["ciclo", "--repo", str(repo), "--scope", "pkg", "--dev-set", str(dev),
+                         "--ledger-dir", str(profile), "--authorized", "--target", "pkg/target.py"]) == 0
+    assert prepare.call_args.kwargs["target_paths"] == ("pkg/target.py",)
+    assert execute.call_args.kwargs["target_paths"] == plan.targets
+    assert execute.call_args.kwargs["expected_commit"] == plan.commit
+
+
+def _edit(path):
+    return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            "@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n")
+
+
+def _new(path):
+    return (f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+            "@@ -0,0 +1 @@\n+VALUE = 2\n")
+
+
+@pytest.mark.parametrize("diff", [_edit("pkg/other.py"), _new("pkg/new.py"),
+                                  _new("pkg/test_new.py"), _edit("tests/test_old.py")])
+def test_focused_candidate_rejects_other_files_before_review_or_execution(diff, monkeypatch):
+    approve = Mock(side_effect=AssertionError("revisão inesperada"))
+    monkeypatch.setattr(rsi, "with_worktree", Mock(side_effect=AssertionError("execução inesperada")))
+    reasons, metrics = rsi._candidate(None, diff, {"pkg/target.py", "pkg/other.py", "tests/test_old.py"},
+                                      ScopePolicy(), approve, target_paths=("pkg/target.py",))
+    assert reasons and metrics is None
+    approve.assert_not_called()
+
+
+def test_focused_candidate_allows_new_test_to_reach_review(monkeypatch):
+    approve = Mock(return_value=False)
+    monkeypatch.setattr(rsi, "with_worktree", Mock(side_effect=AssertionError("execução inesperada")))
+    diff = _edit("pkg/target.py") + _new("tests/test_new_focus.py")
+    reasons, metrics = rsi._candidate(None, diff, {"pkg/target.py", "tests/test_old.py"}, ScopePolicy(),
+                                      approve, target_paths=("pkg/target.py",))
+    assert reasons == [rsi.REVIEW_REJECTED] and metrics is None
+    approve.assert_called_once()
+
+
+def test_focused_cycle_rejects_candidate_before_review(tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"pkg/target.py": "VALUE = 1\n", "pkg/other.py": "VALUE = 1\n",
+                              "tests/test_old.py": "VALUE = 1\n",
+                              "benchmarks/ab_contexto.py": "VALUE = 1\n"}, "fixture")
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    (dev / "case.txt").write_text("fixture", encoding="utf-8")
+    rsi.seal_dataset(dev)
+    arm = {"casos": 1, "completos": 1, "recall_essenciais_medio": 1.0,
+           "precisao_relevantes_media": 1.0, "bytes_total": 1, "falhas": 0}
+    case = {"completo": True, "recall_essenciais": 1.0, "precisao_relevantes": 1.0, "bytes": 1}
+    evaluate = Mock(return_value={"agregados": {"geral": {"anaconda": arm}},
+                                  "casos": [{"bracos": {"anaconda": case}}]})
+    approve = Mock(side_effect=AssertionError("revisão inesperada"))
+    result = rsi.execute_cycle(repo, dev, generate_patch=lambda _: rsi.Proposal(_edit("pkg/other.py")),
+                               evaluate=evaluate, approve_patch=approve, budget=rsi.Budget(1, 1000, 1.0, 60.0),
+                               data_dir=tmp_path / "profile", target_paths=("pkg/target.py",))
+    assert result.cycles[0].state == "REJEITADO"
+    assert evaluate.call_count == 1
+    approve.assert_not_called()
+
+
+@pytest.mark.parametrize("action, flag", [("ciclo", "--esforco"), ("cycle", "--effort")])
+def test_preview_validates_and_displays_effort_without_sending(planning, monkeypatch, capsys, action, flag):
+    repo, _, prepare, _ = planning
+    validate = Mock()
+    monkeypatch.setattr(codex_models, "validate_effort", validate, raising=False)
+    assert rsi.main_cli([action, "--repo", str(repo), "--scope", "pkg", "--preview", "--provider", "codex",
+                         "--model", "gpt-6.3-astra", flag, "persistent", "--prazo", "45"]) == 0
+    output = capsys.readouterr().out.casefold()
+    assert "persistent" in output and "more tokens" in output and "budget" in output and "45" in output
+    validate.assert_called_once_with("codex", "gpt-6.3-astra", "persistent")
+    prepare.assert_called_once()
+    rsi.implementation.send.assert_not_called()
+    rsi.execute_cycle.assert_not_called()
+
+
+@pytest.mark.parametrize("provider, model", [("codex", "gpt-6.2"), ("claude-code", "claude-test")])
+def test_invalid_effort_is_rejected_before_preparation(planning, monkeypatch, provider, model):
+    repo, _, prepare, _ = planning
+    validate = Mock(side_effect=ValueError("esforço incompatível"))
+    monkeypatch.setattr(codex_models, "validate_effort", validate, raising=False)
+    assert rsi.main_cli(["cycle", "--repo", str(repo), "--scope", "pkg", "--preview", "--provider", provider,
+                         "--model", model, "--effort", "persistent"]) != 0
+    validate.assert_called_once_with(provider, model, "persistent")
+    prepare.assert_not_called()
+
+
+@pytest.mark.parametrize("provider, model, effort, allowed", [
+    ("codex", "gpt-6.3-astra", "persistent", True),
+    ("codex", "gpt-6.2", "persistent", False),
+    ("codex", "gpt-6.2", "high", True),
+    ("codex", "gpt-6.3-astra", "invalid", False),
+    ("claude-code", "claude-test", "high", False),
+])
+def test_preview_uses_real_local_effort_validator(planning, monkeypatch, provider, model, effort, allowed):
+    repo, _, prepare, _ = planning
+    monkeypatch.setattr(codex_models, "catalog", Mock(side_effect=AssertionError("consulta inesperada")))
+    code = rsi.main_cli(["cycle", "--repo", str(repo), "--scope", "pkg", "--preview", "--provider", provider,
+                         "--model", model, "--effort", effort])
+    assert (code == 0) is allowed
+    assert prepare.call_count == int(allowed)
+    codex_models.catalog.assert_not_called()
+
+
+@pytest.mark.parametrize("effort", [None, "persistent"])
+def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(planning, monkeypatch, effort):
+    repo, profile, _, plan = planning
+    plan.policy = ScopePolicy()
+    dev = repo.parent / "dev"
+    dev.mkdir()
+    (dev / "case.txt").write_text("fixture", encoding="utf-8")
+    rsi.seal_dataset(dev)
+    events = []
+    validate = Mock()
+    monkeypatch.setattr(codex_models, "validate_effort", validate, raising=False)
+    monkeypatch.setattr("builtins.input", lambda _prompt: events.append("aceite") or "RSI")
+    clock = Mock(side_effect=lambda: events.append("relógio") or 100.0)
+    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=clock))
+    generator = Mock(return_value=Mock())
+    monkeypatch.setattr(rsi, "implementation_generator", generator)
+    report = rsi.Report(rsi.Metrics(1, 1.0, 1.0, 1), (), "max_ciclos", 0, 0.0)
+    monkeypatch.setattr(rsi, "execute_cycle", Mock(return_value=report))
+    args = ["cycle", "--repo", str(repo), "--scope", "pkg", "--dev-set", str(dev), "--authorized",
+            "--ledger-dir", str(profile), "--provider", "codex", "--model", "gpt-6.3-astra", "--deadline", "45"]
+    if effort:
+        args += ["--effort", effort]
+    assert rsi.main_cli(args) == 0
+    kwargs = generator.call_args.kwargs
+    if effort:
+        validate.assert_called_once_with("codex", "gpt-6.3-astra", effort)
+        assert kwargs["effort"] == effort and kwargs["deadline"] == 145.0
+        clock.assert_called_once_with()
+        assert events == ["aceite", "relógio"]
+    else:
+        validate.assert_not_called()
+        clock.assert_not_called()
+        assert "effort" not in kwargs and "deadline" not in kwargs
+
+
+def test_generator_passes_effort_and_deadline_to_send(monkeypatch, tmp_path):
+    plan = SimpleNamespace(prompt="pedido", estimated_tokens=123)
+    monkeypatch.setattr(rsi.implementation, "prepare", Mock(return_value=plan))
+    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: 50.0))
+    send = Mock(return_value=Reply("sem patch", {}, {}))
+    monkeypatch.setattr(rsi.implementation, "send", send)
+    generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
+                                            effort="persistent", deadline=60.0)
+    generate("pedido")
+    send.assert_called_once_with("pedido", "codex", "gpt-6.3-astra", False, effort="persistent", deadline=60.0)
+
+
+def test_generator_does_not_send_if_preparation_consumes_deadline(monkeypatch, tmp_path):
+    now = [50.0]
+    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def prepare(*_args, **_kwargs):
+        now[0] = 60.0
+        return SimpleNamespace(prompt="pedido", estimated_tokens=123)
+
+    monkeypatch.setattr(rsi.implementation, "prepare", prepare)
+    send = Mock(side_effect=AssertionError("envio fora do prazo"))
+    monkeypatch.setattr(rsi.implementation, "send", send)
+    generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
+                                            effort="persistent", deadline=60.0)
+    with pytest.raises(ValueError, match="prazo"):
+        generate("pedido")
+    send.assert_not_called()
+
+
+def test_generator_does_not_prepare_if_deadline_already_expired(monkeypatch, tmp_path):
+    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: 60.0))
+    prepare = Mock(side_effect=AssertionError("preparação fora do prazo"))
+    monkeypatch.setattr(rsi.implementation, "prepare", prepare)
+    generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
+                                            effort="persistent", deadline=60.0)
+    with pytest.raises(ValueError, match="prazo"):
+        generate("pedido")
+    prepare.assert_not_called()
+
+
+def test_generator_requires_finite_deadline_when_effort_is_requested(monkeypatch, tmp_path):
+    send = Mock(side_effect=AssertionError("envio sem prazo"))
+    monkeypatch.setattr(rsi.implementation, "send", send)
+    for deadline in (None, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="prazo"):
+            generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex",
+                                                    model="gpt-6.3-astra", effort="persistent", deadline=deadline)
+            generate("pedido")
+    send.assert_not_called()
+
+
+def test_generator_without_effort_keeps_legacy_send_call(monkeypatch, tmp_path):
+    monkeypatch.setattr(rsi.implementation, "prepare", Mock(return_value=SimpleNamespace(prompt="p", estimated_tokens=1)))
+    send = Mock(return_value=Reply("sem patch", {}, {}))
+    monkeypatch.setattr(rsi.implementation, "send", send)
+    rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="m")("pedido")
+    send.assert_called_once_with("p", "codex", "m", False)

@@ -1,11 +1,12 @@
 """SARIF 2.1.0 export of ANACONDA's local AST results."""
 from urllib.parse import quote
 
+from .integrity import LOCAL_METHODS
 from .static_rules import BY_ID
 
 
 def export(report):
-    if report.get("method") != "static_ast":
+    if report.get("method") not in LOCAL_METHODS:
         raise ValueError("O formato SARIF exige um relatório do analisador AST.")
     rules = [BY_ID[i] for i in report["rule_ids"] if i in BY_ID]
     results = []

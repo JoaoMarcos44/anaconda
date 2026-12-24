@@ -3,10 +3,45 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import sysconfig
 import time
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
+
+
+def _local_entry(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return not stat.S_ISLNK(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
+
+
+def _local_language_pack(package):
+    bindings = package / "bindings"
+    if not _local_entry(bindings) or not bindings.is_dir():
+        return False
+    initializer = bindings / "__init__.py"
+    if not _local_entry(initializer) or not initializer.is_file():
+        return False
+    has_native = False
+    for entry in bindings.iterdir():
+        if not _local_entry(entry):
+            return False
+        if entry.name == "__init__.py":
+            continue
+        if entry.name == "__pycache__":
+            if not entry.is_dir() or any(not _local_entry(child) or not child.is_file() for child in entry.iterdir()):
+                return False
+            continue
+        if not entry.is_file() or entry.suffix.casefold() in {".py", ".pyc"}:
+            return False
+        has_native |= any(
+            entry.name.endswith(suffix) and entry.name[:-len(suffix)].isidentifier() for suffix in EXTENSION_SUFFIXES
+        )
+    return has_native
 
 
 def _parser_path(repo, grammar="tree_sitter_typescript"):
@@ -20,9 +55,14 @@ def _parser_path(repo, grammar="tree_sitter_typescript"):
             package = root / module
             if repo.is_relative_to(package):
                 break
-            if not (package / "__init__.py").is_file() or package.resolve() != package or any(
-                entry.resolve() != entry for entry in package.iterdir()
+            initializer = package / "__init__.py"
+            if not _local_entry(package) or not _local_entry(initializer) or not initializer.is_file() or (
+                package.resolve() != package
+            ) or any(
+                not _local_entry(entry) or entry.resolve() != entry for entry in package.iterdir()
             ):
+                break
+            if module == "tree_sitter_language_pack" and not _local_language_pack(package):
                 break
         else:
             return str(root)

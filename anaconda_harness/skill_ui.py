@@ -1,0 +1,193 @@
+"""A local guide to the built-in review focuses and the actions users can run immediately."""
+from __future__ import annotations
+
+from .commands import COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, command_name, shown_param
+from .review import SKILLS
+from .theme import Block, Field, Line, Spans, Title, emit
+
+
+_EXAMPLES = {
+    "context-builder": "Which files and tests explain how the order total is calculated?",
+    "threat-modeling": "Which parts of checkout handle customer data?",
+    "security-invariants": "Which checks keep the invoice total nonnegative?",
+    "code-review": "Which tests should cover the empty input case?",
+    "permission-audit": "Who can approve a refund under the documented rules?",
+    "data-isolation": "How does the report keep each customer's orders separate?",
+    "path-validation": "How does the exporter choose the approved output folder?",
+    "redirect-credentials": "Do the redacted logs match our redirect policy?",
+    "evidence-review": "Which lines support the conclusion in this report?",
+    "paired-evidence": "How do these two test results compare with the expected outcomes?",
+    "false-positive-check": "Does an earlier validation already handle empty orders?",
+    "regression-review": "Which rounding cases should stay unchanged after this patch?",
+    "responsible-disclosure": "Draft a maintainer note about the rounding error and its fix.",
+}
+
+
+def _entry(command: str, purpose: str) -> Spans:
+    return Spans((("", "  "), ("brand", command), ("muted", " --- "), ("", purpose)), hang=4)
+
+
+def show_tutorial(active: str | None = None) -> None:
+    emit(
+        Title("Skill tutorial"),
+        Field("Active focus", active or "general"),
+        _entry("anaconda --console", "Run this in your shell to use the commands below."),
+        _entry("/skill", COMMANDS["/skill"][1]),
+        _entry("/skill code-review", "Select code review. You can also type /code-review."),
+        _entry("/skill off", "Return to general assistance."),
+        _entry("/help code-review", "Read an example without changing the focus."),
+        _entry("/ask TEXT", "Send a question to the selected provider."),
+        Line("Changing the focus starts a new chat. Selecting a focus sends nothing.", "muted"),
+        Line(f"Try /code-review, then ask “{_EXAMPLES['code-review']}”"),
+        Line("Replace TEXT with your request and PATCH_ID with a proposal ID.", "muted"),
+        Title("Review focuses", level=2),
+        Line("Use one shortcut or /skill NAME for your next questions and reviews."),
+        *(_entry(command, SKILL_HINTS[name]) for command, name in FOCUS_COMMANDS.items()),
+        Title("Manage context", level=2),
+        _entry("/context-window", "Show local usage, estimated tokens and model limits."),
+        _entry("/budget tokens TEXT", "Preview your question and token estimate locally."),
+        _entry("/compact preview", "Check the savings without changing the chat."),
+        _entry("/compact", "Shorten old turns locally and keep the latest turn in full."),
+        _entry("/compact keep 2", "Keep two full turns. Older excerpts may omit details."),
+        _entry("/clear keep 0", "Remove all turns and excerpts while keeping the Git context."),
+        _entry("/clear", "Clear the chat and cached context."),
+        Title("Choose a Codex model", level=2),
+        _entry("/provider", "Check the current client's chat and formal review support."),
+        _entry("/login sign-in", "Sign in to ChatGPT with the Codex CLI."),
+        _entry("/models", "List models and reasoning levels for your ChatGPT login."),
+        _entry("/model 1", "Select the first listed model. Changing models starts a new chat."),
+        _entry("/help effort", "Learn when to use persistent and how to reset it."),
+        Title("Work with a repository", level=2),
+        _entry("/analyze", "Inspect committed source files locally."),
+        _entry("/forensics --language=Rust", "Limit local source analysis to Rust."),
+        _entry("/search defs:total", "Find declarations named total in the current scope."),
+        _entry("/help history", "Learn how to open a saved analysis and verify its evidence."),
+        _entry("/create --preview shop", "Preview a Python project without writing files."),
+        _entry("/implement --preview TEXT", "Preview a patch request for your task locally."),
+        _entry("/patches PATCH_ID", "Inspect a patch and its recorded test results."),
+        _entry("/test PATCH_ID", "Run a reviewed patch in a disposable copy."),
+        _entry("/apply PATCH_ID", "Repeat the tests and apply the patch if they pass."),
+        Title("Get help", level=2),
+        _entry("/help", "Browse the full command list."),
+        _entry("/help keys", "Learn keyboard shortcuts and accessibility settings."),
+        Line("Type / and press Tab to see commands and their descriptions.", "muted"),
+    )
+
+
+def show_focus(name: str) -> None:
+    emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
+         Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."),
+         Title("Example question", level=2),
+         Spans((("brand", "/ask"), ("", " " + _EXAMPLES[name])), hang=2),
+         Line("Opening help is local. Running /ask sends your question to the selected provider.", "muted"))
+
+
+_HEADINGS = {
+    "/ajuda": "Chat and context",
+    "/repo": "Repository and local analysis",
+    "/plano": "Reviews and models",
+    "/lentes": "Review categories",
+    "/criar": "Software development",
+    "/casos": "Investigations",
+    "/tentativas": "Evidence and session history",
+}
+
+
+def _usage(key: str) -> Spans:
+    syntax, purpose = ENGLISH_HELP[key]
+    return _entry(f"{key} {syntax}".rstrip(), purpose)
+
+
+def show_help(topic: str, active: str | None) -> None:
+    key = "/" + topic.strip().removeprefix("/").casefold()
+    if key in FOCUS_COMMANDS:
+        show_focus(FOCUS_COMMANDS[key])
+    elif key in {"/skill", "/skills"}:
+        show_tutorial(active)
+    elif key == "/keys":
+        emit(Title("Keyboard shortcuts and accessibility"),
+             _entry("Tab", "Complete a command or show matching choices."),
+             _entry("Up / Down", "Recall recent commands."),
+             _entry("Ctrl+C", "Clear the current line or cancel the operation."),
+             _entry("Ctrl+D", "Exit on an empty line. You can also press Ctrl+C twice."),
+             _entry("Ctrl+L", "Clear the screen without clearing the chat."),
+             _entry("NO_COLOR=1", "Disable colors."),
+             _entry("ANACONDA_REDUCED_MOTION=1", "Disable animations."))
+    elif key in {"/", "/english"}:
+        blocks: list[Block] = [
+            Title("Session commands"),
+            Line("Open /skill for a tutorial. Use /help COMMAND for details or /help keys for keyboard shortcuts."),
+            Line("In the shell, omit the slash. Try anaconda read src/shop.py."),
+        ]
+        for group in COMMAND_GROUPS.values():
+            blocks.append(Title(_HEADINGS[group[0]], level=2))
+            for name in group:
+                blocks.extend(_usage(alias) for alias in ENGLISH_HELP if command_name(alias) == name)
+        emit(*blocks)
+    else:
+        original = key
+        if key not in ENGLISH_HELP:
+            key = next((alias for alias in ENGLISH_HELP if command_name(alias) == command_name(key)), "")
+        if not key:
+            raise ValueError("Unknown help topic. Use /help for commands or /skill for the skill tutorial.")
+        emit(_usage(key))
+        if original in COMMANDS and original != key:
+            emit(Line(f"Also accepted as {original} {shown_param(original)}".rstrip(), "muted"))
+        if key == "/compact":
+            emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
+                 _entry("/compact keep 2", "Keep two recent turns in full. Older excerpts can omit details."),
+                 Line("The default is one full turn. Choose 0 to 8. Git sources stay unchanged."))
+        if key in {"/window", "/context-window"}:
+            emit(Line("The local limit uses UTF-8 bytes. Use /models to load advertised token limits."),
+                 _entry("/budget tokens TEXT", "Estimate your next request before sending it."),
+                 _entry("/compact preview", "See how many bytes you could save in chat history."))
+        if key == "/budget":
+            emit(_entry("/budget tokens Which tests cover empty orders?", "Preview token use locally."),
+                 Line("Changing the byte limit starts a new chat. A preview keeps your current chat.", "muted"))
+        if key == "/context":
+            emit(_entry("/context off", "Stop including Git sources in your questions."),
+                 Line("Changing this setting starts a new chat. Use /context-window to check space.", "muted"))
+        if key == "/clear":
+            emit(_entry("/clear keep 2", "Keep the two latest full turns and the Git context."),
+                 _entry("/clear keep 0", "Remove all turns and excerpts but keep the Git context."),
+                 Line("Use keep in the interactive console. It always discards compacted excerpts.", "muted"))
+        if key in {"/provider", "/audit"}:
+            emit(_entry("/provider", "Check chat and formal review support without contacting a provider."),
+                 Line("Formal reviews require verified model identity. Codex supports chat and patch requests, "
+                      "but its current output cannot confirm the model used for a formal review."),
+                 Line("Claude Code supports formal reviews when the response confirms the requested model."),
+                 Line("Switching providers starts a new chat and resets model and effort settings.", "muted"))
+        if key in {"/model", "/models"}:
+            emit(_entry("/model 1", "Select a model by its number in the latest list. Changing models starts a new chat."),
+                 _entry("/context-window", "See the selected model's window when the catalog reports it."),
+                 Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
+        if key == "/effort":
+            emit(_entry("/model gpt-6.3-astra persistent", "Use persistent only if the Codex catalog lists it for this model."),
+                 _entry("/effort auto", "Return to the Codex default without starting a new chat."),
+                 Line("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "muted"))
+        if key == "/forensics":
+            emit(_entry("/forensics --language=Java", "Inspect committed Java sources."),
+                 _entry("/forensics --language=Rust", "Inspect committed Rust sources."),
+                 Line("ANACONDA reads source files without running the project. It skips compiled binaries.", "muted"),
+                 Line("Some languages support structured parsing. Others have text inspection only.", "muted"))
+        if key in {"/history", "/report", "/integrity", "/findings"}:
+            if key != "/history":
+                emit(_usage("/history"))
+            emit(_entry("/report AUDIT_ID", "Open a saved analysis. Replace AUDIT_ID with an ID from history."),
+                 _entry("/integrity AUDIT_ID", "Check the evidence seal for that analysis."),
+                 Line("In the shell, use anaconda history, then anaconda report AUDIT_ID.", "muted"))
+        if key == "/create":
+            emit(_entry("/create --preview shop", "List the files without creating them."),
+                 _entry("/create shop", "Create the project and select its initial commit."),
+                 _entry("/implement --preview --target=shop/app.py Sum integer arguments",
+                        "Check the first change locally."),
+                 Line("Choose a new folder name. Existing projects cannot be overwritten.", "muted"))
+        if key == "/implement":
+            emit(_entry("/implement --preview Handle empty orders", "Check the patch request locally before sending it."),
+                 _entry("/patches PATCH_ID", "Read the proposed diff and review the tests."),
+                 _entry("/test PATCH_ID", "Run reviewed tests in a disposable copy. Only run code you trust."),
+                 _entry("/apply PATCH_ID", "Repeat the tests and apply the changes if they pass."),
+                 _entry("/implement --preview --repair=PATCH_ID TEXT",
+                        "Preview a repair when a new test failed on both the base and the proposed change."),
+                 Line("Remove --preview to request a patch. Replace PATCH_ID with the proposal's ID.", "muted"),
+                 Line("To test or apply in the console, type yes and then the exact short patch ID.", "muted"))

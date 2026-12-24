@@ -1,17 +1,24 @@
 """Prepare and validate a patch, then apply it after human review."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass, replace
 import hashlib
+import keyword
 from pathlib import Path
+import posixpath
 import re
 import sys
+import time
+from typing import TypedDict
+import unicodedata
 
-from . import claude_code, codex
+from . import claude_code, codex, engineering_context, snapshot
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
+from .ledger_patches import record_verification
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
-from .patching import Limits, Validation, applied_reasons, validate_patch
+from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
 from .review import validate_settings
@@ -22,9 +29,23 @@ from .snapshot import _repository_location, inventory, read_inventory, repositor
 TEST_TIMEOUT_S = 300.0
 BYTES_PER_TOKEN = 4  # Rough cost estimate before submission.
 RECORD_OUTPUT_LIMIT = 4000
-_TEST_TARGET = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*(?:::[A-Za-z0-9_\[\]-]+)*\Z")
 _ID = re.compile(r"patch_[0-9a-f]{32}\Z")
 _SHORT = re.compile(r"[0-9a-f]{8}\Z")
+
+
+class _SendOptions(TypedDict, total=False):
+    effort: str
+    deadline: float
+
+
+@dataclass(frozen=True)
+class Repair:
+    patch_id: str
+    diff: str
+    targets: tuple[str, ...]
+    modules: tuple[str, ...]
+    new_tests: tuple[str, ...]
+    extra_tests: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -39,6 +60,12 @@ class Preparation:
     tests: tuple[str, ...]
     location: Path
     mapping: tuple[str, ...]
+    new_files: tuple[str, ...] = ()
+    neighbors: tuple[str, ...] = ()
+    suggested_tests: tuple[str, ...] = ()
+    preview: bool = False
+    new_project: bool = False
+    repair: Repair | None = None
 
     @property
     def bytes(self) -> int:
@@ -67,47 +94,224 @@ def short_id(patch_id: str) -> str:
     return patch_id[len("patch_"):len("patch_") + 8]
 
 
+def option_path(path: str) -> str:
+    """Translate shell separators without resolving parent segments or absolute paths."""
+    path = path.replace("\\", "/")
+    return "." if path == "./" else path.removeprefix("./")
+
+
 def _test_targets(tests) -> tuple[str, ...]:
     for target in tests:
-        path = target.partition("::")[0]
-        if not _TEST_TARGET.match(target) or ".." in path.split("/"):
+        if not engineering_context.valid_test_target(target):
             raise ValueError(f"Alvo de teste inválido: {target[:80]!r}. Use caminhos relativos do repositório.")
     return tuple(dict.fromkeys(tests))
 
 
+def _paths(paths, name: str) -> tuple[str, ...]:
+    if (not isinstance(paths, (list, tuple)) or not all(isinstance(path, str) and path for path in paths)
+            or len(set(paths)) != len(paths)):
+        raise ValueError(f"{name} deve conter caminhos distintos do repositório.")
+    return tuple(paths)
+
+
+def _same_test_path(target: str, path: str) -> bool:
+    target = posixpath.normpath(target.partition("::")[0])
+    return target.casefold() == path.casefold() or target.upper() == path.upper()
+
+
+def _module_names(paths: tuple[str, ...], *, existing: tuple[str, ...] = (),
+                  required_targets: int = 0) -> tuple[set[str], set[str]]:
+    """Check names and the test slot before touching either a new or an existing repository."""
+    if len(paths) + required_targets >= Limits().max_files:
+        raise ValueError("Módulos novos excedem o limite do patch, que também deve incluir um teste novo.")
+    folded, uppercase = {p.casefold() for p in existing}, {p.upper() for p in existing}
+    for path in paths:
+        parts = path.split("/")
+        name = parts[-1]
+        stem = name[:-3] if name.endswith(".py") else ""
+        invalid_chars = any(char in '<>|?*' or unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in path)
+        reserved = any(re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part)
+                       for part in parts)
+        if (_invalid_path(path) or invalid_chars or reserved or len(parts) < 2
+                or any(part.startswith(".") for part in parts)
+                or not stem.isidentifier() or keyword.iskeyword(stem) or engineering_context.is_test_path(path)
+                or name.casefold() in {"test.py", "conftest.py"} or _protected(path)):
+            raise ValueError(f"Módulo novo inválido ou protegido: {path!r}.")
+        key, upper = path.casefold(), path.upper()
+        if key in folded or upper in uppercase:
+            raise ValueError(f"Módulo novo já existe ou colide com outro caminho: {path!r}.")
+        folded.add(key)
+        uppercase.add(upper)
+    return folded, uppercase
+
+
+def initial_modules(name: str, files: tuple[str, ...], paths: tuple[str, ...]) -> tuple[str, ...]:
+    _module_names(paths, existing=files, required_targets=1)
+    if any(path.rpartition("/")[0] != name for path in paths):
+        raise ValueError(f"Crie os módulos adicionais diretamente em {name}/.")
+    return tuple(sorted(paths))
+
+
+def _new_modules(root: Path, location: Path, index: snapshot.Inventory, policy: ScopePolicy,
+                 paths: tuple[str, ...]) -> tuple[str, ...]:
+    if not paths:
+        return ()
+    folded, uppercase = _module_names(paths)
+    for path in paths:
+        parts = path.split("/")
+        if index.scope != "." and not path.startswith(index.scope + "/"):
+            raise ValueError(f"Módulo novo fora do escopo autorizado: {path!r}.")
+        parent = path.rpartition("/")[0]
+        if not policy.includes(path) or not any(item.startswith(parent + "/") for item in index.entries):
+            raise ValueError(f"Diretório do módulo novo não está autorizado: {path!r}.")
+        candidate = root / path
+        try:
+            resolved = candidate.resolve()
+            parents = (root.joinpath(*parts[:i]) for i in range(1, len(parts)))
+            linked = any(parent.is_symlink() or parent.is_junction() for parent in parents)
+        except (OSError, RuntimeError):
+            raise ValueError(f"Não foi possível verificar o módulo novo: {path!r}.") from None
+        if (not resolved.is_relative_to(location) or linked or not candidate.parent.is_dir()
+                or candidate.exists() or candidate.is_symlink()):
+            raise ValueError(f"Módulo novo já existe ou está fora do diretório autorizado: {path!r}.")
+    # HEAD can contain deleted, filtered or differently cased paths. Retain only the requested names.
+    with closing(snapshot.tree_paths(root, index.commit, include_directories=True)) as names:
+        for name in names:
+            if name.casefold() in folded or name.upper() in uppercase:
+                raise ValueError("Módulo novo já existe ou colide com outro caminho no commit base.")
+    return tuple(sorted(paths))
+
+
+def _focused_sources(index: snapshot.Inventory, selected: tuple[str, ...]) -> tuple[dict[str, str], dict[str, str]]:
+    if any(path not in index.entries for path in selected):
+        raise ValueError("Arquivo-alvo indisponível ou fora do escopo autorizado.")
+    if any(_protected(path) or engineering_context.is_test_path(path) for path in selected):
+        raise ValueError("Um arquivo-alvo não pode ser um teste existente ou arquivo protegido.")
+    if not selected:
+        return {}, {}
+    size = sum(index.entries[path].size for path in selected)
+    if len(selected) > snapshot.MAX_FILES or size > snapshot.MAX_TOTAL_BYTES:
+        raise ValueError("Arquivos-alvo excedem o orçamento de leitura.")
+    targets = read_inventory(index, list(selected)).files
+    if set(targets) != set(selected):
+        raise ValueError("Não foi possível ler todos os arquivos-alvo solicitados.")
+    candidates = engineering_context.dependency_paths(targets, list(index.entries), index.scope)
+    neighbors: list[str] = []
+    for path in candidates:
+        if path not in index.entries or path in targets or path in neighbors:
+            continue
+        entry = index.entries[path]
+        if len(selected) + len(neighbors) >= snapshot.MAX_FILES or size + entry.size > snapshot.MAX_TOTAL_BYTES:
+            continue
+        neighbors.append(path)
+        size += entry.size
+    sources = read_inventory(index, neighbors).files if neighbors else {}
+    return targets, engineering_context.public_signatures(sources)
+
+
+def failed_on_base_and_candidate(outcomes: dict) -> bool:
+    """Only pytest failures or collection errors qualify, never timeouts or interrupted commands."""
+    for key in ("testes_base", "testes"):
+        run = outcomes.get(key)
+        if (not isinstance(run, dict) or run.get("estourou_prazo") is not False
+                or type(run.get("codigo")) is not int or run["codigo"] not in (1, 2)):
+            return False
+    return True
+
+
+def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, overall: snapshot.Inventory,
+                 policy: ScopePolicy) -> Repair:
+    """Recover only a reviewed candidate that failed its tests on this exact base."""
+    previous = patch_record(data_dir, resolve_id(data_dir, reference))
+    outcomes = previous["desfechos"] or {}
+    if (previous["estado"] != "REJEITADO" or not isinstance(outcomes.get("testes_solicitados"), list)
+            or not failed_on_base_and_candidate(outcomes)):
+        raise ValueError("Use --corrigir com um patch REJEITADO após falha do teste novo na base e no candidato.")
+    if previous["commit_base"] != index.commit:
+        raise ValueError("O HEAD mudou desde o teste da proposta. Prepare uma implementação nova.")
+    diff = outcomes.get("diff")
+    if not isinstance(diff, str) or _sha(diff) != previous["diff_sha256"]:
+        raise ValueError("Falha de integridade no diff a corrigir.")
+    validation = validate_patch(diff, overall, policy)
+    if (not validation.accepted or list(validation.files) != previous["arquivos"]
+            or any(index.scope != "." and not path.startswith(index.scope + "/") for path in validation.files)):
+        raise ValueError("O escopo ou a política atual não permite todo o diff anterior, incluindo os testes.")
+    targets = tuple(path for path in validation.files if path in overall.entries)
+    new = tuple(path for path in validation.files if path not in overall.entries)
+    modules = tuple(path for path in new if not _new_test(path))
+    tests = tuple(path for path in new if _new_test(path))
+    if not tests or not (targets or modules) or list(new) != outcomes.get("arquivos_novos"):
+        raise ValueError("O patch a corrigir precisa de código de produção e testes novos identificáveis.")
+    return Repair(previous["id"], diff, targets, modules, tests, _test_targets(outcomes["testes_solicitados"]))
+
+
 def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
-             include_config: bool = False) -> Preparation:
+             include_config: bool = False, target_paths=(), new_files=(), preview: bool = False,
+             repair_id: str | None = None) -> Preparation:
     """Build a prompt from authorized targets at HEAD without sending it."""
     location = _repository_location(repo)
     root = repository_root(location)
     policy = policy_for(data_dir, root)
-    if not policy.allow_send:
+    if type(preview) is not bool:
+        raise ValueError("preview deve ser um booleano.")
+    if not policy.allow_send and not preview:
         raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
     if not policy.includes(scope):
         raise ValueError("O escopo solicitado está fora da política deste repositório.")
     tests = _test_targets(tests)
+    target_paths = _paths(target_paths, "Alvos")
+    new_files = _paths(new_files, "Arquivos novos")
     index = inventory(location, scope, permits=policy.includes, include_config=include_config)
-    targets = read_inventory(index, sorted(index.entries)).files
-    if not targets:
-        raise ValueError("Nenhum arquivo legível no escopo autorizado.")
     overall = inventory(root, ".", permits=policy.includes, include_config=include_config)
     if overall.commit != index.commit:
         raise ValueError("O commit mudou durante a seleção. Repita o pedido.")
-    # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
-    mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
-    prompt = build_request(request, targets, {}, "\n".join(mapping), True)
+    repair = None
+    if repair_id is not None:
+        if tests or target_paths or new_files:
+            raise ValueError("--corrigir reutiliza os alvos e os testes. Não pode ser combinado com --alvo, --novo ou --testes.")
+        repair = _repair_plan(data_dir, repair_id, index, overall, policy)
+        target_paths, new_files, tests = repair.targets, repair.modules, repair.extra_tests
+    focused = bool(target_paths or new_files)
+    if focused:
+        new_files = _new_modules(root, location, index, policy, new_files)
+        if any(_same_test_path(test, path) for test in tests for path in new_files):
+            raise ValueError("Módulo novo de produção não pode ser alvo do pytest.")
+        targets, neighbors = _focused_sources(index, target_paths)
+        mapping: tuple[str, ...] = ()
+        suggestions = engineering_context.suggested_tests((*target_paths, *new_files), list(index.entries))
+    else:
+        targets = read_inventory(index, sorted(index.entries)).files
+        if not targets:
+            raise ValueError("Nenhum arquivo legível no escopo autorizado.")
+        neighbors, suggestions = {}, ()
+        # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
+        mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
+    prompt = build_request(request, targets, neighbors, "\n".join(mapping), True, new_files=new_files,
+                           repair_diff=repair.diff if repair else "")
     return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset(overall.entries),
-                   policy, tests, location, mapping)
+                       policy, tests, location, mapping, new_files, tuple(sorted(neighbors)), suggestions, preview,
+                       repair=repair)
 
 
-def send(prompt: str, provider: str, model: str, blue: bool) -> Reply:
+def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | None = None,
+         deadline: float | None = None) -> Reply:
     """Use the conversation transport with tools disabled in Claude Code or the patch schema in Codex."""
     validate_settings(provider, model, blue, None)
+    if effort is not None:
+        from .codex_models import validate_effort
+        validate_effort(provider, model, effort)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ValueError("O prazo de geração terminou. Nada foi enviado.")
     if provider == "claude-code":
         reply = claude_code.complete(prompt, model, authorized=True)
     else:
         native: dict = {}
-        text, usage = codex.complete(prompt, model, blue, schema=PATCH_SCHEMA, execution=native)
+        options: _SendOptions = {}
+        if effort is not None:
+            options["effort"] = effort
+        if deadline is not None:
+            options["deadline"] = deadline
+        text, usage = codex.complete(prompt, model, blue, schema=PATCH_SCHEMA, execution=native, **options)
         reply = Reply(text, usage, native)
     finish(reply, model)
     if reply.execution["identity_status"] == "mismatch":
@@ -128,8 +332,22 @@ def _scope_reasons(validation: Validation, preparation: Preparation) -> list[str
         if path in preparation.inventory:
             if path not in preparation.targets:
                 reasons.append(f"arquivo fora dos alvos do pedido: {path}")
-        elif not _new_test(path):
+            if engineering_context.is_test_path(path):
+                reasons.append(f"teste existente não pode ser alterado: {path}")
+        elif path not in preparation.new_files and not _new_test(path):
             reasons.append(f"arquivo novo que não é teste: {path}")
+    for path in preparation.new_files:
+        if path not in validation.files:
+            reasons.append(f"módulo novo solicitado ausente do patch: {path}")
+    if preparation.new_files and not any(path not in preparation.inventory and _new_test(path)
+                                         for path in validation.files):
+        reasons.append("módulo novo de produção exige um arquivo de teste Python novo (RED/GREEN)")
+    if preparation.new_project:
+        if not set(preparation.targets).issubset(validation.files):
+            reasons.append("a proposta deve implementar o módulo inicial do projeto")
+        if not any(path.startswith("tests/") and path not in preparation.inventory and _new_test(path)
+                   for path in validation.files):
+            reasons.append("o projeto exige um teste novo em tests/ para o comportamento solicitado")
     return reasons
 
 
@@ -145,8 +363,7 @@ def _blocks_of(diff: str, paths) -> str:
     target, parts, include = set(paths), [], False
     for line in diff.splitlines(keepends=True):
         if line.startswith("diff --git "):
-            head = line.rstrip("\r\n")
-            include = head.startswith("diff --git a/") and head.split(" b/", 1)[1] in target
+            include = _git_path(line.rstrip("\r\n")) in target
         if include:
             parts.append(line)
     return "".join(parts)
@@ -171,8 +388,11 @@ def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str]) -> tu
 
 
 def _verification_targets(tests, new: list[str]) -> tuple[list[str], list[str]]:
-    targets = [*tests, *(c for c in new if c not in tests)]
-    return targets, [c for c in new if _new_test(c) and c not in tests]
+    new_tests = [path for path in new if _new_test(path)]
+    new_production = set(new) - set(new_tests)
+    targets = [test for test in tests if not any(_same_test_path(test, path) for path in new_production)]
+    targets.extend(path for path in new_tests if path not in targets)
+    return targets, new_tests
 
 
 def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
@@ -211,6 +431,17 @@ def _evaluate(preparation: Preparation, text: str) -> tuple[list[str], str, Patc
         response = extract_response(text)
     except ValueError as exc:
         return [str(exc)], "", None, {}
+    if repair := preparation.repair:
+        # The model replaces production code only. Reattach the exact test blocks reviewed on the first attempt.
+        proposed = validate_patch(response.patch, preparation.inventory, preparation.policy, Limits())
+        if not proposed.accepted:
+            return list(proposed.reasons), response.patch, response, {}
+        if response.testes_novos or set(proposed.files) != set(repair.targets + repair.modules):
+            return (["a correção deve alterar somente os mesmos arquivos de produção e preservar os testes"],
+                    response.patch, response, {})
+        diff = response.patch.removesuffix("\n") + "\n" + _blocks_of(repair.diff, repair.new_tests)
+        response = replace(response, patch=diff, arquivos_tocados=proposed.files + repair.new_tests,
+                           testes_novos=repair.new_tests)
     validation = validate_patch(response.patch, preparation.inventory, preparation.policy, Limits())
     reasons = [*validation.reasons, *_scope_reasons(validation, preparation)]
     if reasons:
@@ -226,22 +457,31 @@ def _evaluate(preparation: Preparation, text: str) -> tuple[list[str], str, Patc
     }
 
 
-def implement(preparation: Preparation, *, provider: str, model: str, blue: bool, data_dir: Path) -> Result:
+def implement(preparation: Preparation, *, provider: str, model: str, blue: bool, data_dir: Path,
+              effort: str | None = None) -> Result:
     """Send the request and validate the diff without applying or executing provider output."""
+    if preparation.preview:
+        raise ValueError("Uma prévia é apenas local. Prepare o pedido novamente para enviar.")
     with audit_lock(data_dir):
         current_policy = policy_for(data_dir, preparation.root)
         if current_policy != preparation.policy:
             raise ValueError("A política mudou desde a preparação. Repita o pedido e a confirmação. Nada foi enviado.")
-        return _implement_locked(preparation, provider, model, blue, data_dir)
+        if not current_policy.allow_send:
+            raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
+        return _implement_locked(preparation, provider, model, blue, data_dir, effort)
 
 
-def _implement_locked(preparation: Preparation, provider: str, model: str, blue: bool, data_dir: Path) -> Result:
+def _implement_locked(preparation: Preparation, provider: str, model: str, blue: bool, data_dir: Path,
+                      effort: str | None) -> Result:
     with patch_attempt(data_dir, commit_base=preparation.commit, request_sha256=_sha(preparation.request),
-                       files=list(preparation.targets)) as patch_id:
-        reply = send(preparation.prompt, provider, model, blue)
+                       files=[*preparation.targets, *preparation.new_files]) as patch_id:
+        options: _SendOptions = {"effort": effort} if effort is not None else {}
+        reply = send(preparation.prompt, provider, model, blue, **options)
         reasons, diff, response, extras = _evaluate(preparation, reply.text)
         state = "REJEITADO" if reasons else "VALIDADO"
         outcomes = {"diff": diff, "motivos": reasons, "uso": reply.usage, **extras}
+        if preparation.repair:
+            outcomes["corrige"] = preparation.repair.patch_id
         if response is not None:
             outcomes["resposta"] = {"justificativa": response.justificativa, "testes_novos": list(response.testes_novos),
                                      "riscos": list(response.riscos)}
@@ -253,7 +493,7 @@ def _implement_locked(preparation: Preparation, provider: str, model: str, blue:
     return Result(patch_id, state, tuple(reasons), diff, response, extras.get("testes"))
 
 
-def verify_after_review(data_dir: Path, repo: Path, patch_id: str) -> tuple[list[str], dict]:
+def verify_after_review(data_dir: Path, repo: Path, patch_id: str, *, test_only: bool = False) -> tuple[list[str], dict]:
     """Run the candidate only after the user confirms review of this exact diff."""
     with audit_lock(data_dir):
         record, diff = validated_diff(data_dir, patch_id)
@@ -274,11 +514,14 @@ def verify_after_review(data_dir: Path, repo: Path, patch_id: str) -> tuple[list
             updated = {**outcomes, **extras, "motivos": reasons}
             transition_patch(data_dir, patch_id, "REJEITADO", expected_state="VALIDADO",
                                outcomes=updated, reason="; ".join(reasons)[:2000])
+        elif test_only:
+            record_verification(data_dir, patch_id, record["selo"]["root"],
+                                base=extras.get("testes_base", {}).get("codigo"), candidate=extras["testes"]["codigo"])
         return reasons, extras
 
 
 def _diff_files(diff: str) -> list[str]:
-    return [line.split(" b/", 1)[1] for line in diff.splitlines() if line.startswith("diff --git a/")]
+    return [_git_path(line) for line in diff.splitlines() if line.startswith("diff --git ")]
 
 
 def resolve_id(data_dir: Path, text: str) -> str:

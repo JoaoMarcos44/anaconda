@@ -66,8 +66,8 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
     monkeypatch.chdir(tmp_path)
     assert cli.main([]) == 0
     printed = capsys.readouterr().out
-    assert "Comando desconhecido" in printed and "Até logo." in printed and "/plano não recebe argumentos" in printed
-    assert "Tokens lidos do cache na última resposta: 7" in printed
+    assert "Unknown command" in printed and "Goodbye." in printed and "/plan takes no arguments" in printed
+    assert "Tokens read from cache: 7" in printed
     assert "/sair\nresposta\\u001b[2J" in printed and "\x1b" not in printed
     prompts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert len(prompts) == 3
@@ -140,14 +140,15 @@ def test_head_changed_during_confirmation_retains_last_response(git_scope, monke
     def reported_cache():
         capsys.readouterr()
         session.execute("/cache")
-        fields = ("Último prompt:", "Duração local em ms", "Tokens ", "A entrada do Codex", "Uso parcial")
+        fields = ("Last prompt:", "Local duration (ms)", "Input tokens", "Uncached input tokens",
+                  "Output tokens", "Tokens read", "Tokens written", "Total input tokens", "Codex input", "Partial usage")
         return [line for line in capsys.readouterr().out.splitlines() if line.startswith(fields)]
 
     session.ask("Explique src/contador.py.")
     before = reported_cache()
     size = session.chat.last_prompt_bytes
-    assert "Tokens de entrada total na última resposta: 31" in before
-    assert "Duração local em ms na última resposta: 43" in before
+    assert "Total input tokens: 31" in before
+    assert "Local duration (ms): 43" in before
     with pytest.raises(ValueError, match="O contexto mudou"):
         session.ask("Explique src/outro.py.")
 
@@ -217,7 +218,7 @@ def test_session_config_change_and_clear_require_fresh_consent(git_scope, codex,
         assert ("src/contador.py" in text) == (index != 2)
     assert json.loads(text.splitlines()[-1])["content"] == '"quinta"'
     state.execute("/cache")
-    assert "na última resposta: 0" in capsys.readouterr().out
+    assert "Tokens read from cache: 0" in capsys.readouterr().out
 
 
 def test_failed_or_unsafe_turn_does_not_poison_history_or_reach_provider(codex):
@@ -244,7 +245,10 @@ def test_sensitive_assignment_in_seeded_history_stops_before_provider(codex):
     codex.assert_not_called()
 
 
-@pytest.mark.parametrize(("exitcode", "message"), [(0, "confirmado"), (1, "não confirmou")])
+@pytest.mark.parametrize(("exitcode", "message"), [
+    (0, "Codex confirmed the local ChatGPT login."),
+    (1, "Codex could not confirm the local ChatGPT login."),
+])
 def test_login_spelling_and_command_stay_local(exitcode, message, codex, monkeypatch, capsys):
     script = f"import sys; print('Logged in using ChatGPT'); print('upstream-private-detail'); sys.exit({exitcode})"
     monkeypatch.setattr(conversation.codex, "executable", lambda: [sys.executable, "-c", script])

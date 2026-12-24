@@ -170,25 +170,25 @@ def test_analysis_rich_sorts_and_cuts_the_findings(many, monkeypatch, capsys, ri
 def test_analysis_rich_with_no_findings_points_to_the_lenses(clean, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = clean
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
-    assert "0 achados das 4 regras locais — /lentes auto busca falhas de segurança" in out
+    assert "0 findings from 4 local rules. Use /lenses auto for a local review." in out
 
 
 def test_omissions_rich_are_one_block(tmp_path, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = _repo(tmp_path, {"app/a.py": "x = 1\n" * 40, "app/b.py": "y = 2\n" * 40, "app/n.txt": "t\n",
                                     "app/m.md": "# m\n"})
     out = _console([f'/repo "{repo}"', "/analisar 100"], profile, monkeypatch, capsys)
-    block = out[out.index("Fora da análise"):]
-    assert re.search(r"Fora da análise\s+! \d+ arquivos", out)
-    assert "• 2 de tipo não analisado" in block
-    assert "/analisar BYTES" in block
-    assert "arquivos fora da análise (" not in out
+    block = out[out.index("Excluded"):]
+    assert re.search(r"Excluded\s+! \d+ files", out)
+    assert "• 2 unsupported file types" in block
+    assert "/analyze BYTES" in block
+    assert "files excluded (" not in out
 
 
 def test_one_shot_hints_name_the_cli(clean, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = clean
     assert cli.main(["analisar", "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
     out = capsys.readouterr().out
-    assert "anaconda lentes auto" in out and "/lentes" not in out
+    assert "anaconda lenses auto" in out and "/lenses" not in out
     audit_id = history(profile, repo)[0]["audit_id"]
     assert cli.main(["achados", audit_id, "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
     out = capsys.readouterr().out
@@ -259,8 +259,8 @@ def test_local_work_waits_with_the_crow(clean, monkeypatch, capsys, no_send):
     monkeypatch.setattr(motion, "Waiting", Fake)
     repo, profile = clean
     out = _console([f'/repo "{repo}"', "/analisar", "/indexar", "/buscar f", "/cobertura"], profile, monkeypatch, capsys)
-    assert len(labels) == 4 and all(label.endswith("· Ctrl+C cancela") for label in labels)
-    assert labels[0].startswith("Analisando")
+    assert len(labels) == 4 and all(label.endswith("· Ctrl+C cancels") for label in labels)
+    assert labels[0].startswith("Analyzing")
     assert "\r" not in out and "\x1b" not in out
 
 
@@ -293,8 +293,8 @@ def test_search_rich_has_a_summary_on_top(rich_tty):
         "searchable_files": 16, "eligible_files": 70, "returned_results": 20, "candidate_results": 25,
         "relations": 13, "unresolved_calls": 2}}
     text = "".join(t for _, t in terminal._search_fragments(found, "termo"))
-    assert text.lstrip("\n").startswith('▸ Busca "termo"  20 de 25 resultados · 16 de 70 arquivos (limite)')
-    assert re.search(r"Chamadas exibidas\s+0 de 13", text)
+    assert text.lstrip("\n").startswith('▸ Search "termo"  20 of 25 results · 16 of 70 files (limited)')
+    assert re.search(r"Calls shown\s+0 of 13", text)
     assert "Omitidas" not in text and "Exibidas" not in text
 
 
@@ -318,7 +318,7 @@ def test_read_with_a_line_shows_context_and_marks_it(tmp_path, monkeypatch, caps
 def test_slice_accepts_path_and_line(filename, reference, tmp_path, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = _repo(tmp_path, {filename: _LONG})
     out = _console([f'/repo "{repo}"', f"/fatiar {reference}"], profile, monkeypatch, capsys)
-    assert re.search(r"Fatia da linha 12 · linhas 11–12", out)
+    assert re.search(r"Slice at line 12 · lines 11–12", out)
     assert re.search(r"^▸\s*12 │", out, re.M)
 
 
@@ -346,17 +346,17 @@ def test_history_rich_counts_only_the_rules_used_in_each_analysis(clean, monkeyp
     capsys.readouterr()
     assert "rule_ids" not in history(profile, repo)[0]
     out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
-    section = out[out.rindex("▸ Histórico"):]
-    assert section.count("local (1 regra)") == 1
-    assert section.count("local (4 regras)") == 1
+    section = out[out.rindex("▸ Analysis history"):]
+    assert section.count("local (1 rule)") == 1
+    assert section.count("local (4 rules)") == 1
 
 
 def test_history_rich_has_a_title_and_compact_rows(many, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = many
     out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
-    assert "▸ Histórico  1 análise" in out
-    assert re.search(r"^  \d\d/\d\d \d\d:\d\d  audit_[0-9a-f]{8}…  local \(4 regras\)  escopo: ", out, re.M)
-    assert "seleção:" not in out
+    assert "▸ Analysis history  1 analysis" in out
+    assert re.search(r"^  \d\d/\d\d \d\d:\d\d  audit_[0-9a-f]{8}…  local \(4 rules\)  scope: ", out, re.M)
+    assert "selection:" not in out
 
 
 # ---------------------------------------------------------------- item 15: vazios
@@ -380,9 +380,9 @@ def test_findings_in_a_new_session_use_the_last_analysis(many, monkeypatch, caps
     _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
     audit_id, _ = _findings(repo, profile)
     out = _console([f'/repo "{repo}"', "/achados"], profile, monkeypatch, capsys)
-    assert out.count(f"usando a última análise ({audit_id[:14]}…)") == 1 and "▸ Achados  22" in out
+    assert out.count(f"Using the latest analysis ({audit_id[:14]}…)") == 1 and "▸ Achados  22" in out
     out = _console([f'/repo "{repo}"', "/relatorio"], profile, monkeypatch, capsys)
-    assert out.count(f"usando a última análise ({audit_id[:14]}…)") == 1 and "▸ Relatório" in out
+    assert out.count(f"Using the latest analysis ({audit_id[:14]}…)") == 1 and "▸ Relatório" in out
 
 
 # ---------------------------------------------------------------- item 16: restos
@@ -399,7 +399,7 @@ def test_lens_record_labels_are_portuguese(rich_tty, capsys):
 def test_analysis_size_is_in_kilobytes(many, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = many
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
-    assert re.search(r"Tamanho analisado\s+\d+(,\d)? (KB|bytes) de 32 KB", out)
+    assert re.search(r"Analyzed size\s+\d+(\.\d)? (KB|bytes) of 32 KB", out)
 
 
 def test_index_shows_the_short_commit(clean, monkeypatch, capsys, no_send):
@@ -419,9 +419,9 @@ def test_patch_result_capitalized_cut_and_summarized(rich_tty, capsys):
                                 tests={"estourou_prazo": False, "codigo": 1, "tempo": 1.0, "saida": "z" * 2000})
     patch_ui._show_result(result)
     out = capsys.readouterr().out
-    assert re.search(r"Risco\s+! r", out) and re.search(r"Motivo\s+✗ m", out)
-    assert "2 arquivos · +3 −2" in out
-    assert "(últimos 1500 caracteres)" in out
+    assert re.search(r"Risk\s+! r", out) and re.search(r"Reason\s+✗ m", out)
+    assert "2 files · +3 −2" in out
+    assert "(last 1500 characters)" in out
     blocks = patch_ui._card({"id": "patch_" + "cd" * 16, "estado": "REJEITADO", "criado_em": "2026-12-12T10:00:00",
                                "arquivos": ["x.py"], "motivo": "w" * 200})
     assert any("…" in getattr(block, "parts", [("", "")])[0][1] for block in blocks)
@@ -451,7 +451,7 @@ def test_slice_with_a_path_keeps_the_scope_when_it_fails(reference, tmp_path, ca
     with pytest.raises(ValueError):
         session.execute_command("/fatiar", reference)
     assert (session.scope, session.use_sources, session.slice_line) == before
-    assert "Escopo selecionado" not in capsys.readouterr().out
+    assert "Selected scope" not in capsys.readouterr().out
 
 
 def test_findings_rich_list_every_id(many, monkeypatch, capsys, rich_tty, no_send):
@@ -513,7 +513,7 @@ def test_search_summary_is_singular_for_one(rich_tty):
         "searchable_files": 1, "eligible_files": 1, "returned_results": 1, "candidate_results": 1,
         "relations": 0, "unresolved_calls": 0}}
     text = "".join(t for _, t in terminal._search_fragments(found, "x"))
-    assert "1 de 1 resultado · 1 de 1 arquivo" in text and "resultados" not in text
+    assert "1 of 1 result · 1 of 1 file" in text and "results" not in text
 
 
 def test_active_lenses_show_the_display_name(rich_tty, capsys):
@@ -584,8 +584,8 @@ def test_machine_transition_is_unchanged(many, monkeypatch, capsys, no_send):
 
 def test_crow_shows_the_cancel_hint_once():
     m = theme.Mode(rich=True, color=False, width=120)
-    text = "".join(t for _, t in motion.spinner_frame(0, 2.0, 120, m, "Analisando app · Ctrl+C cancela"))
-    assert text.count("Ctrl+C cancela") == 1
+    text = "".join(t for _, t in motion.spinner_frame(0, 2.0, 120, m, "Analyzing app · Ctrl+C cancels"))
+    assert text.count("Ctrl+C cancels") == 1
 
 
 def test_lenses_auto_sorts_lines_and_files_naturally(rich_tty, capsys):
@@ -605,8 +605,8 @@ def test_search_screen_sorts_paths_naturally(tmp_path, monkeypatch, capsys, rich
 
 
 @pytest.mark.parametrize("command, message", [
-    ("/lentes auto", "Busca de sinais cancelada."), ("/buscar x", "Busca cancelada."),
-    ("/indexar", "Indexação cancelada."), ("/cobertura", "Conferência de cobertura cancelada.")])
+    ("/lentes auto", "Signal search cancelled."), ("/buscar x", "Search cancelled."),
+    ("/indexar", "Indexing cancelled."), ("/cobertura", "Coverage check cancelled.")])
 def test_local_work_cancel_messages(command, message, monkeypatch, capsys):
     session = terminal.Session()
 
@@ -617,9 +617,9 @@ def test_local_work_cancel_messages(command, message, monkeypatch, capsys):
     assert message in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["achados", "relatorio"])
-def test_one_shot_without_an_id_names_the_cli(name, clean, capsys, no_send):
+@pytest.mark.parametrize("name,alias", [("achados", "findings"), ("relatorio", "report")])
+def test_one_shot_without_an_id_names_the_cli(name, alias, clean, capsys, no_send):
     repo, profile = clean
     assert cli.main([name, "--repo", str(repo), "--ledger-dir", str(profile)]) == 1
     err = capsys.readouterr().err
-    assert f"Use anaconda {name} ID_DA_ANÁLISE — veja anaconda historico" in err and "/historico" not in err
+    assert f"Use anaconda {alias} AUDIT_ID. See anaconda history" in err and "/history" not in err

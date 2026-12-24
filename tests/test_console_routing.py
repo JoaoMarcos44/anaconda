@@ -59,7 +59,7 @@ def test_tab_and_the_next_keystroke_in_the_same_input_batch(console):
 def test_documented_shortcuts_can_be_completed_and_executed(console, prefix, name, target):
     assert name in _choices(console, prefix)
     assert name in _status(console, prefix)
-    assert parse_command(name) == (target, "")
+    assert parse_command(name) == (target, "english" if name == "/help" else "")
 
 
 def test_toolbar_classifies_the_entire_input_without_echoing_it(console):
@@ -78,7 +78,18 @@ def test_toolbar_classifies_the_entire_input_without_echoing_it(console):
 
 def test_path_hints_for_both_languages_explain_how_to_enable_completions(console):
     for line in ("/ler ", "/read ", "/scope ", "/slice "):
-        assert "/indexar" in _status(console, line)
+        expected = "/indexar" if line == "/ler " else "/index"
+        assert expected in _status(console, line).split()
+
+
+def test_toolbar_uses_the_same_language_as_the_matching_completions(console):
+    for prefix in ("/MOD", "/compa", "/for"):
+        hint = _status(console, prefix)
+        assert "Tab complete" in hint
+        assert [word for word in hint.split() if word.startswith("/")] == _choices(console, prefix)[:4]
+    assert "/modelo" in _status(console, "/modelo")
+    unknown = _status(console, "/xyzzy")
+    assert "Unknown command" in unknown and "/help" in unknown
 
 
 def test_scope_menu_only_suggests_selectable_paths_within_the_chosen_repo(tmp_path, console):

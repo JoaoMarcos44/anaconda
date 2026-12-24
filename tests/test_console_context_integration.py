@@ -80,15 +80,15 @@ def test_subdirectory_console_restores_reading_context_across_processes(tmp_path
     saved = _console(subdir, profile, env, [
         "/contexto", "/contexto on", "/ler src/a.py", "/checkpoint", "/sair",
     ])
-    assert "Escopo: src" in saved
-    assert "Fontes Git na conversa: desativadas." in saved
+    assert "Scope: src" in saved
+    assert "Git sources in chat: off" in saved
     assert "def first():" in saved and "value_061" not in saved
     assert "Checkpoint salvo" in saved
     assert "ANACONDA:" not in saved
 
     resumed = _console(subdir, profile, env, ["/retomar", "/contexto", "/mais", "/sair"])
     assert "Sessão retomada" in resumed
-    assert "Fontes Git na conversa: ativas." in resumed
+    assert "Git sources in chat: on" in resumed
     assert "value_061" in resumed and "def first():" not in resumed
     assert "ANACONDA:" not in resumed
 
@@ -104,7 +104,7 @@ def test_subdirectory_slice_and_sources_survive_checkpoint(tmp_path: Path) -> No
     saved = _console(subdir, profile, env, [
         "/fatiar src/a.py:2", "/ler src/a.py", "/contexto off", "/checkpoint", "/sair",
     ])
-    assert "Escopo selecionado: src/a.py" in saved
+    assert "Selected scope: src/a.py" in saved
     assert "Checkpoint salvo" in saved
     assert "ANACONDA:" not in saved
 
@@ -112,9 +112,9 @@ def test_subdirectory_slice_and_sources_survive_checkpoint(tmp_path: Path) -> No
         "/retomar", "/contexto", "/mais", "/contexto on", "/orcamento prever Explique a função", "/sair",
     ])
     assert "Fatia de contexto na linha 2." in resumed
-    assert "Fontes Git na conversa: desativadas." in resumed
+    assert "Git sources in chat: off" in resumed
     assert "value_061" in resumed
-    assert "Prévia local do prompt" in resumed
+    assert "Local prompt preview" in resumed
     assert "src/a.py" in resumed
     assert "ANACONDA:" not in resumed
 
@@ -129,9 +129,9 @@ def test_subdirectory_shell_read_can_continue_in_console(tmp_path: Path) -> None
         assert result.returncode == 0, result.stderr
         assert "def first():" in result.stdout
         if flags:
-            assert "value_061" in result.stdout and "Escopo: src" in result.stdout
+            assert "value_061" in result.stdout and "Scope: src" in result.stdout
         else:
-            assert "value_061" not in result.stdout and 'anaconda ler "src/a.py:61"' in result.stdout
+            assert "value_061" not in result.stdout and 'anaconda read "src/a.py:61"' in result.stdout
 
 
 def test_next_page_discards_cursor_when_new_commit_removes_file(tmp_path: Path) -> None:
@@ -144,7 +144,7 @@ def test_next_page_discards_cursor_when_new_commit_removes_file(tmp_path: Path) 
         try:
             process.stdin.write("/ler src/a.py\n")
             process.stdin.flush()
-            _wait_for_output(process, output, "/mais continua na linha 61")
+            _wait_for_output(process, output, "/more to continue at line 61")
             _git(repo, env, "rm", "-q", "src/a.py")
             _commit(repo, env)
             process.stdin.write("/mais\n/mais\n/sair\n")
@@ -174,7 +174,7 @@ def test_next_page_can_retry_after_transient_git_failure(tmp_path: Path) -> None
         try:
             process.stdin.write("/ler src/a.py\n")
             process.stdin.flush()
-            _wait_for_output(process, output, "/mais continua na linha 61")
+            _wait_for_output(process, output, "/more to continue at line 61")
             repo.rename(offline)
             process.stdin.write("/mais\n")
             process.stdin.flush()
@@ -182,7 +182,7 @@ def test_next_page_can_retry_after_transient_git_failure(tmp_path: Path) -> None
             offline.rename(repo)
             process.stdin.write("/mais\n")
             process.stdin.flush()
-            _wait_for_output(process, output, "/mais continua na linha 121")
+            _wait_for_output(process, output, "/more to continue at line 121")
             repo.rename(offline)
             process.stdin.write("/mais\n")
             process.stdin.flush()
@@ -208,8 +208,8 @@ def test_next_page_can_retry_after_transient_git_failure(tmp_path: Path) -> None
 
 def test_console_still_opens_outside_a_git_repository(tmp_path: Path) -> None:
     output = _console(tmp_path, tmp_path / "profile", _environment(tmp_path), ["/contexto", "/sair"])
-    assert "Escopo: ." in output
-    assert "Fontes Git na conversa: desativadas." in output
+    assert "Scope: ." in output
+    assert "Git sources in chat: off" in output
 
 
 def test_missing_provider_is_reported_before_asking_for_consent(tmp_path: Path) -> None:
@@ -220,8 +220,8 @@ def test_missing_provider_is_reported_before_asking_for_consent(tmp_path: Path) 
         output = _console(tmp_path, tmp_path / "profile", env, [
             f"/provedor {provider}", "/perguntar Como começar?", "", "/sair",
         ])
-        assert f"O {label} não está instalado" in output
-        assert "/diagnostico" in output and "Digite sim para enviar" not in output
+        assert f"{label} is not installed" in output
+        assert "/doctor" in output and "Type yes to send" not in output
 
 
 def test_partial_search_explains_how_to_reach_a_file_outside_the_batch(tmp_path: Path) -> None:
@@ -234,11 +234,11 @@ def test_partial_search_explains_how_to_reach_a_file_outside_the_batch(tmp_path:
     output = _console(repo, profile, env, [
         "/buscar first", "/escopo src/a.py", "/buscar first", "/sair",
     ])
-    before, after = output.split("Escopo selecionado: src/a.py")
-    assert "32/35 arquivos pesquisados" in before and "def first()" not in before
-    assert "Busca parcial" in before and "/escopo CAMINHO" in before
-    assert "1/1 arquivo pesquisado · 1/1 resultado\n" in after and "def first()" in after
-    assert "Busca parcial" not in after
+    before, after = output.split("Selected scope: src/a.py")
+    assert "32/35 files searched" in before and "def first()" not in before
+    assert "Partial search" in before and "/scope PATH" in before
+    assert "1/1 file searched · 1/1 result\n" in after and "def first()" in after
+    assert "Partial search" not in after
 
     def search(*flags):
         return subprocess.run(
@@ -248,5 +248,5 @@ def test_partial_search_explains_how_to_reach_a_file_outside_the_batch(tmp_path:
         ).stdout
 
     direct = search()
-    assert "Busca parcial" in direct and "--scope CAMINHO" in direct and "/escopo CAMINHO" not in direct
+    assert "Partial search" in direct and "--scope PATH" in direct and "/scope PATH" not in direct
     assert "def first()" in search("--scope", "src/a.py")

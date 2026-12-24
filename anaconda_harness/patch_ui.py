@@ -1,6 +1,7 @@
 """Handle patch requests, two-step confirmation, dismissal and listing in the console."""
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 import os
 import re
 import shlex
@@ -8,7 +9,9 @@ import sys
 
 from . import console_ui, implementation, motion, theme
 from .display import Cancelled, readable, safe_text as _safe
-from .ledger import patches
+from .ledger import patch_record, patches
+from .model_ui import effort_blocks
+from .patch_prompt import build_request
 from .privacy import display_path
 from .review import DESTINATIONS, validate_settings
 from .snapshot import repository_root
@@ -24,6 +27,19 @@ def _interactive() -> bool:
 
 
 _TEST_OPTION = re.compile(r"\s*--(?:testes|tests)=(\S*)\s?")
+_PATCH_OPTION = re.compile(
+    r"""\s*--(?:(previa|preview)|(alvo|target|novo|new-file|corrigir|repair)=("[^"]*"|'[^']*'|[^\s'"]+))(?=\s|$)\s?"""
+)
+
+
+@dataclass(frozen=True)
+class _Request:
+    request: str
+    tests: tuple[str, ...]
+    target_paths: tuple[str, ...]
+    new_files: tuple[str, ...]
+    preview: bool
+    repair_id: str | None = None
 
 
 def _split_tests(arg: str) -> tuple[tuple[str, ...], str]:
@@ -33,32 +49,74 @@ def _split_tests(arg: str) -> tuple[tuple[str, ...], str]:
     while option := _TEST_OPTION.match(arg, position):
         targets = option[1].split(",")
         if not all(targets):
-            raise ValueError("Alvo de teste inválido. Use --testes=CAMINHO[,CAMINHO].")
-        tests.extend(targets)
+            raise ValueError("Invalid test target. Use --tests=PATH[,PATH].")
+        tests.extend(implementation.option_path(path) for path in targets)
         position = option.end()
     request = arg[position:]
     if not request.strip():
-        raise ValueError("Use /implementar [--testes=CAMINHO[,CAMINHO]] TEXTO.")
+        raise ValueError("Use /implement [--tests=PATH[,PATH]] TEXT.")
     return tuple(tests), request
 
 
+def _request_options(arg: str) -> _Request:
+    """Parse the option prefix only, keeping quotes and whitespace in the request."""
+    tests, request = _split_tests(arg)
+    targets: list[str] = []
+    new: list[str] = []
+    preview = False
+    repair_id = None
+    while option := _PATCH_OPTION.match(request):
+        if option[1]:
+            preview = True
+        else:
+            path = option[3]
+            if path[0] in "\"'":
+                path = path[1:-1]
+            if not path.strip() or not path.isprintable():
+                raise ValueError("Enter a valid path for each file.")
+            if option[2] in {"corrigir", "repair"}:
+                if repair_id is not None:
+                    raise ValueError("Choose only one proposal to repair.")
+                repair_id = path
+            else:
+                (targets if option[2] in {"alvo", "target"} else new).append(implementation.option_path(path))
+        more, request = _split_tests(request[option.end():])
+        tests += more
+    if request.lstrip().startswith("--"):
+        raise ValueError("Invalid option. Use /implement [--preview] [--target=PATH] [--new-file=PATH.py] "
+                         "[--tests=PATH] TEXT.")
+    return _Request(request, tests, tuple(targets), tuple(new), preview, repair_id)
+
+
+def _context_blocks(preparation) -> list[theme.Block]:
+    blocks: list[theme.Block] = []
+    for label, paths in (("New modules", preparation.new_files),
+                         ("Supporting signatures (read-only)", preparation.neighbors),
+                         ("Suggested tests (optional, use --tests)", preparation.suggested_tests)):
+        if paths:
+            blocks.append(Title(label, level=2))
+            blocks.extend(Item(_safe(path)) for path in paths)
+    return blocks
+
+
 def _rich_summary(session, preparation) -> None:
-    blocks = [Title("Pedido de patch"), Field("Destino", DESTINATIONS[session.provider]),
-              Field("Modelo", _safe(session.model))]
+    blocks = [Title("Patch request"), Field("Destination", DESTINATIONS[session.provider]),
+              Field("Model", _safe(session.model))]
     if session.provider == "codex":
-        blocks.append(Note("O Codex não informa o modelo efetivo: a identidade do patch ficará inconclusiva.", "warn"))
-    tests = ", ".join(preparation.tests) or "somente os testes novos do patch"
-    blocks += [Field("Repositório", _safe(display_path(str(preparation.root)))),
-               Field("Diretório autorizado", _safe(display_path(str(preparation.location)))),
-               Field("Commit base", preparation.commit),
+        blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
+    tests = ", ".join(preparation.tests) or "only new tests from the patch"
+    blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
+               Field("Authorized directory", _safe(display_path(str(preparation.location)))),
+               Field("Base commit", preparation.commit),
                Field("Prompt", f"{preparation.bytes} bytes UTF-8"),
-               Field("Custo estimado", f"≈ {preparation.estimated_tokens} tokens de entrada"),
-               Field("Testes", f"{_safe(tests)} · worktree descartável"),
-               Title("Arquivos-alvo", note=str(len(preparation.targets)), level=2)]
+               Field("Estimated cost", f"≈ {preparation.estimated_tokens} input tokens"),
+               Field("Tests", f"{_safe(tests)} · disposable worktree"),
+               Title("Target files", note=str(len(preparation.targets)), level=2)]
     blocks += [Item(_safe(path)) for path in preparation.targets]
-    mapped = [path for path in preparation.mapping if path not in preparation.targets]
+    blocks += _context_blocks(preparation)
+    mapped = [path for path in preparation.mapping if path not in preparation.targets and path not in preparation.neighbors]
     if mapped:
-        blocks += [Title("Mapa a enviar (somente nomes)", note=str(len(mapped)), level=2)]
+        blocks += [Title("Map to send (names only)", note=str(len(mapped)), level=2)]
         blocks += [Item(_safe(path)) for path in mapped]
     emit(*blocks)
 
@@ -67,22 +125,23 @@ def _summary(session, preparation) -> None:
     if _rich():
         _rich_summary(session, preparation)
         return
-    blocks = [Line(""), Field("Destino", f"{DESTINATIONS[session.provider]} · {_safe(session.model)}")]
+    blocks = [Line(""), Field("Destination", f"{DESTINATIONS[session.provider]} · {_safe(session.model)}")]
     if session.provider == "codex":
-        blocks.append(Note("O Codex não informa o modelo efetivo: a identidade do patch ficará inconclusiva.", "warn"))
-    blocks += [Field("Repositório", _safe(display_path(str(preparation.root)))),
-               Field("Diretório autorizado", _safe(display_path(str(preparation.location)))),
-               Field("Commit base", preparation.commit),
-               Line(f"Arquivos-alvo ({len(preparation.targets)}):")]
+        blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
+    blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
+               Field("Authorized directory", _safe(display_path(str(preparation.location)))),
+               Field("Base commit", preparation.commit),
+               Line(f"Target files ({len(preparation.targets)}):")]
     blocks += [Item(_safe(path)) for path in preparation.targets]
-    mapped = [path for path in preparation.mapping if path not in preparation.targets]
+    blocks += _context_blocks(preparation)
+    mapped = [path for path in preparation.mapping if path not in preparation.targets and path not in preparation.neighbors]
     if mapped:
-        blocks += [Line(f"Mapa a enviar (somente nomes, {len(mapped)}):")]
+        blocks += [Line(f"Map to send (names only, {len(mapped)}):")]
         blocks += [Item(_safe(path)) for path in mapped]
-    tests = ", ".join(preparation.tests) or "somente os testes novos do patch"
-    blocks += [Field("Prompt", f"{preparation.bytes} bytes UTF-8 · custo estimado ≈ {preparation.estimated_tokens} "
-                               "tokens de entrada"),
-               Field("Testes no worktree descartável", _safe(tests))]
+    tests = ", ".join(preparation.tests) or "only new tests from the patch"
+    blocks += [Field("Prompt", f"{preparation.bytes} bytes UTF-8 · estimated cost ≈ {preparation.estimated_tokens} "
+                               "input tokens"),
+               Field("Tests in disposable worktree", _safe(tests))]
     emit(*blocks)
 
 
@@ -112,7 +171,7 @@ def _diff_summary(lines: list[str]) -> str:
     more = sum(1 for line in lines if line.startswith("+") and not line.startswith("+++"))
     less = sum(1 for line in lines if line.startswith("-") and not line.startswith("---"))
     m = theme.mode()
-    return (f"{files} {'arquivo' if files == 1 else 'arquivos'} {theme.glyph('dot', m)} "
+    return (f"{files} {'file' if files == 1 else 'files'} {theme.glyph('dot', m)} "
             f"+{more} {'−' if m.unicode else '-'}{less}")
 
 
@@ -131,9 +190,9 @@ def _show_diff(diff: str) -> None:
 
 
 def _situation(tests: dict) -> Note:
-    situation = "prazo estourado" if tests["estourou_prazo"] else f"código {tests['codigo']}"
+    situation = "timed out" if tests["estourou_prazo"] else f"exit code {tests['codigo']}"
     approved = not tests["estourou_prazo"] and tests["codigo"] == 0
-    return Note(f"{situation} em {tests['tempo']:.1f} s", "ok" if approved else "error")
+    return Note(f"{situation} in {tests['tempo']:.1f} s", "ok" if approved else "error")
 
 
 def _patch_title(patch_id: str, state: str) -> list:
@@ -141,7 +200,7 @@ def _patch_title(patch_id: str, state: str) -> list:
     m = theme.mode()
     return [Line(""), Spans((("accent", theme.glyph("marker", m) + " "),
                              ("title", f"Patch {implementation.short_id(patch_id)}"), ("", "  "),
-                             (_STATES.get(state, ""), _safe(state))), hang=2),
+                             (_STATES.get(state, ""), _safe(_STATE_LABELS.get(state, state)))), hang=2),
             Field("ID", _safe(patch_id))]
 
 
@@ -159,10 +218,10 @@ def _show_output(tests: dict, label: str) -> None:
     if _rich():
         from .terminal import code_fragments
         if clipped:
-            emit(Line(f"  (últimos {_OUTPUT} caracteres)", "muted"))
+            emit(Line(f"  (last {_OUTPUT} characters)", "muted"))
         theme.emit_fragments(code_fragments([(line, "muted") for line in output.splitlines()], indent=2))
     else:  # Line keeps the output's line breaks (safe_text with keep_newlines)
-        emit(*([Line(f"(últimos {_OUTPUT} caracteres)", "muted")] if clipped else []), Line(output, "muted"))
+        emit(*([Line(f"(last {_OUTPUT} characters)", "muted")] if clipped else []), Line(output, "muted"))
 
 
 def _show_result(result) -> None:
@@ -170,97 +229,221 @@ def _show_result(result) -> None:
     if rich:
         blocks = _patch_title(result.patch_id, result.state)
     else:
-        blocks = [Title(f"Patch {result.patch_id} (ID curto {implementation.short_id(result.patch_id)}) · "
-                        f"{result.state}")]
+        blocks = [Title(f"Patch {result.patch_id} (short ID {implementation.short_id(result.patch_id)}) · "
+                        f"{_STATE_LABELS.get(result.state, result.state)}")]
     if result.response is not None:
-        blocks.append(Field("Justificativa", _safe(result.response.justificativa)))
-        blocks += [Field("Risco", _safe(risk), indent="  ", tone="warn") for risk in result.response.riscos]
-    blocks += [Field("Motivo", _safe(reason), indent="  ", tone="error") for reason in result.reasons]
+        blocks.append(Field("Rationale", _safe(result.response.justificativa)))
+        blocks += [Field("Risk", _safe(risk), indent="  ", tone="warn") for risk in result.response.riscos]
+    blocks += [Field("Reason", _safe(reason), indent="  ", tone="error") for reason in result.reasons]
     emit(*blocks)
     if result.diff:
-        emit(Title("Diff proposto", note=_diff_summary(_lines(result.diff)), level=2) if rich
-             else Line("Diff proposto:", "title"))
+        emit(Title("Proposed diff", note=_diff_summary(_lines(result.diff)), level=2) if rich
+             else Line("Proposed diff:", "title"))
         _show_diff(result.diff)
     if result.tests:
-        _show_output(result.tests, "Testes")
+        _show_output(result.tests, "Tests")
     if result.state == "VALIDADO":
         short = implementation.short_id(result.patch_id)
-        emit(Note("Nada foi aplicado ou executado. Revise o diff acima.", "warn"),
-             Line(f"Próximo: /aplicar {short} ou /descartar {short}", "muted"))
+        emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
+             Line(f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
 
 
-def _implement(session, arg: str, authorized: bool) -> None:
-    tests, request = _split_tests(arg)
+def _create(session, arg: str, authorized: bool) -> None:
+    """Only the new template can become a source for the initial implementation."""
+    from . import project
+
+    usage = "Use /create [--preview] [--new-file=NAME/module.py] NAME [REQUEST]."
+    try:
+        options = _request_options(arg)
+    except ValueError:
+        raise ValueError(usage) from None
+    words = options.request.split(maxsplit=1)
+    if options.tests or options.target_paths or options.repair_id or words[0].startswith("-"):
+        raise ValueError(usage)
+    name, request = words[0], words[1] if len(words) == 2 else ""
+    if request.startswith("--") or (options.new_files and not request):
+        raise ValueError(usage)
+    if request and not options.preview and session.one_shot and not authorized:
+        raise ValueError("To send the initial request, use --authorized or open the console. Nothing was created.")
+    plan = project.plan(session.repo, name)
+    modules = implementation.initial_modules(name, plan.files, options.new_files)
+    if request:
+        validate_settings(session.provider, session.model, session.blue, None)
+        instructions = (f"Implement the Python application in {plan.target}. The command python -m {name} prints "
+                        f"the text from run(args), which must accept an empty list. Use the standard library. "
+                        f"Add a behavior test in tests/test_{name}_cli.py.\nRequest: {request}")
+        prompt = build_request(instructions, {plan.target: project.initial_source(name)}, {}, "", True,
+                               new_files=modules)
+    if options.preview:
+        emit(Title("Local Python project preview"), Field("New folder", _safe(display_path(str(plan.root)))),
+             *(Item(path) for path in plan.files),
+             Line("The project will have its own Git repository with an initial commit."))
+        if request:
+            emit(Field("Requested model", _safe(session.model)), Field("File to edit", plan.target),
+                 *(Field("New module in proposal", _safe(path)) for path in modules),
+                 Field("Request size", f"{len(prompt.encode('utf-8'))} bytes UTF-8"))
+            if session.effort:
+                emit(*effort_blocks(session.effort))
+        emit(Note("Nothing was created, sent or executed.", "info"))
+        return
+    result = project.create(session.repo, name)
+    session.select_repository(result.root, ".")
+    emit(Title("Python project created"), Field("Folder", _safe(display_path(str(result.root)))),
+         Field("Initial local commit", result.commit),
+         Line(f"In the new folder, run python -m {name} and python -m unittest discover -s tests."))
+    if not request:
+        emit(Line(f"With the project selected, use /implement --target={result.target} REQUEST.", "muted"))
+        return
+    initial = _Request(instructions, ("tests/test_app.py",), (result.target,), modules, False)
+    _implement(session, initial, authorized, initial_project=(result.commit, prompt))
+
+
+def _implement(session, options: _Request, authorized: bool, *,
+               initial_project: tuple[str | None, str] | None = None) -> None:
     validate_settings(session.provider, session.model, session.blue, None)
-    preparation = implementation.prepare(session.repo, session.scope, session.data_dir, request, tests,
-                                      include_config=session.include_config)
+    repair_options = {"repair_id": options.repair_id} if options.repair_id else {}
+    preparation = implementation.prepare(session.repo, session.scope, session.data_dir, options.request, options.tests,
+                                         include_config=session.include_config, target_paths=options.target_paths,
+                                         new_files=options.new_files, preview=options.preview, **repair_options)
+    if initial_project is not None:
+        if (preparation.commit, preparation.prompt) != initial_project:
+            raise ValueError("The project changed during creation. Review with /implement --preview. Nothing was sent.")
+        preparation = replace(preparation, new_project=True)
+    repair = preparation.repair if options.repair_id else None
+    if options.repair_id and repair is None:
+        raise ValueError("Repair details are missing. Check the proposal with /patches. Nothing was sent.")
+    if options.preview:
+        emit(Title("Local implementation preview"))
     _summary(session, preparation)
-    if not authorized and console_ui.ask("Enviar este pedido de patch? Digite sim para enviar (Enter cancela): "
-                                         ).strip().casefold() != "sim":
-        raise Cancelled("Cancelado. Nada foi enviado.")
-    with _working(f"Pedindo o patch ao {DESTINATIONS[session.provider]}"):
+    if repair is not None:
+        emit(Field("Repair proposal", repair.patch_id),
+             Field("Preserved tests", _safe(", ".join(repair.new_tests))),
+             Note("The request includes the previous diff and tests. Pytest output remains in local history.", "info"))
+    if session.effort:
+        emit(*effort_blocks(session.effort))
+    if options.preview:
+        if not preparation.policy.allow_send:
+            emit(Note("Repository policy blocks sending to the provider.", "warn"))
+        emit(Note("Nothing was sent, executed or applied.", "info"))
+        return
+    if not authorized and console_ui.ask("Send this patch request? Type yes to send (Enter cancels): "
+                                         ).strip().casefold() not in {"yes", "sim"}:
+        raise Cancelled("Cancelled. Nothing was sent.")
+    with _working(f"Requesting patch from {DESTINATIONS[session.provider]}"):
+        extra = {"effort": session.effort} if session.effort else {}
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
-                                               blue=session.blue, data_dir=session.data_dir)
+                                           blue=session.blue, data_dir=session.data_dir, **extra)
     _show_result(result)
+    if result.state == "REJEITADO" and session.one_shot:
+        raise ValueError(f"Patch {result.patch_id} REJECTED. See anaconda patches {result.patch_id}.")
 
 
-def _confirm_application(session, patch_id: str) -> None:
+def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> None:
     reviewed = getattr(session, "reviewed", None)
     if reviewed is not None:
         if reviewed != patch_id:
-            raise ValueError("--yes-i-reviewed deve repetir exatamente o ID completo do patch. Nada foi aplicado.")
+            raise ValueError("--yes-i-reviewed must match the full patch ID exactly. Nothing was applied.")
         return
     if not _interactive():
-        raise ValueError("Aplicar exige confirmação em terminal interativo ou --yes-i-reviewed PATCH_ID. "
-                         "Nada foi aplicado.")
-    question = ("Revise o diff acima. Executar os testes do candidato com sua autoridade local e, se aprovados, "
-                "aplicar o patch (sem commit)? Digite sim para continuar (Enter cancela): ")
-    if console_ui.ask(question).strip().casefold() != "sim":
-        raise Cancelled("Cancelado. Nada foi aplicado.")
-    answer = console_ui.ask("Digite o ID curto do patch para confirmar (Enter cancela): ").strip()
+        action = "Testing" if test_only else "Applying"
+        raise ValueError(f"{action} requires confirmation in an interactive terminal or --yes-i-reviewed PATCH_ID. "
+                         "Nothing was applied.")
+    action = (" in a disposable copy without applying the patch" if test_only else
+              " and, if they pass, apply the patch (without a commit)")
+    question = ("Review the diff above. Run the candidate tests with your local authority"
+                f"{action}? Type yes to continue (Enter cancels): ")
+    if console_ui.ask(question).strip().casefold() not in {"yes", "sim"}:
+        raise Cancelled("Cancelled. Nothing was applied.")
+    answer = console_ui.ask("Type the short patch ID to confirm (Enter cancels): ").strip()
     if not answer:
-        raise Cancelled("Cancelado. Nada foi aplicado.")
+        raise Cancelled("Cancelled. Nothing was applied.")
     if answer != implementation.short_id(patch_id):
-        raise ValueError("ID curto não confere. Nada foi aplicado.")
+        raise ValueError("The short patch ID does not match. Nothing was applied.")
 
 
-def _apply(session, arg: str) -> None:
+def _last_check(check: dict) -> Field:
+    base = f"base {check['base']} · " if check["base"] is not None else ""
+    return Field("Last local check", f"{_safe(check['em'])} · {base}candidate {check['candidato']}")
+
+
+def _inspect(session, arg: str) -> None:
+    """Display the sealed local record without requiring a checkout or starting tests."""
+    patch_id = implementation.resolve_id(session.data_dir, arg)
+    record = patch_record(session.data_dir, patch_id)
+    outcomes = record["desfechos"] or {}
+    receipt = record["recibo_provedor"] or {}
+    emit(*_patch_title(patch_id, record["estado"]), Field("Base commit", record["commit_base"]))
+    if receipt.get("requested_model"):
+        emit(Field("Requested model", _safe(receipt["requested_model"])))
+    if receipt.get("requested_reasoning_effort"):
+        emit(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
+    if record["motivo"]:
+        emit(Field("Reason", _safe(record["motivo"])))
+    if previous := outcomes.get("corrige"):
+        emit(Field("Repairs proposal", _safe(previous)))
+    if check := outcomes.get("ultima_verificacao"):
+        emit(_last_check(check))
+    if diff := outcomes.get("diff"):
+        emit(Title("Recorded diff", note=_diff_summary(_lines(diff)), level=2))
+        _show_diff(diff)
+    else:
+        emit(Note("This record does not contain a diff.", "info"))
+    if tests := outcomes.get("testes"):
+        _show_output(tests, "Candidate tests")
+    elif record["estado"] == "REJEITADO" and (base := outcomes.get("testes_base")):
+        _show_output(base, "New tests on the base")
+
+
+def _apply(session, arg: str, *, test_only: bool = False) -> None:
     patch_id = implementation.resolve_id(session.data_dir, arg)
     record, diff = implementation.validated_diff(session.data_dir, patch_id)
     head = implementation._head(repository_root(session.repo))
     if _rich():
-        emit(*_patch_title(patch_id, record["estado"]), Field("Commit base", _safe(record["commit_base"])),
+        emit(*_patch_title(patch_id, record["estado"]), Field("Base commit", _safe(record["commit_base"])),
              Field("HEAD", _safe(head), tone="" if head == record["commit_base"] else "error"))
     else:
-        emit(Title(f"Patch {patch_id} · ID curto {implementation.short_id(patch_id)} · base {record['commit_base']}"
+        emit(Title(f"Patch {patch_id} · short ID {implementation.short_id(patch_id)} · base {record['commit_base']}"
                    f" · HEAD {head}"))
     if head != record["commit_base"]:
-        raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar. "
-                         "Nada foi aplicado.")
-    tests = (record["desfechos"] or {}).get("testes") or {}
-    if tests:
-        emit(Field("Testes na validação", f"código {tests.get('codigo')} · "
+        raise ValueError("HEAD changed since validation. Revalidate with /implement before applying. "
+                         "Nothing was applied.")
+    outcomes = record["desfechos"] or {}
+    if test_only and "testes_solicitados" not in outcomes:
+        raise ValueError("This patch does not contain a test plan from /implement. Nothing was executed.")
+    if check := outcomes.get("ultima_verificacao"):
+        emit(_last_check(check), Note("Tests will be repeated after confirmation.", "info"))
+    elif tests := outcomes.get("testes"):
+        emit(Field("Tests during validation", f"exit code {tests.get('codigo')} · "
                                           f"{_safe(' '.join(tests.get('comando', [])[3:]))}"))
     else:
-        emit(Note("Testes: aguardando revisão do diff; nenhum código candidato foi executado.", "info"))
+        emit(Note("Tests: awaiting diff review; no candidate code has been executed.", "info"))
     if _rich():
         emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
     _show_diff(diff)
-    _confirm_application(session, patch_id)
-    with _working("Rodando os testes revisados no worktree descartável"):
-        reasons, verification = implementation.verify_after_review(session.data_dir, session.repo, patch_id)
+    _confirm_application(session, patch_id, test_only=test_only)
+    with _working("Running reviewed tests in the disposable worktree"):
+        options = {"test_only": True} if test_only else {}
+        reasons, verification = implementation.verify_after_review(session.data_dir, session.repo, patch_id, **options)
     if reasons:
         if verification.get("testes"):
-            _show_output(verification["testes"], "Testes após revisão")
+            _show_output(verification["testes"], "Tests after review")
         elif verification.get("testes_base"):  # the new tests on the base commit (they must fail there)
-            _show_output(verification["testes_base"], "Testes novos na base")
-        raise ValueError("Patch REJEITADO após os testes revisados: " + "; ".join(reasons)
-                         + ". Próximo: /implementar de novo, ajustando o pedido ou --testes=CAMINHO.")
+            _show_output(verification["testes_base"], "New tests on the base")
+        next_step = "/implement again, adjusting the request or --tests=PATH."
+        if implementation.failed_on_base_and_candidate(verification):
+            command = "anaconda implement" if session.one_shot else "/implement"
+            next_step = f"{command} --preview --repair={implementation.short_id(patch_id)} REQUEST."
+        raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(reasons)
+                         + ". Next: " + next_step)
     if tests_reviewed := verification.get("testes"):
         note = _situation(tests_reviewed)
-        emit(Note(f"Testes após revisão: {note.text}", note.kind))
+        emit(Note(f"Tests after review: {note.text}", note.kind))
+    if test_only:
+        emit(Note("Tests completed in the disposable copy without applying the patch to the project.", "ok"),
+             Line(f"To test again and apply, use /apply {implementation.short_id(patch_id)}.", "muted"))
+        return
     applied = implementation.apply(session.data_dir, session.repo, patch_id, verification=verification)
-    emit(Note(f"Patch {patch_id} APLICADO na árvore de trabalho. Nada foi commitado; revise com git diff.", "ok"))
+    emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
     emit(*_undo_blocks(*_applied_files(session.repo, applied or record)))
 
 
@@ -278,18 +461,18 @@ def _cited(path: str) -> str:
 
 def _undo_blocks(changed: list[str], new: list[str]) -> list:
     """What changed and how to review or undo it, as text only: nothing here is run."""
-    blocks = [Field("Alterados", _safe(", ".join(changed)))] if changed else []
+    blocks = [Field("Changed files", _safe(", ".join(changed)))] if changed else []
     if new:
-        blocks.append(Field("Novos", _safe(", ".join(new))))
-    blocks.append(Line("Revisar: git diff", "muted"))
+        blocks.append(Field("New files", _safe(", ".join(new))))
+    blocks.append(Line("Review: git diff", "muted"))
     if changed:
         if os.name == "posix":
-            blocks.append(Line(_safe(f"Desfazer (sh/Bash): git --literal-pathspecs restore -- "
+            blocks.append(Line(_safe(f"Undo (sh/Bash): git --literal-pathspecs restore -- "
                                      f"{' '.join(map(_cited, changed))}"), "muted"))
         else:
-            blocks.append(Line("Desfazer: restaure com o Git os arquivos listados em Alterados.", "muted"))
+            blocks.append(Line("Undo: use Git to restore the files listed under Changed files.", "muted"))
     if new:
-        blocks.append(Line("Para desfazer os arquivos novos, remova manualmente os caminhos listados em Novos.",
+        blocks.append(Line("To undo new files, manually remove the paths listed under New files.",
                            "muted"))
     return blocks
 
@@ -297,7 +480,8 @@ def _undo_blocks(changed: list[str], new: list[str]) -> list:
 def _card(r: dict) -> list:
     """Rich /patches: ``curto  ESTADO  data hora  arquivos``, then the full ID (and the reason) in muted."""
     blocks = [Spans((("accent", f"{implementation.short_id(r['id'])}  "), (_STATES.get(r["estado"], ""),
-                     f"{_safe(r['estado']):<10}  "), ("muted", f"{_safe(r['criado_em'][:16]).replace('T', ' ')}  "),
+                     f"{_safe(_STATE_LABELS.get(r['estado'], r['estado'])):<10}  "),
+                    ("muted", f"{_safe(r['criado_em'][:16]).replace('T', ' ')}  "),
                      ("", _safe(", ".join(r["arquivos"])))), hang=4),
               Line(f"  {_safe(r['id'])}", "muted")]
     if r["motivo"]:
@@ -308,29 +492,35 @@ def _card(r: dict) -> list:
 def _list(session) -> None:
     records = patches(session.data_dir)
     if not records:
-        emit(Note("Nenhum patch registrado no histórico local. Peça um com /implementar TEXTO.", "info"))
+        emit(Note("No patches in local history. Request one with /implement TEXT.", "info"))
     if _rich():
         if records:
             emit(Title("Patches", note=str(len(records)), lead=False),
                  *(block for number, r in enumerate(records) for block in ([Line("")] if number else []) + _card(r)))
         return
     emit(*(Spans((("accent", f"{implementation.short_id(r['id'])}  "), ("muted", f"{r['id']}  "),
-                  (_STATES.get(r["estado"], ""), f"{r['estado']:<10} "), ("muted", f"{r['criado_em'][:19]}  "),
+                  (_STATES.get(r["estado"], ""), f"{_STATE_LABELS.get(r['estado'], r['estado']):<10} "),
+                  ("muted", f"{r['criado_em'][:19]}  "),
                   ("", _safe(", ".join(r["arquivos"]))),
                   ("muted", f" · {_safe(_cutoff(r['motivo'], _REASON))}" if r["motivo"] else "")), hang=2)
            for r in records))
 
 
 _STATES = {"VALIDADO": "info", "APLICADO": "ok", "REJEITADO": "error", "DESCARTADO": "muted"}
+_STATE_LABELS = {"VALIDADO": "VALIDATED", "APLICADO": "APPLIED", "REJEITADO": "REJECTED", "DESCARTADO": "DISCARDED"}
 
 
 def handle_patch(session, command: str, arg: str | None, *, authorized: bool = False) -> None:
-    if command == "/implementar":
-        _implement(session, arg or "", authorized)
-    elif command == "/aplicar":
-        _apply(session, arg)
+    if command == "/criar":
+        _create(session, arg or "", authorized)
+    elif command == "/implementar":
+        _implement(session, _request_options(arg or ""), authorized)
+    elif command in {"/testar", "/aplicar"}:
+        _apply(session, arg, test_only=command == "/testar")
     elif command == "/descartar":
         record = implementation.discard(session.data_dir, implementation.resolve_id(session.data_dir, arg))
-        emit(Note(f"Patch {record['id']} DESCARTADO.", "ok"))
+        emit(Note(f"Patch {record['id']} DISCARDED.", "ok"))
+    elif command == "/patches" and arg:
+        _inspect(session, arg)
     else:
         _list(session)

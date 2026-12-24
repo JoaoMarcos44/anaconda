@@ -45,4 +45,4 @@ def test_initial_review_does_not_replace_confirmation_for_the_next_patch(tmp_pat
     assert "return a + b" in (repo / "frete.py").read_text(encoding="utf-8")
     assert ledger.patch_record(profile, second)["estado"] == "VALIDADO"
     assert (repo / "total.py").read_text(encoding="utf-8") == sources["total.py"]
-    assert "Aplicar exige confirmação em terminal interativo" in result.stdout
+    assert "Applying requires confirmation in an interactive terminal" in result.stdout

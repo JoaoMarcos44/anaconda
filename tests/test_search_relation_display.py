@@ -69,13 +69,13 @@ def test_public_search_shows_bounded_call_origins_and_honest_totals(tmp_path, ca
     session = Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
     session.execute("/buscar needle")
     output = capsys.readouterr().out
-    assert f"Rela\u00e7\u00f5es confirmadas: {count}" in output
-    assert f"Exibidas: {shown}" in output
-    assert f"Omitidas: {count - shown}" in output
-    assert f"Chamadas sem resolu\u00e7\u00e3o: {count}" in output
-    assert output.count("  chamada ") == shown
+    assert f"Confirmed relations: {count}" in output
+    assert f"Shown: {shown}" in output
+    assert f"Omitted: {count - shown}" in output
+    assert f"Unresolved calls: {count}" in output
+    assert output.count("  call ") == shown
     for number in range(shown):
-        assert f"  chamada src/charge.py:{4 + 3 * number} -> src/wallet.py:1" in output
+        assert f"  call src/charge.py:{4 + 3 * number} -> src/wallet.py:1" in output
     assert len(output.splitlines()) == lines
     assert "private/" not in output and "outside scope" not in output
 
@@ -90,20 +90,20 @@ def test_search_display_limits_each_destination_and_counts_hidden_origins(tmp_pa
     }, "two destinations")
     Session(repo=repo, scope="src", data_dir=tmp_path / "profile").execute("/buscar needle")
     output = capsys.readouterr().out
-    assert output.count("  chamada ") == 4
-    assert "Rela\u00e7\u00f5es confirmadas: 6" in output
-    assert "Exibidas: 4" in output and "Omitidas: 2" in output
-    assert "Chamadas sem resolu\u00e7\u00e3o: 0" in output
+    assert output.count("  call ") == 4
+    assert "Confirmed relations: 6" in output
+    assert "Shown: 4" in output and "Omitted: 2" in output
+    assert "Unresolved calls: 0" in output
 
 
 def test_empty_search_still_reports_zero_call_coverage(tmp_path, capsys):
     repo = project(tmp_path, 1)
     Session(repo=repo, scope="src", data_dir=tmp_path / "profile").execute("/buscar missingterm")
     output = capsys.readouterr().out
-    assert "Rela\u00e7\u00f5es confirmadas: 0" in output
-    assert "Exibidas: 0" in output and "Omitidas: 0" in output
-    assert "Chamadas sem resolu\u00e7\u00e3o: 0" in output
-    assert output.count("  chamada ") == 0
+    assert "Confirmed relations: 0" in output
+    assert "Shown: 0" in output and "Omitted: 0" in output
+    assert "Unresolved calls: 0" in output
+    assert output.count("  call ") == 0
 
 
 @pytest.mark.parametrize("query", ["saldo", "SALDO", "saldo()"])
@@ -149,7 +149,7 @@ def test_search_snippet_shows_whole_match_and_original_column(tmp_path, capsys, 
     session = Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
     session.execute("/buscar preco")
     text = capsys.readouterr().out
-    assert "preco" in text and "/ler CAMINHO:LINHA" in text
+    assert "preco" in text and "/read PATH:LINE" in text
     assert f"col. {offset + 1}" in text
 
 
@@ -158,7 +158,7 @@ def test_search_cli_long_line_has_read_hint_and_retains_fragment(tmp_path, capsy
     fixture_repository(repo, {"nota.py": "# " + "comentario " * 50 + "preco_mensal\n"}, "long line")
     assert cli.main(["buscar", "mensal", "--repo", str(repo), "--ledger-dir", str(tmp_path / "profile")]) == 0
     text = capsys.readouterr().out
-    assert "preco_mensal" in text and "anaconda ler CAMINHO:LINHA" in text
+    assert "preco_mensal" in text and "anaconda read PATH:LINE" in text
 
 
 @pytest.mark.parametrize("separator", ["_", ""])

@@ -57,7 +57,7 @@ def test_mixed_reference_preview_and_exact_utf8_budget(mixed_repo, monkeypatch, 
     assert envelope.blocks(preview.text, (JAVA_PATH,))[JAVA_PATH].rows == {
         n: JAVA.splitlines()[n - 1] for n in (1, 2, 3, 4)}
     assert preview.text.startswith(envelope.legend(preview.text.partition("\n")[2]) + "\n@@ " + JAVA_PATH + " (alvo)")
-    assert "referência" in preview.text.casefold() and "referência" in capsys.readouterr().out.casefold()
+    assert "referência" in preview.text.casefold() and f"{PYTHON_PATH} (reference)" in capsys.readouterr().out
     assert "int outra()" not in preview.text
     assert result["selected"] == [JAVA_PATH, PYTHON_PATH]
     assert preview.text in sent[0]

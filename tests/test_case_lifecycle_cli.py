@@ -89,7 +89,7 @@ def test_case_survives_interruption_review_and_documented_fix(tmp_path, capsys, 
     first_attempt, = json.loads(attempts_text)["attempts"]
     assert first_attempt["state"] == "interrupted" and first_attempt["audit_id"] is None
     history, _ = run("historico", *repo_options)
-    assert "Nenhuma auditoria" in history
+    assert "No saved analyses" in history
 
     pause = json_file("pause.json", {"request_id": "pause-1", "event": {"type": "pause",
         "stop_reason": "Interrupção sintética", "next_action": "Retomar revisão"}})

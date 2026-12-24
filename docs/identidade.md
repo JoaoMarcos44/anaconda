@@ -35,6 +35,32 @@ O ANACONDA consulta o estado pelo comando oficial e usa esse perfil para a
 conversa local. Para rotinas programáticas como CI, a OpenAI orienta usar
 autenticação por chave de API. [Autenticação do Codex](https://developers.openai.com/codex/auth/)
 
+Com a sessão ChatGPT confirmada, `anaconda modelos` consulta o catálogo visível por meio de `codex debug models` no cliente verificado. O cliente pode consultar a rede ou reaproveitar o cache. O ANACONDA mantém apenas os identificadores selecionáveis e os níveis de raciocínio informados. A consulta não envia uma pergunta nem lê credenciais diretamente. O catálogo pode variar com a conta, o plano e a versão do cliente.
+
+Use `anaconda --console modelos` e selecione `/modelo 1` na mesma sessão. Para iniciar outra sessão com uma escolha explícita, substitua `ID` em `anaconda --console --model ID` por um identificador da lista. O número da linha vale apenas para a lista atual. Uma mudança de provedor, um novo login ou a retomada de um checkpoint exige nova consulta para usar números.
+
+Em scripts, `anaconda --models --format json` devolve `models` com `id`, `reasoning_efforts` e `default_reasoning_effort`. O campo `access_verified` permanece `false` porque a listagem não testa inferência. O recibo da resposta continua sendo a referência para verificar a identidade do modelo.
+
+### Esforço de raciocínio
+
+No console, use `/modelos` e escolha `/modelo gpt-6.3-astra persistent`. Também funciona `/modelo N persistent` quando `N` corresponde ao GPT‑6.3 Astra na lista atual. Para mudar só o esforço, use `/esforco high` ou `/effort high`. A conversa é mantida. `/esforco auto` remove a escolha explícita. Trocar o modelo ou provedor, iniciar outro login ou retomar um checkpoint também limpa essa escolha.
+
+```shell
+anaconda --console --model gpt-6.3-astra --effort persistent
+```
+
+O catálogo consultado em 23 de dezembro de 2026 com o Codex CLI 0.179.0 anunciou `low`, `medium` (padrão), `high`, `xhigh`, `max`, `ultra` e `persistent` para `gpt-6.3-astra`. O ANACONDA reserva `persistent` exclusivamente para esse ID. Consulte a lista da sua conta antes de escolher o nível. O cliente pode aplicar outra configuração quando nenhum esforço é solicitado.
+
+`--effort` e `--esforco` funcionam em perguntas, no console e nos pedidos de `criar`, `implementar` e `rsi ciclo` com Codex. A prévia é local. Antes de enviar uma solicitação com nível explícito, o ANACONDA verifica a sessão e o catálogo no mesmo cliente oficial. Se o par não estiver listado, interrompe o envio sem escolher outro modelo ou esforço.
+
+O cliente recebe `-c 'model_reasoning_effort="persistent"'` em `codex exec`. O recibo de uma proposta registra `requested_reasoning_effort` quando solicitado. Essa informação descreve o pedido. O fluxo JSONL do cliente não comprova qual modelo ou esforço efetivamente atendeu a chamada.
+
+O nível `persistent` pode consumir mais tokens. O limite local de espera por solicitação passa de 180 segundos para até 24 horas, respeitando o prazo restante do ciclo RSI. Ctrl+C interrompe a espera. O processo continua efêmero, com as mesmas permissões e confirmações.
+
+Referências da OpenAI consultadas em 23 de dezembro de 2026 — [trabalhos longos](https://learn.chatgpt.com/docs/long-running-work), [configuração do Codex](https://learn.chatgpt.com/docs/config-file/config-reference), [execução não interativa](https://learn.chatgpt.com/docs/non-interactive-mode) e [níveis no cliente 0.179.0](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/protocol/src/openai_models.rs).
+
+### Acesso e distribuição
+
 A OpenAI também documenta **Sign in with ChatGPT** para que projetos de código
 aberto e apps pessoais executados localmente obtenham seu próprio consentimento
 OAuth para chamadas elegíveis da Responses API. O acesso depende do plano, do

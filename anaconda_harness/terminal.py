@@ -17,6 +17,7 @@ from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .display import Cancelled, activity, print_answer, repository_hint, safe_text as _safe
 from .inspection import repository_report
+from .languages import filter_argument, language_for
 from .local_tools import doctor
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
@@ -25,13 +26,13 @@ from .review import (
     DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, provider_capabilities, validate_settings,
 )
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
-from .theme import Commands, Field, Line, Meter as Meter, Note, Spans, Title, emit
+from .theme import Field, Line, Meter as Meter, Note, Spans, Title, emit
 from .triage import AstCache
 from .workflow import prior_git_blobs
 
 from .terminal_chat import _answer_blocks
 from .terminal_reports import (
-    _CONTEXT_BEFORE, _TAB, _analysis_blocks, _closing, _nothing_analyzed, _numbered_fragments,
+    _CONTEXT_BEFORE, _TAB, _analysis_blocks, _batch_lines, _closing, _forensic_blocks, _nothing_analyzed, _numbered_fragments,
     _privacy_reason as _privacy_reason, _program, _screen_markdown as _screen_markdown,
     _screen_report as _screen_report, _search_fragments as _search_fragments, _show_index, _show_plan,
     _show_policy, _show_privacy, _show_program, _show_report, _skipped_notes, code_fragments as code_fragments,
@@ -80,6 +81,10 @@ def _ask(prompt: str) -> str:
     return console_ui.ask(prompt)
 
 
+def _confirm_send() -> bool:
+    return _ask(_SEND_PROMPT).strip().casefold() in {"yes", "sim", "enviar"}
+
+
 def _client_present(provider: str) -> bool:
     """Presence only (PATH lookup): integrity is still checked by the provider before any call."""
     if provider == "claude-code":
@@ -96,6 +101,9 @@ class Session:
     repo: Path = field(default_factory=Path.cwd)
     scope: str = "."
     model: str = cli.DEFAULT_MODEL
+    model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
+    model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
+    model_windows: dict[str, tuple[int | None, int | None]] = field(default_factory=dict, init=False, repr=False, compare=False)
     budget: int = 32_000
     data_dir: Path = field(default_factory=lambda: Path.cwd() / ".anaconda")
     paths: tuple[str, ...] = ()
@@ -120,9 +128,16 @@ class Session:
     commands_run: int = 0
     started: float = field(default_factory=time.monotonic)
     identity_warned: bool = False  # the inconclusive-identity warning was shown in full once
+    effort: str | None = None
 
     def chat_settings(self) -> ChatSettings:
-        return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget)
+        return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget, self.effort)
+
+    def reset_models(self) -> None:
+        self.model_ids = ()
+        self.model_efforts.clear()
+        self.model_windows.clear()
+        self.effort = None
 
     def chat_source(self) -> GitScope | None:
         if self.use_sources:
@@ -133,37 +148,13 @@ class Session:
         return terminal_chat.preview_prompt(self, question, include_tokens=include_tokens)
 
     def confirm_sources(self, context: SourceContext | None) -> bool:
-        if _rich():
-            emit(Field("Destino da conversa", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)))
-            if context is not None:
-                terminal_chat.show_sources(self, context)
-            question = ("Usar estas fontes nesta conversa?" if context is not None
-                        else "Enviar esta pergunta e o histórico da conversa?")
-            emit(Spans((("title", question),)))
-            return _ask(_SEND_PROMPT).strip().casefold() in {"enviar", "sim"}
-        print(f"Destino da conversa: {DESTINATIONS[self.provider]} · {_safe(self.model)}")
-        if context is None:
-            return _ask("Enviar esta pergunta e o histórico da conversa? " + _SEND_PROMPT).strip().casefold() in {
-                "enviar", "sim"}
-        revision = context.revision
-        _show_program(self.blue)
-        print(f"Repositório: {_path_label(revision.root)}\nCommit: {revision.commit}\nEscopo: {_path_label(revision.scope)}")
-        for path in context.paths:
-            role = " (referência)" if path in context.reference_paths else ""
-            print(f"  - {_path_label(path)}{role}")
-        excerpts = [(path, lines) for path, lines in context.lines_by_path if lines is not None]
-        for path, lines in excerpts:
-            where = f" em {_path_label(path)}" if len(excerpts) > 1 else ""
-            print(f"Linhas da fatia{where}: " + ", ".join(map(str, lines)))
-        for path, lines in context.restorable:
-            print(f"Imports omitidos por estarem nas dependências, enviados se uma dependência sair, "
-                  f"em {_path_label(path)}: " + ", ".join(map(str, lines)))
-        if context.may_reduce:
-            subset = "parte destas linhas" if excerpts else (
-                "alguns destes arquivos" if len(context.paths) > 1 else "parte do arquivo")
-            print(f"O limite de tamanho pode reduzir o envio a {subset}.")
-        return _ask("Usar estas fontes nas perguntas desta conversa? " + _SEND_PROMPT).strip().casefold() in {
-            "enviar", "sim"}
+        emit(Field("Chat destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model)))
+        if context is not None:
+            terminal_chat.show_sources(self, context)
+        question = ("Use these sources for this chat?" if context is not None
+                    else "Send this question and the chat history?")
+        emit(Spans((("title", question),)))
+        return _confirm_send()
 
     def ask(self, question: str, *, authorized: bool = False):
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
@@ -174,11 +165,11 @@ class Session:
         confirmed = []
         # Prompt.submit announces the provider when the local checks and consent are complete.
         if source is not None:
-            label = "Preparando fontes Git"
+            label = "Preparing Git sources"
         elif self.provider == "claude-code" and not authorized:
-            label = "Preparando pergunta"
+            label = "Preparing question"
         else:
-            label = f"Consultando {DESTINATIONS.get(self.provider, self.provider)}"
+            label = f"Contacting {DESTINATIONS.get(self.provider, self.provider)}"
         with _working(label, prompt=True) as waiting:
             def confirm_paused(context):
                 confirmed.append(context)
@@ -197,7 +188,7 @@ class Session:
             print_answer(result["answer"])
         else:
             if result.get("selected") and not confirmed:
-                emit(Line(f"Com as fontes aprovadas ({_count(len(result['selected']), 'arquivo', 'arquivos')}).",
+                emit(Line(f"Using approved sources ({_count(len(result['selected']), 'file', 'files')}).",
                           "muted"))
             if inconclusive and not self.identity_warned:
                 emit(Note(_IDENTITY, "warn"))
@@ -264,7 +255,7 @@ class Session:
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
         rich = _rich()
-        total = _count(result["total_lines"], "linha", "linhas")
+        total = _count(result["total_lines"], "line", "lines")
         if rich:
             emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {total}"))
         else:
@@ -288,18 +279,18 @@ class Session:
             if self.one_shot:
                 # A copyable literal for ordinary paths in Bash, PowerShell and cmd.
                 copyable = re.fullmatch(r"[\w./ -]+", path) and not path.startswith("-")
-                reference = f'"{path}:{next_line}"' if copyable else f"CAMINHO:{next_line}"
-                emit(Line(f"Continue com anaconda ler {reference} e as mesmas opções.", "muted"))
+                reference = f'"{path}:{next_line}"' if copyable else f"PATH:{next_line}"
+                emit(Line(f"Continue with anaconda read {reference} and the same options.", "muted"))
             else:
-                emit(Line(f"/mais continua na linha {next_line}.", "muted"))
+                emit(Line(f"Use /more to continue at line {next_line}.", "muted"))
 
-    def view(self, command):
+    def view(self, command, filters=()):
         flags = {"/indexar": "--index", "/cobertura": "--index",
                  "/privacidade": "--privacy", "/politica": "--policy"}
-        options = [f"--repo={self.repo}", f"--scope={self.scope}"]
+        options = [f"--repo={self.repo}", f"--scope={self.scope}", *filters]
         if command == "/privacidade":
             options.extend(self.review_options())
-        waiting = {"/indexar": "Indexando o commit local", "/cobertura": "Conferindo a cobertura de envio"}
+        waiting = {"/indexar": "Indexing the local commit", "/cobertura": "Conferindo a cobertura de envio"}
         refresh_index = flags[command] == "--index"
         if refresh_index:
             # A failed refresh must not leave suggestions from an older commit or policy.
@@ -346,7 +337,16 @@ class Session:
                 raise ValueError("A análise está fora do escopo selecionado. Consulte /escopo.")
             result = self.run_cli([f"--repo={self.repo}", f"--scope={scope}", "--authorized", f"--compare={argument}"])
             if result is not None:
-                _fields(result)
+                comparison = result.get("source_comparison")
+                if comparison is not None:
+                    emit(Title("Fontes comparadas por SHA-256"),
+                         Field("Mesmo conteúdo", comparison["unchanged"]), Field("Alterados", comparison["changed"]),
+                         Field("Indisponíveis", comparison["unavailable"]))
+                    for row in comparison["files"]:
+                        if row["status"] == "changed":
+                            emit(Line(f"{_path_label(row['path'])} · {row['original_sha256'][:12]} → "
+                                      f"{row['current_sha256'][:12]}", "warn"))
+                _fields({key: value for key, value in result.items() if key != "source_comparison"})
             return
         args = [f"--repo={self.repo}", f"--scope={self.scope}", "--authorized", *self.review_options()]
         if command == "/plano":
@@ -371,9 +371,9 @@ class Session:
             _show_privacy(preview)
             if not preview["allowed_to_send"]:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
-            if not authorized and _ask(_SEND_PROMPT).strip().casefold() not in {"enviar", "sim"}:
+            if not authorized and not _confirm_send():
                 raise Cancelled(_NOTHING_SENT)
-            with motion.Waiting(f"Auditando com {self.provider}"):
+            with motion.Waiting(f"Reviewing with {self.provider}"):
                 result = self.run_cli([*args, f"--expect-selection={preview['selection_id']}"])
             if result is not None:
                 self.audit_id = result.get("audit_id")
@@ -394,45 +394,53 @@ class Session:
                       f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {', '.join(paths)}.", "warn"))
 
     def configure_review(self, command, arg):
+        if command == "/skill" and not arg:
+            from .skill_ui import show_tutorial
+            show_tutorial(self.skill)
+            return
         # An old checkpoint can have a retired destination. Allow replacing it before validation.
         if command == "/provedor":
             if arg:
                 provider = arg.casefold()
                 if provider not in DEFAULT_MODELS:
-                    raise ValueError("Escolha um provedor: " + ", ".join(DEFAULT_MODELS) + ".")
+                    raise ValueError("Choose a provider from " + ", ".join(DEFAULT_MODELS) + ".")
                 if provider != self.provider:
+                    self.reset_models()
                     self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
-                    restart_chat(self.chat, preserve_last_response=True)
+                    restart_chat(self.chat, english=True, preserve_last_response=True)
                     self.identity_warned = False
             validate_settings(self.provider, self.model, self.blue, self.skill)
             if _rich():
-                blocks = [Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model))]
+                blocks = [Field("Destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model))]
             else:
-                blocks = [Field("Destino", f"{DESTINATIONS[self.provider]} · Modelo: {_safe(self.model)}")]
+                blocks = [Field("Destination", f"{DESTINATIONS[self.provider]} · Model: {_safe(self.model)}")]
             capabilities = provider_capabilities(self.provider)
-            for key, label in (("conversation", "Conversa"), ("formal_audit", "Revisão pelo modelo")):
+            for key, label in (("conversation", "Chat"), ("formal_audit", "Formal review")):
                 capability = capabilities[key]
                 supported = capability["supported"]
-                blocks.append(Field(label, f"{'disponível' if supported else 'indisponível'}. {capability['reason']}",
+                blocks.append(Field(label, f"{'available' if supported else 'unavailable'}. {capability['reason']}",
                                     tone="ok" if supported else "warn"))
             emit(*blocks)
             return
         previous = self.chat_settings()
-        if command == "/modelo":
-            validate_settings(self.provider, arg, self.blue, self.skill)
-            self.model = arg
-            emit(Note(f"Modelo selecionado: {_safe(self.model)}", "ok"))
+        if command in {"/modelo", "/esforco"}:
+            from .model_ui import configure_model
+            configure_model(self, command, arg)
         elif command == "/skill":
-            if arg:
-                skill = None if arg.casefold() == "off" else arg.casefold()
-                validate_settings(self.provider, self.model, self.blue, skill)
-                self.skill = skill
-            elif _rich():  # the same layout as anaconda --skills
-                emit(Title("Focos de revisão", note="use /skill FOCO"), Commands(tuple(SKILLS.items()), column=24))
-            else:
-                emit(*(Spans((("", "  "), ("accent", name), ("muted", " · "), ("", description)), hang=4)
-                       for name, description in SKILLS.items()))
-            emit(Field("Foco da revisão", self.skill or "geral"))
+            skill = None if arg.casefold() == "off" else arg.casefold()
+            if skill is not None and skill not in SKILLS:
+                raise ValueError("Unknown review focus. Use /skill to see available names and examples.")
+            validate_settings(self.provider, self.model, self.blue, skill)
+            self.skill = skill
+            emit(Field("Active focus", skill or "general"))
+            if skill:
+                from .commands import SKILL_HINTS
+                emit(Line(SKILL_HINTS[skill]))
+                if self.one_shot:
+                    emit(Line("This focus applies only to this command. To start a chat with it, run", "muted"),
+                         Line(f"  anaconda --console --skill {skill}", "brand"))
+                else:
+                    emit(Line("Ask a question or use /skill off to return to general assistance.", "muted"))
         elif command == "/daybreak":
             mode = (arg or "status").casefold()
             if mode not in {"on", "off", "status"}:
@@ -446,11 +454,11 @@ class Session:
         elif command == "/orcamento":
             if arg:
                 if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
-                    raise ValueError("Informe um orçamento inteiro não negativo compatível com o checkpoint.")
+                    raise ValueError("Use /budget BYTES with a whole number from 0 to 9223372036854775807.")
                 self.budget = int(arg)
-            emit(Field("Limite de tamanho do envio", f"{_size(self.budget)} ({self.budget} bytes UTF-8)."))
+            emit(Field("Prompt limit", f"{self.budget} UTF-8 bytes"))
         if self.chat_settings() != previous:
-            restart_chat(self.chat)
+            restart_chat(self.chat, english=command in {"/skill", "/modelo", "/orcamento"})
         if self.model != previous.model:
             self.identity_warned = False  # another model: its identity warning in full again
 
@@ -461,14 +469,14 @@ class Session:
         if command == "/fatiar":
             if arg.casefold() == "off":
                 self.slice_line = None
-                restart_chat(self.chat)
-                emit(Note("Fatiamento desativado.", "ok"))
+                restart_chat(self.chat, english=True)
+                emit(Note("Source slicing is off.", "ok"))
                 return
-            usage = "Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo Python ou Java."
+            usage = "Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo de código-fonte."
             path, colon, line = arg.rpartition(":")
             scope = self.scope
             if colon and path:  # /fatiar CAMINHO:LINHA = /escopo CAMINHO + /fatiar LINHA, only if the slice works
-                if not path.casefold().endswith((".py", ".java")):
+                if not language_for(path):
                     raise ValueError(usage)
                 arg = line
             if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
@@ -480,11 +488,15 @@ class Session:
                 self.apply_scope(scope)
             if result is not None:
                 self.slice_line, self.use_sources = int(arg), True
-                restart_chat(self.chat)
+                restart_chat(self.chat, english=True)
+                if result.get("mode") == "text":
+                    emit(Note("Showing the text around this line. Dependencies were not analyzed.", "info"))
+                elif result.get("mode") in {"tree_sitter", "python_ast"}:
+                    emit(Note("Showing the enclosing declaration. Dependencies were not analyzed.", "info"))
                 if _rich():
                     numbers = [row["line"] for row in result["lines"]]
-                    span = f" · linhas {min(numbers)}–{max(numbers)}" if numbers else ""
-                    emit(Title(f"Fatia da linha {int(arg)}{span}",
+                    span = f" · lines {min(numbers)}–{max(numbers)}" if numbers else ""
+                    emit(Title(f"Slice at line {int(arg)}{span}",
                                note=f"{_path_label(result['path'])} · {result['commit'][:12]}"))
                     theme.emit_fragments(_numbered_fragments(((row["line"], row["text"]) for row in result["lines"]),
                                                              mark=int(arg)))
@@ -492,6 +504,8 @@ class Session:
                     emit(Spans((("accent", _path_label(result["path"])), ("muted", f" · {result['commit'][:12]}"))),
                          *(_numbered(row["line"], row["text"]) for row in result["lines"]))
             return
+        filters, arg = filter_argument(arg)
+        args.extend(filters)
         scope = self.scope
         if arg is not None and arg.isascii() and arg.isdecimal():
             if len(arg) > 18:
@@ -505,10 +519,10 @@ class Session:
             scope = self.repo.resolve().relative_to(repository_root(self.repo)).as_posix()
         if self.investigation_id:
             args.append(f"--case-id={self.investigation_id}")
-        label = "Analisando o repositório" if scope == "." else f"Analisando {display_path(scope)}"
+        label = "Analyzing the repository" if scope == "." else f"Analyzing {display_path(scope)}"
         with _working(label) as waiting:
             if not getattr(waiting, "active", False):  # the progress line already shows the operation
-                activity(f"Analisando {display_path(scope)} no commit local…")
+                activity(f"Analyzing {display_path(scope)} at the local commit…")
             result = _run([*args, f"--scope={scope}", "--analyze"], ast_cache=self.ast_cache)
         if result is not None:
             self.audit_id = result["audit_id"]
@@ -518,21 +532,26 @@ class Session:
                 emit(*_analysis_blocks(result, paths_by_reason, self.one_shot))
                 return
             findings, scanned = len(result["findings"]), len(result["coverage"]["scanned"])
-            summary = (f"{_count(findings, 'achado', 'achados')} das regras locais em "
-                       f"{_count(scanned, 'arquivo Python', 'arquivos Python')}.")
-            blocks = [Spans((("title", summary),)), Spans((("", "ID da análise: "), ("accent", self.audit_id)))]
-            empty = _nothing_analyzed(result)
+            summary = (f"{_count(findings, 'local rule finding', 'local rule findings')} in "
+                       f"{_count(scanned, 'Python file', 'Python files')}.")
+            if result.get("method") == "static_source":
+                summary = _safe(result["summary"])
+            blocks = [Spans((("title", summary),)), Spans((("", "Analysis ID: "), ("accent", self.audit_id)))]
+            blocks += _batch_lines(result["coverage"])
+            if result.get("method") == "static_source":
+                blocks += _forensic_blocks(result)
+            empty = _nothing_analyzed(result, self.one_shot)
             blocks += ([empty] if empty is not None else []) + _skipped_notes(result, paths_by_reason, self.one_shot)
             if result.get("omitted_findings"):
-                blocks.append(Note(f"Achados omitidos pelo limite do relatório: {result['omitted_findings']}.", "warn"))
+                blocks.append(Note(f"Findings omitted due to the report limit: {result['omitted_findings']}.", "warn"))
             planning = result["planning"]
-            blocks.append(Line(f"Tamanho analisado: {_safe(planning['spent_bytes'])} bytes "
-                               f"(limite {_size(planning['budget_bytes'])})"))
+            blocks.append(Line(f"Analyzed size: {_safe(planning['spent_bytes'])} bytes "
+                               f"(limit {_size(planning['budget_bytes'])})"))
             metrics = result["cyclomatic_complexity"]
             if metrics["functions"]:
                 peak = metrics["functions"][0]
-                blocks.append(Line(f"Complexidade ciclomática em {_count(metrics['total'], 'função', 'funções')}. "
-                                   f"Máxima de {peak['complexity']} em {_path_label(peak['path'])}:{peak['line']} "
+                blocks.append(Line(f"Cyclomatic complexity across {_count(metrics['total'], 'function', 'functions')}. "
+                                   f"Maximum {peak['complexity']} at {_path_label(peak['path'])}:{peak['line']} "
                                    f"({_safe(peak['name'])})."))
             blocks += [Spans((("warn", f"{finding['rule_id']}  "),
                               ("accent", f"{_path_label(finding['path'])}:{finding['line']}  "),
@@ -552,13 +571,13 @@ class Session:
         if not (root / scope).is_relative_to(self.repo.resolve()):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         if head_kind(root, scope) is None:  # absent paths have no type to name
-            raise ValueError(f"O caminho {_path_label(scope)} não existe no último commit. "
-                             "Use /indexar para ver os arquivos.")
+            raise ValueError(f"Path {_path_label(scope)} was not found in the latest commit. "
+                             "Use /index to list files.")
         return scope
 
     def apply_scope(self, scope: str) -> None:
         if self.scope != scope or not self.use_sources:
-            restart_chat(self.chat)
+            restart_chat(self.chat, english=True)
         if self.scope != scope:
             self._unlink_case("o escopo mudou", f"/escopo {_path_label(self.scope)} e /caso")
             self.investigation_id = None
@@ -567,10 +586,12 @@ class Session:
             self.audit_id = None
             self.clear_navigation()
         self.use_sources = True
-        emit(Note(f"Escopo selecionado: {_path_label(self.scope)}", "ok"))
+        emit(Note(f"Selected scope: {_path_label(self.scope)}", "ok"))
 
     def _skipped_paths(self, result: dict, scope: str) -> dict:
         """Name the files /analisar left out for a secret or a syntax error (the report keeps only counts)."""
+        if result["coverage"].get("source_batch"):
+            return {}  # Do not open another batch to reconstruct omissions for display.
         if not {"privacy", "syntax_error"} & set(result["coverage"].get("skipped", {})):
             return {}
         try:
@@ -584,16 +605,19 @@ class Session:
                               include_config=self.include_config)
             if index.commit != result.get("commit"):
                 return {}
+            if labels := result.get("forensics", {}).get("language_filter"):
+                index = index.for_languages(labels)
             scanned = set(result["coverage"]["scanned"])
-            files = read_inventory(index, [path for path in index.entries
-                                           if path.casefold().endswith(".py") and path not in scanned]).files
+            files = read_inventory(index, [path for path in index.entries if path not in scanned
+                                           and (path.casefold().endswith(".py") or
+                                                result.get("method") == "static_source" and language_for(path))]).files
         except (LedgerError, ValueError, OSError):
             return {}  # the counts are still shown
         found: dict[str, list[str]] = {}
         for path, source in files.items():
             if privacy_flags({path: source}):
                 found.setdefault("privacy", []).append(path)
-            elif self.ast_cache.parse(index.entries[path].oid, source)[0] is None:  # the analysis already parsed it
+            elif path.casefold().endswith(".py") and self.ast_cache.parse(index.entries[path].oid, source)[0] is None:
                 found.setdefault("syntax_error", []).append(path)
         return found
 
@@ -616,7 +640,7 @@ class Session:
                 emit(Line(following, "muted"))
             return result
         except KeyboardInterrupt:
-            emit(Note(_CANCELLED.get(parsed[0] if parsed else "/perguntar", "Comando cancelado."), "warn"))
+            emit(Note(_CANCELLED.get(parsed[0] if parsed else "/perguntar", "Command cancelled."), "warn"))
             return None
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
@@ -651,9 +675,9 @@ class Session:
             self.repo, self.scope, self.audit_id = candidate, target, None
             self.investigation_id = None
             self.clear_navigation()
-            restart_chat(self.chat)
+            restart_chat(self.chat, english=True)
         elif not self.use_sources:
-            restart_chat(self.chat)
+            restart_chat(self.chat, english=True)
         self.use_sources = True
 
 
@@ -670,7 +694,7 @@ def _initial_command(state: Session, command: tuple[str, str], console, *, autho
         with reader:
             return state.execute_command(*command, authorized=authorized) is False
     except EOFError:
-        raise ValueError("Entrada encerrada antes da confirmação. Envio cancelado.") from None
+        raise ValueError("Input closed before confirmation. Nothing was sent.") from None
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
         if not interactive:
             raise
@@ -680,9 +704,9 @@ def _initial_command(state: Session, command: tuple[str, str], console, *, autho
     except KeyboardInterrupt:
         if not interactive:
             raise
-        emit(Note(_CANCELLED.get(command[0], "Comando cancelado."), "warn"))
+        emit(Note(_CANCELLED.get(command[0], "Command cancelled."), "warn"))
     finally:
-        state.reviewed = None  # --yes-i-reviewed applies only to the initial /aplicar.
+        state.reviewed = None  # --yes-i-reviewed applies only to the initial /testar or /aplicar.
         if authorized:
             state.chat.approved = False
     return False
@@ -692,20 +716,24 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
             authorized: bool = False, include_config: bool = False, case_id: str | None = None,
-            reviewed: str | None = None) -> int:
+            reviewed: str | None = None, effort: str | None = None) -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
     state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
-                    blue=blue, skill=skill, budget=budget, include_config=include_config, reviewed=reviewed)
+                    blue=blue, skill=skill, budget=budget, include_config=include_config, reviewed=reviewed, effort=effort)
     if scope is not None:
         scope = _scope(scope.replace("\\", "/"))
-    if repo is not None:
+    if command and command[0] == "/criar":
+        state.repo = (repo or Path.cwd()).expanduser().resolve()
+    elif repo is not None:
         state.select_repository(repo, scope)
     elif scope is not None:
         state.scope, state.use_sources = scope, True
     root = None
     if command is None:
         root, welcome_state = repository_context(state.repo)
-    elif repo is None and scope is None and (keep_open or command[0] not in {"/ajuda", "/login", "/doctor", "/sair"}):
+    elif repo is None and scope is None and (keep_open or command[0] not in {
+            "/ajuda", "/login", "/doctor", "/sair", "/benchmark", "/minimizar", "/ochiai", "/modelos", "/modelo",
+            "/skill", "/compact", "/context-window"}):
         try:
             root = repository_root(state.repo)
         except ValueError:
@@ -736,23 +764,31 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.clear_input_history = console.clear_history
         console.welcome(state.repo, state.scope, state.model, provider=state.provider, after_command=command is not None)
     else:
-        print("ANACONDA · Revisão defensiva")
+        print("ANACONDA · Software engineering and defensive review")
         if command is None:
             for name, purpose in first_steps(state.provider):
                 print(f"  {name:<18} {purpose}")
-        print(f"Repositório: {_path_label(state.repo)}\nEscopo: {_path_label(state.scope)}\nModelo: {_safe(state.model)}")
+        print(f"Repository: {_path_label(state.repo)}\nScope: {_path_label(state.scope)}\nModel: {_safe(state.model)}")
+    if state.effort:
+        from .model_ui import effort_blocks
+        emit(*effort_blocks(state.effort))
     if welcome_state == "none":
-        emit(Note("Sem repositório Git nesta pasta — use /repo CAMINHO", "warn"))
+        emit(Note("No Git repository here. Use /repo PATH to select one.", "warn"))
     elif welcome_state == "empty":
-        emit(Note("O repositório ainda não tem commits — rode git add . e git commit -m inicial", "warn"))
+        emit(Note("This repository has no commits. Create an initial commit before inspecting sources.", "warn"))
     from . import console_ui
+    from .context_window import indicator
     with console_ui.active(console):  # confirmations read through the console (Ctrl+C cancels them)
         try:
             while True:
+                meter = indicator(state)
+                focus = f" | Focus {state.skill}" if state.skill in SKILLS else ""
                 line = (console.read(state.repo, state.scope, state.model, paths=state.paths,
                                      provider=state.provider, sources=state.use_sources, blue=state.blue,
-                                     scope_root=state.indexed_directory)
-                        if console else input("\nanaconda> "))
+                                     scope_root=state.indexed_directory, model_ids=state.model_ids,
+                                     model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
+                                     skill=state.skill)
+                        if console else input(f"\n{meter}{focus} | /context-window | /skill\nanaconda> "))
                 try:
                     if state.execute(line) is False:
                         return 0
@@ -763,8 +799,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                     if console:
                         console.mark_error(not isinstance(exc, Cancelled))
         except EOFError:
-            emit(Line("\nSessão encerrada.", "muted"))
+            emit(Line("\nSession closed.", "muted"))
             return 0
         except KeyboardInterrupt:
-            emit(Line("\nSessão interrompida.", "muted"))
+            emit(Line("\nSession interrupted.", "muted"))
             return 130

@@ -128,7 +128,7 @@ def test_help_shows_details_for_investigate_but_the_model_prompt_keeps_its_synta
     out = capsys.readouterr().out
     assert "/investigar CLASSE [criar|detalhes]" in out and "detalhes mostra o texto completo" in out
     assert COMMANDS["/investigar"][0] == "CLASSE [criar]"
-    assert "/investigar CLASSE [criar]\n" in conversation._GUIDE
+    assert "/investigate CLASS [create|details]\n" in conversation._GUIDE
 
 
 # ---------------------------------------------------------------- item 4: /plano
@@ -171,15 +171,20 @@ def test_declined_audit_is_an_info_note_and_the_prompt_is_standard(project, monk
     monkeypatch.setattr(console_ui, "ask", lambda prompt: prompts.append(prompt) or "")
     monkeypatch.setattr(terminal.codex, "require_identity_transport", lambda: None)
     out = _console([f'/repo "{repo}"', "/provedor claude-code", "/auditar"], profile, monkeypatch, capsys)
-    assert prompts == ["Digite sim para enviar (Enter cancela): "]
-    assert "Cancelado. Nada foi enviado." in out
-    assert "ANACONDA: Cancelado" not in out
+    assert prompts == ["Type yes to send (Enter cancels): "]
+    assert "Cancelled. Nothing was sent." in out
+    assert "ANACONDA: Cancelled" not in out
 
 
-@pytest.mark.parametrize("answer", ["ENVIAR", "sim", "Sim"])
-def test_send_confirmation_still_accepts_the_same_words(answer, monkeypatch):
-    monkeypatch.setattr(console_ui, "ask", lambda prompt: answer)
-    assert terminal.Session().confirm_sources(None) is True
+@pytest.mark.parametrize("answer", ["yes", " YES ", "ENVIAR", "sim", "Sim", "", "no", "y", "yes please"])
+def test_send_confirmation_requires_an_explicit_answer(answer, monkeypatch, capsys):
+    prompts = []
+    monkeypatch.setattr(console_ui, "ask", lambda prompt: prompts.append(prompt) or answer)
+    assert terminal.Session().confirm_sources(None) is (answer.strip().casefold() in {"yes", "sim", "enviar"})
+    text = capsys.readouterr().out + "".join(prompts)
+    assert "Chat destination: Codex CLI" in text and "Model:" in text
+    assert "Send this question and the chat history?" in text
+    assert prompts == ["Type yes to send (Enter cancels): "]
 
 
 def test_declined_case_creation_is_cancelled_without_error(monkeypatch, capsys, tmp_path):
@@ -219,7 +224,7 @@ def test_scope_errors_are_shown_in_portuguese(scope):
 
 def test_state_without_argument_and_its_help(capsys):
     session = terminal.Session()
-    with pytest.raises(ValueError, match=r"^Use /estado ID_DO_ACHADO \(veja /achados\)\.$"):
+    with pytest.raises(ValueError, match=r"^Use /status FINDING_ID\. See /findings\.$"):
         session.execute_command("/estado", "")
     session.execute("/ajuda estado")
     assert "estado de um achado" in capsys.readouterr().out
@@ -230,7 +235,7 @@ def test_empty_cases_and_patches_say_how_to_create_one(project, monkeypatch, cap
     out = _console([f'/repo "{repo}"', "/casos", "/caso", "/patches"], profile, monkeypatch, capsys)
     assert "Crie um com /investigar CLASSE criar ou /caso-criar ARQUIVO_JSON" in out
     assert "Selecione um caso com /caso ID ou consulte /casos" not in out
-    assert "Peça um com /implementar TEXTO" in out
+    assert "Request one with /implement TEXT." in out
 
 
 def test_more_without_page_names_the_read_command(capsys):
@@ -256,7 +261,7 @@ def test_help_flag_anywhere_after_the_command_opens_its_help(argv, topic, capsys
     if topic is None:  # the flag before any command stays the global help
         with pytest.raises(SystemExit):
             cli.main(argv)
-        assert "Ações no repositório" in capsys.readouterr().out
+        assert "Repository actions" in capsys.readouterr().out
         return
     assert cli.main(argv) == 0
     flag = capsys.readouterr().out
@@ -271,7 +276,7 @@ def test_command_help_flag_equals_help_command_with_an_example(name, capsys):
     assert cli.main(["ajuda", name]) == 0
     assert capsys.readouterr().out == flag
     assert "Exemplo: /" in flag and "(no terminal: anaconda " + name in flag
-    assert "Ações no repositório" not in flag
+    assert "Repository actions" not in flag
 
 
 # ---------------------------------------------------------------- items 10, 16: labels and terms
@@ -361,10 +366,10 @@ def test_rich_lens_coverage_bars_use_the_scale_gradient(monkeypatch, rich_tty):
     assert any(style.startswith("class:scale.") for style, _ in fragments)
 
 
-def test_empty_search_ends_with_the_hunt_hint_in_rich_mode_only(project, monkeypatch, capsys, rich_tty):
+def test_empty_search_suggests_another_term_in_rich_mode_only(project, monkeypatch, capsys, rich_tty):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/buscar zzzinexistente"], profile, monkeypatch, capsys)
-    assert "nada por aqui ainda — /analisar começa a caçada" in out
-    monkeypatch.setattr(theme, "_is_tty", lambda stream: False)  # plain mode: no hunt line
+    assert "No matches. Try a different term or run /analyze." in out
+    monkeypatch.setattr(theme, "_is_tty", lambda stream: False)  # plain mode: no extra hint
     out = _console([f'/repo "{repo}"', "/buscar zzzinexistente"], profile, monkeypatch, capsys)
-    assert "caçada" not in out
+    assert "Try a different term" not in out

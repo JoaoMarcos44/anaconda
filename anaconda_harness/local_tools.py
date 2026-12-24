@@ -115,6 +115,10 @@ def score(data: Any) -> dict[str, Any]:
         calibration = score_calibration(data["calibration"], expected, set(results))
         for group_id, metrics in calibration.items():
             results[group_id]["calibration"] = metrics
+    try:
+        json.dumps(metadata, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        raise ValueError("metadata must be JSON-serializable with finite numbers") from None
     return {"mode": "offline_import", "identity_status": "not_observed", "metadata": metadata, "groups": results}
 
 

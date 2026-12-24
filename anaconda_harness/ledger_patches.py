@@ -135,6 +135,32 @@ def _transition(current: dict, state: str, *, diff_sha256=None, files=None, prov
     return new
 
 
+def _current_patch(conn, patch_id: str) -> dict:
+    row = conn.execute("SELECT * FROM anaconda_patches WHERE id=?", (patch_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"Patch desconhecido: {patch_id}")
+    return _patch_record(row)
+
+
+def record_verification(data_dir: Path, patch_id: str, expected_root: str, *,
+                        base: int | None, candidate: int) -> None:
+    """Reseal a successful test-only run without changing state or granting approval."""
+    if (type(candidate) is not int or candidate != 0
+            or base is not None and (type(base) is not int or base not in (1, 2))):
+        raise ValueError("Resultado de verificação incompatível com um patch aprovado nos testes.")
+    store = _store(data_dir)
+    with store.connect() as conn, store.transaction(conn):
+        store._checked_version(conn)
+        current = _current_patch(conn, patch_id)
+        outcomes = current["desfechos"] or {}
+        if (current["estado"] != "VALIDADO" or current["selo"]["root"] != expected_root
+                or "testes_solicitados" not in outcomes):
+            raise ValueError("O registro do patch mudou. Revise a proposta antes de testar de novo.")
+        result = {"em": _now(), "base": base, "candidato": candidate}
+        current["desfechos"] = {**outcomes, "ultima_verificacao": result}
+        _save_patch(conn, current, new=False)
+
+
 def transition_patch(data_dir: Path, patch_id: str, state: str, *, expected_state: str | None = None,
                        **fields) -> dict | None:
     """Timestamp and reseal a valid transition. Raise ValueError for an invalid transition."""
@@ -142,10 +168,7 @@ def transition_patch(data_dir: Path, patch_id: str, state: str, *, expected_stat
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         _create_tables(conn)
-        row = conn.execute("SELECT * FROM anaconda_patches WHERE id=?", (patch_id,)).fetchone()
-        if row is None:
-            raise ValueError(f"Patch desconhecido: {patch_id}")
-        current = _patch_record(row)
+        current = _current_patch(conn, patch_id)
         if expected_state is not None and current["estado"] != expected_state:
             return None
         return _save_patch(conn, _transition(current, state, **fields), new=False)

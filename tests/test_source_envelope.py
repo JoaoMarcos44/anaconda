@@ -261,7 +261,7 @@ def test_legend_is_short_and_superset_of_lines_is_never_cheaper():
     assert len(first_line.encode("utf-8")) <= 110
     # Filling a one-line gap with a non-empty line costs at least as much as the `…` it replaces.
     assert SourceContext(None, ("a.py",), large, (1, 2, 3)).size_bytes >= SourceContext(None, ("a.py",), small, (1, 3)).size_bytes
-    assert "linguagem do arquivo alvo" in conversation.ChatSettings().instructions
+    assert "Suggest code in the target file's language." in conversation.ChatSettings().instructions
 
 
 def test_rerendered_block_drops_candidate_ranges_no_longer_sent():

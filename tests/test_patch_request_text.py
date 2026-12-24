@@ -27,7 +27,7 @@ def test_split_tests_keeps_request_text(argument, tests, expected_request):
 @pytest.mark.parametrize("argument", ["", "  \n", "--testes=tests/test_a.py  ",
                                       "--tests=tests/test_a.py --testes=tests/test_b.py"])
 def test_split_tests_requires_request_text(argument):
-    with pytest.raises(ValueError, match="Use /implementar"):
+    with pytest.raises(ValueError, match="Use /implement"):
         patch_ui._split_tests(argument)
 
 
@@ -48,8 +48,8 @@ def test_console_initial_patch_preview_uses_cli_test_targets(tmp_path: Path, fla
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "tests/test_a.py, tests/test_b.py" in result.stdout
-    assert "Enviar este pedido de patch?" in result.stdout
-    assert "Cancelado. Nada foi enviado." in result.stderr
+    assert "Send this patch request?" in result.stdout
+    assert "Cancelled. Nothing was sent." in result.stderr
     assert not profile.exists()
     assert subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"],
                                    text=True, env=os.environ.copy()).strip() == ""
@@ -68,7 +68,7 @@ def test_console_rejects_whitespace_inside_cli_test_target(tmp_path: Path):
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Alvo de teste inválido" in result.stderr
-    assert "Enviar este pedido de patch?" not in result.stdout
+    assert "Send this patch request?" not in result.stdout
     assert not profile.exists()
 
 
@@ -84,7 +84,7 @@ def test_console_sends_quoted_phrases_to_the_patch_preview_unchanged(tmp_path, r
         text=True, encoding="utf-8", capture_output=True, timeout=40, check=True,
     )
     assert f"Prompt: {expected.bytes} bytes UTF-8" in result.stdout
-    assert "Cancelado. Nada foi enviado." in result.stdout
+    assert "Cancelled. Nothing was sent." in result.stdout
     assert not profile.exists()
 
 
@@ -104,5 +104,5 @@ def test_authorized_initial_patch_requires_an_explicit_repository_and_scope(tmp_
 
 @pytest.mark.parametrize("target", ["", ",", "tests/a.py,", "tests/a.py,,tests/b.py"])
 def test_an_empty_test_target_cannot_fall_back_to_other_tests(target):
-    with pytest.raises(ValueError, match="Alvo de teste inválido"):
+    with pytest.raises(ValueError, match="Invalid test target"):
         patch_ui._split_tests(f"--testes={target} Corrija a soma")

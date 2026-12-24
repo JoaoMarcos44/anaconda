@@ -1,4 +1,4 @@
-"""A bounded backwards slice of Python statements, using only committed text."""
+"""Line-based slices and source windows using only committed text."""
 from __future__ import annotations
 
 import ast
@@ -7,6 +7,7 @@ import re
 from itertools import chain
 
 from .java_context import find_methods
+from .languages import language_for
 from .privacy import privacy_flags
 from .snapshot import inventory, read_inventory
 
@@ -278,10 +279,35 @@ def slice_java_text(source, line, path, repo):
             "selected_text_bytes": sum(len(row["text"].encode("utf-8")) for row in selected)}
 
 
+def _source_slice(source, line, path, repo):
+    """Prefer the innermost complete declaration. Otherwise expose an explicit text window."""
+    from .forensics import outlines
+
+    lines = physical_lines(source)
+    if type(line) is not int or not 1 <= line <= len(lines):
+        raise ValueError("Linha de fatiamento fora do arquivo.")
+    info = outlines({path: source}, repo)[path]
+    candidates = [span for span in info["spans"] if span["line"] <= line <= span["end_line"]]
+    span = min(candidates, key=lambda entry: entry["end_line"] - entry["line"], default=None)
+    if span and span.get("isolated", True):
+        first, last = span["line"], span["end_line"]
+        mode = info["mode"]
+        approximation = ("function_without_dependency_analysis" if span["kind"] in {"function", "method"}
+                         else "declaration_without_dependency_analysis")
+    else:
+        first, last = max(1, line - 4), min(len(lines), line + 4)
+        mode, approximation = "text", "text_window_without_dependency_analysis"
+    selected = [{"line": n, "text": lines[n - 1]} for n in range(first, last + 1)]
+    return {"criterion": line, "lines": selected, "mode": mode, "language": language_for(path),
+            "graph": {"nodes": [], "edges": [], "unresolved_names": [], "approximations": [approximation]},
+            "source_bytes": len(source.encode("utf-8")),
+            "selected_text_bytes": sum(len(row["text"].encode("utf-8")) for row in selected)}
+
+
 def committed_slice(revision, line):
     path = revision.scope
-    if not path.casefold().endswith((".py", ".java")) or not revision.policy.includes(path):
-        raise ValueError("Selecione um arquivo Python ou Java permitido pela política.")
+    if not language_for(path) or not revision.policy.includes(path):
+        raise ValueError("Selecione um arquivo de código-fonte permitido pela política.")
     exact_java = path.casefold().endswith(".java")
     index = inventory(revision.location, path, permits=revision.policy.includes, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
@@ -291,6 +317,10 @@ def committed_slice(revision, line):
     source = read_inventory(index, [path], exact_java=exact_java).files.get(path)
     if source is None or privacy_flags({path: source}):
         raise ValueError("O arquivo não está disponível para fatiamento após a verificação de privacidade.")
-    result = (slice_java_text(source, line, path, revision.root) if exact_java
-              else slice_text(source, line))
+    if exact_java:
+        result = slice_java_text(source, line, path, revision.root)
+    elif path.casefold().endswith(".py"):
+        result = slice_text(source, line)
+    else:
+        result = _source_slice(source, line, path, revision.root)
     return {"path": path, "commit": revision.commit, **result}

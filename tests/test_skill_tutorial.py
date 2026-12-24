@@ -1,0 +1,450 @@
+"""The skill tutorial and every advertised shortcut share the real console parser."""
+import pytest
+from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.document import Document
+from prompt_toolkit.utils import get_cwidth
+
+from anaconda_harness import cli, console_ui, terminal
+from anaconda_harness.commands import COMMANDS, ENGLISH_HELP, FOCUS_COMMANDS, command_name, parse_command
+from anaconda_harness.conversation import Conversation, Prompt
+from anaconda_harness.review import SKILLS
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("A tutorial or skill selection reached a provider")
+
+    monkeypatch.setattr(Conversation, "ask", unexpected)
+    monkeypatch.setattr(Prompt, "submit", unexpected)
+
+
+@pytest.mark.parametrize("command", ["/skill", "/skills", "/help skill", "/help /skills"])
+def test_tutorial_is_english_and_read_only(command, capsys, tmp_path):
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review")
+    state.chat.history.append(("private question", "private answer"))
+    state.chat.approved = True
+    state.execute(command)
+    text = capsys.readouterr().out
+    assert "/skill ---" in text and "Active focus" in text and "code-review" in text
+    assert "anaconda --console ---" in text
+    assert "/skill code-review" in text and "/skill off ---" in text
+    assert "/ask TEXT --- Send a question to the selected provider." in text
+    assert "/budget tokens TEXT ---" in text and "/login sign-in ---" in text
+    assert "/help ---" in text and "/help keys ---" in text
+    assert "Replace TEXT" in text and "PATCH_ID" in text
+    assert "/compact preview ---" in text and "/context-window ---" in text
+    assert "/compact ---" in text and "locally" in text and "latest" in text
+    assert "/analyze" in text and "/create --preview shop" in text and "/implement" in text
+    assert "/patches PATCH_ID ---" in text and "/test PATCH_ID ---" in text
+    assert "/models ---" in text and "/model 1 ---" in text and "/help effort ---" in text
+    assert "/provider ---" in text
+    assert "starts a new chat" in text and "private" not in text
+    for name in SKILLS:
+        assert f"/{name} --- " in text
+    assert "revisão" not in text and "Foco" not in text and "\x1b" not in text
+    assert state.skill == "code-review" and state.chat.approved and len(state.chat.history) == 1
+    assert not list(tmp_path.iterdir())
+
+
+def test_command_and_explanation_fit_together_in_an_80_column_console(capsys):
+    terminal.Session().execute("/skill")
+    lines = capsys.readouterr().out.splitlines()
+    assert all(get_cwidth(line) <= 80 for line in lines), max(lines, key=get_cwidth)
+
+
+def test_tutorial_create_example_is_a_local_preview(tmp_path, capsys):
+    state = terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile")
+    state.execute("/create --preview shop")
+    out = capsys.readouterr().out
+    assert "shop" in out and "app.py" in out
+    assert not list(tmp_path.iterdir()) and state.repo == tmp_path
+
+
+@pytest.mark.parametrize("focus", SKILLS)
+def test_each_advertised_shortcut_activates_the_real_focus_and_can_be_turned_off(focus, capsys):
+    state = terminal.Session()
+    assert parse_command("/" + focus.upper()) == ("/skill", focus)
+    state.execute("/" + focus)
+    assert state.skill == focus and SKILLS[focus] in state.chat_settings().instructions
+    assert "Active focus" in capsys.readouterr().out
+    state.chat.history.append(("q", "a"))
+    state.execute("/skill " + focus)
+    assert state.chat.history == [("q", "a")]
+    state.execute("/skill off")
+    assert state.skill is None and SKILLS[focus] not in state.chat_settings().instructions
+    assert not state.chat.history
+    out = capsys.readouterr().out
+    assert "general" in out and "new chat" in out and "recomeçou" not in out
+
+
+def test_help_for_shortcut_explains_without_activating(capsys):
+    state = terminal.Session()
+    state.execute("/help code-review")
+    output = capsys.readouterr().out
+    assert "/code-review" in output and SKILLS["code-review"] in output
+    assert "/skill off" in output and state.skill is None
+    assert cli.main(["help", "skill"]) == 0 and "/compact ---" in capsys.readouterr().out
+    assert cli.main(["skill"]) == 0 and "/context-window ---" in capsys.readouterr().out
+    assert cli.main(["help"]) == 0
+    help_text = capsys.readouterr().out
+    assert "/skill" in help_text and "/compact" in help_text and "/context-window" in help_text
+    assert "Comandos da sessão" not in help_text
+
+
+@pytest.mark.parametrize("name", SKILLS)
+def test_each_focus_has_a_copyable_example_without_changing_the_chat(name, capsys):
+    session = terminal.Session(skill="context-builder")
+    session.chat.history = [("previous", "answer")]
+    session.execute(f"/help {name}")
+    text = capsys.readouterr().out
+    assert SKILLS[name] in text and "Example question" in text
+    example, = [line.strip() for line in text.splitlines() if line.strip().startswith("/ask ")]
+    assert parse_command(example) == ("/perguntar", example.removeprefix("/ask "))
+    assert session.skill == "context-builder" and session.chat.history == [("previous", "answer")]
+
+
+def test_repository_help_distinguishes_static_sources_from_running_tests(capsys):
+    session = terminal.Session()
+    session.execute("/help forensics")
+    text = capsys.readouterr().out
+    assert "/forensics --language=Java ---" in text and "/forensics --language=Rust ---" in text
+    assert "binaries" in text and "without running" in text
+    session.execute("/help implement")
+    text = capsys.readouterr().out
+    assert "/implement --preview " in text and "/patches PATCH_ID ---" in text and "/test PATCH_ID ---" in text
+    assert "before sending" in text and "review" in text
+    assert "/implement --preview --repair=PATCH_ID TEXT ---" in text
+    assert "short patch ID" in text and "/apply PATCH_ID ---" in text
+    session.execute("/help create")
+    text = capsys.readouterr().out
+    assert "/create --preview shop ---" in text and "/create shop ---" in text
+    assert "initial commit" in text and "shop/app.py" in text
+    assert session.skill is None and not session.chat.history
+
+
+def test_model_help_explains_effort_without_checking_login_or_changing_settings(monkeypatch, capsys):
+    from anaconda_harness import codex, codex_models
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Reading the guide must not check an account")
+
+    monkeypatch.setattr(codex_models, "catalog", unexpected)
+    monkeypatch.setattr(codex, "logged_in", unexpected)
+    state = terminal.Session()
+    initial = state.chat_settings()
+    state.execute("/skill")
+    state.execute("/help effort")
+    state.execute("/help models")
+    text = capsys.readouterr().out
+    assert "/model gpt-6.3-astra persistent ---" in text and "only" in text
+    assert "/effort auto ---" in text and "more tokens" in text and "catalog" in text
+    assert "/context-window" in text and "account access" in text
+    assert state.chat_settings() == initial and state.effort is None and not state.model_ids
+
+
+def test_provider_guide_explains_review_limits_without_changing_the_session(capsys):
+    state = terminal.Session(skill="code-review")
+    state.chat.history = [("keep", "this")]
+    for topic in ("provider", "audit"):
+        state.execute("/help " + topic)
+        guide = capsys.readouterr().out
+        assert "/provider ---" in guide and "Codex" in guide and "Claude Code" in guide
+        assert "model identity" in guide
+    state.execute("/provider")
+    report = capsys.readouterr().out
+    assert "Destination: Codex CLI" in report and "Chat: available" in report
+    assert "Formal review: unavailable" in report and "before sending" in report
+    assert state.provider == "codex" and state.skill == "code-review"
+    assert state.chat.history == [("keep", "this")]
+    state.execute("/provider claude-code")
+    report = capsys.readouterr().out
+    assert "A new chat started." in report and "Claude Code (local CLI)" in report
+    assert "Formal review: available" in report and "requested model" in report
+    assert not state.chat.history and state.skill == "code-review"
+    with pytest.raises(ValueError, match="Choose a provider"):
+        state.execute("/provider unknown")
+
+
+def test_english_help_covers_all_session_commands_and_examples(capsys):
+    state = terminal.Session()
+    state.execute("/help")
+    text = capsys.readouterr().out
+    commands = [line.split()[0] for line in text.splitlines() if line.lstrip().startswith("/")]
+    assert {command_name(key) for key in commands} == set(COMMANDS)
+    assert "Chat and context" in text and "Software development" in text and "Investigations" in text
+    for topic, phrase in (("login", "sign-in"), ("search", "imports:"), ("compact", "keep 2"),
+                          ("context-window", "UTF-8"), ("patches", "diff")):
+        state.execute("/help " + topic)
+        detail = capsys.readouterr().out
+        assert phrase in detail and "Exemplo" not in detail
+    assert cli.main(["skill", "--help"]) == 0 and "Skill tutorial" in capsys.readouterr().out
+    assert cli.main(["code-review", "--help"]) == 0 and "Review focus" in capsys.readouterr().out
+    assert state.skill is None
+
+
+def test_tutorial_help_uses_only_real_commands_and_retains_the_active_focus(capsys):
+    state = terminal.Session(skill="evidence-review")
+    state.execute("/skill")
+    lines = capsys.readouterr().out.splitlines()
+    rows = [line.strip().partition(" --- ") for line in lines if line.lstrip().startswith("/")]
+    assert len(rows) >= len(SKILLS) + 12
+    for example, separator, explanation in rows:
+        assert separator and explanation and parse_command(example) is not None
+    actions = {example: parse_command(example) for example, _, _ in rows}
+    assert actions["/ask TEXT"] == ("/perguntar", "TEXT")
+    assert actions["/budget tokens TEXT"] == ("/orcamento", "tokens TEXT")
+    assert actions["/login sign-in"] == ("/login", "entrar")
+    assert actions["/help keys"] == ("/ajuda", "english keys")
+    assert state.skill == "evidence-review"
+
+
+def test_focus_shortcuts_do_not_accept_text_or_accidentally_forward_unknown_names(capsys):
+    state = terminal.Session(skill="code-review")
+    for command in ("/skill no-such-skill", "/regression-review extra text", "/skills unknown", "/code-revew"):
+        with pytest.raises(ValueError):
+            state.execute(command)
+    assert state.skill == "code-review"
+    assert parse_command("/ask /code-review") == ("/perguntar", "/code-review")
+    assert parse_command("compact the introduction of my README") is None
+    assert parse_command("/context on") == ("/contexto", "on")
+    assert parse_command("/window") == ("/context-window", "")
+    assert parse_command("/forensics --language=Rust") == ("/analisar", "--language=Rust")
+
+
+def test_following_context_window_advice_stays_in_english_and_local(capsys):
+    session = terminal.Session()
+    session.chat.binding = session.chat_settings(), None
+    session.chat.history = [("one", "A" * 800), ("two", "B" * 800)]
+    session.execute("/compact")
+    session.execute("/context-window")
+    session.execute("/budget tokens What should I test next?")
+    out = capsys.readouterr().out
+    assert "Local prompt preview" in out and "Earlier excerpts included: 1/1" in out
+    assert "No data was sent" in out and "/clear keep 0" in out and "What should I test" not in out
+    assert len(session.chat.history) == len(session.chat.excerpts) == 1
+    for command, message in (
+        ("/clear keep 0", "Git context preserved"),
+        ("/budget", "Prompt limit"),
+        ("/context off", "Git sources in chat: off"),
+        ("/clear", "Cleared the chat and cached context"),
+    ):
+        session.execute(command)
+        assert message in capsys.readouterr().out
+
+
+def test_context_help_explains_chat_resets_before_the_user_changes_settings(capsys):
+    session = terminal.Session()
+    session.chat.history = [("retain me", "ok")]
+    for topic, example in (
+        ("budget", "/budget tokens Which tests cover empty orders?"),
+        ("context", "/context off"),
+        ("context-window", "/compact preview"),
+        ("clear", "/clear keep 2"),
+    ):
+        session.execute("/help " + topic)
+        out = capsys.readouterr().out
+        assert example + " --- " in out
+        if topic in {"budget", "context"}:
+            assert "starts a new chat" in out
+    assert session.chat.history == [("retain me", "ok")]
+
+
+def test_misspelled_focus_id_after_skills_stays_local(capsys):
+    with pytest.raises(ValueError, match="Unknown review focus"):
+        terminal.Session().execute("skills code-revew")
+    assert cli.main(["skills", "code-revew"]) == 1
+    assert "Unknown review focus" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("question", ["skills available for testing?", "skills existentes"])
+def test_plural_in_a_shell_question_stays_conversational(monkeypatch, question):
+    asked = []
+    monkeypatch.setattr(Conversation, "ask", lambda self, text, *a, **kw: asked.append(text) or {"answer": "ok"})
+    assert cli.main(question.split()) == 0
+    assert asked == [question]
+
+
+@pytest.mark.parametrize("focus", ["off", *SKILLS])
+def test_plural_with_a_focus_is_a_local_command_in_both_parsers(focus, capsys):
+    assert parse_command(f"skills {focus}") == ("/skill", focus)
+    assert cli.main(["skills", focus]) == 0
+    out = capsys.readouterr().out
+    assert "Active focus" in out
+    if focus != "off":
+        assert f"anaconda --console --skill {focus}" in out
+        assert "only to this command" in out
+
+
+def test_pasted_shell_hint_starts_the_console_with_the_selected_focus(capsys, monkeypatch, tmp_path):
+    import io
+    import sys
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(terminal, "interactive_console", lambda commands: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/context-window\n/skill off\n/exit\n"))
+    assert cli.main(["code-review"]) == 0
+    line, = [line for line in capsys.readouterr().out.splitlines() if "anaconda --console --skill" in line]
+    assert cli.main(line.strip().split()[1:]) == 0
+    out = capsys.readouterr().out
+    assert "Active focus: code-review" in out and "Active focus: general" in out
+    assert "only to this command" not in out and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("topic", ["report", "history", "integrity", "findings"])
+def test_saved_analysis_help_links_the_id_to_the_local_history(topic, capsys):
+    state = terminal.Session(skill="evidence-review")
+    state.execute("/help " + topic)
+    out = capsys.readouterr().out
+    assert "/history ---" in out and "/report AUDIT_ID ---" in out
+    assert "anaconda history" in out and "anaconda report AUDIT_ID" in out
+    assert state.audit_id is None and state.skill == "evidence-review"
+
+
+def test_starting_a_command_surfaces_the_tutorial_and_context_tools_first():
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    event = CompleteEvent(completion_requested=True)
+    for line in ("", "/"):
+        entries = list(completer.get_completions(Document(line), event))
+        assert [item.text for item in entries[:4]] == ["/skill", "/compact", "/context-window", "/help"]
+        assert all(item.display_meta_text for item in entries)
+        assert {item.text for item in entries} == ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()
+    assert [c.text for c in completer.get_completions(Document("/aju"), event)] == ["/ajuda"]
+
+
+def test_tab_keeps_matching_english_commands_together_when_names_overlap():
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    event = CompleteEvent(completion_requested=True)
+    english = ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()
+    prefixes = {key[:i] for key in english for i in range(2, len(key) + 1)}
+    for prefix in sorted(prefixes):
+        options = {c.text for c in completer.get_completions(Document(prefix), event)}
+        assert options == {key for key in english if key.startswith(prefix)}, prefix
+    for prefix, command in (("/modeLO", "/modelo"), ("/compacTA", "/compactar"), ("/aj", "/ajuda")):
+        assert command in {c.text for c in completer.get_completions(Document(prefix), event)}
+
+
+def test_tab_completes_actions_and_describes_each_focus():
+    commands = terminal.completion_commands()
+    completer = console_ui._ConsoleCompleter(commands)
+    event = CompleteEvent(completion_requested=True)
+    for line, expected in (("/skill code", "code-review"), ("/skills reg", "regression-review"),
+                           ("/compa", "/compact"), ("/compact ", "preview"), ("/compact preview ", "keep"),
+                           ("/code-re", "/code-review"), ("/context-w", "/context-window")):
+        options = {c.text: c for c in completer.get_completions(Document(line), event)}
+        assert expected in options
+        if expected.endswith("-review") or expected in {"preview", "keep"}:
+            assert options[expected].display_meta_text and "revisão" not in options[expected].display_meta_text
+    for name in SKILLS:
+        assert "/" + name in commands
+    assert "Show all commands" in commands["/help"]
+    assert "sign-in" in commands["/login"]
+
+
+@pytest.mark.parametrize("prefix", ["/compact keep ", "/compact preview keep "])
+def test_tab_explains_which_turns_each_compaction_setting_keeps(prefix):
+    from anaconda_harness.conversation import MAX_PAIRS
+
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    event = CompleteEvent(completion_requested=True)
+    choices = list(completer.get_completions(Document(prefix), event))
+    assert [choice.text for choice in choices] == [str(n) for n in range(MAX_PAIRS + 1)]
+    assert "latest" in choices[0].display_meta_text and "default" in choices[1].display_meta_text
+    assert "full turns" in choices[-1].display_meta_text
+    assert not list(completer.get_completions(Document(prefix + "9"), event))
+
+
+def test_help_tab_only_offers_working_english_topics(capsys):
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    options = completer.get_completions(Document("/help "), CompleteEvent(completion_requested=True))
+    topics = {item.text: item.display_meta_text for item in options}
+    assert set(topics) == {name[1:] for name in ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()} | {"english", "keys"}
+    assert topics["keys"] == "Keyboard shortcuts and accessibility"
+    session = terminal.Session()
+    for name in topics:
+        session.execute(f"/help {name}")
+        text = capsys.readouterr().out
+        assert text and "Exemplo:" not in text and "Comandos da sessão" not in text
+        if name == "keys":
+            assert "Tab ---" in text and "Ctrl+C" in text and "NO_COLOR" in text
+    assert session.skill is None and not session.chat.history
+
+
+@pytest.mark.parametrize("command", ["help", "search", "login", "cache", "patches", "repo", "skill", "code-review"])
+def test_english_shell_help_uses_the_same_explanation_as_the_console(command, capsys):
+    terminal.Session().execute("/help " + command)
+    expected = capsys.readouterr().out
+    assert cli.main([command, "--help"]) == 0
+    assert capsys.readouterr().out == expected
+
+
+def test_tutorial_related_toolbar_hints_are_in_english():
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=DummyOutput())
+        ui._session.default_buffer.reset(document=Document("/"))
+        hint = "".join(value for _, value in ui._toolbar())
+        assert all(word in hint for word in ("Tab", "/skill", "/context-window", "/compact", "/help"))
+        assert "/ajuda" not in hint and "completar" not in hint
+        for command, phrase in (("/skill", "NAME"), ("/help", "COMMAND"), ("/login", "sign-in"),
+                                ("/search", "QUERY"), ("/code-review", "Review edge cases"),
+                                ("/compact", "preview"), ("/window", "/window")):
+            ui._session.default_buffer.reset(document=Document(command))
+            text = "".join(value for _, value in ui._toolbar())
+            assert command in text and phrase in text, text
+            assert "/ajuda" not in text
+
+
+@pytest.mark.parametrize("name", ["ask", "create", "implement", "test", "apply", "scope", "read", "repo", "search"])
+def test_incomplete_tutorial_commands_show_english_syntax_in_each_interface(name, capsys):
+    label = "/" + name
+    syntax = ENGLISH_HELP[label][0]
+    session = terminal.Session()
+    with pytest.raises(ValueError) as error:
+        session.execute(label)
+    assert str(error.value) == f"Use {label} {syntax}."
+    assert cli.main([name]) == 1
+    err = capsys.readouterr().err
+    if name == "implement":
+        assert "Use anaconda implement --preview TEXT" in err
+        assert "--repo, --scope and --authorized" in err and "Nothing was sent" in err
+    else:
+        assert f"Use anaconda {name} {syntax}." in err
+    assert not session.chat.history
+
+
+def test_context_errors_explain_how_to_recover_without_sending_a_question(capsys, monkeypatch):
+    import io
+    import sys
+
+    monkeypatch.setattr(terminal, "interactive_console", lambda commands: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/budget 2\n/budget tokens Long\n/budget 100\n"
+                                               "/budget preview Hello\n/cache extra\n/skill\n/exit\n"))
+    assert terminal.session() == 0
+    out = capsys.readouterr().out
+    assert "Question exceeds the limit of 2 UTF-8 bytes" in out
+    assert "Prompt exceeds the local budget" in out and "/budget" in out
+    assert "/cache takes no arguments" in out and "/help cache" in out
+    assert "Skill tutorial" in out
+    assert cli.main(["budget", "tokens", "Long", "--budget-bytes", "100"]) == 1
+    assert "anaconda budget" in capsys.readouterr().err
+
+
+def test_unknown_slash_command_points_to_english_help_without_echoing_the_message(capsys):
+    with pytest.raises(ValueError, match=r"^Unknown command\. Use /help to see commands\.$"):
+        terminal.Session().execute("/xyzzy private words")
+    assert cli.main(["/xyzzy", "private words"]) == 1
+    err = capsys.readouterr().err
+    assert "Unknown command. Use anaconda help to see commands." in err
+    assert "private words" not in err
+
+
+def test_unknown_skill_shortcuts_and_invalid_window_arguments_stay_local():
+    state = terminal.Session()
+    with pytest.raises(ValueError, match=r"Did you mean /code-review\?"):
+        state.execute("/code-revew")
+    with pytest.raises(ValueError, match="takes no arguments"):
+        state.execute("/context-window extra")
+    assert state.skill is None

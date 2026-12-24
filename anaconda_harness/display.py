@@ -51,7 +51,7 @@ _REPO_STATE = {
     ("empty", True): "O repositório ainda não tem commits. Rode git add . e git commit -m inicial.",
     ("empty", False): "O repositório ainda não tem commits. Rode git add . e git commit -m inicial.",
 }
-_HISTORY_HINT = {True: " Use /historico.", False: " Use anaconda historico --repo CAMINHO para ver os IDs."}
+_HISTORY_HINT = {True: " Use /history.", False: " Use anaconda history --repo PATH to see the available IDs."}
 _FINDINGS_HINT = {True: " Use /achados para ver os IDs.",
                   False: " Use anaconda achados ID_DA_ANÁLISE --repo CAMINHO para ver os IDs."}
 _SCOPE_HINT = {True: "Use um caminho dentro do repositório (ex.: src). Para outro repositório: /repo CAMINHO.",
@@ -62,6 +62,7 @@ _SCOPE_ERRORS = ("scope must be a relative POSIX path", "scope may not traverse 
 
 
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (/\S+)\?)? Digite /ajuda\.")
+_UNKNOWN_ENGLISH = re.compile(r"Unknown command\. Did you mean /([\w-]+)\? Use /help for examples\.")
 
 # Case and checkpoint errors are raised in English by the ledger; people read them in Portuguese (key: console).
 _STALE = "O caso está desatualizado (commit ou política mudou). Confira {case}."
@@ -188,6 +189,15 @@ def human_error(text: str, *, console: bool, repo=None, conversation: bool = Fal
     """
     if context is None:
         context = ErrorContext(conversation=conversation, in_doctor=in_doctor)
+    if match := re.fullmatch(r"A pergunta excede o orçamento de (\d+) bytes UTF-8\.", text):
+        return f"Question exceeds the limit of {match[1]} UTF-8 bytes. Shorten the question and try again."
+    if text == "O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.":
+        budget_hint = "adjust /budget" if console else "check anaconda budget and set --budget-bytes"
+        return f"Prompt exceeds the local budget. Shorten the question or {budget_hint}."
+    if text == "Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.":
+        return "Possible sensitive data in a message. Edit the question" + (" or use /clear." if console else ".")
+    if text == "Cancelado. Nada foi enviado.":
+        return "Cancelled. Nothing was sent."
     if text == "Arquivo indisponível no escopo permitido.":
         if context.read_refusal == "size":
             from .snapshot import MAX_FILE_BYTES
@@ -204,11 +214,15 @@ def human_error(text: str, *, console: bool, repo=None, conversation: bool = Fal
         return _TOO_MANY.format(limit=limit, scope="/escopo" if console else "--scope")
     text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
     text = _provider_error(text, console=console, context=context)
+    if not console and text == "Unknown command. Use /help to see commands.":
+        return "Unknown command. Use anaconda help to see commands."
+    if not console and (match := _UNKNOWN_ENGLISH.fullmatch(text)):
+        return f"Unknown command. Did you mean anaconda {match[1]}? Use anaconda help."
     if not console and (unknown := _UNKNOWN.fullmatch(text)):  # the shell spelling: no slash
         hint = f" Você quis dizer anaconda {unknown.group(1)[1:]}?" if unknown.group(1) else ""
         return f"Comando desconhecido.{hint} Use anaconda ajuda."
     if text.startswith("ID de análise não encontrado: ") and text.endswith(".") and "Use " not in text:
-        text += _HISTORY_HINT[console]
+        text = text.replace("ID de análise não encontrado: ", "Analysis ID not found: ", 1) + _HISTORY_HINT[console]
     elif text.startswith("ID do achado não encontrado: ") and text.endswith(".") and "Use " not in text:
         text += _FINDINGS_HINT[console]
     return text

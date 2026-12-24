@@ -21,6 +21,7 @@ class LookupCache:
         self.partition = None
         self.blobs = snapshot.BlobCache()
         self.analysis = None
+        self.declarations = {}
         self.search_paths = frozenset()
         self.search_hits = 0
 
@@ -32,6 +33,8 @@ class LookupCache:
 
     def keep(self, index, path, text):
         self.blobs.keep(index, path, text)
+        if text is None:
+            self.declarations.pop((index.repo, index.commit, path, index.entries[path]), None)
         if text is None and path in self.search_paths:
             self.analysis = None
             self.search_paths = frozenset()

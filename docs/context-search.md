@@ -6,6 +6,82 @@ o nome, `/search calls:checkout` para seguir o que a função chama e
 antes de enviar uma pergunta com `/orcamento prever Explique checkout()`.
 Os comandos de busca e prévia são locais.
 
+## Declarações em várias linguagens
+
+Use `/buscar defs:Conta` para localizar, por exemplo, uma classe Java, uma estrutura Rust ou uma interface TypeScript. As [gramáticas opcionais](investigacao.md#fontes-em-várias-linguagens) também reconhecem métodos, funções e algumas declarações próprias de cada linguagem, como tabelas SQL e seletores CSS simples.
+
+```text
+/indexar
+/buscar defs:Conta
+/buscar defs:Conta::calcular
+/buscar defs:Conta::*@src/Conta.java
+/buscar defs:calcular*@src/lib.rs
+/buscar --linguagem=Java,Rust defs:calcular
+/ler src/Conta.java:18
+```
+
+O nome e o caminho distinguem maiúsculas. Para `defs:`, Tab depois de `@` oferece caminhos indexados com suporte a declarações. Duas declarações na mesma linha compartilham um resultado. O JSON registra os tipos em `declaration_kinds`, o total em `coverage.matched_declarations` e o subconjunto de funções e métodos em `coverage.matched_functions`.
+
+Quando duas classes no mesmo arquivo declaram `calcular`, filtre pelo tipo com `defs:Conta::calcular`. Use `defs:Conta::*` para listar os métodos identificados em `Conta`. A busca considera o tipo declarado diretamente na fonte, sem inferir herança, despacho dinâmico ou tipos anônimos. Tipos homônimos em módulos diferentes podem aparecer juntos. Acrescente `@CAMINHO` para escolher o arquivo.
+
+A associação entre tipo e método usa a sintaxe de Python, Java, Rust, Go, JavaScript, TypeScript, C#, PHP, Kotlin, Swift, Scala, Ruby, C++, Objective-C, Dart, Groovy, Visual Basic, Haxe e CUDA. A cobertura varia com a construção. Por exemplo, uma implementação C++ escrita fora da classe ou um método Ruby declarado sobre outro objeto podem ficar sem associação.
+
+Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome compatível sem tipo identificado. Eles ficam fora dos resultados qualificados. Um arquivo sem estrutura disponível contribui para `coverage.definition_files_unavailable`. Tente `/buscar calcular` para localizar o texto, inclusive em comentários. A sessão pode reutilizar a estrutura do último lote após conferir a política, o commit, os arquivos e a privacidade. As relações de chamadas continuam restritas a funções de módulo Python.
+
+Em um repositório grande, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
+
+## Importações declaradas
+
+Use `imports:` para encontrar o nome literal de um módulo, sem carregar dependências. Uma menção em comentário ou em texto comum fica fora dessa busca. Um asterisco final seleciona um prefixo. O primeiro `@` de um pacote como `@equipe/ui` faz parte do nome. Um segundo `@` indica o caminho no Git.
+
+```text
+/buscar --linguagem=Java imports:java.util.*
+/buscar --linguagem=Rust imports:std::*
+/buscar imports:./util@src/main.ts
+/buscar imports:@equipe/ui*@src/App.tsx
+/buscar imports:math
+```
+
+A busca abrange as formas de importação reconhecidas em Python, Java, Rust, JavaScript, TypeScript, Go, C, C++, CUDA, Objective-C, C#, Kotlin, Swift, Scala, PHP e Dart, além de scripts locais em componentes web compatíveis. Uma referência agrupada como `use std::io::{self, Write}` registra o caminho comum `std::io`. O Anaconda reconhece declarações como `extern crate serde as data` em Rust e `import Ui = require("widgets")` em TypeScript. Chamadas comuns a `require()` e importações dinâmicas ficam de fora. Para incluir menções textuais, procure pelo nome sem o seletor.
+
+O campo `import_modules` agrupa os nomes distintos encontrados em cada linha. `coverage.matched_imports` conta as referências, inclusive repetições. Confira `coverage.import_files_unavailable` para saber quantos arquivos pesquisáveis ficaram sem extração de importações. Uma busca parcial pode omitir resultados.
+
+## Funções com o mesmo nome
+
+Se duas funções se chamam `total`, primeiro localize as definições. Depois
+escolha uma pelo caminho do arquivo, relativo à raiz do repositório.
+
+```text
+/buscar defs:total
+/buscar callers:total@src/preco.py
+/buscar calls:total@src/preco.py
+```
+
+O segundo comando traz as linhas que chamam a função de `src/preco.py`,
+inclusive quando outro arquivo a importa com um apelido. O terceiro mostra
+as funções que ela chama. O sufixo `@CAMINHO.py` seleciona somente o lado
+nomeado na consulta. O outro lado pode estar em qualquer arquivo autorizado
+do lote. Use `/` entre pastas e respeite as maiúsculas do caminho no Git.
+Um caminho indisponível não seleciona uma função homônima em outro arquivo.
+
+No console, rode `/indexar`, digite `/buscar callers:total@src/` e pressione
+Tab. Para `calls:` e `callers:`, a lista mostra até 100 arquivos Python já indexados e conserva os
+espaços, acentos e maiúsculas dos caminhos. A consulta inteira tem limite de
+512 caracteres. No shell, coloque a consulta entre aspas quando houver espaços.
+
+Os três seletores distinguem maiúsculas nos nomes Python e aceitam prefixos,
+como `defs:calcular_*` e `callers:calcular_*@src/preco.py`. Em `.py`, além das classes
+e dos métodos qualificados em `defs:`, a busca considera `def` e `async def` de módulo
+com vínculo único e estável. Para métodos use `defs:Tipo::método`. Funções aninhadas
+e nomes redefinidos podem ficar de fora. Para encontrar também esses usos, consulte o nome como texto.
+
+O arquivo indicado tem prioridade dentro dos limites de leitura e análise.
+Se a busca atingir o limite do lote, da análise Python ou das relações entre
+funções, tente usar `/escopo src` no console ou `--scope src` no terminal.
+O aviso também informa quantos arquivos excederam o limite individual de
+tamanho ou apresentaram erro de sintaxe. Reduzir o escopo não corrige esses
+casos. Uma lista vazia cobre apenas o que a busca conseguiu resolver.
+
 ## Ordem dos resultados
 
 Ao buscar uma palavra, como em `/buscar saldo` ou `anaconda buscar saldo`,
@@ -34,6 +110,9 @@ com `--format compact` no escopo que você está autorizado a ler.
 
 ```sh
 anaconda --repo . --scope src --authorized --search checkout --format compact
+anaconda --repo . --scope src --authorized --search defs:total --format compact
+anaconda --repo . --scope src --authorized --language Rust --search defs:total --format compact
+anaconda --repo . --scope src --authorized --language Rust --search "imports:std::*" --format compact
 anaconda --repo . --scope src --authorized --search calls:checkout --format compact
 anaconda --repo . --scope src --authorized --search callers:total --format compact
 ```
@@ -42,7 +121,8 @@ O formato `anaconda-search-locations-v1` escreve uma única linha de JSON. Para
 cada item de `results`, `at` contém o índice em `paths` (começa em zero) e o
 número da linha no arquivo (começa em um). Em uma busca de texto ou
 `calls:`, `callers` indica as origens das chamadas da definição encontrada.
-Em `callers:`, `calls` indica os destinos da linha encontrada. Essas listas
+Em `callers:`, `calls` indica os destinos da linha encontrada. Em `defs:` e
+`imports:`, cada localização aponta à declaração ou importação encontrada e dispensa relações. Essas listas
 usam os mesmos pares e são omitidas quando vazias. `exact_match` e
 `called_by_match` só aparecem quando verdadeiros.
 

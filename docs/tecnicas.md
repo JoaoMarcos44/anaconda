@@ -75,7 +75,7 @@ Esta matriz acompanha as técnicas disponíveis desde a distribuição 1.2 e inc
 | Técnica | Estado | Justificativa |
 | --- | --- | --- |
 | Test Oracle | IMPLEMENTED | Contratos rotulados no benchmark e oráculo de resultados registrados com identidade da falha na redução. |
-| Delta Debugging | IMPLEMENTED | ddmin consulta subconjuntos registrados de até 256 condições. Expõe vizinhos desconhecidos e só certifica minimalidade individual quando observada. |
+| Redução de casos registrados | IMPLEMENTED | Seleciona a menor reprodução observada entre conjuntos de até 256 condições. Conta empates e informa as remoções individuais que ainda precisam de teste. |
 | Ochiai / localização por espectro | IMPLEMENTED | Cobertura por teste e commit produz ef, nf, ep e escore por linha. Rotas de leitura e revisão usam o resultado. |
 | Property-Based Testing | PARTIAL | Testes percorrem sistematicamente orçamentos e subconjuntos e verificam invariantes. Não há gerador geral com encolhimento. |
 | Differential Testing | PARTIAL | A regressão confronta a seleção exata com um oráculo exaustivo e compara cache frio e quente. Comportamentos de versões do alvo exigem dados importados específicos. |

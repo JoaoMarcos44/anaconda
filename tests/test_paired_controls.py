@@ -170,7 +170,7 @@ def test_opt_in_skill_is_shared_and_does_not_change_default_prompts(capsys):
     skill = "paired-evidence"
     focus = skills[skill]
     assert focus == SKILLS[skill]
-    assert "inconclusiv" in focus and "negativo" in focus
+    assert "inconclusive" in focus and "negative" in focus
     assert focus in ChatSettings(skill=skill).instructions and focus not in ChatSettings().instructions
     assert focus in render_prompt({}, skill=skill) and focus not in render_prompt({})
     assert terminal.session(command=("/skill", skill)) == 0

@@ -146,7 +146,7 @@ def print_doctor(report: dict, stream=None) -> None:
 
 def skills_blocks(skills: dict) -> list:
     rows = tuple((name, description) for name, description in skills.items())
-    return [theme.Title("Focos de revisão", note="use com --skill FOCO", lead=False),
+    return [theme.Title("Review focuses", note="use --skill FOCUS", lead=False),
             theme.Commands(rows, column=24)]
 
 

@@ -5,6 +5,7 @@ import json
 import pytest
 from review_ledger.models import LedgerError
 
+from anaconda_harness import ledger_patches
 from anaconda_harness.ledger import (
     _store, load, patch_attempt, patch_record, patches, record_patch, save, transition_patch,
     verify_patch,
@@ -32,6 +33,38 @@ def test_initial_record_proposed_and_sealed(tmp_path):
     assert record["recibo_provedor"] is None and record["desfechos"] is None and record["motivo"] is None
     assert record["criado_em"] and record["transicoes"] == [{"estado": "PROPOSTO", "em": record["criado_em"]}]
     assert verify_patch(record)["status"] == "verified"
+
+
+def test_review_result_is_bound_to_the_checked_record_and_does_not_grant_approval(tmp_path):
+    pid = new(tmp_path)
+    current = patch_record(tmp_path, pid)
+
+    def save(record, base=1, candidate=0):
+        ledger_patches.record_verification(tmp_path, pid, record["selo"]["root"], base=base, candidate=candidate)
+
+    with pytest.raises(ValueError):
+        save(current)
+    original = transition_patch(tmp_path, pid, "VALIDADO", outcomes={"diff": "proposta", "testes_solicitados": []})
+    save(original)
+    checked = patch_record(tmp_path, pid)
+    assert verify_patch(checked)["status"] == "verified" and checked["selo"] != original["selo"]
+    assert checked["transicoes"] == original["transicoes"] and checked["estado"] == "VALIDADO"
+    assert checked["desfechos"]["diff"] == "proposta"
+    result = checked["desfechos"]["ultima_verificacao"]
+    assert result == {"em": result["em"], "base": 1, "candidato": 0}
+    with pytest.raises(ValueError):
+        save(original)
+    with pytest.raises(ValueError):
+        save(checked, base=0)
+    with pytest.raises(ValueError):
+        save(checked, candidate=1)
+    save(checked, base=None)
+    latest = patch_record(tmp_path, pid)
+    assert latest["desfechos"]["ultima_verificacao"]["base"] is None
+    discarded = transition_patch(tmp_path, pid, "DESCARTADO")
+    with pytest.raises(ValueError):
+        save(discarded)
+    assert patch_record(tmp_path, pid) == discarded
 
 
 @pytest.mark.parametrize("path", [["PROPOSTO", "VALIDADO", "APLICADO"], ["PROPOSTO", "VALIDADO", "DESCARTADO"],

@@ -182,7 +182,7 @@ class CatalogCliTests(unittest.TestCase):
                                        "/auditar", "não", "/auditar", "sim", "/sair"])
         self.assertEqual(code, 0, err)
         self.assertIn("Lente injecao ativada", out)  # summary on screen; the lens text stays in the prompt below
-        self.assertIn("Cancelado. Nada foi enviado.", out)
+        self.assertIn("Cancelled. Nothing was sent.", out)
         (selected, focus), = self.sends
         self.assertIn("[injecao]", focus["lentes"])
 

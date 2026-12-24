@@ -61,14 +61,14 @@ def console_history(repo, profile, monkeypatch):
 
 
 @pytest.mark.parametrize("selection,label,legacy", [
-    ("partial", "seleção: parcial", False),
-    ("selected_scope", "seleção: escopo selecionado", False),
-    (MISSING, "seleção: não informada", True),
-    (None, "seleção: não informada", False),
-    (True, "seleção: não informada", False),
-    (["partial"], "seleção: não informada", False),
-    ({"status": "partial"}, "seleção: não informada", False),
-    ("complete", "seleção: não informada", False),
+    ("partial", "selection: partial", False),
+    ("selected_scope", "selection: selected scope", False),
+    (MISSING, "selection: not recorded", True),
+    (None, "selection: not recorded", False),
+    (True, "selection: not recorded", False),
+    (["partial"], "selection: not recorded", False),
+    ({"status": "partial"}, "selection: not recorded", False),
+    ("complete", "selection: not recorded", False),
 ], ids=["partial", "scope", "legacy", "null", "boolean", "list", "object", "unknown-string"])
 def test_history_labels_only_recorded_valid_selection(project, tmp_path, capsys, selection, label, legacy):
     repo, commit, _, _ = project
@@ -86,6 +86,17 @@ def test_history_labels_only_recorded_valid_selection(project, tmp_path, capsys,
     assert set(machine_row) == {"audit_id", "repository", "commit", "scope", "provider", "model",
                                 "started_at", "finished_at", "finding_count"}
     assert "selection_status" not in machine_row
+
+
+def test_empty_history_suggests_a_local_analysis_in_the_right_interface(project, tmp_path, capsys):
+    repo, _, _, _ = project
+    profile = tmp_path / "profile"
+    terminal.Session(repo=repo, data_dir=profile).execute("/history")
+    out = capsys.readouterr().out
+    assert "No saved analyses" in out and "Use /analyze" in out
+    assert cli.main(["history", "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
+    out = capsys.readouterr().out
+    assert "No saved analyses" in out and "Use anaconda analyze" in out and "/analyze" not in out
 
 
 def test_console_and_cli_show_the_same_history_lines(project, tmp_path, capsys, monkeypatch):

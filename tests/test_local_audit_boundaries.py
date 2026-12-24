@@ -23,7 +23,7 @@ def test_copied_undo_restores_only_literal_paths_without_shell_expansion(tmp_pat
     for name in [*names, "other.py"]:
         (repo/name).write_text("VALUE = 2\n", encoding="utf-8")
     blocks = patch_ui._undo_blocks(names, [])
-    line = next(block.text for block in blocks if getattr(block, "text", "").startswith("Desfazer"))
+    line = next(block.text for block in blocks if getattr(block, "text", "").startswith("Undo"))
     command = line.split(": ", 1)[1]
     subprocess.run([shutil.which("sh"), "-c", command], cwd=repo, env=_environment(), check=True,
                    capture_output=True, timeout=10)
@@ -37,7 +37,7 @@ def test_unknown_windows_shell_gets_manual_undo_instructions(monkeypatch):
     blocks = patch_ui._undo_blocks(["file%VAR%.py"], ["new.py"])
     text = "\n".join(getattr(block, "text", "") for block in blocks)
     assert "git restore" not in text and "--literal-pathspecs" not in text
-    assert "restaure com o Git" in text and "remova manualmente" in text
+    assert "use Git to restore" in text and "manually remove" in text
 
 
 def _symlink(link, target, *, directory=False):
@@ -157,14 +157,17 @@ def test_journal_verifies_and_appends_the_same_open_file(tmp_path, monkeypatch):
 
 
 def test_rejected_rsi_cycle_escapes_untrusted_diagnostics(tmp_path, monkeypatch, capsys):
+    repo, dev = tmp_path / "repo", tmp_path / "dev"
+    fixture_repository(repo, {"sample.py": "def total(): return 1\n"}, "Local preparation")
+    dev.mkdir()
+    (dev / "example.txt").write_text("fixture", encoding="utf-8")
+    rsi.seal_dataset(dev)
     cycle = rsi.CycleResult("patch\x1b[2J", "REJEITADO", ("bad\x1b[31m.py\r\nforged",), None)
     report = rsi.Report(rsi.Metrics(1, 1.0, 1.0, 10), (cycle,), "max_ciclos", 0, 0.0)
-    monkeypatch.setattr(rsi, "verify_seal", lambda *_: None)
-    monkeypatch.setattr(rsi.implementation, "prepare", lambda *_: SimpleNamespace(estimated_tokens=1))
     monkeypatch.setattr(rsi, "implementation_generator", lambda *a, **k: None)
     monkeypatch.setattr(rsi, "execute_cycle", lambda *a, **k: report)
     monkeypatch.setattr("builtins.input", lambda *_: "RSI")
-    assert rsi.main_cli(["ciclo", "--repo", str(tmp_path), "--dev-set", str(tmp_path), "--scope", ".",
+    assert rsi.main_cli(["ciclo", "--repo", str(repo), "--dev-set", str(dev), "--scope", ".",
                          "--ledger-dir", str(tmp_path/"profile"), "--authorized"]) == 0
     output = capsys.readouterr().out
     assert "\x1b" not in output and "\r" not in output

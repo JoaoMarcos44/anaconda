@@ -94,14 +94,14 @@ def test_implement_confirms_sends_and_validates_without_execution_or_tree_change
                         lambda *a, **k: pytest.fail("/implementar não pode executar código do candidato"))
     code, out, err, sends = console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"])
     assert code == 0, err
-    assert len(sends) == 1 and "corrigir a soma" in sends[0][0] and "ALVO: calc.py" in sends[0][0]
+    assert len(sends) == 1 and "corrigir a soma" in sends[0][0] and "TARGET: calc.py" in sends[0][0]
     assert "bytes" in out and "tokens" in out and "calc.py" in out
     record = unique_patch(profile)
     assert record["estado"] == "VALIDADO"
     assert record["desfechos"]["testes_solicitados"] == []
     assert "testes" not in record["desfechos"]
-    assert "+    return a + b" in out and "VALIDADO" in out
-    assert "Nada foi aplicado ou executado" in out
+    assert "+    return a + b" in out and "VALIDATED" in out
+    assert "Nothing was applied or executed" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert not (repo / "tests" / "test_soma_novo.py").exists()
     assert git(repo, "worktree", "list").count("\n") == 1
@@ -111,7 +111,7 @@ def test_declined_implementation_neither_sends_nor_records(environment):
     repo, profile = environment
     code, out, err, sends = console(repo, profile, ["/implementar corrigir a soma", "não", "/sair"])
     assert sends == []
-    assert "Nada foi enviado" in out
+    assert "Nothing was sent" in out
     assert ledger.patches(profile) == []
 
 
@@ -146,7 +146,7 @@ def test_failing_tests_reject_patch(environment):
     record = unique_patch(profile)
     assert record["estado"] == "REJEITADO"
     assert record["desfechos"]["testes"]["codigo"] != 0
-    assert "REJEITADO" in out
+    assert "REJECTED" in out
 
 
 def test_malformed_response_rejected(environment):
@@ -183,7 +183,7 @@ def test_apply_requires_two_confirmations_and_changes_only_worktree(environment)
     assert git(repo, "rev-parse", "HEAD") == head
     assert git(repo, "diff", "--cached", "--name-only") == ""
     assert unique_patch(profile)["estado"] == "APLICADO"
-    assert "APLICADO" in out
+    assert "APPLIED" in out
 
 
 def test_apply_rejects_wrong_short_id(environment):
@@ -192,7 +192,7 @@ def test_apply_rejects_wrong_short_id(environment):
     _, out, _, _ = console(repo, profile, [f"/aplicar {pid[6:14]}", "sim", "00000000", "/sair"])
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert unique_patch(profile)["estado"] == "VALIDADO"
-    assert "Nada foi aplicado." in out
+    assert "Nothing was applied." in out
 
 
 def test_apply_rejects_changed_head(environment):
@@ -202,7 +202,7 @@ def test_apply_rejects_changed_head(environment):
     git(repo, "add", "outro.py")
     git(repo, "-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "-qm", "novo")
     _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
-    assert "HEAD mudou" in out
+    assert "HEAD changed" in out
     assert (repo / "calc.py").read_text("utf-8") == CALC
     assert unique_patch(profile)["estado"] == "VALIDADO"
 
@@ -231,7 +231,7 @@ def test_discard_and_list(environment):
     repo, profile = environment
     pid = validate(repo, profile)
     _, out, _, _ = console(repo, profile, ["/patches", f"/descartar {pid}", "/patches", f"/aplicar {pid}", "/sair"])
-    assert pid[6:14] in out and "DESCARTADO" in out
+    assert pid[6:14] in out and "DISCARDED" in out
     assert unique_patch(profile)["estado"] == "DESCARTADO"
     assert (repo / "calc.py").read_text("utf-8") == CALC
 
@@ -269,6 +269,70 @@ def test_cli_authorized_implement_and_apply_with_review_acknowledgment(environme
     record = unique_patch(profile)
     assert record["estado"] == "APLICADO"
     assert "tests/test_base.py" in record["desfechos"]["testes"]["comando"]
+
+
+def test_cli_new_module_runs_red_and_green_only_after_review(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, {
+        "pkg/__init__.py": "# pacote de exemplo\n",
+        "tests/test_base.py": "def test_base():\n    assert True\n",
+    }, "base")
+    module = "def answer():\n    return 42\n"
+    test = "from pkg.novo import answer\n\n\ndef test_answer():\n    assert answer() == 42\n"
+    diff = ("diff --git a/pkg/novo.py b/pkg/novo.py\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/pkg/novo.py\n@@ -0,0 +1,2 @@\n+def answer():\n+    return 42\n"
+            "diff --git a/tests/test_novo.py b/tests/test_novo.py\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/tests/test_novo.py\n@@ -0,0 +1,5 @@\n+from pkg.novo import answer\n"
+            "+\n+\n+def test_answer():\n+    assert answer() == 42\n")
+    reply = json.dumps({"justificativa": "Cria o módulo solicitado.",
+                        "arquivos_tocados": ["pkg/novo.py", "tests/test_novo.py"],
+                        "testes_novos": ["tests/test_novo.py"], "riscos": [], "patch": diff})
+    commands = []
+    execute = implementation.execute
+
+    def observe(command, *args, **kwargs):
+        commands.append(list(command))
+        return execute(command, *args, **kwargs)
+
+    monkeypatch.setattr(implementation, "execute", observe)
+    head = git(repo, "rev-parse", "HEAD")
+    code, _, err, sends = run_fixture(base(repo, profile, "--authorized", "implementar", "--novo",
+                                           "pkg/novo.py", "Criar módulo"), text=reply)
+    assert code == 0, err
+    assert len(sends) == 1 and "pkg/novo.py" in sends[0][0]
+    record = unique_patch(profile)
+    assert record["estado"] == "VALIDADO" and record["desfechos"]["diff"] == diff
+    assert commands == []
+    assert not (repo / "pkg" / "novo.py").exists()
+    assert not (repo / "tests" / "test_novo.py").exists()
+
+    patch_id = record["id"]
+    code, _, err, _ = run_fixture(["--repo", str(repo), "--ledger-dir", str(profile), "aplicar", patch_id],
+                                  interactive=False)
+    assert code != 0 and "--yes-i-reviewed" in err
+    assert commands == [] and unique_patch(profile)["estado"] == "VALIDADO"
+    assert not (repo / "pkg" / "novo.py").exists()
+    assert not (repo / "tests" / "test_novo.py").exists()
+
+    code, _, err, _ = run_fixture(["--repo", str(repo), "--ledger-dir", str(profile), "--yes-i-reviewed", patch_id,
+                                   "aplicar", patch_id], interactive=False)
+    assert code == 0, err
+    record = unique_patch(profile)
+    assert record["estado"] == "APLICADO" and record["desfechos"]["diff"] == diff
+    red, green = record["desfechos"]["testes_base"], record["desfechos"]["testes"]
+    assert red["codigo"] == 2 and not red["estourou_prazo"]
+    assert "ModuleNotFoundError" in red["saida"] and "pkg.novo" in red["saida"]
+    assert green["codigo"] == 0 and not green["estourou_prazo"]
+    assert commands == [red["comando"], green["comando"]]
+    assert all(command[-1] == "tests/test_novo.py" and "pkg/novo.py" not in command for command in commands)
+    assert (repo / "pkg" / "novo.py").read_text("utf-8") == module
+    assert (repo / "tests" / "test_novo.py").read_text("utf-8") == test
+    assert git(repo, "status", "--porcelain", "--untracked-files=all").splitlines() == [
+        "?? pkg/novo.py", "?? tests/test_novo.py"]
+    assert git(repo, "rev-parse", "HEAD") == head
+    assert git(repo, "diff", "--cached", "--name-only") == ""
+    assert sum(line.startswith("worktree ") for line in git(repo, "worktree", "list", "--porcelain").splitlines()) == 1
 
 
 def test_cli_rejects_patch_options_on_unrelated_commands(environment):

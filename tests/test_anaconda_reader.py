@@ -301,7 +301,7 @@ def test_quoted_read_references_keep_existing_forms_and_reject_invalid_lines(rep
         assert cli.main(["ler", reference, *options]) == 0
         assert f"{line} │ parcela{line:03} = {line}" in capsys.readouterr().out
 
-    invalid = [('"":61', "Use /ler CAMINHO"), ("'':61", "Use /ler CAMINHO"),
+    invalid = [('"":61', "Use /read PATH"), ("'':61", "Use /read PATH"),
                (f'"{path}":0', "Paginação inválida"), (f'"{path}":131', "fim do arquivo"),
                (f'"{path}":' + "9" * 100, "linha inválido"),
                (f'"{path}":abc', "Feche as aspas"), (f'"{path}:61', "Feche as aspas"),
@@ -311,7 +311,8 @@ def test_quoted_read_references_keep_existing_forms_and_reject_invalid_lines(rep
             session.execute("/ler " + reference)
         assert cli.main(["ler", reference, *options]) == 1
         captured = capsys.readouterr()
-        assert error in captured.err and "parcela061" not in captured.out
+        shell_error = error.replace("Use /read ", "Use anaconda read ")
+        assert shell_error in captured.err and "parcela061" not in captured.out
 
     with pytest.raises(ValueError, match="Feche as aspas"):
         session.execute('/escopo "src":61')
@@ -325,8 +326,8 @@ def test_one_shot_reader_offers_a_continuation_in_the_shell(repo, tmp_path, caps
 
     assert cli.main(["ler", path, *options]) == 0
     page = capsys.readouterr().out
-    assert '/mais' not in page
-    assert 'anaconda ler "src/total mensal.py:61"' in page and "mesmas opções" in page
+    assert '/more' not in page
+    assert 'anaconda read "src/total mensal.py:61"' in page and "same options" in page
     assert cli.main(["ler", path + ":61", *options]) == 0
     next_page = capsys.readouterr().out
     assert "parcela060" not in next_page and "parcela061" in next_page
@@ -413,7 +414,7 @@ def test_line_reference_bounds_are_reported_by_console_and_cli(repo, tmp_path, c
     assert error in capsys.readouterr().err
     assert reader.read_source(repo, "src", "src/ordinary.py", profile, start=3)["lines"] == []
     session.execute("/ler src/empty.py")
-    assert "0 linhas" in capsys.readouterr().out
+    assert "0 lines" in capsys.readouterr().out
 
 
 def test_citations_keep_privacy_scope_policy_and_head_checks(repo, tmp_path, capsys):
@@ -652,12 +653,12 @@ def test_reader_reuse_is_reported_separately_and_cleared(repo, tmp_path, capsys)
     capsys.readouterr()
     session.execute("/cache")
     message = capsys.readouterr().out
-    assert "Cache de leitura e busca" in message and f"{len(source.encode())} bytes UTF-8" in message
-    assert "2 leituras evitadas" in message and "1 reutilização da análise de busca" in message
+    assert "Read and search cache" in message and f"{len(source.encode())} UTF-8 bytes" in message
+    assert "2 reads avoided" in message and "1 search cache hit" in message
     assert "def charge()" not in message
     session.execute("/limpar")
     session.execute("/cache")
-    assert "Cache de leitura e busca" not in capsys.readouterr().out
+    assert "Read and search cache" not in capsys.readouterr().out
 
 
 def test_alternating_reader_and_search_keep_the_file_order_and_binary_coverage(repo, tmp_path, monkeypatch):
@@ -718,7 +719,7 @@ def test_policy_denial_drops_the_previous_navigation_cache(repo, tmp_path, comma
         session.execute(command)
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert "Cache de leitura e busca" not in output and "return 17" not in output
+    assert "Read and search cache" not in output and "return 17" not in output
     set_policy(session.data_dir, repo, ["src"], [], False)
     session.execute("/buscar charge")
     assert "charge" in capsys.readouterr().out and len(requests) == 2
@@ -737,7 +738,7 @@ def test_hit_count_uses_the_batch_before_replacing_older_entries(repo, tmp_path,
     assert [len(batch) for batch in requests] == [1, 1, 1]
     capsys.readouterr()
     session.execute("/cache")
-    assert "1 leitura evitada" in capsys.readouterr().out
+    assert "1 read avoided" in capsys.readouterr().out
 
 
 def test_navigation_keeps_the_session_constructor_position_for_the_conversation(tmp_path):

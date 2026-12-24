@@ -1,22 +1,24 @@
-"""Bounded lexical and static Python-call retrieval over an authorized inventory."""
+"""Bounded text, declarations, import references and Python calls over an authorized inventory."""
 from __future__ import annotations
 
 import ast
-import keyword
 import re
 import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
+from typing import NotRequired, TypedDict
 
-from . import snapshot
+from . import forensics, snapshot
+from ._syntax.outline import supports_definitions, supports_imports
 from .architecture import _aliases, _module
+from .commands import MAX_QUERY_CHARS, search_selector
+from .languages import language_rounds
 from .privacy import display_path, privacy_flags
 from .python_calls import _CallScope, _ImportIndex
 from .python_flow import _FUNCTION, _SCOPE, _function_body_nodes, _function_calls
 from .reader import LookupCache, _safe_line
 from .slicing import parse_source, physical_lines
 
-MAX_QUERY_CHARS = 512
 MAX_QUERY_TERMS = 32
 MAX_PATH_CHARS = 4_096
 MAX_RESULTS = 20
@@ -74,13 +76,11 @@ def _safe_path(path: str) -> bool:
     )
 
 
-def _parsed_python(files, scope):
+def _python_trees(files):
     trees = {}
-    definitions = {}
-    functions = {}
     counts = {"python_parsed": 0, "python_syntax_errors": 0, "python_ast_limit": 0}
     remaining = MAX_AST_NODES
-    for path, text in sorted(files.items()):
+    for path, text in files.items():
         if not path.casefold().endswith(".py"):
             continue
         if remaining <= 0:
@@ -103,6 +103,18 @@ def _parsed_python(files, scope):
         remaining -= used
         trees[path] = tree
         counts["python_parsed"] += 1
+    return trees, counts
+
+
+def _python_references(files, _scope):
+    trees, counts = _python_trees(files)
+    return {path: forensics.python_outline(tree) for path, tree in trees.items()}, counts
+
+
+def _parsed_python(files, scope):
+    trees, counts = _python_trees(files)
+    functions, definitions = {}, {}
+    for path, tree in trees.items():
         nodes = [node for node in tree.body if isinstance(node, _FUNCTION)]
         functions[path] = nodes
         by_name = defaultdict(list)
@@ -119,7 +131,7 @@ def _parsed_python(files, scope):
             targets[alias].add(path)
     imports = _ImportIndex(targets, definitions, trees.get)
     bindings = {path: imports.bindings(path, tree) for path, tree in trees.items()}
-    return functions, definitions, bindings, imports, counts
+    return functions, definitions, bindings, imports, counts, trees
 
 
 def _scope_start(node):
@@ -188,20 +200,6 @@ def _ordered(items, preferred):
     return sorted(items, key=lambda item: (item not in preferred, item))
 
 
-def _selector(query: str) -> tuple[str | None, str, bool]:
-    """Recognize explicit call queries while leaving ordinary text searches intact."""
-    token, colon, expression = query.strip().partition(":")
-    direction = token.casefold()
-    if not colon or direction not in {"calls", "callers"}:
-        return None, query, False
-    expression = expression.strip()
-    prefix = expression.endswith("*")
-    name = expression[:-1] if prefix else expression.removesuffix("()")
-    if not name.isidentifier() or (not prefix and keyword.iskeyword(name)):
-        raise ValueError("Use a Python function name or a prefix followed by *.")
-    return direction, unicodedata.normalize("NFKC", name), prefix
-
-
 def _call_span(line: str, hit: tuple[int, int] | None) -> tuple[int, int] | None:
     """AST columns count UTF-8 bytes. Only convert for a visible, truncated call site."""
     if not hit or len(line) <= MAX_SNIPPET_CHARS:
@@ -213,17 +211,72 @@ def _call_span(line: str, hit: tuple[int, int] | None) -> tuple[int, int] | None
     return prefix + len(raw[:start].decode("utf-8")), prefix + len(raw[:end].decode("utf-8"))
 
 
-def _search_bindings(index, files, cache):
+def _search_python(index, files, cache, analyze):
     if cache is None:
-        return _parsed_python(files, index.scope)
-    key = index.repo, index.commit, index.scope, MAX_AST_NODES, tuple((p, index.entries[p]) for p in files)
+        return analyze(files, index.scope)
+    key = analyze, index.repo, index.commit, index.scope, MAX_AST_NODES, tuple((p, index.entries[p]) for p in files)
     if cache.analysis is not None and cache.analysis[0] == key:
         cache.search_hits += 1
         return cache.analysis[1]
-    parsed = _parsed_python(files, index.scope)
+    parsed = analyze(files, index.scope)
     cache.search_paths = frozenset(files)
     cache.analysis = key, parsed
     return parsed
+
+
+def _source_locations(index, files, query, prefix, requested_path, cache, *, python_refs=None, trees=None):
+    """Match declarations or literal module operands only in privacy-cleared sources."""
+    modules = python_refs is not None
+    eligible = {p: text for p, text in files.items() if (requested_path is None or p == requested_path)
+                and (modules or not p.casefold().endswith(".py"))}
+    sources = {p: text for p, text in eligible.items() if not p.casefold().endswith(".py")
+               and (not modules or supports_imports(p, text))}
+    keys = {p: (index.repo, index.commit, p, index.entries[p]) for p in sources}
+    previous = cache.declarations if cache is not None else {}
+    outlines = {p: previous[key] for p, key in keys.items() if key in previous}
+    missing = {p: text for p, text in sources.items() if p not in outlines}
+    if missing:
+        for path, info in forensics.outlines(missing, index.repo).items():
+            if info["mode"] in {"tree_sitter", "python_ast"}:
+                outlines[path] = info
+    if cache is not None:
+        # One cleared batch at most. A missing parser or failed parse can be retried.
+        cache.declarations = {keys[p]: info for p, info in outlines.items()}
+    if modules:
+        outlines.update({p: info for p, info in python_refs.items() if p in eligible})
+    elif trees:
+        for path, tree in trees.items():
+            if requested_path is None or path == requested_path:
+                outlines[path] = {"spans": [s for s in forensics.python_outline(tree)["spans"]
+                                             if s["kind"] in {"method", "class"}]}
+    locations = defaultdict(list)
+    qualified = not modules and "::" in query
+    missing_key = "import_files_unavailable" if modules else "definition_files_unavailable"
+    gaps = {missing_key: len(eligible.keys() - outlines.keys())}
+    if qualified:
+        member = query.partition("::")[2]
+        gaps["methods_without_owner"] = 0
+    for path, info in outlines.items():
+        for span in info.get("imports" if modules else "spans", ()):
+            name = span["module" if modules else "name"]
+            if qualified:
+                if not span.get("owner"):
+                    if span["kind"] == "method" and (name.startswith(member) if prefix else name == member):
+                        gaps["methods_without_owner"] += 1
+                    continue
+                name = span["owner"] + "::" + name
+            elif not modules and path.casefold().endswith(".py") and span["kind"] == "method":
+                continue  # Preserve unqualified Python function lookup for calls: and callers:.
+            if (name.startswith(query) if prefix else name == query):
+                locations[path, span.get("name_line", span["line"])].append(name if modules else span["kind"])
+    return locations, gaps
+
+
+class _SearchCandidate(TypedDict):
+    lexical: int
+    relations: set[tuple[str, int, str, int]]
+    named: NotRequired[set[tuple[str, int, str, int]]]
+    span: NotRequired[tuple[int, int]]
 
 
 def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | None = None) -> dict:
@@ -235,19 +288,44 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     if (not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS
             or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)):
         raise ValueError("Consulta inválida ou longa demais.")
-    direction, query, prefix = _selector(query)
+    direction, query, prefix, requested_path = search_selector(query.strip())
+    if requested_path is not None:
+        if direction == "imports":
+            valid_type = supports_imports(requested_path)
+            error = "Use um caminho Git relativo de uma linguagem com busca de importações."
+        elif direction == "defs":
+            valid_type = supports_definitions(requested_path)
+            error = "Use um caminho Git relativo de uma linguagem com busca de definições."
+        else:
+            valid_type = requested_path.casefold().endswith(".py")
+            error = "Use um caminho Git relativo para o arquivo Python."
+        try:
+            canonical = snapshot._scope(requested_path)
+        except ValueError:
+            raise ValueError(error) from None
+        if canonical != requested_path or not valid_type or not _safe_path(requested_path):
+            raise ValueError(error)
     terms = _tokens(query)
     if (not direction and not terms) or len(terms) > MAX_QUERY_TERMS:
         raise ValueError("Consulta sem termos válidos ou com termos demais.")
 
     sized_paths = [path for path in index.entries if len(path) <= MAX_PATH_CHARS]
     path_limit = len(index.entries) - len(sized_paths)
-    paths = sorted(path for path in sized_paths if _safe_path(path))
+    # Preserve this order in the AST budget and its cache key as well as the blob budget.
+    paths = sorted((path for path in sized_paths if _safe_path(path)),
+                   key=lambda path: (path != requested_path, path))
+    if direction in {"defs", "imports"}:
+        rounds = language_rounds(paths)
+        paths.sort(key=lambda path: (path != requested_path, direction == "imports" and not supports_imports(path),
+                                     rounds[path]))
     privacy_path = len(sized_paths) - len(paths)
     batch = snapshot.read_inventory(index, paths, cache=cache.blobs if cache is not None else None)
     files = {}
     withheld = 0
-    for path, text in sorted(batch.files.items()):
+    for path in paths:
+        if path not in batch.files:
+            continue
+        text = batch.files[path]
         if privacy_flags({path: text}):
             withheld += 1
         else:
@@ -255,17 +333,35 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         if cache is not None:
             cache.keep(index, path, files.get(path))
 
-    functions, definitions, bindings, imports, parse_counts = _search_bindings(index, files, cache)
     lines_by_path = {path: physical_lines(text) for path, text in files.items()}
     incoming = direction == "callers"
-    if direction:
+    candidates: dict[tuple[str, int], _SearchCandidate]
+    seeded: set[tuple[str, int, str]]
+    if direction == "imports":
+        python_refs, parse_counts = _search_python(index, files, cache, _python_references)
+        locations, gaps = _source_locations(index, files, query, prefix, requested_path, cache,
+                                            python_refs=python_refs)
+        candidates = {key: {"lexical": 0, "relations": set()} for key in locations}
+        seeded = set()
+    else:
+        functions, definitions, bindings, imports, parse_counts, trees = _search_python(index, files, cache, _parsed_python)
+    if direction in {"defs", "calls", "callers"}:
         # The opposite end of a relation need not spell the query, especially for aliases.
         stable = {(p, n) for p, n in definitions if bindings[p].names.get(n) == ("definition", p, n)}
-        matched = {(p, n) for p, n in stable if (n.startswith(query) if prefix else n == query)}
-        sources = stable if incoming and matched else matched
-        seeded = {(p, definitions[p, n].lineno, n) for p, n in sources}
-        candidates = {}
-    else:
+        matched = {(p, n) for p, n in stable
+                   if (requested_path is None or p == requested_path)
+                   and (n.startswith(query) if prefix else n == query)}
+        if direction == "defs":
+            seeded = set()
+            locations, gaps = _source_locations(index, files, query, prefix, requested_path, cache, trees=trees)
+            for p, n in matched:
+                locations[p, definitions[p, n].lineno].append("function")
+            candidates = {key: {"lexical": 0, "relations": set()} for key in locations}
+        else:
+            sources = stable if incoming and matched else matched
+            seeded = {(p, definitions[p, n].lineno, n) for p, n in sources}
+            candidates = {}
+    elif not direction:
         candidates, seeded = _text_candidates(lines_by_path, functions, terms)
 
     named = _named_callers(query, seeded, bindings) if not direction else set()
@@ -323,23 +419,27 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         score = value["lexical"] + (2 if value["relations"] else 0)
         # Whole lexical hits still lead. A direct call from the requested function
         # is stronger evidence than a partial name such as checkout_preview.
-        tier = 0 if exact else 1 if value.get("named") else 2
+        tier = 0 if exact or (direction in {"defs", "imports"} and not prefix) else 1 if value.get("named") else 2
         ranked.append((tier, -score, path, line, exact))
 
     # Path and line uniquely identify a candidate. Materialize only the visible snippets.
     ranked.sort()
     returned = []
+    omitted_relations = relation_count
     for tier, negative_score, path, line, exact in ranked[:MAX_RESULTS]:
         value = candidates[path, line]
         relations = _ordered(value["relations"], value.get("named"))[:MAX_RELATIONS_PER_RESULT]
+        omitted_relations -= len(relations)
         source_line = lines_by_path[path][line - 1]
         offset = _snippet_offset(source_line, terms, exact or _call_span(source_line, value.get("span")))
         returned.append({
             "path": path, "oid": index.entries[path].oid, "start_line": line, "end_line": line,
+            **({"declaration_kinds": sorted(set(locations[path, line]))} if direction == "defs" else {}),
+            **({"import_modules": sorted(set(locations[path, line]))} if direction == "imports" else {}),
             "snippet": _safe_line(source_line[offset:offset + MAX_SNIPPET_CHARS]),
             "snippet_start_column": offset + 1,
             "snippet_truncated": len(source_line) > MAX_SNIPPET_CHARS,
-            "exact_match": exact is not None,
+            "exact_match": tier == 0,
             **({"called_by_match": True} if tier == 1 else {}),
             "score": -negative_score,
             "signals": {"lexical": value["lexical"], "structural": len(value["relations"])},
@@ -347,7 +447,6 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
                            "target_path": dest, "target_line": dest_line}
                           for src, src_line, dest, dest_line in relations],
         })
-    omitted_relations = relation_count - sum(len(row["relations"]) for row in returned)
     coverage = {
         "eligible_files": len(index.entries), "read_files": len(batch.files),
         "searchable_files": len(files), "withheld_files": withheld,
@@ -362,8 +461,18 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         "returned_results": len(returned), "omitted_results": max(0, len(ranked) - MAX_RESULTS),
         "skipped": dict(sorted(batch.skipped.items())),
     }
-    if direction:
+    if direction == "imports":
+        coverage.update(matched_imports=sum(map(len, locations.values())), **gaps)
+    elif direction:
         coverage.update(matched_functions=len(matched), unrelated_calls=unrelated)
+    if index.language_filter:
+        coverage["language_filter"] = list(index.language_filter)
+    if index.source_batch is not None:
+        coverage["source_batch"] = index.source_batch
+    if direction == "defs":
+        coverage.update(matched_functions=sum(kind in {"function", "method"} for kinds in locations.values()
+                                               for kind in kinds),
+                        matched_declarations=sum(map(len, locations.values())), **gaps)
     return {
         "mode": "offline_hybrid_search", "commit": index.commit,
         **({"direction": direction} if direction else {}),
@@ -377,8 +486,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
                    "total_bytes": snapshot.MAX_TOTAL_BYTES},
         "limitations": [
             "Fontes são limitadas ao inventário autorizado e aos blobs capturados do commit indicado.",
-            "A análise estrutural considera chamadas diretas em funções Python de módulo e imports estáticos resolvidos de forma única.",
-            "Resolução estática não prova execução; métodos, closures, imports dinâmicos e dependências externas não são modelados.",
+            "A busca por importações identifica referências literais sem resolver destinos ou confirmar execução.",
+            "As relações de chamada consideram funções Python de módulo e imports estáticos resolvidos de forma única.",
             "O filtro de privacidade usa heurísticas e não garante a ausência de dados sensíveis.",
         ],
     }
