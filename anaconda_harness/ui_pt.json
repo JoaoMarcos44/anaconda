@@ -995,6 +995,7 @@
  "paths must be a collection of strings": "os caminhos precisam ser textos",
  "paths must be a list of inventory paths": "os caminhos precisam vir da lista de arquivos",
  "per-file size limit exceeded in {}": "limite de tamanho por arquivo excedido em {0}",
+ "privacy checks withheld {}": "a verificação de privacidade reteve {0}",
  "plan offline": "planejar offline",
  "policy flags must be booleans": "as opções da política precisam ser true ou false",
  "possible sensitive data": "possíveis dados sensíveis",

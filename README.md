@@ -47,7 +47,7 @@ anaconda budget tokens "How is total() calculated in src/shop.py?"
 
 In the console, `/budget preview TEXT` shows the serialized request size and selected locations without contacting a provider. Use `/budget tokens TEXT` to count the fitted prompt with a cached `cl100k_base` vocabulary. Without that vocabulary, the preview labels its estimate of one token per four UTF-8 bytes. The provider may use a different tokenizer. Use `/cache` for the last chat response and `/tokens` for a saved review.
 
-Use `defs:total` to find named declarations in supported languages. Try `defs:total@src/lib.rs` to select just one file. The `calls:` and `callers:` selectors follow Python module functions across files. In the console, run `/index`, type `/search callers:total@src/` and press Tab to complete the path.
+Use `defs:total` to find named declarations in supported languages. Try `defs:total@src/lib.rs` to select just one file. The `calls:` and `callers:` selectors follow Python module functions across files. `callers:` reads every Python file in the scope and also finds calls in methods, nested functions and decorators. In the console, run `/index`, type `/search callers:total@src/` and press Tab to complete the path.
 
 To get search locations in a script, use `anaconda --repo . --scope src --authorized --search calls:checkout --format compact` on an authorized scope. The single JSON line keeps the commit, paths, line numbers, visible links and coverage totals. Use `--format json` for source snippets and scores.
 

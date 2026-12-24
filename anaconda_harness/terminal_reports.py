@@ -550,6 +550,8 @@ def _search_scope_hint(coverage: dict, one_shot: bool) -> Note | None:
     narrow = bool(reasons)
     if count := skipped.get("file_size"):
         reasons.append(f"per-file size limit exceeded in {_count(count, 'file', 'files')}")
+    if (count := coverage.get("withheld_files")) and "unrelated_calls" in coverage:
+        reasons.append(f"privacy checks withheld {_count(count, 'file', 'files')}")
     if count := coverage.get("python_syntax_errors"):
         reasons.append(f"syntax error in {_count(count, 'Python file', 'Python files')}")
     if count := coverage.get("definition_files_unavailable"):

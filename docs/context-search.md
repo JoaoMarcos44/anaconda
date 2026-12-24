@@ -26,7 +26,7 @@ Quando duas classes no mesmo arquivo declaram `calcular`, filtre pelo tipo com `
 
 A associação entre tipo e método usa a sintaxe de Python, Java, Rust, Go, JavaScript, TypeScript, C#, PHP, Kotlin, Swift, Scala, Ruby, C++, Objective-C, Dart, Groovy, Visual Basic, Haxe e CUDA. A cobertura varia com a construção. Por exemplo, uma implementação C++ escrita fora da classe ou um método Ruby declarado sobre outro objeto podem ficar sem associação.
 
-Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome compatível sem tipo identificado. Eles ficam fora dos resultados qualificados. Um arquivo sem estrutura disponível contribui para `coverage.definition_files_unavailable`. Tente `/buscar calcular` para localizar o texto, inclusive em comentários. A sessão pode reutilizar a estrutura do último lote após conferir a política, o commit, os arquivos e a privacidade. As relações de chamadas continuam restritas a funções de módulo Python.
+Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome compatível sem tipo identificado. Eles ficam fora dos resultados qualificados. Um arquivo sem estrutura disponível contribui para `coverage.definition_files_unavailable`. Tente `/buscar calcular` para localizar o texto, inclusive em comentários. A sessão pode reutilizar a estrutura do último lote após conferir a política, o commit, os arquivos e a privacidade. As relações de chamadas têm como destino funções de módulo Python.
 
 Em um escopo maior que uma captura, a busca lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Até quatro arquivos de 48 a 256 KiB que escrevem o termo também entram na busca. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
 
@@ -61,7 +61,7 @@ O segundo comando traz as linhas que chamam a função de `src/preco.py`,
 inclusive quando outro arquivo a importa com um apelido. O terceiro mostra
 as funções que ela chama. O sufixo `@CAMINHO.py` seleciona somente o lado
 nomeado na consulta. O outro lado pode estar em qualquer arquivo autorizado
-do lote. Use `/` entre pastas e respeite as maiúsculas do caminho no Git.
+do escopo em `callers:` e do lote em `calls:`. Use `/` entre pastas e respeite as maiúsculas do caminho no Git.
 Um caminho indisponível não seleciona uma função homônima em outro arquivo.
 
 No console, rode `/indexar`, digite `/buscar callers:total@src/` e pressione
@@ -72,8 +72,15 @@ espaços, acentos e maiúsculas dos caminhos. A consulta inteira tem limite de
 Os três seletores distinguem maiúsculas nos nomes Python e aceitam prefixos,
 como `defs:calcular_*` e `callers:calcular_*@src/preco.py`. Em `.py`, além das classes
 e dos métodos qualificados em `defs:`, a busca considera `def` e `async def` de módulo
-com vínculo único e estável. Para métodos use `defs:Tipo::método`. Funções aninhadas
-e nomes redefinidos podem ficar de fora. Para encontrar também esses usos, consulte o nome como texto.
+com vínculo único e estável. Para métodos use `defs:Tipo::método`. Nomes redefinidos podem ficar
+de fora. Para encontrar também esses usos, consulte o nome como texto.
+
+`callers:` percorre todos os arquivos Python do escopo, sem o limite de 32 arquivos e 96 KiB de uma captura,
+porque a consulta não envia nada. A busca analisa só os arquivos que escrevem o nome e encontra chamadas em
+funções, métodos, funções aninhadas, lambdas, decoradores e no corpo do módulo ou da classe. Se uma função
+importa o nome dentro de um `if` ou `try`, a ligação só aparece quando todos os imports levam à mesma função.
+`coverage.unresolved_calls` conta as chamadas que usam o nome sem prova do destino, como `objeto.total()`.
+Arquivos retidos pelo filtro de privacidade ficam de fora e aparecem no aviso.
 
 O arquivo indicado tem prioridade dentro dos limites de leitura e análise.
 Se a busca atingir o limite do lote, da análise Python ou das relações entre
