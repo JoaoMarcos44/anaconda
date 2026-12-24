@@ -11,6 +11,7 @@ from itertools import chain
 
 from . import chat_context, cross_file, envelope, privacy, question_focus, scope_lookup, snapshot as snapshots
 from .languages import SCRIPT_SUFFIXES
+from .other_definitions import SUFFIXES as OTHER_SUFFIXES
 from .planning import inventory_order
 from .slicing import physical_lines
 from .snapshot import MAX_FILES, MAX_TOTAL_BYTES
@@ -19,7 +20,7 @@ from .chat_context import SourceContext, _merged_block
 from .context_files import _check_deadline
 from .question_target import _Frame, _SOURCE_SUFFIXES, _frame_match, _question_frames
 
-_INFERENCE_SUFFIXES = (".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES)
+_INFERENCE_SUFFIXES = (".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES, *sorted(OTHER_SUFFIXES))
 _INFERENCE_MAX_FILES = 128
 _INFERENCE_MAX_BYTES = 4 * MAX_TOTAL_BYTES
 _COMPANION_LINES = 40
@@ -133,7 +134,8 @@ def _definition_alone(revision, definition, source, budget):
     lines = physical_lines(source)
     header = {}
     if definition.owner:
-        opening = re.compile(rf"\b(?:class|struct|interface|enum|trait|impl|object|record)\b.*\b{re.escape(definition.owner)}\b")
+        owner = re.escape(definition.owner)
+        opening = re.compile(rf"\b(?:class|struct|interface|enum|trait|object|record)\s+`?{owner}\b|\bimpl\b.*\b{owner}\b")
         above = next((n for n in range(definition.first - 1, 0, -1) if opening.search(lines[n - 1])), None)
         header = {above: lines[above - 1]} if above is not None else {}
     body = sorted({**header, **_definition_rows(source, definition, len(lines) + 1)}.items())

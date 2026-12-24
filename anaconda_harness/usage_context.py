@@ -32,7 +32,7 @@ _IMPORT = re.compile(r"\s*(?:from\s+[\w.]+\s+import\b|import\b|use\s|using\s|exp
 _EXPORTED = re.compile(r"(?m)^[ \t]*(?:(?:module\.)?exports[ \t]*=[ \t]*\{[\w$\s,:]*\}|export[ \t]*\{[\w$\s,]*\}(?![ \t]*from\b)|"
                        r"(?:module\.)?exports(?:\.[\w$]+)?[ \t]*=[ \t]*[\w$]+[ \t]*;?[ \t]*$|export[ \t]+default[ \t]+[\w$]+[ \t]*;?[ \t]*$)")
 _LISTED = 12
-_TEST_FILE = re.compile(r"(?:^|/)(?:__tests__|specs?)/|[._-](?:test|spec)\.\w+$|_test\.go$|Tests?\.(?:java|kt|cs|scala)$")
+_TEST_FILE = re.compile(r"(?:^|/)(?:__tests__|specs?)/|[._-](?:test|spec)\.\w+$|_test\.go$|Tests?\.(?:java|kt|cs|php|scala)$")
 
 
 class _Site(NamedTuple):

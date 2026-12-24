@@ -31,7 +31,7 @@ _KEYWORDS = (rb"(?:def|class|func|function|fn|interface|struct|enum|trait|type|r
 # Every declaration of these languages has a keyword before the name.
 _KEYWORD_ONLY = frozenset({".py", ".go", ".rs", ".rb"})
 # A method of these is written inside its class. Go and Rust can keep the type in another file.
-_CLASS_BODIES = frozenset({".py", ".java", *SCRIPT_SUFFIXES})
+_CLASS_BODIES = frozenset({".py", ".java", ".php", *SCRIPT_SUFFIXES})
 
 
 def exceeds_capture(index, paths):

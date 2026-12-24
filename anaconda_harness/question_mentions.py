@@ -9,7 +9,7 @@ from functools import lru_cache
 from operator import eq
 from pathlib import PurePosixPath
 
-from . import script_definitions
+from . import other_definitions, script_definitions
 from .languages import SCRIPT_SUFFIXES
 from .slicing import parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized
@@ -19,22 +19,28 @@ def _ascii(text):
     return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
 
 
-_DEFINITION_SUFFIXES = frozenset({".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES})
-_HEADER_LINES = 16
+_DEFINITION_SUFFIXES = frozenset({".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES, *other_definitions.SUFFIXES})
+_HEADER_LINES = 60
+_HEADER_MARK = re.compile(r"[(\[{;]")
 _GO_FUNC = re.compile(r"[ \t]*func\b[ \t]*(?:\([ \t]*(?:[\w$]+[ \t]+)?(?:\*[ \t]*)?([A-Za-z_]\w*)[ \t]*"
-                      r"(?:\[[^\]]*\][ \t]*)?\)[ \t]*)?([A-Za-z_]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(")
+                      r"(?:\[[^\]]*\][ \t]*)?\)[ \t]*)?([A-Za-z_]\w*)(?=[ \t]*[\[(])")
 _RUST_FN = re.compile(r"[ \t]*(?:pub(?:[ \t]*\([^)]*\))?[ \t]+)?(?:(?:const|async|unsafe|extern)[ \t]+)*fn[ \t]+"
-                      r"([A-Za-z_]\w*)")
+                      r"(?:r#)?([A-Za-z_]\w*)")
 _RUST_IMPL = re.compile(r"[ \t]*(?:unsafe[ \t]+)?impl\b")
-_RUST_IMPL_NAME = re.compile(r"[ \t]*+&?[ \t]*+(?:\w+::)*([A-Za-z_]\w*)")
+_RUST_IMPL_NAME = re.compile(r"\s*+(?:(?:&|\(|'\w+|(?:mut|dyn|const)\b)\s*+)*+(?:\w+::)*+([A-Za-z_]\w*)")
+_RUST_TOKEN = re.compile(r"->|[<>({\[\])};]|\bfor\b(?!\s*<)|\bwhere\b")
 _TS_FUNCTION = re.compile(r"[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?function\b[ \t]*(?:\*[ \t]*)?"
                           r"([A-Za-z_$][\w$]*)")
 _TYPE_HEADER = re.compile(r"\b(?:class|interface|enum|record|object|trait)[ \t]+([A-Za-z_$][\w$]*)")
-_ANNOTATION = re.compile(r"[ \t]*@[\w.]+(?:\([^)]*\))?")
-_TYPE_TOKEN = re.compile(r"[\w$<>\[\],.?]+")
+_ANNOTATION = re.compile(r"@[\w.]+(?:[ \t]*\([^()]*\))?")
+_TYPE_TOKEN = re.compile(r"[\w$<>\[\],.?&]+")
 _IDENT = re.compile(r"[A-Za-z_$][\w$]*")
 _NOT_MEMBER = frozenset({"if", "for", "while", "switch", "catch", "return", "new", "throw", "else", "do", "try",
                          "synchronized", "super", "this", "function", "await", "yield", "case"})
+_NOT_JAVA_MEMBER = _NOT_MEMBER - {"function", "await"}
+_STATEMENT = frozenset({"new", "return", "throw", "else", "case", "yield"})  # `new Thing() {` is a value, not a member.
+_ANNOTATION_VALUE = re.compile(r"\)[ \t]*default\b")
+_COMPACT_CONSTRUCTOR = re.compile(r"[ \t]*(?:(?:public|protected|private)[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*\{[ \t]*")
 
 
 class _Header:
@@ -47,42 +53,43 @@ class _Header:
         return self.name
 
 
-def _rust_impl(text):
-    """`impl X`, `impl<T> X<T>` or `impl Trait for X` names X; parsed by hand, without backtracking."""
-    found = _RUST_IMPL.match(text)
+def _rust_impl(masked, number):
+    """`impl X`, `impl<T> X<T>` or `impl Trait for X` names X, also over many lines; parsed without backtracking."""
+    found = _RUST_IMPL.match(masked[number - 1])
     if not found:
         return None
-    head = text[found.end():].split("{", 1)[0]
-    if " for " in head:
-        head = head.rsplit(" for ", 1)[1]
-    else:
-        stripped = head.lstrip()
-        if stripped.startswith("<"):
-            depth, index = 0, 0
-            for index, char in enumerate(stripped):
-                depth += char == "<"
-                depth -= char == ">"
-                if depth == 0:
-                    break
-            head = stripped[index + 1:]
-    name = _RUST_IMPL_NAME.match(head)
+    head = "\n".join([masked[number - 1][found.end():], *masked[number:number + _HEADER_LINES]])
+    angles = others = start = 0
+    for token in _RUST_TOKEN.finditer(head):
+        text = token[0]
+        if text in "<>":
+            angles += 1 if text == "<" else -1
+            if angles == 0 and not head[:head.find("<")].strip() and not start:
+                start = token.end()  # The type parameters of the impl itself.
+        elif text in "([":
+            others += 1
+        elif text in ")]":
+            others -= 1
+        elif text == "for" and angles == others == 0:
+            start = token.end()
+        elif text in ("{", ";", "where") and angles <= 0 and others <= 0:
+            break
+    name = _RUST_IMPL_NAME.match(head, start)
     return _Header(name.group(1)) if name else None
 
 
-def _declared_member(text):
+def _declared_member(text, reserved=_NOT_MEMBER):
     """The method a Java/TS class-body line declares, parsed token by token; None when it is not a declaration."""
-    index = 0
-    while (annotation := _ANNOTATION.match(text, index)) and annotation.end() > index:
-        index = annotation.end()
-    paren = text.find("(", index)
-    if paren < 0 or text.rstrip().endswith(";"):
+    text = _ANNOTATION.sub(" ", text)
+    paren = text.find("(")
+    if paren < 0 or text.rstrip().endswith(";") and "{" not in text:
         return None
-    head = text[index:paren].rstrip()
+    head = text[:paren].rstrip()
     if head.endswith(">"):  # generic method: name<T>(
         cut = head.rfind("<")
         head = head[:cut].rstrip() if cut > 0 else head
     tokens = head.split()
-    if not tokens or not _IDENT.fullmatch(tokens[-1]) or tokens[-1] in _NOT_MEMBER:
+    if not tokens or not _IDENT.fullmatch(tokens[-1]) or tokens[-1] in reserved or not _STATEMENT.isdisjoint(tokens):
         return None
     if not all(_TYPE_TOKEN.fullmatch(token) for token in tokens[:-1]):
         return None
@@ -125,8 +132,8 @@ def _python_definitions(path, source):
     return found
 
 
-def _c_like_definition(suffix, text, owner):
-    """(owner, leaf) declared by one masked line, else None."""
+def _c_like_definition(suffix, text, owner, before=""):
+    """(owner, leaf) declared by one masked line, else None. `before` is the line above it."""
     if suffix == ".go":
         found = _GO_FUNC.match(text)
         return (found.group(1) or "", found.group(2)) if found else None
@@ -140,7 +147,15 @@ def _c_like_definition(suffix, text, owner):
         return None
     if suffix in SCRIPT_SUFFIXES and "<" in text.partition("(")[0]:
         return None  # `pick<M extends Exact<...>>(` needs the brackets, which script_definitions follows.
-    name = _declared_member(text)
+    name = _declared_member(text, _NOT_JAVA_MEMBER if suffix == ".java" else _NOT_MEMBER)
+    if suffix == ".java":
+        if (compact := _COMPACT_CONSTRUCTOR.fullmatch(text)) and compact[1] == owner:
+            return owner, owner
+        if _ANNOTATION_VALUE.search(text):
+            return None
+        if name and name != owner and _ANNOTATION.sub(" ", text).partition("(")[0].strip() == name and not re.search(
+                r"[\w$>\]][ \t]*$", _ANNOTATION.sub(" ", before)):
+            return None  # An enum constant with a body: without a type, only the constructor is a method.
     return (owner, name) if name else None
 
 
@@ -149,18 +164,18 @@ def _brace_span(masked, pairs, start):
 
     The signature is looked for within _HEADER_LINES lines; the body end comes from the precomputed pairs.
     """
-    parens = 0
-    for number in range(start, min(len(masked), start + _HEADER_LINES - 1) + 1):
-        for column, char in enumerate(masked[number - 1]):
-            if char in "([":
-                parens += 1
-            elif char in ")]":
-                parens -= 1
-            elif char == ";" and parens == 0:
-                return None
-            elif char == "{" and parens <= 0:
-                close = pairs.get((number, column))
-                return ((number, column), close) if close else None
+    number, column, last = start, 0, min(len(masked), start + _HEADER_LINES - 1)
+    while number <= last:
+        if (found := _HEADER_MARK.search(masked[number - 1], column)) is None:
+            number, column = number + 1, 0
+            continue
+        if found[0] == ";":
+            return None
+        if (close := pairs.get((number, found.start()))) is None:
+            return None
+        if found[0] == "{":
+            return (number, found.start()), close
+        number, column = close[0], close[1] + 1
     return None
 
 
@@ -169,6 +184,9 @@ def _c_like_definitions(path, suffix, source):
     masked = _masked(suffix, source)
     if masked is None:
         return ()
+    if suffix in other_definitions.SUFFIXES:
+        return tuple(Definition(path, f"{owner}.{leaf}" if owner else leaf, owner, leaf, *lines)
+                     for owner, leaf, *lines in other_definitions.find(suffix, masked))
     pairs, script = script_definitions.bracket_pairs(masked), suffix in SCRIPT_SUFFIXES
     found, containers, number = [], [], 1
     while number <= len(masked):
@@ -179,14 +197,14 @@ def _c_like_definitions(path, suffix, source):
             number += 1
             continue
         owner = containers[-1][0] if containers else ""
-        header = (_rust_impl(text) if suffix == ".rs" else None) or (
+        header = (_rust_impl(masked, number) if suffix == ".rs" else None) or (
             _TYPE_HEADER.search(text) if suffix != ".go" else None)
-        declared = None if header else _c_like_definition(suffix, text, owner)
+        declared = None if header else _c_like_definition(suffix, text, owner, masked[number - 2] if number > 1 else "")
         if script and containers and containers[-1][2] and not header and not declared and (member := _declared_member(text)):
             declared = owner, member  # `export default { close() { ... } }` has no name of its own.
-        if script and declared:
-            name_end = re.search(rf"(?<![\w$]){re.escape(declared[1])}(?=[ \t]*[(<])", text)
-            span = script_definitions.body_span(masked, pairs, number, name_end.end()) if name_end else None
+        if declared and suffix != ".java":
+            name_end = re.search(rf"(?<![\w$]){re.escape(declared[1])}(?=[ \t]*(?:[(<\[]|$))", text)
+            span = script_definitions.body_span(masked, pairs, number, name_end.end(), suffix) if name_end else None
         else:
             span = _brace_span(masked, pairs, number) if header or declared else None
         if script and not span and not header:

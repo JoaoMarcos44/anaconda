@@ -238,6 +238,7 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 Um arquivo maior que o limite de leitura ou que o orçamento também pode responder:
 
 - A pergunta sobre uma função envia só o recorte dela, em arquivos de até 256 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
+- As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C#, PHP e Kotlin. Em C#, PHP e Kotlin vão a definição inteira e as sobrecargas do arquivo citado, sem análise de dependências. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
 - A pergunta sobre o arquivo, como `Explique src/loja.py`, envia uma visão geral: imports, constantes, cabeçalhos de classe e todas as assinaturas. As funções ligadas à pergunta e as mais curtas entram inteiras enquanto couberem.
 - Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
 
