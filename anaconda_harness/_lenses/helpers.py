@@ -360,9 +360,10 @@ def _ga_helper(context: _Context, x: str, j: int) -> bool:
     return result
 
 
-_GA_CLOSURE = re.compile(r"(?:,\s*)?(?:async\s+)?(?:\([^()\n]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[\w<>\[\]|]+\s*)?=>\s*\{\s*$"
-                       r"|(?:,\s*)?(?:function\s*\w*|func)\s*\([^()\n]*\)[^{\n]*\{\s*$|(?:,\s*)?(?:move\s+)?\|[^|\n]*\|\s*\{\s*$"
-                       r"|(?:,\s*)?\(?[\w, ]*\)?\s*->\s*\{\s*$")
+# Possessive quantifiers: a long run of spaces has one split only, so an aligned line does not take seconds.
+_GA_CLOSURE = re.compile(r"(?:,\s*)?(?:async\s+)?(?:\([^()\n]*\)|[A-Za-z_$][\w$]*+)\s*(?::\s*[\w<>\[\]|]+\s*)?=>\s*\{\s*$"
+                       r"|(?:,\s*)?(?:function\s*+\w*+|func)\s*\([^()\n]*\)[^{\n]*\{\s*$|(?:,\s*)?(?:move\s+)?\|[^|\n]*\|\s*\{\s*$"
+                       r"|(?:,\s*)?\(?[\w, ]*+\)?\s*->\s*\{\s*$")
 
 
 def _ga_without_closure(context: _Context, j: int):
@@ -370,8 +371,10 @@ def _ga_without_closure(context: _Context, j: int):
     so the call's other arguments are judged in the enclosing function. None when the line has another shape."""
     start_index, end, own = _scope(context, j)
     line = context.code[j]
+    if not own or context.language == "python" or end <= j or not line.rstrip().endswith("{"):
+        return None
     m = _GA_CLOSURE.search(line)
-    if not own or m is None or context.language == "python" or end <= j:
+    if m is None:
         return None
     memo = _ga_memo(context.index)
     key = ("sem_fecho", context.lens.id, context.path, j)

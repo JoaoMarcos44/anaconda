@@ -23,7 +23,7 @@ _GO_FUNC = re.compile(r"[ \t]*func\b[ \t]*(?:\([ \t]*(?:[\w$]+[ \t]+)?(?:\*[ \t]
 _RUST_FN = re.compile(r"[ \t]*(?:pub(?:[ \t]*\([^)]*\))?[ \t]+)?(?:(?:const|async|unsafe|extern)[ \t]+)*fn[ \t]+"
                       r"([A-Za-z_]\w*)")
 _RUST_IMPL = re.compile(r"[ \t]*(?:unsafe[ \t]+)?impl\b")
-_RUST_IMPL_NAME = re.compile(r"[ \t]*&?[ \t]*(?:\w+::)*([A-Za-z_]\w*)")
+_RUST_IMPL_NAME = re.compile(r"[ \t]*+&?[ \t]*+(?:\w+::)*([A-Za-z_]\w*)")
 _TS_FUNCTION = re.compile(r"[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?function\b[ \t]*(?:\*[ \t]*)?"
                           r"([A-Za-z_$][\w$]*)")
 _TS_ARROW = re.compile(r"[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)[ \t]*(?::[^=]*)?=[ \t]*"

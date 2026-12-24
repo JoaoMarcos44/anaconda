@@ -310,7 +310,7 @@ def build_snippet(texts: dict[str, str], signals, *, budget_bytes: int = SNIPPET
     return Snippet(text, visible, sinks, truncated, files, protective, code, failed)
 
 
-_DEFINITION = re.compile(r"\b([A-Za-z_$][\w$]*)\s*(?::\s*[^=\n]{1,80})?\s*:?=(?!=)")
+_DEFINITION = re.compile(r"\b([A-Za-z_$][\w$]*+)\s*+(?::\s*[^=\n]{1,80})?\s*:?=(?!=)")
 
 
 def _helper_calls(lines: dict[str, list[str]], focuses, functions) -> list[tuple[str, str, tuple | None]]:
@@ -318,14 +318,15 @@ def _helper_calls(lines: dict[str, list[str]], focuses, functions) -> list[tuple
     first, after = [], []
     for path, n in focuses:
         enclosing = functions.enclosing(path, n)
-        line_sink = lines[path][n - 1]
+        line_sink = lenses._trim(lines[path][n - 1])
         first += [(path, name, enclosing) for name in dict.fromkeys(_CALL.findall(line_sink))]
         used = set(re.findall(r"[A-Za-z_$][\w$]*", line_sink))
         start = enclosing[1] if enclosing else max(1, n - WINDOW_WITHOUT_FUNCTION)
         for k in range(start, n):
-            defined = {m.group(1) for m in _DEFINITION.finditer(lines[path][k - 1])}
+            line = lenses._trim(lines[path][k - 1])
+            defined = {m.group(1) for m in _DEFINITION.finditer(line)}
             if defined & used:
-                after += [(path, name, enclosing) for name in dict.fromkeys(_CALL.findall(lines[path][k - 1]))]
+                after += [(path, name, enclosing) for name in dict.fromkeys(_CALL.findall(line))]
     return list(dict.fromkeys([*first, *after]))
 
 

@@ -50,6 +50,9 @@ _DECLARATION = re.compile(r"^\s*(?:(?:var|let|const)\s+([\w$, ]+?)(?:\s+[\w$.*\[
                           r"continue|yield|go|defer|await|raise|delete|new|case|goto|else)\b)[\w$<>\[\],.?]+\s+([\w$]+))\s*;?$")
 _ASSIGN = re.compile(r"(?<![=!<>])(<<|>>>?|\*\*|\?\?|\|\||&&|//|[+\-*/%&|^:])?=(?![=>~])")
 _FOR_HEAD = re.compile(r"\bfor\b\s*\(?\s*(.*?)\s*(?:\bin\b|\bof\b|(?<!:):(?!:))")
+# Masked comments leave long runs of spaces. Only the words of a statement matter here, and the patterns above would
+# try every way to split a run.
+_WIDE_GAP = re.compile(r"\s{9,}")
 _STEP = re.compile(r"((?:[^\W\d]|\$)[\w$]*)\s*(?:\+\+|--)|(?:\+\+|--)\s*((?:[^\W\d]|\$)[\w$]*)")
 _CALL_CHAIN = re.compile(r"\s*(?:await\s+|try\s+)?((?:(?:[^\W\d]|\$)[\w$]*\s*(?:\.|::)\s*)+)(?:[^\W\d]|\$)[\w$]*!?\s*\(")
 _MEMBER_WRITE = re.compile(r"^\s*(?:(?:this|self)\s*\.\s*)?((?:[^\W\d]|\$)[\w$]*)\s*(?:\[[^\]]*\]\s*)?"
@@ -145,6 +148,7 @@ def _assignment(text, any_depth):
 
 def _c_like_flow(text, control, imported=frozenset()):
     """(defs, uses): assignments, loop variables, steps and the receiver of a call statement are definitions."""
+    text = _WIDE_GAP.sub(" ", text)
     words = frozenset(w for w in _words(text))
     defs, pure, assignment = set(), True, _assignment(text, control)
     if assignment:
@@ -537,7 +541,7 @@ def _c_like_writes(masked, rows, body, close, receiver):
     """(written name, statement rows) for each body line that assigns a field or a name."""
     writes, local = [], set()
     for number in sorted(body):
-        text = masked[number - 1]
+        text = _WIDE_GAP.sub(" ", masked[number - 1])
         declared = _DECLARATION.match(text)
         assignment = _assignment(text, False)
         if assignment and (assignment[1] == ":" or len(_CODE_WORD.findall(assignment[0])) > 1
