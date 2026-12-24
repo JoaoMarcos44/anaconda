@@ -117,6 +117,27 @@ def _sites(files, found, name, targets, scope, deadline):
     return sorted(sites, key=lambda site: (_is_test(site.definition.path), not site.proven)), complete
 
 
+def outside_uses(index, name, path, skip, deadline):
+    """(places outside the `skip` files that use the name, whether the search was partial), or None beyond the lookup.
+
+    `path` defines the name. Without one, the name no longer exists there and any use may be broken.
+    """
+    if (search := _files_using(index, name)) is None:
+        return None
+    found = {file: question_focus.definitions(file, source) for file, source in search.files.items()}
+    targets = [d for d in _named([d for items in found.values() for d in items], name, exact=True) if d.path == path]
+    if path and not targets:
+        return [], True
+    sites, complete = _sites(search.files, found, name, targets, index.scope, deadline)
+    places = [site for site in sites if site.definition.path not in skip and (site.proven or not path or not _elsewhere(found, site, name))]
+    return places[:_MAX_SENT], search.partial or not complete
+
+
+def _elsewhere(found, site, name):
+    """An unproven use in a file that defines the same name itself is a use of that other definition."""
+    return bool(_named(found[site.definition.path], name, exact=True))
+
+
 def select(index, revision, budget, name, path=None, *, declared=False, tests=False):
     """(context, note) with the definition and the places that use the name, or None to keep the usual selection.
 
@@ -188,6 +209,14 @@ def _declaration(files, name):
     return None
 
 
+def loose_note(sites):
+    """The places among the sent ones whose target is only a matching name."""
+    if not (places := [f"{_shown(site.definition.path)}:{min(site.lines)}" for site in sites if not site.proven]):
+        return ()
+    more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
+    return (f"usos achados só pelo nome, sem prova do destino: {', '.join(places[:_LISTED])}{more}",)
+
+
 def _notes(context, name, sites, partial):
     """What the model and the person should know about the search: what stayed out and what is not proven."""
     sent = dict(context.lines_by_path)
@@ -203,8 +232,4 @@ def _notes(context, name, sites, partial):
     notes = []
     if len(fitting) < len(sites) or limits:
         notes.append(f"{len(fitting)} de {len(sites)} lugares que usam o nome estão nas fontes{limits}: {name}")
-    if loose := [site for site in fitting if not site.proven]:
-        places = [f"{_shown(site.definition.path)}:{min(site.lines)}" for site in loose]
-        more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
-        notes.append(f"usos achados só pelo nome, sem prova do destino: {', '.join(places[:_LISTED])}{more}")
-    return tuple(notes)
+    return (*notes, *loose_note(fitting))

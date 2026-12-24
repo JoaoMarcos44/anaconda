@@ -218,17 +218,24 @@ def discover_repositories(start: Path, name: str | None = None) -> tuple[Path, .
         for components in _CONVENTIONAL_DIRS:
             inspect(root.joinpath(*components), components)
 
-    ordered_candidates = list(candidates)
-    if is_app_search:
-        # Prefer a discovered path over a differently spelled installation alias.
-        ordered_candidates.append(_absolute(Path(__file__)).parent.parent)
+    def checkouts() -> tuple[Path, ...]:
+        ordered_candidates = list(candidates)
+        if is_app_search:
+            # Prefer a discovered path over a differently spelled installation alias.
+            ordered_candidates.append(_absolute(Path(__file__)).parent.parent)
+        found: dict[tuple[int, int] | Path, Path] = {}
+        for candidate in ordered_candidates:
+            identity = _safe_identity(candidate)
+            if identity is None or not _plain_marker(candidate / ".git", directory_allowed=True):
+                continue
+            if name is not None and not matches_repository(candidate, name):
+                continue
+            found.setdefault(identity, candidate)
+        return tuple(sorted(found.values(), key=lambda path: (str(path).casefold(), str(path))))
 
-    found: dict[tuple[int, int] | Path, Path] = {}
-    for candidate in ordered_candidates:
-        identity = _safe_identity(candidate)
-        if identity is None or not _plain_marker(candidate / ".git", directory_allowed=True):
-            continue
-        if name is not None and not matches_repository(candidate, name):
-            continue
-        found.setdefault(identity, candidate)
-    return tuple(sorted(found.values(), key=lambda path: (str(path).casefold(), str(path))))
+    if (nearby := checkouts()) or home_identity is None:
+        return nearby
+    # Nothing around the current folder: look where people keep their projects.
+    for components in _CONVENTIONAL_DIRS:
+        inspect(home.joinpath(*components), components)
+    return checkouts()

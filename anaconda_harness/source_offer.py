@@ -52,5 +52,15 @@ def offered(session, question: str) -> GitScope | None:
     from . import console_ui  # lazy: --help must not load the terminal library
     if session.use_sources or session.sources_declined or session.one_shot or not console_ui.interactive_terminal():
         return None
-    source = GitScope(session.repo, session.scope, session.data_dir, session.slice_line, session.include_config)
+    # A checkout found by a local search is the one the person is looking at. The confirmation shows its path.
+    location = session.local_checkout or session.repo
+    source = GitScope(location, session.lookup_scope(location), session.data_dir, session.slice_line, session.include_config)
     return source if about_the_code(source, question) else None
+
+
+def accepted(session, chat, source: GitScope) -> None:
+    """Keep the confirmed sources for the next questions."""
+    if source.location != session.repo:
+        session.repo, session.scope, session.audit_id, session.investigation_id = source.location, source.scope, None, None
+        session.clear_navigation()
+    session.chat, session.use_sources = chat, True

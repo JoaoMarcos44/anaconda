@@ -163,3 +163,34 @@ def test_ordinary_words_about_sending_are_a_question(console, question):
     answers.append("sim")
     session.execute(question)
     assert len(sent) == 1
+
+
+def test_a_question_outside_the_console_says_that_the_code_did_not_go(console, shop, monkeypatch, capsys):
+    from anaconda_harness import cli
+    session, sent, _ = console
+    monkeypatch.chdir(shop.path)
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    options = ["--ledger-dir", str(shop.profile)]
+    assert cli.main(["--prompt", "explique total()", *options]) == 0
+    out, err = capsys.readouterr()
+    assert "--repo . --scope . --authorized" in err and "--repo" not in out and "def " not in sent[0]
+    assert cli.main(["--prompt", "o que é um monad?", *options]) == 0
+    assert "--repo" not in capsys.readouterr().err
+    assert cli.main(["--prompt", "explique total()", "--repo", ".", "--scope", ".", "--authorized", *options]) == 0
+    assert "acrescente" not in capsys.readouterr().err and "def total" in sent[2]
+
+
+def test_a_checkout_found_by_a_local_search_is_the_one_offered(console, shop, tmp_path, capsys):
+    session, sent, answers = console
+    (tmp_path / "vazio").mkdir()
+    session.repo, session.local_checkout = tmp_path / "vazio", shop.path
+    answers.append("")
+    with pytest.raises(Cancelled):
+        session.ask("explique total()")
+    assert str(shop.path) in capsys.readouterr().out and session.repo == tmp_path / "vazio" and not sent
+    session.sources_declined = False
+    answers.append("sim")
+    session.ask("explique total()")
+    assert session.repo == shop.path and session.local_checkout is None and "def total" in sent[0]
+    session.ask("e agora?")
+    assert "def total" in sent[1]
