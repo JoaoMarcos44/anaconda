@@ -212,6 +212,89 @@ def test_session_forwards_loaded_ids_to_prompt(catalog, monkeypatch):
     catalog.assert_called_once_with()
 
 
+@pytest.fixture
+def console_session(monkeypatch, tmp_path):
+    state = terminal.Session(repo=tmp_path, data_dir=tmp_path, model="old-model")
+    ask = Mock()
+    monkeypatch.setattr(state, "ask", ask)
+    monkeypatch.setattr(terminal, "Session", lambda **kwargs: state)
+    monkeypatch.setattr(terminal, "repository_context", lambda _: (None, None))
+
+    def run(*lines):
+        console = Mock()
+        console.read.side_effect = [*lines, "/exit"]
+        monkeypatch.setattr(terminal, "interactive_console", lambda _: console)
+        assert terminal.session() == 0
+
+    return state, ask, run
+
+
+@pytest.mark.parametrize("command", ["models", "/models"])
+def test_console_selects_first_listed_model_locally(command, console_session, catalog, capsys):
+    state, ask, run = console_session
+    state.chat.history.append(("question", "answer"))
+    state.identity_warned = True
+    run(command, "1")
+    assert "1. gpt-alpha" in capsys.readouterr().out
+    assert state.model == "gpt-alpha"
+    assert not state.chat.history and not state.identity_warned
+    catalog.assert_called_once_with()
+    ask.assert_not_called()
+
+
+def test_console_retries_invalid_model_number(console_session, catalog, capsys):
+    state, ask, run = console_session
+    run("/models", "3", "2")
+    assert "outside this session's list" in capsys.readouterr().out
+    assert state.model == "gpt-beta"
+    catalog.assert_called_once_with()
+    ask.assert_not_called()
+
+
+def test_console_selects_two_digit_model_number(console_session, catalog, capsys):
+    state, ask, run = console_session
+    catalog.return_value["models"].extend(
+        {"id": f"gpt-{number}", "reasoning_efforts": [], "default_reasoning_effort": None}
+        for number in range(3, 11)
+    )
+    run("/models", "10")
+    assert "10. gpt-10" in capsys.readouterr().out
+    assert state.model == "gpt-10"
+    catalog.assert_called_once_with()
+    ask.assert_not_called()
+
+
+def test_console_treats_numbers_as_chat_before_and_after_selection(console_session, catalog):
+    state, ask, run = console_session
+    run("1", "/models", "1", "2")
+    assert state.model == "gpt-alpha"
+    assert [call.args for call in ask.call_args_list] == [("1",), ("2",)]
+    catalog.assert_called_once_with()
+
+
+@pytest.mark.parametrize("interruption", ["hello", "/help", ""])
+def test_console_other_input_ends_model_selection(interruption, console_session, catalog):
+    state, ask, run = console_session
+    run("/models", interruption, "1")
+    assert state.model == "old-model"
+    expected = [("hello",), ("1",)] if interruption == "hello" else [("1",)]
+    assert [call.args for call in ask.call_args_list] == expected
+    catalog.assert_called_once_with()
+
+
+def test_console_starting_with_catalog_accepts_number_and_confirms_model(catalog, monkeypatch, capsys):
+    monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
+    monkeypatch.setattr(terminal, "repository_root", lambda _: None)
+    monkeypatch.setattr(terminal, "repository_state", lambda _: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("  02  \n/exit\n"))
+    monkeypatch.setattr(terminal.Session, "ask", Mock(side_effect=AssertionError("model prompt")))
+    assert cli.main(["--console", "models"]) == 0
+    output = capsys.readouterr().out
+    assert "press Enter" in output
+    assert "Selected model: gpt-beta" in output
+    catalog.assert_called_once_with()
+
+
 @pytest.mark.parametrize("command", ["modelos", "models", "modelo", "model"])
 def test_one_shot_listing_does_not_access_git_or_submit(command, catalog, monkeypatch, capsys):
     monkeypatch.setattr(terminal, "repository_root", Mock(side_effect=AssertionError("Git")))
