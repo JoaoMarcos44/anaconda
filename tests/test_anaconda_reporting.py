@@ -277,3 +277,19 @@ def test_captured_commits_compare_without_executing_source(tmp_path, report):
     assert compared["findings"][0]["status"] == "moved_line"
     assert compared["findings"][0]["matching_lines"] == [3]
     assert not (repo / "must-not-execute").exists()
+
+
+@pytest.mark.parametrize("path", ["    recuado.py", " um.py", "\trecuado.py", "\n    - item.py"])
+def test_leading_spaces_do_not_change_the_list_structure(report, path):
+    """Four spaces after a list marker would start a code block in the rendered report."""
+    report["coverage"]["submitted"] = [path]
+    report["limitations"] = [path]
+    report["summary"] = path
+    lines = markdown(report).splitlines()
+    opened = [line for line in lines if line.startswith(("- &#32;", "&#32;"))]
+    assert len(opened) == 3
+    assert not any(line.lstrip().startswith("-  ") for line in lines)
+
+
+def test_ordinary_list_items_keep_their_text(report):
+    assert "- src/a\\.py\n" in markdown(report) and "&#32;" not in markdown(report)

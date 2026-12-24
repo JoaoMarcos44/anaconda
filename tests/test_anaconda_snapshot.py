@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from anaconda_harness.policy import ScopePolicy
 from anaconda_harness import executables, snapshot, updater
 
 
@@ -424,3 +425,22 @@ def test_tree_read_failure_refuses_a_partial_snapshot(repo: Path, monkeypatch: p
     monkeypatch.setattr(snapshot.os, "read", failed_reader)
     with pytest.raises(ValueError, match="tree"):
         snapshot.capture(repo, ".")
+
+
+def test_one_unusable_path_is_skipped_without_stopping_the_review(repo):
+    """Git accepts names that _scope refuses. A single one must not block the other files."""
+    write(repo, "normal.py", "x = 1\n")
+    commit(repo)
+    blob = git(repo, "rev-parse", "HEAD:normal.py").decode().strip()
+    names = ["a:b.py", "c:/pasta/x.py", "/".join(["d" * 200] * 21) + "/x.py"]
+    entries = b"".join(f"100644 {blob}\t{name}\0".encode() for name in names)
+    try:
+        git(repo, "-c", "core.protectNTFS=false", "update-index", "-z", "--index-info", input_bytes=entries)
+        git(repo, "-c", "user.name=Synthetic Test", "-c", "user.email=synthetic@example.invalid",
+            "commit", "-qm", "nomes")
+    except subprocess.CalledProcessError:
+        pytest.skip("this Git refuses the names")
+    for permits in (None, ScopePolicy().includes):
+        index = snapshot.inventory(repo, ".", permits=permits)
+        assert list(index.entries) == ["normal.py"]
+        assert index.skipped["invalid_path"] == len(names)

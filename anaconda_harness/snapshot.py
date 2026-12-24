@@ -164,6 +164,9 @@ def reuse_question_blobs():
         cache = None
 
 
+_MAX_PATH_BYTES = 4096
+
+
 def _scope(value: str) -> str:
     if not isinstance(value, str) or not value or "\x00" in value or "\\" in value:
         raise ValueError("scope must be a relative POSIX path")
@@ -174,7 +177,7 @@ def _scope(value: str) -> str:
         raise ValueError("scope may not traverse parents")
     normalized = "/".join(part for part in parts if part not in ("", ".")) or "."
     try:
-        if len(normalized.encode("utf-8")) > 4096:
+        if len(normalized.encode("utf-8")) > _MAX_PATH_BYTES:
             raise ValueError("scope is too long")
     except UnicodeEncodeError:
         raise ValueError("scope must be UTF-8") from None
@@ -411,7 +414,8 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
             parts = path.split("/")
             config = (include_config and _config_path(path, parts, scope)
                       or cited_data and _cited_data_path(path, parts, scope))
-            if any(part in ("", ".", "..") for part in parts) or "\\" in path:
+            if (any(part in ("", ".", "..") for part in parts) or "\\" in path or ntpath.splitdrive(path)[0]
+                    or len(raw_path) > _MAX_PATH_BYTES):  # One file that _scope refuses must not stop the review.
                 skipped["invalid_path"] += 1
             elif permits is not None and not permits(path):
                 skipped["policy"] += 1
