@@ -61,6 +61,8 @@ The **`*`** marks the selected model. **`(default)`** marks each model's default
 
 For scripts, `anaconda --models --format json` prints the catalog and exits. Redirecting `anaconda models` also prints the list and exits. Use `anaconda --console models` to keep the session open with redirected input. The catalog may be cached. Listing models does not send your repository or verify access to each model.
 
+On Windows and in Git Bash, ANACONDA writes redirected output and errors in UTF-8. Set `PYTHONIOENCODING` to override this default. Interactive terminals keep their own encoding.
+
 ANACONDA accepts the `persistent` reasoning level only for `gpt-6.3-astra` and checks the catalog before sending. If the catalog advertises this combination, use **`/model gpt-6.3-astra persistent`** or start a session with these options.
 
 ```shell

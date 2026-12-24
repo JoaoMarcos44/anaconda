@@ -446,7 +446,7 @@ def _patch_command(args, command):
 
 
 def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
-    if argv is None:  # a real start (launcher, ``-m``, ``cli:main``): fix Git Bash pipes once, here
+    if argv is None:  # Configure Windows and MSYS pipes only at a real CLI entry point.
         from .launcher import utf8_for_msys
         utf8_for_msys()
         argv = sys.argv[1:]
