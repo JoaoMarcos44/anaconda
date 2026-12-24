@@ -348,6 +348,81 @@ def test_numbered_read_from_another_repository_can_continue_locally(discovery_ro
     assert project.page is None and not project.data_dir.exists()
 
 
+def test_natural_read_pages_large_committed_file(project, tmp_path, monkeypatch, capsys):
+    from anaconda_harness import reader
+
+    lines = "".join(f"ITEM_{n} = {n}\n" for n in range(1, 101))
+    padding = "# padding\n"
+    remaining = reader.MAX_READ_BYTES - len(lines)
+    source = lines + padding * (remaining // len(padding)) + "#" * (remaining % len(padding))
+    project.repo = tmp_path / "large_read"
+    fixture_repository(project.repo, {"src/large.py": source}, "large")
+    (project.repo / "src/large.py").write_text("LOCAL_CHANGE = 1\n", encoding="utf-8")
+    monkeypatch.setattr(console_ui, "ask", Mock(side_effect=AssertionError("unexpected prompt")))
+    project.chat.history.append(("before", "after"))
+
+    project.execute("Read src/large.py:10")
+    first = capsys.readouterr().out
+    assert "Git inventory: 1 eligible file at" in first
+    assert "ITEM_10 = 10" in first and "ITEM_9 = 9" not in first and "/more" in first
+    assert "LOCAL_CHANGE" not in first and "Nothing was sent" in first
+    project.execute("/more")
+    second = capsys.readouterr().out
+    assert "ITEM_70 = 70" in second and "LOCAL_CHANGE" not in second
+    assert project.chat.history == [("before", "after")] and not project.use_sources
+    assert not project.data_dir.exists()
+
+
+@pytest.mark.parametrize(("choice", "expected", "unexpected"), [
+    ("1", "SMALL_FILE = 1", "LARGE_FILE = 2"),
+    ("2", "LARGE_FILE = 2", "SMALL_FILE = 1"),
+])
+def test_natural_read_disambiguates_large_and_small_files(project, tmp_path, monkeypatch, capsys,
+                                                          choice, expected, unexpected):
+    project.repo = tmp_path / "several_large"
+    fixture_repository(project.repo, {"a/cart.py": "SMALL_FILE = 1\n",
+                                      "b/cart.py": "LARGE_FILE = 2\n" + "# padding\n" * 6_000}, "app")
+    monkeypatch.setattr(console_ui, "ask", Mock(return_value=choice))
+
+    project.execute("Read cart.py")
+    output = capsys.readouterr().out
+    assert "Matching files" in output and "a/cart.py" in output and "b/cart.py" in output
+    assert expected in output and unexpected not in output
+    console_ui.ask.assert_called_once()
+    assert not project.data_dir.exists()
+
+
+def test_natural_read_withholds_large_file_failing_privacy(project, tmp_path, monkeypatch, capsys):
+    from anaconda_harness import reader
+
+    project.repo = tmp_path / "large_private"
+    fixture_repository(project.repo, {"src/private.py": "PRIVATE_MARKER = True\n" + "# padding\n" * 6_000}, "app")
+    monkeypatch.setattr(reader, "privacy_flags", lambda files: [{"line": 1, "rule": "synthetic"}])
+
+    project.execute("Read src/private.py")
+    output = capsys.readouterr().out
+    assert "privacy" in output.lower() and "PRIVATE_MARKER" not in output
+    assert project.page is None and not project.data_dir.exists()
+
+
+def test_natural_read_disambiguates_file_above_read_limit(project, tmp_path, monkeypatch, capsys):
+    from anaconda_harness import reader
+
+    project.repo = tmp_path / "over_limit"
+    fixture_repository(project.repo, {"a/report.py": "SMALL_FILE = 1\n",
+                                      "b/report.py": "TOO_LARGE = True\n" + "#" * reader.MAX_READ_BYTES}, "app")
+    monkeypatch.setattr(console_ui, "ask", Mock(return_value="2"))
+
+    with pytest.raises(ValueError) as error:
+        project.execute("Read report.py")
+    output = capsys.readouterr().out
+    assert "Matching files" in output and "a/report.py" in output and "b/report.py" in output
+    assert "SMALL_FILE = 1" not in output and "TOO_LARGE" not in output
+    assert error.value.read_refusal == "size"
+    console_ui.ask.assert_called_once()
+    assert not project.data_dir.exists()
+
+
 def test_read_requires_disambiguation_before_displaying_content(project, tmp_path, monkeypatch, capsys):
     project.repo = tmp_path / "several"
     fixture_repository(project.repo, {"a/cart.py": "FIRST = 1\n", "b/cart.py": "SECOND = 2\n"}, "app")

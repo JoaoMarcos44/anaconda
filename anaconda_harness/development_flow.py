@@ -158,7 +158,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
                                    include_config=session.include_config)
     if index.repo != root:
         raise ValueError("The repository changed during discovery. Please retry.")
-    count = len(index.entries)
+    count = len(index.resolution_paths if intent.action in {"read", "explore"} else index.entries)
     emit(Field("Git inventory", f"{count} eligible file{'s' if count != 1 else ''} at {index.commit[:12]}"))
     if intent.action == "read":
         paths, line = read_targets(index, text)

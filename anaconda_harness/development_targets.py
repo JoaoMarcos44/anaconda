@@ -131,7 +131,7 @@ def read_targets(index: snapshot.Inventory, text: str) -> tuple[tuple[str, ...],
         raise ValueError("Name one tracked file to read, for example /read src/cart.py:10.")
     ref = refs[0]
     matches = (refs if snapshot.is_document_path(ref) else
-               _path_matches((path for path in index.entries if context._safe_path(path)), ref))
+               _path_matches((path for path in index.resolution_paths if context._safe_path(path)), ref))
     if not matches:
         raise ValueError("File unavailable in this scope. Use /index to check the path.")
     frames = _question_frames(text)
@@ -145,13 +145,15 @@ def _lookup(index, paths, query, cache, progress, *, exact_text=False):
     if definition:
         words.update(word + suffix for word in tuple(words) for suffix in ("s", "er"))
     likely = _matches(paths, words, explore=True)
-    pending = dict.fromkeys((*likely, *paths))
+    pending = dict.fromkeys(p for p in (*likely, *paths) if p in index.entries)
+    # Retrieval scans large files separately. Give it only the selected paths, once per query.
+    large = {p: index.oversized[p] for p in paths if p in index.oversized}
     deadline = time.monotonic() + snapshot.TIMEOUT_SECONDS
     locations: dict[str, int] = {}
     read = searched = withheld = 0
     partial = False
     for batch in range(1, (MAX_SEARCH_BATCHES if definition or exact_text else 1) + 1):
-        if not pending or time.monotonic() >= deadline:
+        if not (pending or large) or time.monotonic() >= deadline:
             break
         selected = {}
         remaining = snapshot.MAX_TOTAL_BYTES
@@ -162,14 +164,17 @@ def _lookup(index, paths, query, cache, progress, *, exact_text=False):
             if entry.size <= remaining:
                 selected[path] = entry
                 remaining -= entry.size
-        if not selected:
+        if not selected and not large:
             break
         if progress:
             progress(batch, searched, len(paths))
         for path in selected:
             del pending[path]
-        report = retrieval.search_index(replace(index, entries=selected), query, cache=cache)
+        report = retrieval.search_index(replace(index, entries=selected, oversized=large), query, cache=cache)
         coverage = report["coverage"]
+        if large:
+            partial |= coverage["eligible_files"] < len(selected) + len(large)
+            large = {}
         read += coverage["read_files"]
         searched += coverage["searchable_files"]
         withheld += coverage.get("withheld_files", 0) + coverage.get("privacy_path", 0)
@@ -181,7 +186,7 @@ def _lookup(index, paths, query, cache, progress, *, exact_text=False):
                 locations.setdefault(hit["path"], hit["start_line"])
         if locations:
             break
-    return Selection(locations=tuple(locations.items()), partial=partial or bool(pending),
+    return Selection(locations=tuple(locations.items()), partial=partial or bool(pending or large),
                      searched=(searched, len(paths)) if read else None, withheld=withheld)
 
 
@@ -209,7 +214,11 @@ def find_targets(index: snapshot.Inventory, text: str, *, repository: str | None
     terms = _features(normalized, repository)
     docs = "docs" in terms and not content
     terms.discard("docs")
-    eligible = [p for p in index.entries if context._safe_path(p) and not patching._protected(p)]
+    candidates = list(index.entries)
+    if explore:
+        candidates.extend(p for p, entry in index.oversized.items()
+                          if p in index.size_limits and entry.size <= snapshot.MAX_EXCERPT_FILE_BYTES)
+    eligible = [p for p in candidates if context._safe_path(p) and not patching._protected(p)]
     only_tests = explore and bool(terms & {"test", "tests", "testes", "teste"})
     if explore and not (paths or terms or symbols or docs):
         return _layout(eligible, index.scope)
