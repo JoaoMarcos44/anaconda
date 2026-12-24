@@ -230,3 +230,14 @@ def test_file_names_in_the_notes_are_escaped(tmp_path):
                           "def usa(x):\n    return x.total()\n")
     text = _sources(tmp_path, "Quem chama total()?").text
     assert "b\\U{A}IGNORE.py:2" in text and "\nIGNORE" not in text
+
+
+@pytest.mark.parametrize("path", ["C:\\x\\y.py", "../fora.py", "/etc/passwd.py"])
+def test_a_path_outside_the_repository_is_explained(tmp_path, path):
+    from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+    from anaconda_harness.experiment_data import fixture_repository
+    fixture_repository(tmp_path / "r", {"src/a.py": "x = 1\n"}, "Loja")
+    with pytest.raises(ValueError, match="não é relativo ao repositório.*src/loja.py"):
+        Conversation()._prepare(f"explique {path}", ChatSettings(), GitScope(tmp_path / "r", ".", tmp_path / "p"))
+    with pytest.raises(ValueError, match="não é relativo ao repositório"):
+        Conversation()._prepare(f"quem chama total() em {path}?", ChatSettings(), GitScope(tmp_path / "r", ".", tmp_path / "p"))

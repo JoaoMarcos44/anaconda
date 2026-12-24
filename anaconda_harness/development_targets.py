@@ -120,6 +120,10 @@ def _references(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         raise ValueError("Invalid or ambiguous file path. Use repository-relative paths.") from None
 
 
+def names_a_path(text: str) -> bool:
+    return bool(_references(text)[0])
+
+
 def _path_matches(paths, ref: str) -> tuple[str, ...]:
     return tuple(sorted(p for p in paths if p == ref or "/" not in ref and p.endswith("/" + ref)))
 

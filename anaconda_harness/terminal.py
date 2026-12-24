@@ -12,10 +12,10 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import cli, codex, motion, terminal_chat, terminal_dispatch, terminal_history, theme
+from . import cli, codex, motion, source_offer, terminal_chat, terminal_dispatch, terminal_history, theme
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
-from .development_intent import request_intent
+from .development_intent import keep_local, request_intent
 from .display import Cancelled, activity, print_answer, repository_hint, safe_text as _safe
 from .i18n import tr, usage as tr_usage
 from .inspection import repository_report
@@ -122,6 +122,8 @@ class Session:
     skill: str | None = None
     lenses: tuple[str, ...] = ()
     use_sources: bool = False
+    # Set by /context off and by a refused offer: later questions go without the code.
+    sources_declined: bool = field(default=False, init=False, repr=False, compare=False)
     include_config: bool = False
     slice_line: int | None = None
     ast_cache: AstCache = field(default_factory=AstCache)
@@ -172,7 +174,12 @@ class Session:
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
             client = "Claude Code" if self.provider == "claude-code" else "Codex CLI"
             raise ValueError(_CLIENT_MISSING.format(client=client))
-        source = self.chat_source()
+        chat, source = self.chat, self.chat_source()
+        if source is None and not authorized and (source := source_offer.offered(self, question)):
+            chat = Conversation()
+            emit(Line("This question is about the code in this repository. It only goes after you check the sources.", "muted"))
+            if self.chat.history:
+                emit(Note("A new chat starts with the sources. Previous messages will not be sent.", "info"))
         confirm = (lambda _: True) if authorized else self.confirm_sources
         confirmed = []
         # Prompt.submit announces the provider when the local checks and consent are complete.
@@ -188,11 +195,17 @@ class Session:
                 with waiting.paused():
                     return confirm(context)
             try:
-                result = self.chat.ask(question, self.chat_settings(), source, confirm=confirm_paused,
-                                       data_dir=self.data_dir)
+                result = chat.ask(question, self.chat_settings(), source, confirm=confirm_paused, data_dir=self.data_dir)
+            except Cancelled:
+                if chat is self.chat:
+                    raise
+                self.sources_declined = True
+                raise Cancelled("Cancelled. Nothing was sent. Ask again to send only the question, without the code.") from None
             except ProviderError as exc:
                 exc.during_conversation = True  # shown as a conversation failure; the exception stays as raised
                 raise
+        if chat is not self.chat:
+            self.chat, self.use_sources = chat, True
         inconclusive = (result.get("provider_execution") or {}).get("evaluation_status") == "inconclusive"
         if not _rich():
             if inconclusive:
@@ -699,6 +712,7 @@ class Session:
                 return handle_request(self, line, intent)
             if parsed is None:
                 if line:
+                    keep_local(line)
                     self.ask(line)
                 return None
             result = self.execute_command(*parsed)

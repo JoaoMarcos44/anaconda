@@ -100,3 +100,17 @@ def test_separating_scripts_is_linear_on_hostile_text():
         started = time.perf_counter()
         separate_scripts(text)
         assert time.perf_counter() - started < 3, text[:10]
+
+
+@pytest.mark.parametrize("piece", ["a", "a.", "a/", "_a", "a-", "é", "\\", "onde ", "find the ", "arquivo "])
+def test_a_long_pasted_word_does_not_hang_the_question(piece):
+    """A minified file is one word with hundreds of thousands of characters."""
+    import time
+
+    from anaconda_harness.development_intent import detect_intent
+    from anaconda_harness.question_target import quote_paths
+    text = "explique qual " + piece * (300_000 // len(piece))
+    started = time.monotonic()
+    detect_intent(text)
+    assert quote_paths(text, lambda path: False) == text
+    assert time.monotonic() - started < 10  # it took minutes before

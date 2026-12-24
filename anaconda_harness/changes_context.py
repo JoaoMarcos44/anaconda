@@ -75,6 +75,20 @@ class _File(NamedTuple):
     added: frozenset[int]  # every new line, also the ones of pieces left out
 
 
+class _Found(NamedTuple):
+    """The changed files with content that can go, and the paths of the others by reason."""
+    files: list[_File]
+    deleted: list[str]
+    emptied: list[str]
+    endings: list[str]
+    unread: list[str]
+    withheld: list[str]
+    beyond: list[str]
+    moved: list[str]
+    outside: int
+    others: list[str]
+
+
 class _Block(NamedTuple):
     text: str
     lines: tuple[int, ...]
@@ -464,13 +478,8 @@ def _nothing(records, kept, outside, names):
                       f"arquivos estão fora da análise{named}.")
 
 
-def select(revision, budget, asked: Changes, filenames=(), names=(), question=""):
-    """The context with the asked changes, or None to keep the usual selection."""
-    if asked.kind == "pending" and (filenames or names):
-        return None  # The usual selection says which of those files have edits without a commit.
-    git = _Git(revision.root)
-    if (span := _range(git, revision, asked)) is None:
-        return None
+def _collect(git, revision, span, filenames=(), question=""):
+    """Both versions of each changed file, read, checked and compared."""
     # A path that the policy hides is not named or counted, not even to say that it changed.
     records = [record for record in _records(git, span, revision.scope) if not record[6] or revision.policy.includes(record[6])]
     kept = _cited(records, filenames, revision.scope, question)
@@ -502,6 +511,28 @@ def select(revision, budget, asked: Changes, filenames=(), names=(), question=""
         else:
             added = frozenset(n for piece in pieces for n in range(piece.at, piece.at + piece.added))
             files.append(_File(path, lines, pieces, _definitions(path, new), added))
+    return _Found(files, deleted, emptied, endings, unread, withheld, beyond, moved, sum(outside.values()), others)
+
+
+def changed_lines(source, asked: Changes) -> tuple[str, dict[str, tuple[int, ...]]]:
+    """(short commit, {path: new lines}) of the files a request such as "corrija o último commit" is about."""
+    revision = source.revision()
+    git = _Git(revision.root)
+    if (span := _range(git, revision, asked)) is None or span.target != revision.commit:
+        return "", {}
+    found = _collect(git, revision, span)
+    return span.target[:12], {item.path: tuple(sorted(item.added)) for item in found.files}
+
+
+def select(revision, budget, asked: Changes, filenames=(), names=(), question=""):
+    """The context with the asked changes, or None to keep the usual selection."""
+    if asked.kind == "pending" and (filenames or names):
+        return None  # The usual selection says which of those files have edits without a commit.
+    git = _Git(revision.root)
+    if (span := _range(git, revision, asked)) is None:
+        return None
+    files, deleted, emptied, endings, unread, withheld, beyond, moved, outside, others = _collect(
+        git, revision, span, filenames, question)
     if not files and withheld:
         raise ValueError(f"Envio das mudanças bloqueado pela verificação de privacidade: {_named(withheld)}. Há um possível "
                          "segredo na versão atual ou na anterior.")
@@ -518,7 +549,7 @@ def select(revision, budget, asked: Changes, filenames=(), names=(), question=""
         notes.append(f"arquivos movidos sem mudança: {', '.join(moved[:_LISTED])}" + (f" (+{len(moved) - _LISTED})" if len(moved) > _LISTED else ""))
     if outside:
         named = f" ({_named(others)})" if others else ""
-        notes.append(f"arquivos mudados fora da análise: {sum(outside.values())}{named}")
+        notes.append(f"arquivos mudados fora da análise: {outside}{named}")
     notes = [note for note in notes if note]
     head = len("\n".join([*notes, _LEGEND]).encode("utf-8"))
     blocks = _fit(files, budget - head - _NOTE_BYTES) if files else {}

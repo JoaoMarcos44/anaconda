@@ -118,6 +118,7 @@ def _configure_sources(session: Session, arg):
         if arg.casefold() not in {"on", "off"}:
             raise ValueError("Use /context [on|off].")
         enabled = arg.casefold() == "on"
+        session.sources_declined = not enabled
         if enabled != session.use_sources:
             restart_chat(session.chat, english=True)
             session.use_sources = enabled
@@ -376,6 +377,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         show_window(session)
     elif command == "/limpar":
         session.chat = Conversation()
+        session.sources_declined = False
         if session.local_checkout is not None:
             session.clear_index()
             session.local_checkout = None

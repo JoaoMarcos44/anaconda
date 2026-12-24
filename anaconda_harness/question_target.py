@@ -127,8 +127,14 @@ def _separate(text, exists):
     return "".join([*parts, text[position:]])
 
 
-_ODD_PATH = re.compile(r"""[^\s`"'<>|;,]*[@\[\]()+$~=&!#%{}][^\s`"'<>|;,]*""")
+_WORD = re.compile(r"""[^\s`"'<>|;,]+""")
+_ODD = re.compile(r"[@\[\]()+$~=&!#%{}]")
 _MAX_ODD_PATHS = 4
+
+
+def _odd_word(question, position, end):
+    """The next word with a character that ends a path. One pass: a pasted file can be a single long word."""
+    return next((word for word in _WORD.finditer(question, position, end) if _ODD.search(word[0])), None)
 
 
 def quote_paths(question, exists):
@@ -139,7 +145,7 @@ def quote_paths(question, exists):
     parts, position, checked = [], 0, 0
     for quoted in (*_QUOTED_REFERENCE.finditer(question), None):
         end = quoted.start() if quoted else len(question)
-        while position < end and checked < _MAX_ODD_PATHS and (word := _ODD_PATH.search(question, position, end)):
+        while position < end and checked < _MAX_ODD_PATHS and (word := _odd_word(question, position, end)):
             name = _LATIN_EXTENSION.match(word[0])
             path = name[0].removeprefix("./") if name else ""
             opening = path.startswith("(") and path.count("(") > path.count(")")
