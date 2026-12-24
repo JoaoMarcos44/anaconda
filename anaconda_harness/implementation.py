@@ -13,7 +13,7 @@ import time
 from typing import TypedDict
 import unicodedata
 
-from . import claude_code, codex, engineering_context, snapshot
+from . import claude_code, codex, engineering_context, scope_lookup, snapshot
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
 from .locking import audit_lock
@@ -282,7 +282,11 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
         mapping: tuple[str, ...] = ()
         suggestions = engineering_context.suggested_tests((*target_paths, *new_files), list(index.entries))
     else:
-        targets = read_inventory(index, sorted(index.entries)).files
+        paths = sorted(index.entries)
+        if scope_lookup.exceeds_capture(index, paths):
+            # One capture cannot hold the scope: the files the request is about take their place first.
+            paths = list(dict.fromkeys([*scope_lookup.ranked(index, paths, request).files, *paths]))
+        targets = read_inventory(index, paths).files
         if not targets:
             raise ValueError("Nenhum arquivo legível no escopo autorizado.")
         neighbors, suggestions = {}, ()

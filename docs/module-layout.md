@@ -65,6 +65,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Select a language-specific target excerpt and fit dependencies | `target_context.py` |
 | Select whole files, cited data or version metadata | `context_files.py` |
 | Infer a target, locate callers or merge supporting lines | `context_callers.py` |
+| Find the files a question or a search is about in a scope larger than one capture | `scope_lookup.py` |
 
 During one context build, `python_parsing.py` can reuse up to four successfully parsed Python modules. The key is the exact text passed to the parser. The regular per-file byte limit applies to cache admission, even if the targeted reader supports a larger file. Treat the trees as read-only. Expression parsing is independent. The cache closes before confirmation or transport and on cancellation. Caller import maps stay with their authorized inventory. Each function still gets a separate local scope.
 

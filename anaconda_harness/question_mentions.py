@@ -294,6 +294,17 @@ def _mentions(question, suffixes):
     return sorted(found)
 
 
+_CALLED = re.compile(r"(?<![\w$])([A-Za-z_$][\w$]*)\(")
+
+
+def named_words(question, suffixes=_DEFINITION_SUFFIXES):
+    """Every name the question writes as code: `Class.method`, names in backticks or with underscores and `name()`."""
+    names = [f"{owner}.{leaf}" if owner else leaf for _, owner, leaf, _ in _mentions(question, suffixes)]
+    leaves = {name.rpartition(".")[2] for name in names}
+    called = (match.group(1) for match in _CALLED.finditer(question))
+    return tuple(dict.fromkeys([*names, *(name for name in called if name not in leaves)]))
+
+
 def mentioned_locals(question, function):
     """Use exact spellings when the question names an assignment inside a caller."""
     return {name for _, owner, name, _ in _mentions(question, _DEFINITION_SUFFIXES)

@@ -8,7 +8,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from typing import NotRequired, TypedDict
 
-from . import forensics, snapshot
+from . import forensics, scope_lookup, snapshot
 from ._syntax.outline import supports_definitions, supports_imports
 from .architecture import _aliases, _module
 from .commands import MAX_QUERY_CHARS, search_selector
@@ -318,6 +318,11 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         rounds = language_rounds(paths)
         paths.sort(key=lambda path: (path != requested_path, direction == "imports" and not supports_imports(path),
                                      rounds[path]))
+    if scope_lookup.exceeds_capture(index, paths):
+        # One capture cannot hold the scope: read the files that write the query first, declarations ahead of uses.
+        about = scope_lookup.ranked(index, paths, query, _IDENTIFIER.findall(query), relevant=0).files
+        position = {path: n for n, path in enumerate(about)}
+        paths.sort(key=lambda path: (path != requested_path, position.get(path, len(position))))
     privacy_path = len(sized_paths) - len(paths)
     batch = snapshot.read_inventory(index, paths, cache=cache.blobs if cache is not None else None)
     files = {}
