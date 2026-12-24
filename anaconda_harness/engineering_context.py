@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 import unicodedata
 from collections.abc import Iterable, Iterator
 
@@ -99,6 +101,25 @@ def _definitions(body: Iterable[ast.AST], classes: tuple[ast.ClassDef, ...] = ()
             pending.append((ast.iter_child_nodes(node), classes))
 
 
+def _signature_tree(source: str) -> ast.Module:
+    """Retry a deeply nested elif chain only for listing signatures in source order."""
+    try:
+        return parse_source(source)
+    except RecursionError:
+        if "elif" not in source:
+            raise
+
+    # Each elif adds an AST level. Sibling if blocks retain definition order and
+    # lexical scope, but this copy must never be used for control flow analysis.
+    lines = source.splitlines(keepends=True)
+    for token in tokenize.generate_tokens(io.StringIO(source, newline=None).readline):
+        if token.type == tokenize.NAME and token.string == "elif":
+            row, column = token.start
+            line = lines[row - 1]
+            lines[row - 1] = line[:column] + "if  " + line[column + 4:]
+    return parse_source("".join(lines))
+
+
 def public_signatures(files: dict[str, str]) -> dict[str, str]:
     """Render public Python signatures without copying expressions or source bodies.
 
@@ -112,8 +133,8 @@ def public_signatures(files: dict[str, str]) -> dict[str, str]:
         if not path.casefold().endswith(".py") or not _safe_source(path, source):
             continue
         try:
-            tree = parse_source(source)
-        except (SyntaxError, ValueError, RecursionError, UnicodeError, OverflowError):
+            tree = _signature_tree(source)
+        except (SyntaxError, ValueError, RecursionError, UnicodeError, OverflowError, tokenize.TokenError):
             continue
         lines: list[str] = []
         previous: tuple[ast.ClassDef, ...] = ()

@@ -1,5 +1,8 @@
 """Behavior of bounded, offline engineering context from synthetic inputs."""
 
+from unittest.mock import patch
+
+from anaconda_harness import engineering_context
 from anaconda_harness.engineering_context import (
     dependency_paths,
     public_signatures,
@@ -189,3 +192,72 @@ def test_signatures_after_a_long_elif_chain():
               "        def __init__(self, a): pass\n        def usar(self): pass\n    def depois(): pass\n")
     assert public_signatures({"pkg/modos.py": source}) == {"pkg/modos.py": (
         "def antes():\nclass Fim:\n    def __init__(self, a):\n    def usar(self):\ndef depois():")}
+
+
+def test_signatures_recover_from_parser_recursion_without_changing_literals():
+    source = '''\
+marker = """line
+elif fake:
+    def exposed(): pass
+"""
+# elif comment
+if ready:
+    def first(a="elif value"):
+        def inner(): pass
+elif (
+    condition("elif text")
+):
+    class Worker:
+        if enabled:
+            def __init__(self, seed="elif value"): pass
+        elif alternate:
+            async def run(self, value: "elif") -> "elif": pass
+else:
+    def last(value="elif"): pass
+'''
+    expected = {"pkg/recovery.py": (
+        "def first(a=...):\nclass Worker:\n    def __init__(self, seed=...):\n"
+        "    async def run(self, value):\ndef last(value=...):")}
+    original_parse = engineering_context.parse_source
+
+    for newline in ("\n", "\r\n", "\r"):
+        original = source.replace("\n", newline)
+        assert public_signatures({"pkg/recovery.py": original}) == expected
+
+        def limited_parse(text):
+            if text == original:
+                raise RecursionError("simulated parser depth limit")
+            return original_parse(text)
+
+        with patch.object(engineering_context, "parse_source", side_effect=limited_parse) as parse:
+            assert public_signatures({"pkg/recovery.py": original}) == expected
+
+        rewritten = parse.call_args_list[1].args[0]
+        assert f'"""line{newline}elif fake:{newline}    def exposed(): pass{newline}"""' in rewritten
+        assert '"elif value"' in rewritten
+        assert '# elif comment' in rewritten
+        assert parse.call_count == 2
+
+
+def test_signature_recovery_only_runs_after_recursion_error():
+    with patch.object(engineering_context, "parse_source", side_effect=SyntaxError("invalid")) as parse:
+        assert public_signatures({"invalid.py": "elif condition:\n    def exposed(): pass\n"}) == {}
+        assert parse.call_count == 1
+    with patch.object(engineering_context, "parse_source", side_effect=RecursionError) as parse:
+        assert public_signatures({"deep.py": "total = " + "+".join(["1"] * 3000)}) == {}
+        assert parse.call_count == 1
+
+
+def test_signature_recovery_rejects_invalid_source_and_tokenization_errors():
+    original_parse = engineering_context.parse_source
+    for original in (
+        "if ready:\n    pass\nelif other:\n    def broken(: pass\n",
+        'if ready:\n    pass\nelif other:\n    value = """unterminated\n',
+    ):
+        def limited_parse(text):
+            if text == original:
+                raise RecursionError("simulated parser depth limit")
+            return original_parse(text)
+
+        with patch.object(engineering_context, "parse_source", side_effect=limited_parse):
+            assert public_signatures({"invalid.py": original}) == {}
