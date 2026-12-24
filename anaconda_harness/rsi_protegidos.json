@@ -29,6 +29,10 @@
     "anaconda_harness/review.py",
     "anaconda_harness/patch_ui.py",
     "anaconda_harness/engineering_context.py",
+    "anaconda_harness/contained_files.py",
+    "anaconda_harness/locking.py",
+    "anaconda_harness/provenance.py",
+    "anaconda_harness/provider_usage.py",
     "anaconda_harness/rsi_protegidos.json",
     "anaconda_harness/schema.json",
     "**/experiment-*.json"
