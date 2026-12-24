@@ -238,6 +238,7 @@ HELP_EXAMPLES = (
     ("/forense --linguagem=Rust", "examinar fontes Rust do commit sem enviar código"),
     ("/escopo src/app.py", "focar um arquivo; as perguntas passam a usá-lo"),
     ("onde a senha é validada?", "uma pergunta em texto livre vai para o modelo"),
+    ("revise o último commit", "só o que mudou vai para o modelo, com as linhas removidas"),
     ("/auditar", "revisão completa pelo modelo, depois de você confirmar"),
 )
 

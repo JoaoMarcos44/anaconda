@@ -158,17 +158,25 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
         Field("Source size", f"{context.size_bytes:,} of {session.budget:,} UTF-8 bytes"),
         Title("Sources", note=str(len(context.paths)), level=2),
     ]
-    blocks += [Item(_path_label(path) + (" (reference)" if path in context.reference_paths else ""))
-               for path in context.paths]
-    excerpts, summarized = [(path, lines) for path, lines in context.lines_by_path if lines is not None], False
-    for path, lines in excerpts:
-        where = f" in {_path_label(path)}" if len(excerpts) > 1 else ""
-        rows = _ranges(lines) if theme.mode().rich else ", ".join(map(str, lines))
-        if theme.mode().rich and rows.count(",") >= _MAX_RANGES:
+    excerpts, summarized = {path: lines for path, lines in context.lines_by_path if lines is not None}, False
+    inline = theme.mode().rich and len(excerpts) > 1  # A label with the path would not fit in the column of labels.
+    items, fields = [], []
+    for path in context.paths:
+        shown, lines = _path_label(path) + (" (reference)" if path in context.reference_paths else ""), excerpts.get(path)
+        if not lines:
+            items.append(Item(shown))
+            continue
+        rows = "lines " + _ranges(lines)
+        if rows.count(",") >= _MAX_RANGES:
             # An outline has hundreds of parts. The count and the span say more than a screen of numbers.
             rows = f"{len(lines)} lines in {rows.count(',') + 1} parts, from {lines[0]} to {lines[-1]}"
-            summarized = True
-        blocks.append(Field(f"Selected lines{where}", rows, indent="  "))
+            summarized = summarized or theme.mode().rich
+        items.append(Item(f"{shown} ({rows})" if inline else shown))
+        if not inline:
+            where = f" in {_path_label(path)}" if len(excerpts) > 1 else ""
+            rows = rows.removeprefix("lines ") if theme.mode().rich else ", ".join(map(str, lines))
+            fields.append(Field(f"Selected lines{where}", rows, indent="  "))
+    blocks += items + fields
     for path, lines in context.restorable:
         blocks.append(Note(f"Imports in {_path_label(path)} covered by dependencies may be sent if a dependency "
                            "is omitted. Lines: " + ", ".join(map(str, lines)), "info"))

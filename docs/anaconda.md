@@ -392,6 +392,25 @@ Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e 
 
 `/tokens` e o Markdown exportado mostram o uso informado pelo provedor. As contagens de leitura, criação e gravação do cache aparecem separadamente. Quando o provedor informa `reasoning_output_tokens`, a contagem de raciocínio aparece junto à de saída. O valor zero é preservado. No Markdown, um campo ausente ou inválido aparece como “não informado”.
 
+### Perguntar sobre o que mudou
+
+Uma pergunta sobre mudanças envia só as linhas mudadas, com as removidas e o trecho em volta delas:
+
+| Pergunta | O que vai |
+| --- | --- |
+| `revise o último commit` | A diferença entre o commit atual e o anterior |
+| `revise os últimos 3 commits` | Uma única diferença com os três |
+| `revise o commit HEAD~2` ou `revise o commit 1b228dc` | A diferença daquele commit |
+| `revise minha branch` ou `o que mudou em relação à main?` | Tudo desde o ponto em que a branch saiu da `main` |
+| `o que mudou desde v1.2?` | Tudo desde a tag, a branch ou o commit citado |
+| `o que mudou em src/loja.py no último commit?` | Só as mudanças do arquivo, da pasta ou do nome citado |
+
+Nas fontes, `+12|` marca a linha 12 nova, `-|` uma linha removida e `12|` uma linha sem mudança. Uma mesclagem é comparada com o primeiro pai. A confirmação mostra a mensagem do commit, que também é enviada, e diz o que ficou fora por tamanho, política ou tipo de arquivo. De arquivos removidos, movidos sem mudança ou sem texto vai só o nome.
+
+As duas versões de cada arquivo passam pela política e pela verificação de privacidade. Um possível segredo na versão atual ou na anterior deixa o arquivo inteiro fora, mesmo quando o commit só removeu o segredo.
+
+Alterações sem commit não são enviadas. Ao pedir `revise minhas mudanças` com arquivos alterados, o console informa quais são e o próximo passo.
+
 ### Investigar código Java
 
 Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o repositório e o escopo selecionados, ou passe a mesma pergunta em `--prompt`. O contexto vem do commit Git autorizado. As propostas de código para esse arquivo são pedidas em Java.

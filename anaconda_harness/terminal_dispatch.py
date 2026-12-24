@@ -266,6 +266,8 @@ def _usage_error(command: str, *, one_shot: bool, extra: bool) -> ValueError:
     alias = _english_name(command)
     prefix = "anaconda " if one_shot else "/"
     name = prefix + alias[1:]
+    if extra and alias == "/audit":
+        return ValueError("The review has no arguments: it covers the whole scope. To review one commit, ask: review the last commit.")
     if extra:
         return ValueError(f"{name} takes no arguments. See {prefix}help {alias[1:]}.")
     extra_hint = f" See {prefix}findings." if alias == "/status" else ""

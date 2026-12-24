@@ -172,6 +172,8 @@ def tr(text: object) -> str:
     core = value.strip()
     if not core:
         return value
+    if target == "pt" and (match := _NO_ARGUMENTS.fullmatch(core)):  # a catalogue entry would keep the command in English
+        return f"{usage(match[1])} não recebe argumentos. Veja {usage(match[2])}."
     shown = _translated(value, target)
     if shown != value:
         return shown
@@ -239,8 +241,6 @@ def _syntax(text: str, target: str) -> str:
     if match := _USE.fullmatch(text):
         see = "Veja" if target == "pt" else "See"
         return f"Use {usage(match[1])}." + (f" {see} {usage(match[2])}." if match[2] else "")
-    if target == "pt" and (match := _NO_ARGUMENTS.fullmatch(text)):
-        return f"{usage(match[1])} não recebe argumentos. Veja {usage(match[2])}."
     return ""
 
 
