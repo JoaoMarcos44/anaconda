@@ -4,13 +4,14 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import PurePosixPath
 
-from . import envelope, file_overview, scope_lookup, snapshot as snapshots, usage_context
+from . import envelope, file_overview, question_focus, scope_lookup, snapshot as snapshots, usage_context
 from .chat_context import _refuse_secrets
 from .context_callers import (
-    _INFERENCE_SUFFIXES, _companions_named, _definition_alone, _files_naming, _oversized_definitions, _oversized_note,
-    _read_all, _same_name_note, _with_companions,
+    _INFERENCE_SUFFIXES, _MAX_HOMONYMS, _companions_named, _definition_alone, _definition_rows, _files_naming, _named,
+    _oversized_definitions, _oversized_note, _read_all, _same_name_note, _with_companions,
 )
 from .context_files import _cited_path
+from .other_definitions import SUFFIXES as OTHER_SUFFIXES
 from .question_target import _Frame
 from .question_focus import named_words
 from .question_usage import asked_usage, asks_about_tests, asks_comparison
@@ -91,6 +92,20 @@ def _oversized_context(index, revision, budget, path, names):
             context = None  # Without a proven excerpt the definition goes alone.
     context = context or _definition_alone(revision, target, source, budget)
     return context and _with_companions(context, others, budget)
+
+
+def _named_in_file(revision, files, name, budget, full=None):
+    """The definitions with this name in the one cited file, when no parser of the language proves an excerpt."""
+    (path, source), = files.items()
+    if PurePosixPath(path).suffix.casefold() not in OTHER_SUFFIXES:
+        return None
+    found = _named(question_focus.definitions(path, source), name, exact=True)
+    context = _definition_alone(revision, found[0], source, budget) if found else None
+    if context is None:
+        return None
+    others = [(other, _definition_rows(source, other), source) for other in found[1:_MAX_HOMONYMS]]
+    context = _with_companions(context, others, budget)
+    return full.context if full is not None and full.context.size_bytes <= context.size_bytes else context
 
 
 def _with_compared(context, index, question, resolved, budget):

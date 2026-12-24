@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 
+from .languages import SCRIPT_SUFFIXES
+
 _NAME = r"[A-Za-z_$][\w$]*"
 _WRAPPERS = r"(?:(?:React\.)?(?:memo|forwardRef|useCallback|observer|debounce|throttle|asyncHandler|catchAsync)(?:<[^<>()]*>)?\([ \t]*){0,2}"
 _TYPED = r"(?::(?:[^=]|=>)*+)?"
@@ -22,15 +24,18 @@ _OBJECT = re.compile(rf"[ \t]*(?:(?:export[ \t]+)?(?:const|let|var)[ \t]+(?P<nam
                      r"(?:module\.)?exports[ \t]*=)[ \t]*(?:[\w$.]+\([ \t]*)?\{[ \t]*$")
 _START = re.compile(rf"(?:async\b[ \t]*)?(?:(?P<function>function\b)|(?:<[^<>()]*>[ \t]*)?(?P<paren>\()|(?P<single>{_NAME})(?=[ \t]*=>))")
 _ARROW = re.compile(r"[ \t]*(?::[^=]*)?=>[ \t]*")
-_GOES_ON = re.compile(r"(?:=>|&&|\|\||\?\?|[-+*/%?:=<|&^.])[ \t]*$")
-_CONTINUES = re.compile(r"[ \t]*(?:\?|:|&&|\|\||[-+*/%.|&^]|=[^>])")
+_GOES_ON = re.compile(r"(?:=>|&&|\|\||\?\?|[-+*/%?:=<|&^.])[ \t]?$")  # More blanks at the end are a string that the mask left.
+_CONTINUES = re.compile(r"[ \t]*(?:\?|:|&&|\|\||[-+*/%.|&^]|=[^>]|(?:else|catch|finally|instanceof|in|as|is|and|or)\b)")
 _FUNCTION_NAME = re.compile(rf"function\b[ \t]*\*?[ \t]*(?:{_NAME})?")
 _IN_TYPE = re.compile(r"(?:^|[:|&,<=([?]|=>|\b(?:is|extends|keyof|readonly|typeof))[ \t]*$")
+_IN_GO_TYPE = re.compile(r"\b(?:struct|interface)[ \t]*$")
+_NO_TYPE = re.compile(r"(?!)")
 _NEXT_DECLARATION = re.compile(r"[ \t]*(?:export|import|function|async|const|let|var|class|interface|type|enum|declare|abstract|public|private|"
                                r"protected|static)\b")
 _MAX_SIGNATURE = 120  # lines
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
 _MAX_EXPRESSION = 200  # lines
+_MAX_COMMENT = 60  # lines
 
 
 def bracket_pairs(masked):
@@ -54,8 +59,8 @@ def object_header(masked, pairs, number):
 
 
 def _next_code(masked, line, column):
-    """The next (line, column) that is not blank, a few lines ahead at most."""
-    for number in range(line, min(len(masked), line + 3) + 1):
+    """The next (line, column) that is not blank, a few lines ahead at most. Comments are blank."""
+    for number in range(line, min(len(masked), line + _MAX_COMMENT) + 1):
         text = masked[number - 1]
         while column < len(text) and text[column].isspace():
             column += 1
@@ -81,22 +86,26 @@ def _expression_end(masked, pairs, line, column):
             if char in ")]};,":
                 return line, column
             column += 1
-        following = masked[line] if line < len(masked) else ""
-        if not (_GOES_ON.search(text) or _CONTINUES.match(following)):
+        # A line left with nothing is a comment. One left with blanks is a string, which only an operator above it needs.
+        following = next((n for n in range(line + 1, min(len(masked), line + _MAX_COMMENT) + 1) if masked[n - 1]), None)
+        if following is None or not (_GOES_ON.search(text) or _CONTINUES.match(masked[following - 1])):
             return line, len(text)
-        line, column = line + 1, 0
+        line, column = following, 0
     return last, len(masked[last - 1])  # Long expressions are cut, so the next declaration starts after this one.
 
 
-def body_span(masked, pairs, line, column):
+def body_span(masked, pairs, line, column, suffix=".ts"):
     """((line, column) of the `{` of the body, of its `}`) for the function whose name ends here, or None without a body.
 
-    The type parameters and the return type can hold braces too: `f<T extends {}>(a: T): { ok: boolean } {`.
+    The type parameters and the return type can hold braces too: `f<T extends {}>(a: T): { ok: boolean } {` and
+    `func names() map[string]struct{} {`.
     """
+    script, in_type = suffix in SCRIPT_SUFFIXES, {".go": _IN_GO_TYPE, ".rs": _NO_TYPE}.get(suffix, _IN_TYPE)
+    brackets = {".go": "<>", ".rs": ""}.get(suffix, "")  # `<-chan` opens nothing in Go.
     angles, parameters, previous, limit = 0, False, "", min(len(masked), line + _MAX_SIGNATURE)
     while line <= limit:
         text, blank = masked[line - 1], 0
-        if parameters and column == 0 and _NEXT_DECLARATION.match(text):
+        if script and parameters and column == 0 and _NEXT_DECLARATION.match(text):
             return None  # An overload without a semicolon.
         while column < len(text):
             char = text[column]
@@ -108,7 +117,7 @@ def body_span(masked, pairs, line, column):
             if char in "([{":
                 if (close := pairs.get((line, column))) is None:
                     return None
-                if char == "{" and parameters and angles <= 0 and not _IN_TYPE.search(previous):
+                if char == "{" and parameters and angles <= 0 and not in_type.search(previous):
                     return (line, column), close
                 if char == "{" and not parameters and angles <= 0:
                     return None
@@ -118,9 +127,11 @@ def body_span(masked, pairs, line, column):
                 continue
             if char == ";" or char in ")]}":
                 return None
-            if char == "<":
+            if char in brackets:
+                pass
+            elif char == "<":
                 angles += 1
-            elif char == ">" and not previous.endswith("="):
+            elif char == ">" and not previous.endswith(("=", "-")):
                 angles -= 1
             if not char.isspace():
                 previous = (previous + char)[-12:]

@@ -40,7 +40,8 @@ from .context_files import (
     _whole_files_context, _with_referenced_data, _without_frames,
 )
 from .partial_sources import (
-    _attach_citations, _oversized_context, _overview, _usage_context, _with_compared, _with_notes, _with_oversized,
+    _attach_citations, _named_in_file, _oversized_context, _overview, _usage_context, _with_compared,
+    _with_notes, _with_oversized,
 )
 from .question_changes import asked_changes
 from .question_target import (
@@ -211,6 +212,8 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
     if unresolved is not None:
         raise unresolved
     if len(files) == len(functions) == 1:
+        if context := _named_in_file(revision, files, functions[0], budget, full):
+            return context, functions
         context, proven = _single_target_context(files, revision, filenames, cited_suffix, functions[0], budget,
                                                  java_methods, full, adjacent)
         if context is not None:

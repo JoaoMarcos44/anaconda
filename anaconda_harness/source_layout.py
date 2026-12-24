@@ -30,7 +30,7 @@ _GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
 _RUST_RAW = re.compile(r'b?r(#*)"')
 _CHAR = re.compile(r"'(?:\\[^']*|[^\\'\n])'")
 _IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
-_C_LIKE = {".java", ".go", ".rs", *SCRIPT_SUFFIXES}
+_C_LIKE = {".java", ".go", ".rs", ".cs", ".php", ".kt", ".kts", *SCRIPT_SUFFIXES}
 
 
 @dataclass(frozen=True)
@@ -80,14 +80,46 @@ def _python_layout(source):
 def _skip_literal(line, index, state):
     """Advance inside a literal; returns (index, state) with state None once it closes on this line."""
     delimiter, escapes = state
+    if isinstance(escapes, tuple):
+        return _template_end(line, index, escapes)
+    if escapes == _HEREDOC:
+        closing = re.match(rf"\s*{re.escape(delimiter)}\b", line) if index == 0 else None
+        return (closing.end(), None) if closing else (len(line), state)
     while index < len(line):
-        if escapes and line[index] == "\\":
+        if escapes is True and line[index] == "\\":
+            index += 2
+        elif escapes == _DOUBLED and line.startswith('""', index):
             index += 2
         elif line.startswith(delimiter, index):
             return index + len(delimiter), None
         else:
             index += 1
     return index, state
+
+
+# How a quote enters a literal that does not end with the line: `""` in a C# verbatim string, the name of a PHP heredoc.
+_DOUBLED, _HEREDOC = "doubled", "heredoc"
+_PHP_OPEN, _PHP_HEREDOC = re.compile(r"<\?(?:php\b|=|(?=\s|$))", re.IGNORECASE), re.compile(r"<<<[ \t]*(['\"]?)(\w+)\1[ \t]*$")
+
+def _template_end(line, index, nesting):
+    """(index, state) in a Kotlin string. `"${if (a) "b" else "c"}"` holds other strings inside its code, also over lines."""
+    nesting = list(nesting)  # a quote inside a string, a brace inside its code
+    while index < len(line) and nesting:
+        char = line[index]
+        if nesting[-1] == '"':
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                nesting.pop()
+            elif line.startswith("${", index):
+                nesting.append("{")
+                index += 1
+        elif char == "}":
+            nesting.pop()
+        elif char in '"{':
+            nesting.append(char)
+        index += 1
+    return min(index, len(line)), ('"', tuple(nesting)) if nesting and nesting[-1] == "{" else None
 
 
 _REGEX = re.compile(r"/(?![*/ ])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.){0,500}+\]){1,1000}+/[a-z]*")
@@ -106,19 +138,31 @@ def _regex_end(line, index):
 
 
 # Text where no literal or comment can start, passed over at once. A raw string of Rust starts with r or b.
-_PLAIN, _PLAIN_RUST = re.compile(r"[^\"'`/]+"), re.compile(r"[^\"'`/rb]+")
+_PLAIN, _PLAIN_RUST, _PLAIN_PHP = (re.compile(text) for text in (r"[^\"'`/]+", r"[^\"'`/rb]+", r"[^\"'`/#<?]+"))
+_CS_DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(\w+)")
+_MULTILINE = {".rs", ".php"}  # An ordinary string may hold a line break.
 
 
 def _open_literal(line, index, suffix):
     if line[index] == "/" and suffix in SCRIPT_SUFFIXES and (end := _regex_end(line, index)):
         return end, None
-    if suffix == ".java" and line.startswith('"""', index):
-        return index + 3, ('"""', True)
+    if suffix in (".java", ".kt", ".kts") and line.startswith('"""', index):
+        return index + 3, ('"""', suffix == ".java")
+    if suffix in (".kt", ".kts") and line[index] == '"':
+        return index + 1, ('"', ('"',))
+    if suffix == ".cs" and line[index] == '"':
+        if "@" in line[max(0, index - 2):index]:
+            return index + 1, ('"', _DOUBLED)
+        if quotes := re.compile(r'"{3,}').match(line, index):
+            return quotes.end(), (quotes[0], False)
+    if suffix == ".php" and (found := _PHP_HEREDOC.match(line, index)):
+        return found.end(), (found[2], _HEREDOC)
     raw = _RUST_RAW.match(line, index) if suffix == ".rs" else None
     if raw and (index == 0 or not (line[index - 1].isalnum() or line[index - 1] == "_")):
         return raw.end(), ('"' + raw.group(1), False)
     char = line[index]
-    if char == '"' or char == "`" and suffix != ".rs" or char == "'" and suffix in SCRIPT_SUFFIXES:
+    if (char == '"' or char == "`" and suffix not in (".rs", ".cs", ".kt", ".kts")
+            or char == "'" and (suffix in SCRIPT_SUFFIXES or suffix == ".php")):
         return index + 1, (char, not (char == "`" and suffix == ".go"))
     if char == "'":
         quoted = _CHAR.match(line, index)
@@ -126,35 +170,64 @@ def _open_literal(line, index, suffix):
     return index + 1, None
 
 
-def _c_like_lines(source, suffix):
-    """(protected, comment-only) line numbers; None when a literal or block comment never closes."""
-    state, protected, comments = None, set(), set()
-    plain = _PLAIN_RUST if suffix == ".rs" else _PLAIN
-    for number, line in enumerate(_normalized(source).split("\n"), 1):
-        if state is not None and state != "block":
-            protected.add(number)
-        code, comment, index = False, state == "block", 0
+def _spans(source, suffix):
+    """For each line, (state before it, state after it, [(start, end, kind)]) with kind "code", "text" or "comment"."""
+    state = "html" if suffix == ".php" else None
+    skipped = 0  # C#: `#else` branches inside others; only the first branch counts, so the braces stay in pairs
+    plain = {".rs": _PLAIN_RUST, ".php": _PLAIN_PHP}.get(suffix, _PLAIN)
+    for line in _normalized(source).split("\n"):
+        before, index, spans = state, 0, []
+        directive = _CS_DIRECTIVE.match(line) if suffix == ".cs" and state is None else None
+        if directive or skipped:
+            if directive and directive[1] in ("else", "elif"):
+                skipped = max(skipped, 1)
+            elif directive and skipped and directive[1] in ("if", "endif"):
+                skipped += 1 if directive[1] == "if" else -1
+            yield None, None, [(0, len(line), "comment")]
+            continue
         while index < len(line):
+            start, kind = index, "comment"
             if state == "block":
                 end = line.find("*/", index)
                 index, state = (len(line), state) if end < 0 else (end + 2, None)
+            elif state == "html":
+                found, kind = _PHP_OPEN.search(line, index), "text"
+                index, state = (found.end(), None) if found else (len(line), state)
             elif state is not None:
+                kind = "text"
                 index, state = _skip_literal(line, index, state)
             elif run := plain.match(line, index):
-                code, index = code or not run[0].isspace(), run.end()
-            elif line.startswith("//", index):
-                comment = True
-                break
+                index, kind = run.end(), "code"
+            elif line.startswith("//", index) or suffix == ".php" and line[index] == "#" and not line.startswith("#[", index):
+                closing = line.find("?>", index) if suffix == ".php" else -1
+                index = len(line) if closing < 0 else closing
             elif line.startswith("/*", index):
-                comment, state, index = True, "block", index + 2
+                index, state = index + 2, "block"
+            elif suffix in (".kt", ".kts") and line[index] == "`" and (closing := line.find("`", index + 1)) > 0:
+                index, kind = closing + 1, "code"  # `fun `a name with spaces`()`
+            elif suffix == ".php" and line.startswith("?>", index):
+                index, state, kind = index + 2, "html", "text"
             else:
-                code = True
                 index, state = _open_literal(line, index, suffix)
-        if state is not None and state != "block" and state[0] in ("'", '"') and suffix != ".rs":
+                kind = "code" if state is None and index - start == 1 else "text"
+            spans.append((start, index, kind))
+        if state not in (None, "block", "html") and state[0] in ("'", '"') and suffix not in _MULTILINE and state[1] in (True, ('"',)):
             state = None
-        if comment and not code:
+        yield before, state, spans
+
+
+def _c_like_lines(source, suffix):
+    """(protected, comment-only) line numbers; None when a literal or block comment never closes."""
+    protected, comments, state = set(), set(), None
+    lines = _normalized(source).split("\n")
+    for number, (before, state, spans) in enumerate(_spans(source, suffix), 1):
+        if before not in (None, "block"):
+            protected.add(number)
+        kinds = {kind for start, end, kind in spans if kind != "code" or not lines[number - 1][start:end].isspace()}
+        inside = before not in (None, "block") and bool(spans) and spans[0][2] == "text"
+        if (before == "block" or "comment" in kinds) and not kinds & {"code"} and sum(k[2] == "text" for k in spans) <= inside:
             comments.add(number)
-    return None if state is not None else (protected, comments)
+    return None if state not in (None, "html") else (protected, comments)
 
 
 def _ts_names(clause):
@@ -447,34 +520,17 @@ def _python_masked(source):
 
 
 def _c_like_masked(source, suffix):
-    """Lines with literals and comments blanked; None when a literal or block comment never closes."""
-    state, masked = None, []
-    plain = _PLAIN_RUST if suffix == ".rs" else _PLAIN
-    for line in _normalized(source).split("\n"):
-        chars, index = list(line), 0
-        while index < len(line):
-            start = index
-            if state == "block":
-                end = line.find("*/", index)
-                index, state = (len(line), state) if end < 0 else (end + 2, None)
-            elif state is not None:
-                index, state = _skip_literal(line, index, state)
-            elif run := plain.match(line, index):
-                index = run.end()
-                continue
-            elif line.startswith("//", index):
-                index = len(line)
-            elif line.startswith("/*", index):
-                index, state = index + 2, "block"
-            else:
-                index, state = _open_literal(line, index, suffix)
-                if state is None and index - start == 1:
-                    continue
-            chars[start:index] = " " * (index - start)
-        if state is not None and state != "block" and state[0] in ("'", '"') and suffix != ".rs":
-            state = None
-        masked.append("".join(chars))
-    return None if state is not None else masked
+    """Lines with literals and comments blanked; None when a literal or block comment never closes.
+
+    A comment at the end of a line is cut, so blanks there are a string: `a ||  // why` goes on and `a + "b"` does not.
+    """
+    masked, state = [], None
+    for line, (_, state, spans) in zip(_normalized(source).split("\n"), _spans(source, suffix)):
+        cut = False
+        while spans and (spans[-1][2] == "comment" or cut and spans[-1][2] == "code" and line[spans[-1][0]:spans[-1][1]].isspace()):
+            cut = bool(spans.pop())
+        masked.append("".join(line[start:end] if kind == "code" else " " * (min(end, len(line)) - start) for start, end, kind in spans))
+    return None if state not in (None, "html") else masked
 
 
 @lru_cache(maxsize=32)
