@@ -175,8 +175,8 @@ def language_selection(values):
 
 
 def filter_argument(value):
-    """Separate leading source filters from the console path or query."""
-    options, batch = [], None
+    """Separate the leading `languages` and `batch` filters from the console path or query."""
+    tokens, batch = [], None
     while value:
         option, _, remainder = value.partition(" ")
         name, equal, token = option.partition("=")
@@ -188,11 +188,11 @@ def filter_argument(value):
             if batch or not token.isascii() or not token.isdecimal() or len(token) > 18 or not int(token):
                 raise ValueError("Choose one batch number, starting at 1.")
             batch = int(token)
-            options.append(f"--batch={batch}")
         else:
-            options.append("--language=" + ",".join(language_selection([token])))
+            tokens.extend(language_selection([token]))
         value = remainder.lstrip() or None
-    return options, value
+    filters = {"languages": language_selection(tokens)} if tokens else {}
+    return filters | ({"batch": batch} if batch else {}), value
 
 
 def language_rounds(paths):

@@ -4,16 +4,12 @@ from __future__ import annotations
 import json
 import re
 import sys
-from contextlib import nullcontext
-from datetime import datetime, timezone
-from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, cli_views, sarif, source_offer, theme
+from . import cli_views, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
-from .codex import review
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .development_intent import request_intent
@@ -21,31 +17,22 @@ from .display import ErrorContext, human_error, kilobytes, print_answer, safe_te
 from .i18n import tr
 from .inspection import audit_markdown
 from .integrity import verify_seal
-from .ledger import audit_attempt, load, recent_attempts, save
+from .ledger import load, recent_attempts
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor
-from .locking import audit_lock
-from .planning import inventory_order, plan
-from .policy import policy_for, set_policy
-from .privacy import display_path, privacy_flags
-from .provenance import digest, finish, require_identity
-from .reporting import compare_evidence, source_digests
-from .retrieval import search_index, search_locations
-from .review import (
-    AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, TIMEOUT_SECONDS, render_prompt,
-    unique_object, validate_settings,
-)
-from .slicing import committed_slice, physical_lines
-from .languages import language_for, language_selection
-from .snapshot import DEFAULT_REVIEW_BYTES, _scope, inventory, read_inventory, repository_root
+from .privacy import display_path
+from .repository_actions import RepositoryRequest, verify as verify
+from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
+from .slicing import committed_slice
+from .languages import language_selection
+from .snapshot import repository_root
 from .worktree import uncommitted
 from .static_rules import catalog
-from .triage import analyze
 from .validation import minimize, ochiai
-from .workflow import prior_coverage, prior_git_blobs, status, transition
+from .workflow import status, transition
 
 from .cli_arguments import (
     DEFAULT_MODEL as DEFAULT_MODEL, TYPO_CUTOFF as TYPO_CUTOFF, TYPO_MAX_WORDS as TYPO_MAX_WORDS,
-    _AUTHORIZE_ANALYSIS, _CommandTypo, _build_parser, _cli_alias, _command_help, _msys_name as _msys_name,
+    _CommandTypo, _build_parser, _cli_alias, _command_help, _msys_name as _msys_name,
     _reject_typo, _undo_msys_words,
 )
 
@@ -56,10 +43,6 @@ def _fail(text: str) -> None:
         theme.emit(theme.Note(text, kind="error"), stream=sys.stderr)
     else:
         print(text, file=sys.stderr)
-
-
-def _text(value, max_chars):
-    return isinstance(value, str) and 0 < len(value) <= max_chars and bool(value.strip()) and "\0" not in value
 
 
 def _public_preview(value):
@@ -73,326 +56,21 @@ def _public_preview(value):
     return value
 
 
-def verify(answer: dict, files: dict[str, str]) -> None:
-    """Only matching source references are verified. Observations remain hypotheses."""
-    if not isinstance(answer, dict) or set(answer) != {"summary", "findings", "limitations"}:
-        raise ValueError("A resposta deve conter summary, findings e limitations.")
-    limits = answer["limitations"]
-    if (not _text(answer["summary"], 4000) or not isinstance(limits, list) or len(limits) > 16
-            or not all(_text(limit, 2000) for limit in limits)):
-        raise ValueError("Resumo ou limitações inválidos.")
-    findings = answer["findings"]
-    if not isinstance(findings, list) or len(findings) > 32:
-        raise ValueError("Lista de observações inválida.")
-
-    def citation(item):
-        path, n, quote = item["path"], item["line"], item["quote"]
-        if (not _text(path, 2048) or path not in files or type(n) is not int or
-                not _text(quote, 2000) or len(quote.splitlines()) != 1 or "\n" in quote or "\r" in quote):
-            raise ValueError("Observação sem citação válida dentro do escopo.")
-        lines = physical_lines(files[path])
-        if n < 1 or n > len(lines) or quote not in lines[n - 1]:
-            raise ValueError("A citação não corresponde à linha indicada no commit.")
-        return path, n, quote
-
-    for item in findings:
-        required = {"path", "line", "quote", "observation", "recommendation"}
-        optional = {"references", "cause", "impact", "preconditions"}
-        if not isinstance(item, dict) or not required <= set(item) or set(item) - required - optional:
-            raise ValueError("Campos de uma observação inválidos.")
-        if not _text(item["observation"], 4000) or not _text(item["recommendation"], 4000):
-            raise ValueError("Observação sem citação válida dentro do escopo.")
-        if any(item.get(field) is not None and not _text(item[field], 4000) for field in ("cause", "impact")):
-            raise ValueError("Causa ou impacto inválido.")
-        preconditions = item.get("preconditions", [])
-        if (not isinstance(preconditions, list) or len(preconditions) > 8
-                or not all(_text(condition, 2000) for condition in preconditions)):
-            raise ValueError("Condições prévias inválidas.")
-        seen = {citation(item)}
-        references = item.get("references", [])
-        if not isinstance(references, list) or len(references) > 8:
-            raise ValueError("Lista de referências inválida.")
-        for reference in references:
-            if (not isinstance(reference, dict) or set(reference) != {"role", "path", "line", "quote"}
-                    or reference["role"] not in ("source", "sink", "guard", "call", "definition", "context")):
-                raise ValueError("Referência inválida.")
-            location = citation(reference)
-            if location in seen:
-                raise ValueError("Referência duplicada.")
-            seen.add(location)
-
-
-def _select_review(repo, data_dir, index, targets, configs, budget, render):
-    if targets or configs:
-        from .hypothesis import selection_context
-        selected, context = selection_context(repo, index, targets, configs, data_dir, budget, render)
-        planning = {key: context[key] for key in ("budget_tokens", "instructions_reserve_bytes", "prompt_reserve_bytes")}
-        details = {key: value for key, value in context.items() if key not in {"git_blobs", "digests"}}
-        base = {"context_selection": details, "eligible_count": context["eligible_count"], "read_count": context["read_count"],
-                "planning": planning}
-        return selected, base, context["skipped"], context["digests"], context["git_blobs"]
-
-    history = prior_git_blobs(data_dir, str(index.repo), index.entries)
-    available = budget - len(render({}).encode("utf-8"))
-    order = [path for path in inventory_order(index.entries, history) if index.entries[path].size <= available]
-    snap = read_inventory(index, order)
-    previous = prior_coverage(data_dir, str(index.repo), paths=list(snap.files))
-    selected, planning = plan(snap.files, budget, previous, render, scope=index.scope)
-    digests = planning.pop("digests")
-    skipped = dict(snap.skipped)
-    budget_skips = len(index.entries) - len(order) + len(snap.files) - len(selected)
-    if budget_skips:
-        skipped["prompt_budget"] = budget_skips
-    base = {"eligible_count": len(index.entries), "read_count": len(snap.files), "planning": planning}
-    return selected, base, skipped, digests, {p: index.entries[p].oid for p in selected}
-
-
-def _lens_ids(values) -> list[str]:
-    if not values:
-        return []
-    from . import lenses  # lazy: the lens catalog is large and most commands never read it
-    try:
-        return list(dict.fromkeys(lenses.lens(value).id for value in values or ()))
-    except KeyError as exc:
-        raise ValueError(exc.args[0]) from None
-
-
-def _lens_selection(index) -> tuple[list[str], dict, bool]:
-    """Run lens selection over the already authorized inventory, read locally from HEAD."""
-    from . import lenses
-    choice = lenses.select(read_inventory(index, list(index.entries)).files)
-    shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.path}:{s.line} ({s.role})"
-                                                     for s in choice.signals_by_lens[item.id]]}
-                        for item in choice.lenses],
-             "omitidas": list(choice.omitted), "indice": choice.index}
-    return [item.id for item in choice.lenses], shown, choice.index
-
-
-def _prompt_focus(case_focus, lens_ids, use_index):
-    text = ""
-    if lens_ids or use_index:
-        from . import lenses
-        text = lenses.focus([lenses.lens(i) for i in lens_ids], index=use_index)
-    focus = {**(case_focus or {}), **({"lentes": text} if text else {})}
-    return focus or None
-
-
-def _repository_action(args):
-    if not args.authorized:
-        if args.analyze:
-            raise ValueError(_AUTHORIZE_ANALYSIS)
-        raise ValueError("Informe --authorized para usar o repositório indicado.")
-    root = repository_root(args.repo)
-    if args.set_policy:
-        if args.repo.resolve() != root:
-            raise ValueError("Informe a raiz Git em --repo para configurar a política.")
-        if not args.allow_path or args.send_mode is None:
-            raise ValueError("Para substituir a política, informe --allow-path e --send-mode.")
-        with audit_lock(args.ledger_dir):
-            policy = set_policy(args.ledger_dir, root, args.allow_path, args.deny_path or [], args.send_mode == "allow")
-        return {"repository": str(root), "policy": policy.as_dict()}
-
-    offline = (args.analyze or args.plan or args.privacy or args.index or args.policy
-               or args.compare is not None or args.search is not None)
-    with nullcontext() if offline and not args.analyze else audit_lock(args.ledger_dir):
-        policy = policy_for(args.ledger_dir, root)
-        if args.policy:
-            return {"repository": str(root), "policy": policy.as_dict()}
-        if not offline and not policy.allow_send:
-            raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
-        scope = args.scope
-        authorized_repo = args.repo
-        targets, configs = args.target or [], args.config_path or []
-        case = None
-        case_focus = None
-        capacity = []
-        budget = args.budget_tokens
-        if args.case_id:
-            from . import investigations
-            case = investigations.audit_context(args.ledger_dir, args.repo, args.case_id)
-            capacity = case["capacity_blockers"]["analysis" if args.analyze else "review"]
-            if args.analyze and capacity:
-                raise ValueError("Limite de registros do caso excedido: " + ", ".join(capacity))
-            scope = _scope(scope) if scope is not None else case["scope"]
-            if scope != case["scope"] and not (args.analyze and PurePosixPath(scope).is_relative_to(case["scope"])):
-                raise ValueError("O escopo deve corresponder ao da investigação.")
-            authorized_repo = root / case["authorized_directory"]
-            targets = list(dict.fromkeys([*case["targets"], *targets]))
-            configs = list(dict.fromkeys([*case["configs"], *configs]))
-            case_focus = {key: case[key] for key in ("hypothesis", "contract")}
-            prompt_budget = case["budget_status"]["prompt_bytes"]
-            if prompt_budget["limit"] is not None:
-                budget = min(budget, prompt_budget["remaining"] or 0)
-        original = None
-        if args.compare is not None:
-            original = load(args.ledger_dir, args.compare)
-            if root != Path(original["repository"]) or (scope is not None and _scope(scope) != original["scope"]):
-                raise ValueError("A comparação usa o repositório e o escopo registrados na auditoria.")
-            scope = original["scope"]
-        if not scope:
-            raise ValueError("Informe --scope para selecionar arquivos do commit.")
-        if not policy.includes(scope):
-            if args.lookup_cache is not None:
-                args.lookup_cache.clear()
-            raise ValueError("O escopo solicitado está fora da política deste repositório.")
-        include_config = original.get("include_config", False) if original is not None else args.include_config
-        index = inventory(authorized_repo, scope, missing_ok=original is not None, permits=policy.includes,
-                          include_config=include_config)
-        if index.repo != root:
-            raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
-        if args.language:
-            index = index.for_languages(args.language)
-        if args.batch is not None:
-            index = index.for_batch(args.batch)
-        if args.search is not None:
-            if args.lookup_cache is not None:
-                args.lookup_cache.bind(index, authorized_repo, index.scope, args.ledger_dir, policy, include_config)
-            result = search_index(index, args.search, cache=args.lookup_cache)
-            return search_locations(result) if args.format == "compact" else result
-        stamp = {"repository": str(root), "commit": index.commit, "scope": index.scope}
-        if args.language:
-            stamp["language_filter"] = list(args.language)
-        if index.source_batch is not None:
-            stamp["source_batch"] = index.source_batch
-        if case is not None:
-            if case["commit"] != index.commit:
-                raise ValueError("O commit mudou durante a seleção. Retome a investigação antes de continuar.")
-            stamp["investigation_id"] = args.case_id
-        if include_config:
-            stamp["include_config"] = True
-        if args.analyze:
-            review_bytes = args.review_bytes if args.review_bytes is not None else DEFAULT_REVIEW_BYTES
-            if case:
-                allowance = case["budget_status"]["analyzed_bytes"]
-                if allowance["limit"] is not None:
-                    if not allowance["remaining"]:
-                        raise ValueError("Orçamento acumulado indisponível ou esgotado: analyzed_bytes")
-                    review_bytes = min(review_bytes, allowance["remaining"])
-            local_targets = [p for p in targets if PurePosixPath(p).is_relative_to(scope)
-                             and (not args.language or language_for(p) in args.language)
-                             and (args.batch is None or p in index.entries)
-                             and (p.casefold().endswith(".py") if args.rule else language_for(p))]
-            report = analyze(index, policy, args.ledger_dir, budget=review_bytes, required=local_targets,
-                             investigation_id=args.case_id, rule_ids=args.rule, results_path=args.test_results,
-                             cache=args.ast_cache)
-            if case:
-                investigations.link_audit(args.ledger_dir, args.repo, case["id"], report["audit_id"],
-                                          request_id=report["audit_id"])
-            return report
-        if args.index:
-            from .forensics import language_counts
-            return {**stamp, "mode": "offline_index", "eligible_count": len(index.entries), "skipped": index.skipped,
-                    "languages": language_counts(index.entries),
-                    "files": [{"path": p, "oid": e.oid, "bytes": e.size} for p, e in index.entries.items()]}
-        if original is not None:
-            cited = {ref["path"] for finding in original["findings"]
-                     for ref in (finding, *finding.get("references", []))}
-            configs = original.get("context_selection", {}).get("configs", [])
-            if configs:
-                from .hypothesis import composite_inventory
-                index, _ = composite_inventory(args.repo, index, configs, args.ledger_dir, missing_ok=True)
-            recorded = source_digests(original)
-            paths = [p for p in index.entries if recorded is None or p in recorded]
-            snap = read_inventory(index, sorted(paths, key=lambda p: p not in cited))
-            return compare_evidence(original, snap)
-        lens_ids, lens_selection, use_index = _lens_ids(args.lente), None, False
-        if args.lentes_auto:
-            selected_ids, lens_selection, use_index = _lens_selection(index)
-            lens_ids = list(dict.fromkeys([*lens_ids, *selected_ids]))
-        prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
-        review_options = {"skill": args.skill}
-        if prompt_focus is not None:
-            review_options["case_focus"] = prompt_focus
-        render = partial(claude_code.audit_prompt if args.provider == "claude-code" else render_prompt, **review_options)
-        selected, selection, skipped, digests, git_blobs = _select_review(
-            authorized_repo, args.ledger_dir, index, targets, configs, budget, render)
-        destination = {"provider": AUDIT_PROVIDERS[args.provider],
-                       "model": args.model, "skill": args.skill,
-                       "access_program_requested": "daybreak_blue" if args.blue else "default"}
-        base = {**stamp, **destination, **selection, "harness": "ANACONDA"}
-        partial_selection = bool(skipped or selection.get("context_selection", {}).get("omissions")
-                                 or len(selected) < selection["eligible_count"])
-        base["selection_status"] = "partial" if partial_selection else "selected_scope"
-        if case_focus is not None:
-            base["investigation_focus"] = case_focus
-        if lens_ids:
-            base["lenses"] = lens_ids
-        if lens_selection is not None:
-            base["lens_selection"] = lens_selection
-        capability = {"serving_model_metadata": "unavailable" if args.provider == "codex" else "checked_on_response"}
-        source_bytes = sum(len(source.encode("utf-8")) for source in selected.values())
-        exhausted = []
-        if case is not None:
-            planned_bytes = {"source_bytes": source_bytes, "prompt_bytes": selection["planning"]["prompt_reserve_bytes"]}
-            for metric, budget_state in case["budget_status"].items():
-                if budget_state["limit"] is None or metric == "analyzed_bytes":
-                    continue
-                required = planned_bytes.get(metric, 1)
-                if budget_state["remaining"] is None or budget_state["remaining"] < required:
-                    exhausted.append(metric)
-            base["investigation_budget"] = case["budget_status"]
-        if args.plan:
-            return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped,
-                    "exhausted_budgets": exhausted, **({"capacity_blockers": capacity} if capacity else {})}
-        flags = privacy_flags(selected)
-        if prompt_focus:
-            flags.extend(privacy_flags({"investigation.txt": "\n".join(prompt_focus.values())}))
-        # Bind a preview to the exact destination, revision and ordered prompt.
-        selection_id = digest([stamp, destination, policy.as_dict(), render(selected), selection.get("context_selection")])
-        if args.privacy:
-            return {**stamp, "repository": display_path(stamp["repository"]), "scope": display_path(index.scope),
-                    **destination, **capability, "mode": "offline_privacy", "selected": [display_path(p) for p in selected],
-                    "skipped": skipped, "selection_status": base["selection_status"], "exhausted_budgets": exhausted,
-                    "selection_id": selection_id,
-                    "flags": flags, **({"capacity_blockers": capacity} if capacity else {}),
-                    "allowed_to_send": bool(selected) and policy.allow_send and not flags and not exhausted and not capacity}
-        if capacity:
-            raise ValueError("Limite de registros do caso excedido: " + ", ".join(capacity))
-        if exhausted:
-            raise ValueError("Orçamento acumulado indisponível ou esgotado: " + ", ".join(exhausted))
-        if flags:
-            raise ValueError("Envio bloqueado pela verificação de privacidade. Consulte --privacy ou /privacidade.")
-        if not selected:
-            raise ValueError("Nenhuma fonte cabe no escopo e orçamento. Omissões: " + json.dumps(skipped))
-        if args.expect_selection is not None and selection_id != args.expect_selection:
-            raise ValueError("O lote, o commit ou o destino mudou. Confira uma nova prévia antes de enviar.")
-        started = datetime.now(timezone.utc).isoformat()
-        execution = {"requested_model": args.model, "prompt_bytes": selection["planning"]["prompt_reserve_bytes"],
-                     "request_configuration_sha256": digest([destination, budget, policy.as_dict()])}
-        with audit_attempt(args.ledger_dir, selection_id=selection_id, commit=index.commit,
-                           provider=destination["provider"], model=args.model, started_at=started, execution=execution) as attempt_id:
-            if case is not None:
-                investigations.register_attempt(args.ledger_dir, args.repo, args.case_id, attempt_id, request_id=attempt_id)
-            if args.provider == "claude-code":
-                reply = claude_code.review(selected, args.model, **review_options, authorized=args.authorized)
-            else:
-                reply = review(selected, args.model, args.blue, **review_options)
-            finish(reply, args.model)
-            usage = reply.usage
-            execution.update(reply.execution, usage=usage)
-            require_identity(args.model, execution)
-            try:
-                answer = json.loads(reply.text, object_pairs_hook=unique_object)
-            except (ValueError, RecursionError):
-                raise ProviderError("invalid_response", "O cliente oficial devolveu um relatório JSON inválido.") from None
-            try:
-                verify(answer, selected)
-            except ValueError as exc:
-                raise ProviderError("invalid_response", str(exc)) from None
-            report = save(args.ledger_dir, {
-                **base, "provider_execution": {**execution, "outcome": "completed"},
-                "selection_id": selection_id, "started_at": started,
-                "finished_at": datetime.now(timezone.utc).isoformat(),
-                "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": usage, "method": "static_inspection",
-                "policy": policy.as_dict(), "evidence_check": "literal_source_line", "coverage": {
-                    "submitted": list(selected), "skipped": skipped, "digests": digests,
-                    "git_blobs": git_blobs,
-                    "source_bytes": source_bytes,
-                }, **answer,
-            }, attempt_id=attempt_id)
-        if case is not None:
-            investigations.link_audit(args.ledger_dir, args.repo, args.case_id, report["audit_id"], request_id=report["audit_id"])
-        return report
+def _request(args) -> RepositoryRequest:
+    """The one repository operation of the parsed options. Without a flag, it is an audit."""
+    chosen = (("set_policy", args.set_policy), ("policy", args.policy), ("search", args.search is not None),
+              ("analyze", args.analyze), ("index", args.index), ("compare", args.compare is not None),
+              ("plan", args.plan), ("privacy", args.privacy))
+    return RepositoryRequest(
+        action=next((name for name, selected in chosen if selected), "audit"),
+        repo=args.repo, profile=args.ledger_dir, authorized=args.authorized, scope=args.scope,
+        include_config=args.include_config, languages=tuple(args.language or ()), batch=args.batch,
+        provider=args.provider, model=args.model, blue=args.blue, skill=args.skill, budget=args.budget_tokens,
+        lenses=tuple(args.lente or ()), auto_lenses=args.lentes_auto, targets=tuple(args.target or ()),
+        configs=tuple(args.config_path or ()), case_id=args.case_id, expected_selection=args.expect_selection,
+        query=args.search, locations_only=args.format == "compact", review_bytes=args.review_bytes,
+        rules=tuple(args.rule or ()), test_results=args.test_results, audit_id=args.compare,
+        allow_paths=tuple(args.allow_path or ()), deny_paths=tuple(args.deny_path or ()), send_mode=args.send_mode)
 
 
 def _sent_summary(result: dict, provider: str) -> str:
@@ -447,7 +125,7 @@ def _patch_command(args, command):
     return command
 
 
-def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
+def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     if argv is None:  # Configure Windows and MSYS pipes only at a real CLI entry point.
         from .launcher import utf8_for_msys
         utf8_for_msys()
@@ -465,8 +143,6 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
     args = parser.parse_intermixed_args(argv)
     try:
         args.words = _cli_alias(_undo_msys_words(args.words))
-        args.ast_cache = ast_cache
-        args.lookup_cache = lookup_cache
         if args.format == "compact" and args.search is None:
             raise ValueError("O formato compact exige --search.")
         if not args.analyze and any(v is not None for v in (args.rule, args.review_bytes, args.test_results)):
@@ -659,7 +335,7 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
                 raise ValueError("Informe o estado em --to e a justificativa em --note.")
             result = transition(args.ledger_dir, args.transition, args.to, args.note)
         else:
-            result = _repository_action(args)
+            result = repository_actions.run(_request(args), ast_cache=ast_cache)
         if args.format == "sarif":
             print(json.dumps(sarif.export(result), ensure_ascii=True, indent=2))
         elif args.format == "text":

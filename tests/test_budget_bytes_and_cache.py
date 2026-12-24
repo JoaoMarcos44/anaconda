@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation, envelope, inspection, ledger, session_state
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import save
@@ -18,7 +19,7 @@ def local_only(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("unexpected real provider or audit callback")
 
-    monkeypatch.setattr(cli, "review", unexpected)
+    monkeypatch.setattr(repository_actions.codex, "review", unexpected)
     monkeypatch.setattr(conversation.codex, "complete", unexpected)
     monkeypatch.setattr(conversation.claude_code, "complete", unexpected)
 

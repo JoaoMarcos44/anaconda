@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation, retrieval, scope_lookup, snapshot, terminal
 from anaconda_harness.experiment_data import fixture_repository
 
@@ -12,7 +13,7 @@ def offline(monkeypatch):
     def reject(*args, **kwargs):
         pytest.fail("Definition searches must stay local")
 
-    monkeypatch.setattr(cli, "review", reject)
+    monkeypatch.setattr(repository_actions.codex, "review", reject)
     monkeypatch.setattr(conversation.Prompt, "submit", reject)
 
 
@@ -48,13 +49,6 @@ def test_search_help_describes_definitions_and_file_selector(project, tmp_path, 
     out = capsys.readouterr().out
     assert "defs:" in out and "@" in out
     assert not (tmp_path / "profile").exists()
-
-
-def test_search_skips_rendering_when_cli_returns_no_report(tmp_path, monkeypatch, capsys):
-    session = terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile")
-    monkeypatch.setattr(session, "run_cli", lambda args: None)
-    session.execute("/search defs:total")
-    assert not capsys.readouterr().out
 
 
 @pytest.mark.parametrize("rich", [False, True], ids=["plain", "rich"])

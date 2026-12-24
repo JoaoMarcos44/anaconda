@@ -420,7 +420,7 @@ FOUND = {"commit": "c" * 40, "coverage": {"searchable_files": 1, "eligible_files
 def test_search_puts_location_above_dedented_code_and_uses_glyph_relations(rich, monkeypatch):
     out = rich(100)
     session = terminal.Session()
-    monkeypatch.setattr(session, "run_cli", lambda args: FOUND)
+    monkeypatch.setattr(session, "repository_action", lambda action, **values: FOUND)
     session.execute_command("/buscar", "consulta")
     _assert_safe(out)
     lines = _lines(_text(out))
@@ -442,7 +442,7 @@ def _analysis():
 
 def test_analysis_summary_becomes_fields_and_a_meter(rich, monkeypatch, tmp_path):
     out = rich(100)
-    monkeypatch.setattr(terminal, "_run", lambda args, ast_cache=None: _analysis())
+    monkeypatch.setattr(terminal.repository_actions, "run", lambda request, **caches: _analysis())
     monkeypatch.setattr(terminal, "activity", lambda message: None)
     session = terminal.Session(repo=tmp_path, scope="src")
     session.local_analysis("/analisar", "1000")

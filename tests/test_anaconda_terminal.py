@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, terminal
 from anaconda_harness.provenance import Reply
 
@@ -44,8 +45,8 @@ class TerminalTests(unittest.TestCase):
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_welcome_help_and_exit_do_not_inspect_or_call_provider(self):
-        with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")), \
-             patch.object(cli, "review", side_effect=AssertionError("unexpected provider")):
+        with patch.object(repository_actions, "inventory", side_effect=AssertionError("unexpected capture")), \
+             patch.object(repository_actions.codex, "review", side_effect=AssertionError("unexpected provider")):
             code, output, error = self.run_session("/ajuda\n/sair\n")
         self.assertEqual(code, 0)
         self.assertEqual(error, "")
@@ -62,7 +63,7 @@ class TerminalTests(unittest.TestCase):
         commands = (f'/repo "{self.repo}"\n'
                     '/escopo "pasta com espacos\\a.py"\n'
                     '/modelo fixture-model\n/plano\n/sair\n')
-        with patch.object(cli, "review", side_effect=AssertionError("unexpected provider")):
+        with patch.object(repository_actions.codex, "review", side_effect=AssertionError("unexpected provider")):
             code, output, error = self.run_session(commands)
         self.assertEqual(code, 0, error)
         self.assertEqual(error, "")
@@ -94,7 +95,7 @@ class TerminalTests(unittest.TestCase):
             return Reply(json.dumps(answer), None, {"reported_model": model})
 
         with patch("sys.stdin", io.StringIO(commands)), redirect_stdout(stdout), \
-             redirect_stderr(stderr), patch.object(cli, "review", side_effect=review) as provider:
+             redirect_stderr(stderr), patch.object(repository_actions.codex, "review", side_effect=review) as provider:
             code = terminal.session()
         output = stdout.getvalue()
         self.assertEqual(code, 0, stderr.getvalue())
@@ -104,7 +105,7 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("Revisão de teste", output)
         audit_id = re.search(r"audit_[0-9a-f]{32}", output)
         self.assertIsNotNone(audit_id)
-        with patch.object(cli, "review", side_effect=AssertionError("unexpected provider")):
+        with patch.object(repository_actions.codex, "review", side_effect=AssertionError("unexpected provider")):
             code, report, error = self.run_session(f"/repo {self.repo}\n/relatorio {audit_id.group()}\n/sair\n")
         self.assertEqual(code, 0, error)
         self.assertIn("Revisão de teste", report)
@@ -113,14 +114,14 @@ class TerminalTests(unittest.TestCase):
     @patch("anaconda_harness.codex.require_identity_transport")
     def test_sim_also_confirms_an_audit(self, _synthetic_capability):
         answer = {"summary": "Revisão de teste.", "findings": [], "limitations": []}
-        with patch.object(cli, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": cli.DEFAULT_MODEL})) as provider:
+        with patch.object(repository_actions.codex, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": cli.DEFAULT_MODEL})) as provider:
             code, output, error = self.run_session(f"/repo {self.repo}\n/auditar\nsim\n/sair\n")
         self.assertEqual(code, 0, error)
         provider.assert_called_once()
         self.assertIn("Relatório da análise audit_", output)
 
     def test_invalid_commands_and_missing_arguments_keep_session_alive(self):
-        with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")), \
+        with patch.object(repository_actions, "inventory", side_effect=AssertionError("unexpected capture")), \
              patch("anaconda_harness.codex_models.catalog", return_value={"models": []}) as catalog:
             code, output, _ = self.run_session("/repo\n/escopo\n/modelo\n/relatorio\n"
                                                 "/plano extra\n/qualquer\n/sair\n")
@@ -136,7 +137,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_invalid_repo_does_not_replace_the_current_repo(self):
         commands = f"/repo {self.repo}\n/repo {self.root / 'nao-existe'}\n/plano\n/sair\n"
-        with patch.object(cli, "review", side_effect=AssertionError("unexpected provider")):
+        with patch.object(repository_actions.codex, "review", side_effect=AssertionError("unexpected provider")):
             code, output, error = self.run_session(commands)
         self.assertEqual(code, 0, error)
         self.assertIn("não existe", output.lower())
@@ -149,7 +150,7 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(commands=commands):
                 stdout, stderr = io.StringIO(), io.StringIO()
                 with patch("builtins.input", side_effect=commands), redirect_stdout(stdout), \
-                     redirect_stderr(stderr), patch.object(cli, "review") as provider:
+                     redirect_stderr(stderr), patch.object(repository_actions.codex, "review") as provider:
                     code = terminal.session()
                 self.assertEqual(code, expected)
                 provider.assert_not_called()

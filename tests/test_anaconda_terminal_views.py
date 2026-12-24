@@ -6,8 +6,9 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, terminal, theme
 from anaconda_harness.experiment_data import fixture_repository
 
@@ -16,8 +17,8 @@ class TerminalLocalViewsTests(unittest.TestCase):
     def run_session(self, commands, results):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("builtins.input", side_effect=commands), \
-             patch.object(terminal, "_run", side_effect=results) as run, \
-             patch.object(cli, "review", side_effect=AssertionError("unexpected provider")), \
+             patch.object(repository_actions, "run", side_effect=results) as run, \
+             patch.object(repository_actions.codex, "review", side_effect=AssertionError("unexpected provider")), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = terminal.session()
         return code, stdout.getvalue(), stderr.getvalue(), run.call_args_list
@@ -48,12 +49,13 @@ class TerminalLocalViewsTests(unittest.TestCase):
 
         self.assertEqual(code, 0, error)
         self.assertEqual(error, "")
-        base = [f"--repo={repository.resolve()}", "--scope=src/modulo"]
-        common = ["--authorized", f"--ledger-dir={Path.cwd() / '.anaconda'}"]
-        self.assertEqual(calls, [call([*base, "--index", *common]),
-                                 call([*base, "--provider=codex", f"--model={cli.DEFAULT_MODEL}",
-                                       "--budget-tokens=32000", "--privacy", *common]),
-                                 call([*base, "--policy", *common])])
+        common = {"repo": repository.resolve(), "scope": "src/modulo", "profile": Path.cwd() / ".anaconda",
+                  "authorized": True}
+        self.assertEqual([item.args[0] for item in calls], [
+            repository_actions.RepositoryRequest(action="index", **common),
+            repository_actions.RepositoryRequest(action="privacy", provider="codex", model=cli.DEFAULT_MODEL, budget=32000,
+                                                 **common),
+            repository_actions.RepositoryRequest(action="policy", **common)])
         for command in ("/indexar", "/privacidade", "/politica"):
             self.assertIn(command, output)
         for value in ("abc123", "src/modulo/a.py", "37", "skipped due to the file count limit: 1",
@@ -141,16 +143,17 @@ class TerminalLocalViewsTests(unittest.TestCase):
         self.assertIn("Permitido enviar: sim", output)
         self.assertIn("Configurada: não", output)
 
-    def test_invalid_arguments_and_empty_result_do_not_stop_the_session(self):
+    def test_invalid_arguments_and_a_refused_index_do_not_stop_the_session(self):
         policy = {"repository": "repo", "policy": {"allow": [], "deny": [],
                                                       "allow_send": False, "configured": False}}
         code, output, error, calls = self.run_session(
             ["/indexar extra", "/privacidade extra", "/politica extra",
              "/indexar", "/politica", "/sair"],
-            [None, policy],
+            [ValueError("Escopo recusado."), policy],
         )
         self.assertEqual(code, 0, error)
         self.assertEqual(len(calls), 2)
+        self.assertIn("Escopo recusado.", output)
         self.assertEqual(output.count("Use /index without a path."), 1)
         self.assertIn("/privacy takes no arguments", output)
         self.assertIn("/policy takes no arguments", output)

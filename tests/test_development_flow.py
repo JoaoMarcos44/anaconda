@@ -614,7 +614,7 @@ def test_switching_local_lookups_drops_previous_suggestions_and_rechecks_the_che
     assert "report.py" in output and "cart.py" not in output
     assert not project.use_sources and project.repo == discovery_root
     monkeypatch.setattr(repository_discovery, "is_repository", lambda _: False)
-    monkeypatch.setattr(project, "run_cli", Mock(side_effect=AssertionError("unexpected lookup")))
+    monkeypatch.setattr(project, "repository_action", Mock(side_effect=AssertionError("unexpected lookup")))
     for command in ("/index", "/search defs:total", "/read report.py"):
         with pytest.raises(ValueError, match="no longer available"):
             project.execute(command)
