@@ -12,21 +12,25 @@ from contextlib import suppress
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
-from . import chat_context, question_focus, scope_lookup, snapshot as snapshots
+from . import chat_context, cross_file, indirect_tests, question_focus, scope_lookup, snapshot as snapshots
 from .chat_context import SourceContext
 from .context_callers import (
     _HOMONYM_LINES, _INFERENCE_MAX_BYTES, _INFERENCE_MAX_FILES, _MAX_HOMONYMS, _batches, _definition_alone,
     _definition_rows, _named, _oversized_note, _shown, _with_companions, _without_secrets,
 )
 from .engineering_context import is_test_path
-from .languages import language_for
+from .languages import SCRIPT_SUFFIXES, language_for
 from .slicing import physical_lines
 from .source_layout import _masked
 
 _MAX_SITES = 100  # places counted
 _MAX_SENT = 40
 _AROUND = 1
-_IMPORT = re.compile(r"\s*(?:from\s+[\w.]+\s+import\b|import\b|use\s|using\s|export\s.*\bfrom\b|package\s|#\s*include\b)")
+_IMPORT = re.compile(r"\s*(?:from\s+[\w.]+\s+import\b|import\b|use\s|using\s|export\s.*\bfrom\b|package\s|#\s*include\b|"
+                     r"(?:const|let|var)\s[^=]*=\s*require\s*\([^()]*\)(?:\.\w+)?\s*;?\s*$)")
+# Publishing a name does not use it: `module.exports = { total }`, `exports.total = total`, `export { total }`.
+_EXPORTED = re.compile(r"(?m)^[ \t]*(?:(?:module\.)?exports[ \t]*=[ \t]*\{[\w$\s,:]*\}|export[ \t]*\{[\w$\s,]*\}(?![ \t]*from\b)|"
+                       r"(?:module\.)?exports(?:\.[\w$]+)?[ \t]*=[ \t]*[\w$]+[ \t]*;?[ \t]*$|export[ \t]+default[ \t]+[\w$]+[ \t]*;?[ \t]*$)")
 _LISTED = 12
 _TEST_FILE = re.compile(r"(?:^|/)(?:__tests__|specs?)/|[._-](?:test|spec)\.\w+$|_test\.go$|Tests?\.(?:java|kt|cs|scala)$")
 
@@ -76,6 +80,13 @@ def _uses(path, source, words, definitions, leaf):
     masked = _masked(PurePosixPath(path).suffix.casefold(), source) or lines
     pattern = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(words))) + r")(?![\w$])")
     headers = {n for d in definitions if d.leaf == leaf for n in range(d.first, d.signature_end + 1)}
+    if PurePosixPath(path).suffix.casefold() in SCRIPT_SUFFIXES:
+        text = "\n".join(masked[:len(lines)])
+        line, position = 1, 0
+        for match in _EXPORTED.finditer(text):
+            line += text.count("\n", position, match.start())
+            position = match.start()
+            headers.update(range(line, line + match[0].count("\n") + 1))
     declared = re.compile(rf"\b(?:def|class|func|function|fn|interface|struct|enum|trait|type|record)\s+{re.escape(leaf)}\b")
     return {n for n, text in enumerate(masked[:len(lines)], 1)
             if n not in headers and pattern.search(text) and not _IMPORT.match(text) and not declared.search(text)}
@@ -86,16 +97,27 @@ def _window(lines, uses, first, last):
             if lines[n - 1].strip()}
 
 
-def _sites(files, found, name, targets, scope, deadline):
+def _reaches(index, path, source, target):
+    """Whether a call in `path` can be one of the target: the same language and, in scripts, the import of its file."""
+    caller, called = (PurePosixPath(item).suffix.casefold() for item in (path, target.path))
+    if caller in SCRIPT_SUFFIXES and called in SCRIPT_SUFFIXES:
+        return path == target.path or cross_file.script_links(
+            path, source, target.owner or target.leaf, target.path, index.entries, index.scope)
+    return language_for(path) == language_for(target.path)
+
+
+def _sites(index, files, found, name, targets, deadline):
     """(the places that use the name, proven calls first and tests last; whether every file was looked into)."""
     leaf, sites, complete = scope_lookup.split(name)[1], [], True
-    links = question_focus.PythonTargets(files, [d for items in found.values() for d in items], scope)
+    links = question_focus.PythonTargets(files, [d for items in found.values() for d in items], index.scope)
     alias = re.compile(rf"(?<![\w$]){re.escape(leaf)}\s+as\s+([A-Za-z_]\w*)")
     for path, source in files.items():
         if len(sites) >= _MAX_SITES or time.monotonic() >= deadline:
             complete = False
             break
         lines, definitions = physical_lines(source), found[path]
+        reached = [target for target in targets if _reaches(index, path, source, target)]
+        linked = bool(reached) and PurePosixPath(path).suffix.casefold() in SCRIPT_SUFFIXES
         grouped = defaultdict(set)
         for use in _uses(path, source, {leaf, *alias.findall(source)}, definitions, leaf):
             grouped[question_focus.enclosing(definitions, use)].add(use)
@@ -104,14 +126,14 @@ def _sites(files, found, name, targets, scope, deadline):
                 imports = {n: text for n, text in enumerate(lines, 1) if _IMPORT.match(text) and leaf in text}
                 outside = question_focus.Definition(path, "", "", "", min(uses), min(uses), max(uses))
                 rows = {**imports, **_window(lines, uses, 1, len(lines))}
-                sites.append(_Site(outside, rows, source, frozenset(uses), False))
+                sites.append(_Site(outside, rows, source, frozenset(uses), linked))
                 continue
             if definition in targets:
                 continue  # A recursion says nothing about who uses the function.
-            rows = next((rows for target in targets if (rows := question_focus.call_rows(
+            rows = next((rows for target in reached if (rows := question_focus.call_rows(
                 source, definition, target.name, target_path=target.path, targets=links))), None)
-            proven = rows is not None
-            if not proven:
+            proven = rows is not None or linked
+            if rows is None:
                 rows = {**_definition_rows(source, definition, 0), **_window(lines, uses, definition.first, definition.last)}
             sites.append(_Site(definition, rows, source, frozenset(uses), proven))
     return sorted(sites, key=lambda site: (_is_test(site.definition.path), not site.proven)), complete
@@ -128,7 +150,7 @@ def outside_uses(index, name, path, skip, deadline):
     targets = [d for d in _named([d for items in found.values() for d in items], name, exact=True) if d.path == path]
     if path and not targets:
         return [], True
-    sites, complete = _sites(search.files, found, name, targets, index.scope, deadline)
+    sites, complete = _sites(index, search.files, found, name, targets, deadline)
     places = [site for site in sites if site.definition.path not in skip and (site.proven or not path or not _elsewhere(found, site, name))]
     return places[:_MAX_SENT], search.partial or not complete
 
@@ -162,13 +184,16 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     targets = here or defined
     if len(targets) > _MAX_HOMONYMS:
         targets = []
-    sites, complete = _sites(search.files, found, name, targets, index.scope, deadline)
+    sites, complete = _sites(index, search.files, found, name, targets, deadline)
     if not sites and not targets:
         return None
+    through = None
     if tests:
+        through = indirect_tests.reach(index, name, sites, found, deadline)
         sites = [site for site in sites if _is_test(site.definition.path)]
     # The whole file decides, as for any other source: one with a possible secret gives no line.
-    used = {site.definition.path: site.source for site in sites} | {d.path: search.files[d.path] for d in targets}
+    indirect = [*through.steps, *(site for _, site in through.tests)] if through else []
+    used = {site.definition.path: site.source for site in (*sites, *indirect)} | {d.path: search.files[d.path] for d in targets}
     files, withheld = _without_secrets(used)
     context = SourceContext(revision, (), "")
     if targets := [d for d in targets if d.path in files]:
@@ -180,6 +205,9 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
         context = _with_companions(context, [declaration], budget, f"declaração de {name}")
     places = [site for site in sites if site.definition.path in files][:_MAX_SENT]
     context = _with_companions(context, [(site.definition, site.rows, site.source) for site in places], budget, f"usos de {name}")
+    if indirect := [site for site in indirect if site.definition.path in files][:_MAX_SENT]:
+        context = _with_companions(context, [(site.definition, site.rows, site.source) for site in indirect], budget,
+                                   f"caminho até os testes de {name}")
     absent = ""
     if not defined:
         with suppress(ValueError):
@@ -188,6 +216,8 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     if tests and not sites:
         found_nothing = f"nenhum teste do escopo chama diretamente{' (busca parcial)' if partial else ''}: {name}"
     notes = ((found_nothing,) if tests and not sites else _notes(context, name, sites, partial)) + (absent, withheld)
+    if through:
+        notes = (*notes, indirect_tests.note(name, through))
     return context, "\n".join(filter(None, notes))
 
 

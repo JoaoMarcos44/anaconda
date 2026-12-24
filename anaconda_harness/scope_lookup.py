@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from . import chat_context, question_focus, snapshot as snapshots
+from .languages import SCRIPT_SUFFIXES
 from .snapshot import MAX_EXCERPT_FILE_BYTES as MAX_EXCERPT_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
 
 _MAX_BYTES = 64 * 1024 * 1024
@@ -30,7 +31,7 @@ _KEYWORDS = (rb"(?:def|class|func|function|fn|interface|struct|enum|trait|type|r
 # Every declaration of these languages has a keyword before the name.
 _KEYWORD_ONLY = frozenset({".py", ".go", ".rs", ".rb"})
 # A method of these is written inside its class. Go and Rust can keep the type in another file.
-_CLASS_BODIES = frozenset({".py", ".java", ".ts", ".tsx"})
+_CLASS_BODIES = frozenset({".py", ".java", *SCRIPT_SUFFIXES})
 
 
 def exceeds_capture(index, paths):

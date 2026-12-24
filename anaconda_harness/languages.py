@@ -125,6 +125,9 @@ _EXTENSION_LANGUAGES = {
     ".zsh": "Zsh",
 }
 
+# JavaScript is read with the TypeScript rules: the syntax is the same without the types, plus require().
+SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+
 _FILENAME_LANGUAGES = {
     "cmakelists.txt": "CMake",
     "containerfile": "Dockerfile",

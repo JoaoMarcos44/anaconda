@@ -10,6 +10,7 @@ from functools import cache
 from itertools import chain
 
 from . import chat_context, cross_file, envelope, privacy, question_focus, scope_lookup, snapshot as snapshots
+from .languages import SCRIPT_SUFFIXES
 from .planning import inventory_order
 from .slicing import physical_lines
 from .snapshot import MAX_FILES, MAX_TOTAL_BYTES
@@ -18,7 +19,7 @@ from .chat_context import SourceContext, _merged_block
 from .context_files import _check_deadline
 from .question_target import _Frame, _SOURCE_SUFFIXES, _frame_match, _question_frames
 
-_INFERENCE_SUFFIXES = (".py", ".java", ".ts", ".tsx", ".go", ".rs")
+_INFERENCE_SUFFIXES = (".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES)
 _INFERENCE_MAX_FILES = 128
 _INFERENCE_MAX_BYTES = 4 * MAX_TOTAL_BYTES
 _COMPANION_LINES = 40

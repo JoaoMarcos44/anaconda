@@ -1093,6 +1093,8 @@
  "teste novo pulado ou sem aprovação no candidato (sem GREEN)": "new test skipped or not passed on the proposed change (no GREEN)",
  "testes novos na base excederam o prazo de {} s": "new tests on the base exceeded the limit of {0} s",
  "testes novos na base terminaram com código {}, não com RED (1 ou 2)": "new tests on the base ended with code {0}, not with RED (1 or 2)",
+ "testes que chegam a {} por quem a chama: {}": "tests that reach {0} through its callers: {1}",
+ "testes que chegam a {} por quem a chama: {} e mais {#}": "tests that reach {0} through its callers: {1} and {2} more",
  "testes reprovados (código {})": "failed tests (code {0})",
  "testes_exigidos deve ser um booleano.": "testes_exigidos must be a boolean.",
  "tipo de arquivo não analisado": "file type not analyzed",

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 
+from .languages import SCRIPT_SUFFIXES
 from .python_parsing import parse_module
 
 # CPython reports an exhausted parser stack, such as thousands of `elif`, as MemoryError.
@@ -20,7 +21,7 @@ _GO_PACKAGE = re.compile(r"^[ \t]*package[ \t]+(\w+)", re.MULTILINE)
 _MAX_LINE = 2000
 _MAX_STATEMENT_LINES = 50
 
-_LANGUAGES = {".py": "python", ".ts": "script", ".tsx": "script", ".rs": "script", ".go": "script", ".java": "java"}
+_LANGUAGES = {".py": "python", ".rs": "script", ".go": "script", ".java": "java", **dict.fromkeys(SCRIPT_SUFFIXES, "script")}
 
 # Line numbers show the gaps, so omit lines that carry only structure.
 _STRUCTURE = re.compile(r"^[\s{}()\[\];,]*$")
@@ -29,7 +30,7 @@ _GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
 _RUST_RAW = re.compile(r'b?r(#*)"')
 _CHAR = re.compile(r"'(?:\\[^']*|[^\\'\n])'")
 _IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
-_C_LIKE = {".java", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs"}
+_C_LIKE = {".java", ".go", ".rs", *SCRIPT_SUFFIXES}
 
 
 @dataclass(frozen=True)
@@ -89,14 +90,35 @@ def _skip_literal(line, index, state):
     return index, state
 
 
+_REGEX = re.compile(r"/(?![*/ ])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.){0,500}+\]){1,1000}+/[a-z]*")
+_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{;+*%~^-]|=>|\b(?:return|typeof|case|in|of|delete|void|throw|new|do|else|yield|await))\s*$")
+
+
+def _regex_end(line, index):
+    """The end of the regular expression of a script that starts here, or None: a `/` after a value divides.
+
+    `/['"]/` holds a quote that opens no string, so the rest of the file kept being read as one.
+    """
+    if not _BEFORE_REGEX.search(line[max(0, index - 24):index]):
+        return None
+    found = _REGEX.match(line, index)
+    return found.end() if found else None
+
+
+# Text where no literal or comment can start, passed over at once. A raw string of Rust starts with r or b.
+_PLAIN, _PLAIN_RUST = re.compile(r"[^\"'`/]+"), re.compile(r"[^\"'`/rb]+")
+
+
 def _open_literal(line, index, suffix):
+    if line[index] == "/" and suffix in SCRIPT_SUFFIXES and (end := _regex_end(line, index)):
+        return end, None
     if suffix == ".java" and line.startswith('"""', index):
         return index + 3, ('"""', True)
     raw = _RUST_RAW.match(line, index) if suffix == ".rs" else None
     if raw and (index == 0 or not (line[index - 1].isalnum() or line[index - 1] == "_")):
         return raw.end(), ('"' + raw.group(1), False)
     char = line[index]
-    if char == '"' or char == "`" and suffix != ".rs" or char == "'" and suffix in (".ts", ".tsx", ".js", ".jsx"):
+    if char == '"' or char == "`" and suffix != ".rs" or char == "'" and suffix in SCRIPT_SUFFIXES:
         return index + 1, (char, not (char == "`" and suffix == ".go"))
     if char == "'":
         quoted = _CHAR.match(line, index)
@@ -107,6 +129,7 @@ def _open_literal(line, index, suffix):
 def _c_like_lines(source, suffix):
     """(protected, comment-only) line numbers; None when a literal or block comment never closes."""
     state, protected, comments = None, set(), set()
+    plain = _PLAIN_RUST if suffix == ".rs" else _PLAIN
     for number, line in enumerate(_normalized(source).split("\n"), 1):
         if state is not None and state != "block":
             protected.add(number)
@@ -117,8 +140,8 @@ def _c_like_lines(source, suffix):
                 index, state = (len(line), state) if end < 0 else (end + 2, None)
             elif state is not None:
                 index, state = _skip_literal(line, index, state)
-            elif line[index].isspace():
-                index += 1
+            elif run := plain.match(line, index):
+                code, index = code or not run[0].isspace(), run.end()
             elif line.startswith("//", index):
                 comment = True
                 break
@@ -178,11 +201,20 @@ def _squeezed(text):
     return " ".join(text.split())
 
 
+_REQUIRED = re.compile(r"(?:const|let|var) (\{[^{}]*\}|[\w$]+) ?= ?require\( ?(?P<quote>['\"])([^'\"]*)(?P=quote) ?\)")
+
+
 def ts_import(statement):
-    """(clause, module) of `import CLAUSE from "module"`, parsed by hand; None for anything else."""
+    """(clause, module) of `import CLAUSE from "module"`, parsed by hand; None for anything else.
+
+    `const { a: b } = require("module")` gives the clause of the same import: `{ a as b }`.
+    """
     text = _squeezed(statement)
     if text.endswith(";"):
         text = text[:-1].rstrip()
+    if required := _REQUIRED.fullmatch(text):
+        clause = required[1]
+        return (re.sub(r" ?: ?", " as ", clause) if clause.startswith("{") else f"* as {clause}"), required[3]
     if not text.startswith("import ") or len(text) < 2 or text[-1] not in "'\"":
         return None
     opening = text.rfind(text[-1], 0, len(text) - 1)
@@ -417,6 +449,7 @@ def _python_masked(source):
 def _c_like_masked(source, suffix):
     """Lines with literals and comments blanked; None when a literal or block comment never closes."""
     state, masked = None, []
+    plain = _PLAIN_RUST if suffix == ".rs" else _PLAIN
     for line in _normalized(source).split("\n"):
         chars, index = list(line), 0
         while index < len(line):
@@ -426,6 +459,9 @@ def _c_like_masked(source, suffix):
                 index, state = (len(line), state) if end < 0 else (end + 2, None)
             elif state is not None:
                 index, state = _skip_literal(line, index, state)
+            elif run := plain.match(line, index):
+                index = run.end()
+                continue
             elif line.startswith("//", index):
                 index = len(line)
             elif line.startswith("/*", index):
@@ -441,7 +477,10 @@ def _c_like_masked(source, suffix):
     return None if state is not None else masked
 
 
+@lru_cache(maxsize=32)
 def _masked(suffix, source):
     if suffix == ".py":
-        return _python_masked(source)
-    return _c_like_masked(source, suffix) if suffix in _C_LIKE else None
+        masked = _python_masked(source)
+    else:
+        masked = _c_like_masked(source, suffix) if suffix in _C_LIKE else None
+    return None if masked is None else tuple(masked)
