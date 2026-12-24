@@ -82,14 +82,21 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
 
 def _definitions(body: Iterable[ast.AST], classes: tuple[ast.ClassDef, ...] = ()) -> Iterator[
         tuple[tuple[ast.ClassDef, ...], ast.FunctionDef | ast.AsyncFunctionDef]]:
-    for node in body:
-        if isinstance(node, _FUNCTION):
+    # Each elif nests one level deeper in the tree, so a long chain would exhaust recursion.
+    pending = [(iter(body), classes)]
+    while pending:
+        nodes, classes = pending[-1]
+        node = next(nodes, None)
+        if node is None:
+            pending.pop()
+        elif isinstance(node, _FUNCTION):
             if not node.name.startswith("_") or classes and node.name == "__init__":
                 yield classes, node
-        elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-            yield from _definitions(node.body, (*classes, node))
+        elif isinstance(node, ast.ClassDef):
+            if not node.name.startswith("_"):
+                pending.append((iter(node.body), (*classes, node)))
         elif isinstance(node, _FLOW):
-            yield from _definitions(ast.iter_child_nodes(node), classes)
+            pending.append((ast.iter_child_nodes(node), classes))
 
 
 def public_signatures(files: dict[str, str]) -> dict[str, str]:

@@ -222,7 +222,7 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
                     raise ValueError("invalid stored policy flag")
                 try:
                     return ScopePolicy(json.loads(row[0]), json.loads(row[1]), bool(row[2]), True)
-                except (TypeError, json.JSONDecodeError) as exc:
+                except (TypeError, json.JSONDecodeError, RecursionError) as exc:
                     raise ValueError("invalid stored scope policy") from exc
             finally:
                 conn.rollback()

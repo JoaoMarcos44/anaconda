@@ -447,6 +447,23 @@ def test_cli_status_verifies_journal(environment):
     assert code == 0 and "RSI journal verified" in output and "VALIDADO" in output
 
 
+@pytest.mark.parametrize("line", [
+    "[" * 200_000, json.dumps({"dados": None}), json.dumps({"dados": []}), json.dumps({"tipo": None}),
+], ids=["deep", "null-data", "list-data", "null-kind"])
+def test_cli_status_reports_a_malformed_entry(tmp_path, line):
+    """The hash chain has no key, so an altered entry can carry a valid hash and any shape."""
+    if line.startswith("{"):
+        entry = {"seq": 0, "em": "x", "tipo": "fim", "dados": {}, "anterior": rsi.GENESIS, **json.loads(line)}
+        line = json.dumps({**entry, "hash": rsi._entry_hash(entry)})
+    journal = rsi.journal_path(tmp_path)
+    journal.parent.mkdir(parents=True)
+    journal.write_text(line + "\n", encoding="utf-8")
+    for arguments in ([], ["--format", "json"]):
+        code, output, errors, _ = call(["rsi", "status", "--ledger-dir", str(tmp_path), *arguments])
+        assert code == 1 and "Traceback" not in output + errors
+        assert "invalid" in output or "verification failed" in output + errors
+
+
 def test_cli_status_reads_journal_once(tmp_path):
     rsi.record(tmp_path, "fim", {"parada": "max_ciclos"})
     journal = rsi.journal_path(tmp_path)

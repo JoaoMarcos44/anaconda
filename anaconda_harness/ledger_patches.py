@@ -70,7 +70,7 @@ def _patch_record(row) -> dict:
         for column in _COLUMNS_JSON_PATCH:
             if record[column] is not None:
                 record[column] = json.loads(record[column])
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(_FAILURE_SEAL_PATCH) from exc
     verify_patch(record)
     return record

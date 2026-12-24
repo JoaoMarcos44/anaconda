@@ -118,7 +118,10 @@ def _require_finding(conn, finding_id: str, repository: Path | None = None) -> N
     if row is None:
         raise ValueError(f"ID do achado não encontrado: {finding_id}.")
     if repository is not None:
-        identity = json.loads(row[0])
+        try:
+            identity = json.loads(row[0])
+        except (ValueError, TypeError, RecursionError):
+            identity = None
         if not isinstance(identity, list) or not identity:
             raise ValueError("Identidade de achado inválida no Ledger.")
         if identity[0] != os.path.normcase(str(repository.resolve())):
@@ -165,7 +168,7 @@ def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) ->
     for finding_id, identity in rows:
         try:
             owner = json.loads(identity)[0]
-        except (ValueError, TypeError, IndexError, KeyError):
+        except (ValueError, TypeError, IndexError, KeyError, RecursionError):
             continue
         if key is None or owner == key:
             found.append(finding_id)
@@ -208,7 +211,7 @@ def finding_detail(data_dir: Path, finding_id: str) -> dict | None:
             conn.rollback()
     try:
         detail = json.loads(row[0]) if row else None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     return detail if isinstance(detail, dict) else None
 

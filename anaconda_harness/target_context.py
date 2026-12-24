@@ -74,6 +74,10 @@ def _resolve_named_targets(files, root, functions, requested):
         java_sources = possible
     java_methods = java_context.find_methods(java_sources, functions, root) if java_sources else {}
     if java_methods:
+        if not requested:
+            # A broken file that cannot declare any of the names has no bearing on the answer.
+            java_methods = {path: methods for path, methods in java_methods.items() if methods is not None
+                            or any(_may_declare_java(java_sources[path], name) for name in functions)}
         if any(methods is None for methods in java_methods.values()):
             raise ValueError("Um arquivo Java do lote contém erro de sintaxe. Cite um arquivo válido, "
                              "corrija o commit ou ajuste /escopo.")

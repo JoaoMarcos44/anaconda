@@ -305,8 +305,9 @@ def _chain(path: Path, *, recent: deque[dict] | None = None, stream=None) -> tup
         try:
             entry = json.loads(line)
             valid = (entry["seq"] == seq and entry["anterior"] == previous
+                      and isinstance(entry["tipo"], str) and isinstance(entry["dados"], dict)
                       and entry["hash"] == _entry_hash(entry))
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             valid = False
         if not valid:
             raise IntegrityViolation(f"Diário RSI adulterado na entrada {seq}.")

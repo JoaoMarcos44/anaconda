@@ -99,6 +99,8 @@ def session(tmp_path, monkeypatch):
 def _run(state, line):
     try:
         state.execute(line)
+    except RecursionError as error:
+        pytest.fail(f"{line!r}: {error}")
     except (*HANDLED, EOFError, KeyboardInterrupt):
         pass
     except Exception as error:
@@ -116,6 +118,7 @@ def test_every_command_survives_hostile_arguments(session, capsys):
     assert "\x1b[31m" not in capsys.readouterr().out
 
 
+DEEP = "[" * 200_000  # json.loads raises RecursionError, a RuntimeError with no useful message.
 ALTERED = ("null", "[]", "[1]", "{", "{}", 0, 1.5, b"\xff\x00", '{"a": {"b": [null]}}', "\x1b[31m")
 
 
@@ -146,7 +149,7 @@ def test_read_commands_survive_altered_records(session, tmp_path):
     assert {"anaconda_audits", "anaconda_investigations", "anaconda_patches", "anaconda_finding_events",
             "anaconda_provider_receipts", "anaconda_scope_policy", "anaconda_session_state"} <= set(tables)
     for table, column in columns:
-        for value in rng.sample(ALTERED, 4 if column.endswith("_json") else 1):
+        for value in (DEEP, *rng.sample(ALTERED, 4 if column.endswith("_json") else 1)):
             database.write_bytes(original)
             with contextlib.closing(sqlite3.connect(database)) as connection, contextlib.suppress(sqlite3.Error):
                 connection.execute("PRAGMA ignore_check_constraints=ON")
