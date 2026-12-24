@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -11,10 +10,13 @@ from uuid import uuid4
 from review_ledger.models import LedgerError
 
 from .integrity import merkle
-from .ledger_store import _create_tables, _has_table, _json, _missing, _store
+from .ledger_store import _create_tables, _has_table, _json, _missing, _object, _store
 from .privacy import display_path
 from .provenance import failure_category, identity
 from .review import ProviderError
+
+
+_BROKEN_RECEIPT = "Falha de integridade no recibo da execução do provedor."
 
 
 def _failure_state(exc):
@@ -46,7 +48,7 @@ def _failure_metrics(execution, exc, started, state):
 def _receipt_seal(receipt_id, data, binding):
     version = data.get("receipt_version", 1)
     if type(version) is not int or version not in (1, 2):
-        raise ValueError("Falha de integridade no recibo da execução do provedor.")
+        raise ValueError(_BROKEN_RECEIPT)
     subject = {key: binding.get(key) for key in ("provider", "model", "commit", "selection_id")}
     if version == 2:
         subject.update({key: binding.get(key) for key in ("state", "started_at", "finished_at", "audit_id")})
@@ -154,6 +156,14 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
             raise error
 
 
+def _receipt(raw) -> dict:
+    row = _object(raw, _BROKEN_RECEIPT)
+    execution = row.get("provider_execution")
+    if execution is not None and not isinstance(execution, dict):
+        raise ValueError(_BROKEN_RECEIPT)
+    return row
+
+
 def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
     """Read recent attempts or one known ID without initializing an empty profile."""
     store = _store(data_dir)
@@ -191,7 +201,7 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                                                      (*audits, *audits)).fetchall())
                 seen = set()
                 for receipt in receipts:
-                    row = json.loads(receipt["data_json"])
+                    row = _receipt(receipt["data_json"])
                     key = receipt["receipt_id"]
                     if key in seen:
                         continue
@@ -200,18 +210,20 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                     binding = (audits.get(linked) or audits.get(key)) if linked is not None else row
                     if (linked is None and key in audits) or (binding is not None and linked is not None
                                                               and (linked != key or binding["attempt_id"] != linked)):
-                        raise ValueError("Falha de integridade no recibo da execução do provedor.")
+                        raise ValueError(_BROKEN_RECEIPT)
                     if binding is None:
                         continue
                     sealed = ("receipt_version" in row or "receipt_seal" in row
                               or "evaluation_status" in (row.get("provider_execution") or {}))
                     if sealed:
                         if row.get("receipt_seal") != _receipt_seal(key, row, binding):
-                            raise ValueError("Falha de integridade no recibo da execução do provedor.")
+                            raise ValueError(_BROKEN_RECEIPT)
                         if (receipt["audit_attempt_id"] is not None and row.get("receipt_version", 1) == 2
                                 and (receipt["audit_attempt_id"] != key or receipt["started_at"] != binding["started_at"])):
-                            raise ValueError("Falha de integridade no recibo da execução do provedor.")
+                            raise ValueError(_BROKEN_RECEIPT)
                     if receipt["audit_attempt_id"] is None:
+                        if any(not isinstance(row.get(name), str) for name in ("attempt_id", "started_at", "state")):
+                            raise ValueError(_BROKEN_RECEIPT)
                         attempts.append(row)
                     else:
                         binding.update({name: value for name, value in row.items() if name not in binding})
@@ -222,7 +234,7 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                                 "coverage": "execution_and_attempt_metadata" if version == 2 else "execution_and_binding",
                                 "authenticity": "not_established",
                             }
-                attempts.sort(key=lambda row: row["started_at"], reverse=True)
+                attempts.sort(key=lambda row: str(row["started_at"]), reverse=True)
                 del attempts[100:]
             return attempts
         finally:

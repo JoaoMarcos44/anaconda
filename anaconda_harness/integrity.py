@@ -7,6 +7,7 @@ from typing import Any
 
 
 LOCAL_METHODS = ("static_ast", "static_source")
+BROKEN_EVIDENCE = "Falha na verificação da integridade das evidências."
 
 
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -18,9 +19,15 @@ def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _canonical(value) -> bytes:
+    try:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except TypeError:  # A binary value stored in a text column cannot match any recorded hash.
+        raise ValueError(BROKEN_EVIDENCE) from None
+
+
 def digest(value):
-    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical(value)).hexdigest()
 
 
 def _hash(data):
@@ -28,9 +35,7 @@ def _hash(data):
 
 
 def merkle(records):
-    layer = [_hash(b"\x00" + i.to_bytes(8, "big") + json.dumps(
-        record, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    ).encode("utf-8")) for i, record in enumerate(records)]
+    layer = [_hash(b"\x00" + i.to_bytes(8, "big") + _canonical(record)) for i, record in enumerate(records)]
     while len(layer) > 1:
         layer = [_hash(b"\x01" + layer[i] + layer[i+1]) if i+1 < len(layer) else _hash(b"\x02" + layer[i])
                  for i in range(0, len(layer), 2)]
@@ -52,5 +57,5 @@ def verify_seal(report, expected=None):
         return {"status": "legacy_unsealed"}
     actual = seal(report)
     if (recorded is not None and recorded != actual) or (expected and not hmac.compare_digest(expected, actual["root"])):
-        raise ValueError("Falha na verificação da integridade das evidências.")
+        raise ValueError(BROKEN_EVIDENCE)
     return {"status": "verified", **actual}

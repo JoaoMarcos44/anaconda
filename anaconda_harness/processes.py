@@ -1,5 +1,5 @@
 """Contain the lifetime of local non-interactive provider processes."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import errno
 import math
@@ -49,12 +49,24 @@ def owned_process(argv, *, resource_limits=None, **options):
         with job_process(argv, **options) as process:
             yield process
         return
-    # POSIX keeps the current behaviour: `resource_limits` is accepted but not enforced here.
     with subprocess.Popen(argv, start_new_session=True, **options) as process:
         try:
+            if resource_limits is not None:
+                _limit_memory(process.pid, resource_limits.memory_bytes)
             yield process
         finally:
             _kill_process_group(process)
+
+
+def _limit_memory(pid, memory_bytes):
+    """Bound the address space on Linux. Reserved pages count too, so it is twice the committed limit of Windows."""
+    if sys.platform != "linux":
+        return  # macOS does not enforce RLIMIT_AS. The deadline still applies there.
+    import resource
+    with suppress(ProcessLookupError):
+        hard = resource.prlimit(pid, resource.RLIMIT_AS)[1]
+        cap = 2 * memory_bytes if hard == resource.RLIM_INFINITY else min(2 * memory_bytes, hard)
+        resource.prlimit(pid, resource.RLIMIT_AS, (cap, cap))
 
 
 def _kill_process_group(process):

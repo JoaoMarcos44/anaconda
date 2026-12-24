@@ -52,7 +52,8 @@ class CodexTests(unittest.TestCase):
                       {"type": "item.started", "item": {"type": "command_execution"}},
                       {"type": "item.completed", "item": {"type": "mcp_tool_call"}},
                       {"type": "item.completed", "item": {"type": "error", "message": "fixture"}},
-                      {"type": "item.updated", "item": None}, []):
+                      {"type": "item.updated", "item": None}, [], {"type": []}, {"type": {}}, {"type": None},
+                      {"type": "item.completed", "item": {"type": []}}):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 codex.check_events(events(event, {"type": "turn.completed"}))
         with self.assertRaises(ValueError):

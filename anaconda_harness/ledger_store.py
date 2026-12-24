@@ -11,6 +11,7 @@ import sqlite3
 from review_ledger.models import LedgerError
 from review_ledger.storage import Store
 
+from .integrity import BROKEN_EVIDENCE
 from .locking import ignore_default_profile
 
 
@@ -55,6 +56,24 @@ def _has_table(conn, name: str) -> bool:
 
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _object(raw, failure: str) -> dict:
+    """Decode a stored JSON object. Another value means an altered record, so it fails like a broken seal."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise ValueError(failure)
+    return value
+
+
+def _audit_metadata(raw) -> dict:
+    metadata = _object(raw, BROKEN_EVIDENCE)
+    if not isinstance(metadata.get("repository"), str):
+        raise ValueError(BROKEN_EVIDENCE)
+    return metadata
 
 
 def _create_tables(conn) -> None:
