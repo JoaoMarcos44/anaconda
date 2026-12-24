@@ -506,3 +506,18 @@ def test_find_methods_rejects_spans_past_the_last_physical_line(monkeypatch):
                         lambda _argv, _work, _payload, read, *_args, **_kwargs:
                         read(io.BytesIO(b"0\tsample\t40\t40\n")))
     assert java_context.find_methods({"Sample.java": source}, ("sample",), ".") is None
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+@pytest.mark.parametrize("others", [{}, {"src/Bom.java": "class Bom { int g() { return 1; } }\n"}], ids=["alone", "with-valid"])
+def test_broken_java_file_only_blocks_names_that_it_may_declare(java_cli, capsys, others):
+    """One template or fixture with a syntax error must not refuse every question about the other files."""
+    repo, run, sent = java_cli
+    fixture_repository(repo, {"src/total.py": "def somar(a, b):\n    return a + b\n",
+                              "src/Quebrado.java": "class Quebrado {\n  int outro( { return 1; }\n", **others}, "Broken Java")
+    assert run("Por que somar() falha?") == 0
+    prompt, = sent
+    assert "return a + b" in prompt and "Quebrado" not in prompt
+    capsys.readouterr()
+    assert run("Por que outro() falha?") == 1
+    assert "erro de sintaxe" in capsys.readouterr().err and len(sent) == 1

@@ -121,3 +121,16 @@ def test_legitimate_crlf_diff_hides_trailing_cr(visual, request, capsys):
     patch_ui._show_diff("-x = 1\r\n+x = 2\r\n")
     output = capsys.readouterr().out
     assert "\\u000d" not in output and "+x = 2" in output
+
+
+def test_diff_lines_that_look_like_file_headers_are_shown_as_changes():
+    """Removing ``-- text`` (SQL, Lua) yields ``--- text`` and adding ``++i;`` yields ``+++i;``."""
+    diff = ("diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n--- só o dono pode ler\n"
+            " SELECT 1;\n-SELECT 2;\n+++i;\n+@@ -1 +1 @@\n\\ No newline at end of file\n"
+            "diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-a\n+b\n")
+    lines = patch_ui._lines(diff)
+    assert patch_ui._diff_styles(lines) == [
+        "", "muted", "muted", "diff.hunk", "diff.del", "", "diff.del", "diff.add", "diff.add", "",
+        "", "muted", "muted", "diff.hunk", "diff.del", "diff.add"]
+    summary = patch_ui._diff_summary(lines)
+    assert summary.startswith("2 files") and "+3" in summary and summary.endswith("3")
