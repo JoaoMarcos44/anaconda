@@ -466,15 +466,20 @@ def test_scoped_one_shot_missing_audit_id_uses_shell_commands(tmp_path, monkeypa
 @pytest.mark.parametrize("command", [
     "/links", "/integrity", "/evidence", "/critic", "/tokens", "/compare", "/export",
 ])
-def test_scoped_console_does_not_claim_a_missing_analysis_without_a_lookup(tmp_path, monkeypatch, command):
+def test_every_reading_command_looks_for_the_latest_analysis_of_the_scope(tmp_path, monkeypatch, command):
     from anaconda_harness import terminal_history
-    monkeypatch.setattr(terminal_history, "latest_audit", lambda session: pytest.fail("Unexpected history lookup"))
+    consulted = []
+    monkeypatch.setattr(terminal_history, "latest_audit", lambda session: consulted.append(session.scope))
     session = terminal.Session(repo=tmp_path, scope="app", data_dir=tmp_path / "perfil")
     with pytest.raises(ValueError) as error:
         session.execute(command)
     message = str(error.value)
     assert f"{command} AUDIT_ID" in message and "/history" in message
-    assert "No analysis found" not in message
+    assert message.startswith("No analysis found for scope app.") and consulted == ["app"]
+    session.one_shot = True  # a script names the analysis: nothing is looked up or claimed
+    with pytest.raises(ValueError) as error:
+        session.execute(command)
+    assert "No analysis found" not in str(error.value) and consulted == ["app"]
 
 
 def test_shell_report_with_scope_names_shell_commands(project, capsys):
@@ -554,3 +559,60 @@ def test_one_shot_analysis_hints_use_the_command_line(project, capsys):
     out = capsys.readouterr().out
     assert "anaconda lenses auto for a local review or anaconda audit" in out
     assert "/lenses" not in out and "/index" not in out and "/audit" not in out
+
+
+def test_attempts_are_a_list_with_one_line_each(project, monkeypatch, capsys):
+    from anaconda_harness import terminal_history, theme
+    from anaconda_harness.i18n import tr
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    monkeypatch.setattr(theme, "mode", lambda stream=None: theme.Mode(rich=True, color=False, unicode=True, width=120))
+    rows = [{"attempt_id": f"chat_{n:032x}", "kind": "conversation", "model": "gpt-x", "started_at": "2026-12-24T10:00:00+00:00",
+             "state": "completed", "provider_execution": {"usage": {"input_tokens": 9, "output_tokens": 2}}} for n in range(16, 40)]
+    rows.append({"attempt_id": "attempt_" + "a" * 32, "model": "claude-x", "started_at": "2026-12-24T09:00:00+00:00", "state": "failed",
+                 "provider_execution": {"category": "usage_limit"}})
+    terminal_history.show_attempts(rows[-3:], "")
+    out = capsys.readouterr().out
+    assert out.count("chat_00000000…  conversa  gpt-x  concluída  9 + 2 tokens") == 2
+    assert "attempt_aaaaaaaa…  auditoria  claude-x  falhou (limite de uso)" in out
+    terminal_history.show_attempts(rows, "")
+    assert "Mostrando as 20 mais recentes." in capsys.readouterr().out
+    prefix = terminal_history.attempt_prefix("attempt_aaaaaaaa…")
+    terminal_history.show_attempts(rows, prefix)
+    out = capsys.readouterr().out
+    assert "a" * 32 in out and "Categoria" in out and "chat_" not in out
+    with pytest.raises(ValueError) as error:
+        terminal_history.show_attempts(rows, "chat_00000000")
+    assert tr(error.value) == "ID de tentativa ambíguo: chat_00000000. Use /tentativas para ver a lista."
+    assert terminal_history.attempt_prefix("attempt_" + "a" * 32) == "" and terminal_history.attempt_prefix("outro") == ""
+
+
+def test_record_fields_have_portuguese_labels(monkeypatch):
+    from anaconda_harness import terminal_views
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    for key in ("requested_model", "identity_status", "provider_execution", "receipt_integrity", "attempt_id", "usage", "references"):
+        assert terminal_views._label(key) != key.replace("_", " "), key
+    monkeypatch.setenv("ANACONDA_LANG", "en")
+    assert terminal_views._label("requested_model") == "requested model"
+
+
+def test_repo_and_scope_without_a_path_show_where_the_session_is(project, tmp_path, monkeypatch, capsys):
+    from anaconda_harness import theme
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    monkeypatch.setattr(theme, "mode", lambda stream=None: theme.Mode(rich=True, color=False, unicode=True, width=120))
+    repo, profile = project
+    session = terminal.Session(repo=repo, data_dir=profile)
+    session.execute("/repo")
+    out = capsys.readouterr().out
+    assert str(repo) in out and "raiz" in out and "Use /repo CAMINHO para trocar" in out and "Fontes Git na conversa" in out
+    session.execute("/escopo app")
+    capsys.readouterr()
+    session.execute("/escopo")
+    out = capsys.readouterr().out
+    assert "app" in out and "/escopo . para o repositório inteiro" in out
+    (tmp_path / "vazio").mkdir()
+    session.repo = tmp_path / "vazio"
+    session.execute("/repo")
+    assert "repositório" in capsys.readouterr().out
+    session.one_shot = True
+    with pytest.raises(ValueError, match="Use anaconda repo PATH"):
+        session.execute("/repo")

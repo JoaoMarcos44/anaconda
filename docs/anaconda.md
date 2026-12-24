@@ -128,7 +128,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/modelos` ou `/modelo` | Consultar os modelos da OpenAI listados pelo Codex para o login ChatGPT. Mostra os níveis de raciocínio e o padrão informado. A resposta pode vir do cache e não confirma o acesso a cada modelo. |
 | `/modelo N [NÍVEL]` ou `/modelo ID [NÍVEL]` | Selecionar pelo número da lista desta sessão ou pelo identificador. Tab completa IDs e níveis já consultados. Mudar o modelo reinicia a conversa. No shell, use `anaconda --console modelos` ou `anaconda --console --model ID`. |
 | `/esforco [NÍVEL]` ou `/effort [NÍVEL]` | Mostrar ou mudar o esforço do Codex, preservando a conversa. `/esforco auto` retira a seleção. `persistent` exige `/modelo gpt-6.3-astra` e pode consumir mais tokens. [Esforço e limites](identidade.md#esforço-de-raciocínio) |
-| `/repo CAMINHO` e `/escopo CAMINHO` | Selecionar repositório e escopo relativo à raiz Git. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
+| `/repo CAMINHO` e `/escopo CAMINHO` | Selecionar repositório e escopo relativo à raiz Git. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. Sem um caminho, `/repo` e `/escopo` mostram o repositório, o escopo e o commit atuais. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca inicia uma conversa sem histórico nem aprovação das fontes, seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
 | **`/skill`** or **`/skills`** | Open the local tutorial. Use **`/help code-review`** to inspect the full instructions. |
 | **`/skill NAME`** or **`/code-review`** | Select one review focus. Changing it or using **`/skill off`** starts a new chat. |
@@ -145,7 +145,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
-| `/tentativas [ID]` | Ver as últimas 100 tentativas de auditoria do perfil ou consultar um ID. Na CLI, use `--attempts [ID]`. |
+| `/tentativas [ID]` | Listar as tentativas de auditoria e de conversa do perfil, uma por linha, ou abrir o recibo de um ID, aceito também no formato abreviado da lista. Na CLI, use `--attempts [ID]`. |
 | `/cobertura` e `/historico` | Consultar envios anteriores, arquivos alterados e auditorias do repositório. |
 | `/findings AUDIT_ID` e `/evidencias AUDIT_ID` | Consultar achados, estados e citações de uma auditoria salva. |
 | `/estado FINDING_ID` | Ver o histórico do achado e os próximos estados permitidos. Aceita o ID curto (8+ caracteres hexadecimais, com ou sem `finding_`), como `/decidir` e `anaconda estado PREFIXO`; um prefixo ambíguo lista os candidatos. |
@@ -164,8 +164,9 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/testar PATCH_ID`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Revisar e testar um patch em cópias descartáveis, aplicar após nova verificação ou descartar. O commit da implementação é manual. [Guia do auto-RSI](auto-rsi.md) |
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada.
-Sem análise ativa nem caso selecionado, `/achados` e `/relatorio` recuperam a análise
-mais recente do escopo atual, mesmo quando ela já saiu das 20 linhas de `/historico`.
+Sem análise ativa nem caso selecionado, o console usa a análise mais recente do escopo
+atual em `/achados`, `/relatorio`, `/evidencias`, `/critico`, `/tokens`, `/comparar`,
+`/vinculos`, `/integridade` e `/exportar`, e informa qual foi.
 Para escolher outra, copie o ID exibido em `/historico` e use `/achados AUDIT_ID`.
 O console aceita o formato abreviado, como `audit_1a2b3c4d…`, com ou sem reticências,
 quando ele identifica uma única análise no diretório autorizado.

@@ -480,3 +480,17 @@ def test_unknown_skill_shortcuts_and_invalid_window_arguments_stay_local():
     with pytest.raises(ValueError, match="takes no arguments"):
         state.execute("/context-window extra")
     assert state.skill is None
+
+
+def test_requests_in_plain_words_are_shown_in_portuguese_and_work(monkeypatch, capsys):
+    from anaconda_harness.commands import parse_command
+    from anaconda_harness.development_intent import request_intent
+    from anaconda_harness.skill_ui import show_tutorial
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    show_tutorial()
+    out = capsys.readouterr().out
+    for request, action in (("Liste repositórios locais", "repositories"), ("Encontre arquivos relacionados a cart", "explore"),
+                            ("Leia src/cart.py", "read"), ("Corrija src/cart.py", "implement")):
+        assert request in out
+        assert request_intent(request, parse_command(request)).action == action
+    assert "List local repositories" not in out and "Fix src/cart.py" not in out

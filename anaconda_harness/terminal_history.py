@@ -8,14 +8,14 @@ from typing import TYPE_CHECKING
 from . import report_ui, theme
 from .commands import AUDIT_PREFIX
 from .display import safe_text as _safe
-from .i18n import tr, tr_field
+from .i18n import tr, tr_field, word
 from .inspection import export_report, history, inspect_report, repository_report, require_finding_directory
 from .snapshot import repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
 from .workflow import finding_detail, next_states, resolve_finding_id, status, transition
 
 from .terminal_reports import _method, _short_audit
-from .terminal_views import _EMPTY, _HUNT, _argument, _cli, _count, _fields, _path_label, _rich, _when
+from .terminal_views import _EMPTY, _HUNT, _argument, _cli, _count, _fields, _path_label, _rich, _shown_value, _when
 
 if TYPE_CHECKING:
     from .terminal import Session
@@ -145,6 +145,50 @@ def _state_blocks(session: Session, decision: dict) -> list:
         words = "|".join(report_ui.state_word(name) for name in targets)
         blocks += [Line(""), Line(f"Próximo: /decidir {short} {words} NOTA", "muted")]
     return blocks
+
+
+_ATTEMPT_ID = re.compile(r"((?:attempt|chat)_[0-9a-f]{6,})(?:…|\.{3})?")
+_ATTEMPTS_SHOWN = 20
+
+
+def show_attempts(rows: list, asked: str) -> None:
+    """One line per attempt. The full receipt, with its seals, is one ID away."""
+    if asked:
+        found = [row for row in rows if str(row["attempt_id"]).startswith(asked)]
+        if not found:
+            raise ValueError(f"ID de tentativa não encontrado: {asked}. Use /tentativas para ver a lista.")
+        if len(found) > 1:
+            raise ValueError(f"ID de tentativa ambíguo: {asked}. Use /tentativas para ver a lista.")
+        _fields(found[0])
+        return
+    blocks = [Title("Tentativas", note=str(len(rows)))]
+    for row in rows[:_ATTEMPTS_SHOWN]:
+        execution = row.get("provider_execution") or {}
+        usage = execution.get("usage") or {}
+        state = str(row.get("state") or "")
+        parts = [("", "  "), ("muted", f"{_when(row['started_at'])}  "), ("accent", f"{_short_attempt(row['attempt_id'])}  "),
+                 ("", f"{word('conversa' if row.get('kind') == 'conversation' else 'auditoria')}  "),
+                 ("", f"{_safe(row.get('model') or '')}  "),
+                 ("ok" if state == "completed" else "warn", _shown_value("state", state))]
+        if state != "completed" and isinstance(category := execution.get("category"), str):
+            parts.append(("warn", f" ({_shown_value('category', category)})"))
+        if isinstance(usage.get("input_tokens"), int) and isinstance(usage.get("output_tokens"), int):
+            parts.append(("muted", f"  {usage['input_tokens']} + {usage['output_tokens']} tokens"))
+        blocks.append(Spans(tuple(parts), hang=4))
+    if len(rows) > _ATTEMPTS_SHOWN:
+        blocks.append(Line(f"Mostrando as {_ATTEMPTS_SHOWN} mais recentes.", "muted"))
+    emit(*blocks, Line("Use /tentativas ID para ver o recibo completo de uma tentativa.", "muted"))
+
+
+def _short_attempt(attempt_id) -> str:
+    match = re.match(r"(?:attempt|chat)_[0-9a-f]{8}", str(attempt_id))
+    return match[0] + theme.glyph("ellipsis", theme.mode()) if match else _safe(attempt_id)
+
+
+def attempt_prefix(arg: str) -> str:
+    """The prefix copied from the list, or empty for a complete ID or any other text."""
+    match = _ATTEMPT_ID.fullmatch(arg.strip())
+    return match[1] if match and len(match[1].rpartition("_")[2]) < 32 else ""
 
 
 def _history_blocks(session: Session, rows: list) -> list:

@@ -196,6 +196,7 @@ _WORDS = {
     "unavailable": {"pt": "indisponível"}, "default": {"pt": "padrão"}, "error": {"pt": "erro"},
     "chamada perigosa": {"en": "dangerous call"}, "função envolvente": {"en": "wrapper function"},
     "proteção": {"en": "guard"}, "origem de dados": {"en": "data source"}, "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
+    "auditoria": {"en": "review"},
     "complete": {"pt": "completar"}, "completar": {"en": "complete"},
     "selects": {"pt": "seleciona"}, "Preview": {"pt": "Prévia"}, "Files": {"pt": "Arquivos"},
     "Read": {"pt": "Ler"}, "RSI help": {"pt": "Ajuda RSI"}, "Patch": {}, "Repos": {},
@@ -227,7 +228,7 @@ _ARGUMENTS = {
     "--preview": "--previa", "--target": "--alvo", "--new-file": "--novo", "--tests": "--testes", "--repair": "--corrigir",
     "--language": "--linguagem", "--batch": "--lote",
     "TEXT": "TEXTO", "PATH": "CAMINHO", "REQUEST": "PEDIDO", "NAME": "NOME", "LINE": "LINHA", "LEVEL": "NÍVEL", "STATE": "ESTADO",
-    "NOTE": "NOTA", "CLASS": "CLASSE", "FILE": "ARQUIVO", "JSON_FILE": "ARQUIVO_JSON", "COMMAND": "COMANDO", "ARGS": "ARGUMENTOS",
+    "NOTE": "NOTA", "CLASS": "CLASSE", "FILE": "ARQUIVO", "JSON_FILE": "ARQUIVO_JSON", "COMMAND": "COMANDO", "ARGS": "ARGUMENTOS", "QUERY": "CONSULTA",
     "OPTIONS": "OPÇÕES", "AUDIT_ID": "ID_DA_ANÁLISE", "FINDING_ID": "ID_DO_ACHADO", "keys": "teclas",
 }
 _KEYWORDS = {"/budget": {"preview": "prever"}, "/clear": {"keep": "manter"}, "/lenses": {"coverage": "cobertura"},
@@ -235,11 +236,16 @@ _KEYWORDS = {"/budget": {"preview": "prever"}, "/clear": {"keep": "manter"}, "/l
              "/login": {"sign-in": "entrar", "device": "dispositivo"}}
 _WORD = re.compile(r"(?:--)?[^\W\d][\w-]*")
 _USE = re.compile(r"Use ((?:/|anaconda )\S.*?)\.(?: See (\S.*?)\.)?")
+_CHOOSE = re.compile(r"(No analysis found for scope (.+)\. Run /analyze or use|Use) ((?:/|anaconda )\S.*?)\. "
+                     r"See ((?:/|anaconda )\S+) for saved analysis IDs\.")
 _NO_ARGUMENTS = re.compile(r"((?:/|anaconda )\S+) takes no arguments\. See (\S.*?)\.")
 
 
 def _syntax(text: str, target: str) -> str:
     """The errors that quote the syntax of any command, or empty."""
+    if target == "pt" and (match := _CHOOSE.fullmatch(text)):
+        start = f"Nenhuma análise encontrada para o escopo {match[2]}. Rode /analisar ou use" if match[2] else "Use"
+        return f"{start} {usage(match[3])}. Veja os IDs em {usage(match[4])}."
     if match := _USE.fullmatch(text):
         see = "Veja" if target == "pt" else "See"
         return f"Use {usage(match[1])}." + (f" {see} {usage(match[2])}." if match[2] else "")

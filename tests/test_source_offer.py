@@ -8,7 +8,8 @@ from tests.test_recent_changes import Repo
 
 SHOP = {"src/loja.py": "def fechar(itens):\n    return total(itens)\n\n\ndef total(itens):\n    return sum(itens)\n",
         "src/frete.py": "def frete(cep):\n    return 10\n"}
-ABOUT_THE_CODE = ["explique total()", "o que faz `frete`?", "quem chama total?", "revise src/loja.py", "revise o último commit",
+ABOUT_THE_CODE = ["explica total()", "erkläre total()", "que fait total() ?", "total() を説明して", "总结 total()", "revisa el último commit",
+                  "explique total()", "o que faz `frete`?", "quem chama total?", "revise src/loja.py", "revise o último commit",
                   "explique este projeto", "review my code", "tem erro em loja.py?", "quais testes cobrem fechar()?"]
 OTHER = ["oi, tudo bem?", "o que é um monad?", "explique print()", "o que faz `json.loads`?", "compare REST e gRPC",
          "revise nada.py", "como faço um commit?", "qual a capital da França?"]
@@ -143,7 +144,10 @@ def test_a_patch_request_about_the_last_commit_targets_what_changed(console, sho
 
 
 @pytest.mark.parametrize("request_text", ["explique total() e não envie nada", "explique src/loja.py sem enviar o código",
-                                          "explain total(), do not send anything", "revise src/loja.py apenas localmente"])
+                                          "explain total(), do not send anything", "revise src/loja.py apenas localmente",
+                                          "explica total() y no envíes nada", "explique total() sans rien envoyer",
+                                          "Erkläre total(), sende nichts", "spiega total(), non inviare nulla",
+                                          "解释 total()，不要发送", "total() を説明して、送信しないで", "total() 설명해 줘, 보내지 마"])
 def test_a_question_that_says_to_send_nothing_is_not_sent(console, request_text):
     session, sent, answers = console
     session.use_sources = True

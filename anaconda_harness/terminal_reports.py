@@ -395,7 +395,7 @@ def _show_index(result: dict) -> None:
     mode = theme.mode()
     label = "Eligible" if mode.rich and mode.width < 45 else "Eligible files"
     blocks = [Title("Local index"), Field("Commit", _safe(result["commit"][:12])),
-              Field("Scope", _path_label(result["scope"])),
+              Field("Scope", "root" if result["scope"] == "." else _path_label(result["scope"])),
               Field(label, _safe(result["eligible_count"]))]
     if result.get("languages"):
         blocks.append(Field("Languages by filename", _language_summary(result["languages"])))
@@ -411,7 +411,7 @@ def _show_index(result: dict) -> None:
         details = ", ".join(f"{tr(labels[reason])}: {_safe(count)}" for reason, count in skipped.items())
         blocks.append(Field("Excluded", details, tone="warn"))
     else:
-        blocks.append(Field("Excluded", "none recorded", tone="muted"))
+        blocks.append(Field("Excluded", "no files", tone="muted"))
     emit(*blocks)
 
 
@@ -468,7 +468,7 @@ def _show_policy(result: dict) -> None:
                     tone="ok" if policy["allow_send"] else "error")]
     for key, label in (("allow", "Permitir"), ("deny", "Negar")):
         blocks.append(_heading(label))
-        blocks += [Item(_path_label(pattern)) for pattern in policy[key]]
+        blocks += [Item("whole repository" if pattern == "." and _rich() else _path_label(pattern)) for pattern in policy[key]]
         if not policy[key] and _rich():
             blocks.append(_none())
     emit(*blocks)
@@ -661,7 +661,7 @@ def _show_architecture(graph: dict) -> None:
     arrow = "→" if theme.mode().unicode else "->"
     blocks = [Title("Arquitetura", note=f"{_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}"),
               Title("Diretórios", level=2)]
-    blocks += [Item(f"{_path_label(item['path'])}  ({item['direct_files']} arquivos diretos)")
+    blocks += [Item(f"{_path_label(item['path'])}  ({_count(item['direct_files'], 'arquivo direto', 'arquivos diretos')})")
                for item in graph["directories"]] or [_none()]
     blocks.append(Title("Dependências Python", level=2))
     blocks += [Item(f"{_safe(edge['source'])} {arrow} {_safe(edge['target'])}") for edge in graph["edges"]] or [_none(True)]
