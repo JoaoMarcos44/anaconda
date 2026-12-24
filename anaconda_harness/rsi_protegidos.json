@@ -28,6 +28,8 @@
     "anaconda_harness/cli.py",
     "anaconda_harness/repository_actions.py",
     "anaconda_harness/providers.py",
+    "anaconda_harness/codex.py",
+    "anaconda_harness/claude_code.py",
     "anaconda_harness/review.py",
     "anaconda_harness/patch_ui.py",
     "anaconda_harness/engineering_context.py",
