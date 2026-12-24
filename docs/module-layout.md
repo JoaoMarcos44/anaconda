@@ -87,6 +87,7 @@ Use `ledger.py` to save or load a report. It also exports the existing names for
 | Task | Starting point |
 | --- | --- |
 | Open a profile, check the base schema or serialize one value | `ledger_store.py` |
+| Create a table or change one that is already in use | `ledger_schema.py`. Append a numbered step and never edit a published one |
 | Record an audit attempt, a conversation receipt or an interrupted operation | `ledger_attempts.py` |
 | Read patch history or check a state transition | `ledger_patches.py` |
 | Look up a label by finding or a finding by label | `ledger_classes.py` |

@@ -205,6 +205,7 @@ def test_additive_migration_with_existing_audit(tmp_path):
     store = _store(tmp_path / "perfil")
     with store.connect() as conn, store.transaction(conn):
         conn.execute("DROP TABLE anaconda_patches")
+        conn.execute("DROP TABLE anaconda_schema_versions")  # Older releases did not write it.
 
     patch_id = new(tmp_path / "perfil")
 

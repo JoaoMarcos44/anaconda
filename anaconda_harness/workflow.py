@@ -9,6 +9,7 @@ import re
 
 from review_ledger.storage import now
 
+from . import ledger_schema
 from .ledger import _has_table, _missing, _store
 
 
@@ -265,16 +266,7 @@ def transition(data_dir: Path, finding_id: str, target: str, note: str, *, repos
         with store.transaction(conn):
             store._checked_version(conn)
             _require_finding(conn, finding_id, repository)
-            conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_finding_events (
-                sequence INTEGER PRIMARY KEY,
-                finding_id TEXT NOT NULL REFERENCES anaconda_findings(finding_id),
-                from_state TEXT NOT NULL,
-                to_state TEXT NOT NULL,
-                note TEXT NOT NULL,
-                timestamp TEXT NOT NULL
-            )""")
-            conn.execute("""CREATE INDEX IF NOT EXISTS anaconda_finding_events_by_finding
-                ON anaconda_finding_events(finding_id, sequence)""")
+            ledger_schema.migrate(conn, "finding_events")
             previous = conn.execute("""SELECT to_state FROM anaconda_finding_events
                 WHERE finding_id = ? ORDER BY sequence DESC LIMIT 1""", (finding_id,)).fetchone()
             current = previous[0] if previous else "HYPOTHESIS"

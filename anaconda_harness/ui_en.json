@@ -200,6 +200,7 @@
  "Classes de falha": "Failure classes",
  "Claude Code excedeu o limite de execução.": "Claude Code exceeded the time limit.",
  "Cobertura": "Coverage",
+ "Este histórico foi gravado por uma versão mais nova do ANACONDA. Execute anaconda update antes de gravar nele.": "A newer version of ANACONDA wrote this history. Run anaconda update before saving to it.",
  "Cobertura da família": "Coverage of the family",
  "Cobertura de envio em {}": "Sending coverage in {0}",
  "Cobertura do catálogo": "Catalog coverage",
