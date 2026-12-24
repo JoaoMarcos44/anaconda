@@ -168,7 +168,8 @@ def test_protected_file_list_contains_contract() -> None:
     data = json.loads(Path(patching.__file__).with_name("rsi_protegidos.json").read_text("utf-8"))
     assert set(data["protegidos"]) == set(protected())
     for module in ("policy", "privacy", "snapshot", "integrity", "ledger", "windows_job",
-                   "executables", "patching", "rsi", "sandbox_git", "processes", "implementation"):
+                   "executables", "patching", "rsi", "sandbox_git", "processes", "implementation",
+                   "cli", "review", "patch_ui", "engineering_context"):
         assert patching._protected(f"anaconda_harness/{module}.py")
     assert not patching._protected("anaconda_harness/conversation.py")
     assert not patching._protected("pkg/benchmarks.py")
@@ -320,7 +321,9 @@ def test_protect_pytest_config_in_any_directory(folder: str, name: str) -> None:
     rejected(edit(path), "arquivo protegido", inventory=INVENTORY | {path})
 
 
-@pytest.mark.parametrize("module", ["sandbox_git", "processes", "implementation", "patching", "rsi"])
+@pytest.mark.parametrize("module", ["sandbox_git", "processes", "implementation", "patching", "rsi",
+                                    # Citation checks, the privacy gate, human approval and what counts as a test.
+                                    "cli", "review", "patch_ui", "engineering_context"])
 def test_protect_containment_modules(module: str) -> None:
     path = f"anaconda_harness/{module}.py"
     rejected(edit(path), "arquivo protegido", inventory=INVENTORY | {path})
