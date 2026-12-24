@@ -180,6 +180,8 @@ def _read_events(stream, reply):
         if not isinstance(event, dict) or completed:
             raise ProviderError("invalid_response", "Sequência de eventos inválida do Codex.")
         kind = event.get("type")
+        if not isinstance(kind, str):
+            raise ProviderError("invalid_response", "Evento sem tipo textual do Codex.")
         if kind == "thread.started":
             session(reply.execution, event.get("thread_id"))
         elif kind in {"turn.failed", "error"}:
@@ -188,7 +190,7 @@ def _read_events(stream, reply):
             raise _failure("O Codex registrou uma falha durante a revisão.", str(message))
         elif kind in {"item.started", "item.updated", "item.completed"}:
             item = event.get("item")
-            if not isinstance(item, dict) or item.get("type") not in {"agent_message", "reasoning"}:
+            if not isinstance(item, dict) or item.get("type") not in ("agent_message", "reasoning"):
                 raise ProviderError("unexpected_output", "O Codex registrou uma ação fora da revisão textual.")
         elif kind == "turn.completed":
             completed = True

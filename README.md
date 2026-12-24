@@ -123,7 +123,7 @@ anaconda analisar .
 anaconda ajuda analisar
 ```
 
-O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arquivos Python e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Use a barra inicial para deixar o comando explícito. Por exemplo, `/criar soma` cria um projeto e `criar uma calculadora` é uma mensagem de conversa. No shell, escreva o comando sem a barra.
+O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arquivos Python e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Use a barra inicial para deixar o comando explícito. Por exemplo, `/criar soma` cria um projeto e `criar uma calculadora` é uma mensagem de conversa. Os nomes em português aceitam acento, como `/orçamento` e `/histórico`. No shell, escreva o comando sem a barra.
 
 Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
 

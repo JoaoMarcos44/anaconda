@@ -1,13 +1,14 @@
 """Offline, repository-scoped inspection and export of saved audits."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import tempfile
 
 from .claims import claim_graph
+from .integrity import BROKEN_EVIDENCE
 from .ledger import _store, _verified_report, load
+from .ledger_store import _audit_metadata
 from .reporting import markdown
 from .provenance import evidence_reference
 from .snapshot import _scope
@@ -158,9 +159,11 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
             result = []
             rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits ORDER BY rowid DESC")
             for row in rows:
+                if not isinstance(row["audit_id"], str):
+                    raise ValueError(BROKEN_EVIDENCE)
                 if not row["audit_id"].startswith(audit_prefix):
                     continue
-                metadata = json.loads(row["report_json"])
+                metadata = _audit_metadata(row["report_json"])
                 if _repository_key(metadata["repository"]) != repository:
                     continue
                 report = _verified_report(conn, row["audit_id"], metadata)

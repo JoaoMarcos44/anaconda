@@ -382,10 +382,18 @@ _ALIASES = {**SHORTCUTS, "-h": "/ajuda", "--help": "/ajuda",
             **{alias: row[0] for alias, row in ENGLISH_COMMANDS.items()}}
 
 
+def _without_accents(text: str) -> str:
+    return "".join(char for char in unicodedata.normalize("NFD", text) if not unicodedata.combining(char))
+
+
 def command_name(word: str) -> str:
     name = unicodedata.normalize("NFC", word).casefold()
     if not name.startswith(("/", "-")):
         name = "/" + name
+    if name not in _ALIASES and name not in COMMANDS and not name.isascii():
+        plain = _without_accents(name)  # "/orçamento" and "/histórico" are the usual Portuguese spellings.
+        if plain in _ALIASES or plain in COMMANDS:
+            name = plain
     return _ALIASES.get(name, name)
 
 
@@ -397,10 +405,25 @@ def _bare(word: str) -> str:
     return "/" + unicodedata.normalize("NFC", word).casefold()
 
 
+# Words that also open ordinary sentences. Without a slash they stay local only with one argument.
+_SENTENCE_WORDS = frozenset({"/testar", "/esforco", "/forense", "/compactar", "/janela", "/context-window"})
+_ONE_ARGUMENT = re.compile(r"""(?:--\S+(?:\s+|\Z))*(?:"[^"]*"|'[^']*'|\S*[^\s?])?""")
+
+
+def _reads_as_sentence(word: str, value: str) -> bool:
+    """Whether the text after a bare word is prose, such as "testar a função soma", and not its argument."""
+    key = _bare(word)
+    if key not in _SENTENCE_WORDS:
+        return False
+    if key == "/compactar":
+        return value.split(maxsplit=1)[0].casefold() not in {"keep", "preview"}
+    return not COMMANDS[command_name(word)][0] or not _ONE_ARGUMENT.fullmatch(value)
+
+
 def explicit_command(word: str) -> str:
     """Keep a suggested or recalled verb local when the user adds an argument."""
     if not word.startswith(("/", "-")) and (_bare(word) in _PORTUGUESE_ALIASES or english_alias(word)
-                                            or _bare(word) in {"/criar", "/compact", "/skill"}):
+                                            or _bare(word) in {"/criar", "/compact", "/skill", *_SENTENCE_WORDS}):
         return "/" + word
     return word
 
@@ -459,6 +482,9 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     if name == "/criar" and value and not parts[0].startswith("/"):
         return None  # A sentence such as "criar uma calculadora" must never create a directory.
+    if value and not parts[0].startswith(("/", "-")) and name in COMMANDS and (
+            not parts[0].isascii() or _reads_as_sentence(parts[0], value)):
+        return None  # "histórico de vendas" and "testar a função soma" are questions.
     if name == "/anaconda" and value.casefold() == "update":
         # A pasted shell command is local. Questions about the command stay questions.
         return "/update", ""

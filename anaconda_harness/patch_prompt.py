@@ -8,6 +8,7 @@ from pathlib import Path
 from . import review
 from .integrity import unique_object
 from .privacy import privacy_flags
+from .python_bindings import physical_lines
 
 
 PATCH_SCHEMA = Path(__file__).with_name("patch_schema.json").resolve()
@@ -53,7 +54,8 @@ def _texts(name: str, value: object) -> dict[str, str]:
 
 
 def _numbered(text: str) -> str:
-    return "\n".join(f"{number:>6}| {line}" for number, line in enumerate(text.splitlines(), 1))
+    """Number the lines as Git does. A form feed or U+2028 must not shift the hunk positions."""
+    return "\n".join(f"{number:>6}| {line}" for number, line in enumerate(physical_lines(text), 1))
 
 
 def _sections(title: str, files: dict[str, str], output_format) -> list[str]:

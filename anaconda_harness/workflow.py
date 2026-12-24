@@ -135,6 +135,8 @@ def _status(conn, finding_id: str, through: int | None = None, *, repository: Pa
             query += " AND sequence <= ?"
             params += (through,)
         for row in conn.execute(query + " ORDER BY sequence", params):
+            if row[0] not in _NEXT or row[1] not in _NEXT:
+                raise ValueError("Falha de integridade no histórico do achado.")
             history.append({"from": row[0], "to": row[1], "note": row[2], "timestamp": row[3]})
     return {"finding_id": finding_id, "state": history[-1]["to"] if history else "HYPOTHESIS",
             "history": history}

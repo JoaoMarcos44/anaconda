@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import textwrap
+import unicodedata
 
 from .snapshot import _secret
 
@@ -17,7 +18,10 @@ _NULL = "/dev/null"
 _MODES_EXISTING = frozenset({"100644", "100755"})
 _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?\Z")
 _INDEX = re.compile(r"index [0-9a-f]+\.\.[0-9a-f]+(?: (\d{6}))?\Z")
-_SUPPRESSION = re.compile(r"#\s*noqa|pytest\.skip|pytest\.mark\.skip|xfail|unittest\.skip", re.IGNORECASE)
+_SUPPRESSION = re.compile(r"#\s*noqa|pytest\.skip|pytest\.mark\.skip|xfail|unittest\.skip|\bskiptest\b|\bimportorskip\b",
+                          re.IGNORECASE)
+# These reorder what a person reads without changing what Python runs ("Trojan Source").
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 _FORBIDDEN = ("old mode ", "new mode ", "similarity index ", "dissimilarity index ", "rename from ",
               "rename to ", "copy from ", "copy to ", "Binary files ", "GIT binary patch")
 _MARKER_CONTRACT = "CONTRATO-ALTERADO"
@@ -27,12 +31,15 @@ _SHADOWABLE = frozenset(sys.stdlib_module_names) | {
 # Check imports and aliases in every touched Python file, including tests, for forced exits.
 # This covers os/nt/posix process functions, signal handlers, ctypes, subprocess, atexit
 # and common interpreter and test exit functions. The check is heuristic.
-# Dynamic calls, assignment aliases and scope changes may escape the flat alias map.
+# Literal __import__, import_module, getattr, vars, __dict__ and sys.modules lookups are resolved too.
+# Computed names, assignment aliases and scope changes may escape the flat alias map.
 # Stronger isolation would require a separate candidate process.
 _MODULES_PROCESS = frozenset({"os", "nt", "posix"})
-_FUNCTIONS_PROCESS = frozenset({"_exit", "kill", "killpg", "abort"})
+_FUNCTIONS_PROCESS = frozenset({"_exit", "kill", "killpg", "abort", "system", "popen", "fork", "forkpty",
+                                "posix_spawn", "posix_spawnp"})
 _SIGNALS = frozenset({"raise_signal", "pthread_kill", "alarm", "setitimer"})
-_MODULES_BLOCKED = frozenset({"ctypes", "_ctypes", "subprocess", "atexit"})
+_MODULES_BLOCKED = frozenset({"ctypes", "_ctypes", "subprocess", "_posixsubprocess", "pty", "atexit"})
+_IMPORTERS = frozenset({"builtins.__import__", "importlib.import_module", "importlib.__import__"})
 _OUTPUTS = frozenset({"sys.exit", "builtins.SystemExit", "builtins.exit", "builtins.quit", "pytest.exit",
                      "_pytest.outcomes.exit"})
 # This heuristic has limits because the candidate and evaluator share a process.
@@ -199,7 +206,7 @@ def _analyze(diff: str) -> list[_File]:
 def _invalid_path(path: str) -> str | None:
     parts = path.split("/")
     if (not path or path.startswith("/") or any(c in path for c in '\\:"')
-            or any(ord(c) < 32 or ord(c) == 127 for c in path)
+            or any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in path)
             or any(p in ("", ".", "..") or p.endswith((".", " ")) for p in parts)):
         return f"caminho inválido: {path!r}"
     if ".git" in (p.casefold() for p in parts):
@@ -236,6 +243,8 @@ def _file_reasons(file: _File, inventory: frozenset[str], policy, contract: bool
         reasons.append(f"{_REVIEW}: conftest.py novo: {path}")
     reasons += [f"supressão adicionada recusada em {path}: {line.strip()!r}"
                 for line in file.added if _SUPPRESSION.search(line)]
+    reasons += [f"controle bidirecional invisível recusado em {path}: {ascii(line.strip())}"
+                for line in file.added if _BIDI.search(line)]
     if file.new and (shadow := _shadows(path)):
         reasons.append(shadow)
     return reasons + _content_reasons(path, file.added) + _snippet_reasons(file)
@@ -280,11 +289,47 @@ def _aliases(tree: ast.AST) -> dict[str, str]:
     return names
 
 
+def _text(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _call_name(node: ast.Call, aliases: dict[str, str]) -> str | None:
+    """Resolve ``__import__("os")`` to the module and ``getattr(os, "kill")`` to the attribute."""
+    function, first = _name(node.func, aliases), node.args[0] if node.args else None
+    if function in _IMPORTERS:
+        name = next((k.value for k in node.keywords if k.arg == "name"), first)
+        module = _text(name)
+        return module if module is None or function == "importlib.import_module" else module.split(".")[0]
+    if function == "builtins.getattr" and len(node.args) > 1:
+        base, attr = _name(node.args[0], aliases), _text(node.args[1])
+        return f"{base}.{attr}" if base and attr else None
+    return None
+
+
+def _item_name(node: ast.Subscript, aliases: dict[str, str]) -> str | None:
+    """Resolve ``sys.modules["os"]``, ``vars(os)["kill"]`` and ``os.__dict__["kill"]``."""
+    if not (key := _text(node.slice)):
+        return None
+    if _name(node.value, aliases) == "sys.modules":
+        return key
+    owner = None
+    if isinstance(node.value, ast.Attribute) and node.value.attr == "__dict__":
+        owner = node.value.value
+    elif isinstance(node.value, ast.Call) and node.value.args and _name(node.value.func, aliases) == "builtins.vars":
+        owner = node.value.args[0]
+    base = _name(owner, aliases) if owner is not None else None
+    return f"{base}.{key}" if base else None
+
+
 def _name(node: ast.AST, aliases: dict[str, str]) -> str | None:
     if isinstance(node, ast.Name):
         return aliases.get(node.id, f"builtins.{node.id}")
     if isinstance(node, ast.Attribute) and (base := _name(node.value, aliases)):
         return f"{base}.{node.attr}"
+    if isinstance(node, ast.Call):
+        return _call_name(node, aliases)
+    if isinstance(node, ast.Subscript):
+        return _item_name(node, aliases)
     return None
 
 
@@ -293,7 +338,8 @@ def _node_names(node: ast.AST, aliases: dict[str, str]) -> list[str]:
         return [a.name for a in node.names]
     if isinstance(node, ast.ImportFrom):
         return [] if node.level else [f"{node.module}.{a.name}" for a in node.names]
-    if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)) or isinstance(node, ast.Attribute):
+    if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)) or isinstance(
+            node, (ast.Attribute, ast.Call, ast.Subscript)):
         return [n] if (n := _name(node, aliases)) else []
     return []
 

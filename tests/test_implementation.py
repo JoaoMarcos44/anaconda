@@ -388,6 +388,44 @@ def test_valid_patch_records_red_baseline(environment):
     assert on_baseline["comando"][-1] == "tests/test_soma_novo.py"
 
 
+def _calc_diff(body: str) -> str:
+    return ("diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n"
+            f"@@ -1,2 +1,2 @@\n def soma(a, b):\n-    return a - b\n+    {body}\n")
+
+
+@pytest.mark.parametrize("body, reason", [
+    # Static review cannot resolve a computed name. pytest never reports a result in this process.
+    ('import os; getattr(os, "_ex" + "it")(0)', "antes de o pytest concluir"),
+    ('exec("import os; os._ex" + "it(0)")', "antes de o pytest concluir"),
+    # pytest exits with 0 when every test is skipped.
+    ('from _pytest.outcomes import Skipped; raise Skipped("x")', "sem GREEN"),
+])
+def test_candidate_cannot_fake_a_passing_suite(environment, body, reason):
+    repo, profile = environment
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text=response(_calc_diff(body) + DIFF_TEST))
+    record = unique_patch(profile)
+    assert record["estado"] == "VALIDADO", record["desfechos"]
+    pid = record["id"]
+    _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO" and reason in record["motivo"]
+    assert record["desfechos"]["testes_base"]["codigo"] == 1
+    assert "APPLIED" not in out and (repo / "calc.py").read_text("utf-8") == CALC
+
+
+def test_a_new_test_that_ends_the_process_is_not_red(environment):
+    repo, profile = environment
+    test = ("diff --git a/tests/test_soma_novo.py b/tests/test_soma_novo.py\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/tests/test_soma_novo.py\n@@ -0,0 +1,6 @@\n+import os\n+from calc import soma\n"
+            "+if soma(2, 3) != 5:\n+    getattr(os, \"_ex\" + \"it\")(1)\n+def test_soma():\n+    assert soma(2, 3) == 5\n")
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text=response(DIFF_CALC.format(op="+") + test))
+    pid = unique_patch(profile)["id"]
+    console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO" and "sem RED" in record["motivo"]
+    assert (repo / "calc.py").read_text("utf-8") == CALC
+
+
 def _clear(repo) -> bool:
     return subprocess.run([_git_executable(), "-C", str(repo), "diff", "--quiet"], env=_environment()).returncode == 0
 
@@ -474,3 +512,39 @@ def test_distinguish_unknown_and_ambiguous_ids(environment, monkeypatch):
     monkeypatch.setattr(implementation, "patches", lambda *a, **k: twins)
     with pytest.raises(ValueError, match=r"ambíguo \(2 patches\)"):
         implementation.resolve_id(profile, "deadbeef")
+
+
+LONG_CALC = CALC + "".join(f"\n\ndef f{i}():\n    return {i}\n" for i in range(12))
+DIFF_LONG = ("diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1,5 +1,5 @@\n def soma(a, b):\n"
+             "-    return a - b\n+    return a + b\n \n \n def f0():\n")
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_apply_rejects_local_changes_that_git_hides(tmp_path, monkeypatch, flag):
+    monkeypatch.chdir(tmp_path)
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, {**FILES, "calc.py": LONG_CALC}, "base")
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text=response(DIFF_LONG + DIFF_TEST))
+    pid = unique_patch(profile)["id"]
+    git(repo, "update-index", flag, "calc.py")
+    local = (LONG_CALC + "\n# edição local\n").encode("utf-8")
+    (repo / "calc.py").write_bytes(local)
+    assert _clear(repo)  # Git sees no change
+    with pytest.raises(ValueError, match="ocultam alterações locais"):
+        implementation.apply(profile, repo, pid)
+    assert (repo / "calc.py").read_bytes() == local
+    assert not (repo / "tests" / "test_soma_novo.py").exists()
+    assert unique_patch(profile)["estado"] == "VALIDADO"
+
+
+@pytest.mark.parametrize("setting", ["fix", "error-all", "warn"])
+def test_apply_writes_the_reviewed_bytes_despite_local_whitespace_settings(environment, setting):
+    repo, profile = environment
+    spaced = DIFF_TEST.replace("soma(2, 3) == 5\n", "soma(2, 3) == 5   \n")
+    assert spaced != DIFF_TEST
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"],
+            text=response(DIFF_CALC.format(op="+") + spaced))
+    git(repo, "config", "apply.whitespace", setting)
+    implementation.apply(profile, repo, unique_patch(profile)["id"])
+    assert (repo / "tests" / "test_soma_novo.py").read_bytes().endswith(b"== 5   \n")
+    assert unique_patch(profile)["estado"] == "APLICADO"

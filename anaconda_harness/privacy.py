@@ -6,6 +6,7 @@ import re
 import tomllib
 
 from .integrity import unique_object
+from .languages import language_for
 
 
 # Stable rule IDs shared by serialized reports and display labels.
@@ -31,18 +32,82 @@ _TOKEN_FORMS = (
     ("rk_", r"(?:live|test)_[A-Za-z0-9]{16,255}", ""),
     ("AKIA", r"[A-Z0-9]{16}", ""),
     ("ASIA", r"[A-Z0-9]{16}", ""),
+    ("AIza", r"[A-Za-z0-9_-]{35}", ""),
+    ("ya29.", r"[A-Za-z0-9_-]{30,255}", ""),
+    ("eyJ", r"[A-Za-z0-9_-]{8,2048}\.eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{16,1024}", ""),
+    ("npm_", r"[A-Za-z0-9]{36}", ""),
+    ("pypi-", r"AgE[A-Za-z0-9_-]{50,1024}", ""),
+    ("hf_", r"[A-Za-z0-9]{34}", ""),
+    ("SG.", r"[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{32,64}", ""),
+    ("whsec_", r"[A-Za-z0-9+/]{24,255}", ""),
+    ("xapp-", r"[0-9]-[A-Za-z0-9-]{20,255}", ""),
+    ("gldt-", r"[A-Za-z0-9_-]{20,255}", ""),
+    ("glrt-", r"[A-Za-z0-9_-]{20,255}", ""),
+    ("dop_v1_", r"[a-f0-9]{64}", ""),
+    ("shpat_", r"[a-fA-F0-9]{32}", ""),
+    ("hvs.", r"[A-Za-z0-9_-]{24,512}", ""),
+    ("dapi", r"[a-f0-9]{32}", ""),
+    ("lin_api_", r"[A-Za-z0-9]{32,64}", ""),
+    ("ATATT3x", r"[A-Za-z0-9_=-]{32,512}", ""),
+    ("AGE-SECRET-KEY-1", r"[A-Z0-9]{50,70}", ""),
+    ("APP_USR-", r"[0-9]{10,20}-[0-9]{6}-[a-f0-9]{32}(?:-[0-9]{4,20})?", ""),
+    ("hooks.slack.com/services/", r"T[A-Za-z0-9]{6,20}/B[A-Za-z0-9]{6,20}/[A-Za-z0-9]{16,64}", ""),
+    ("discord.com/api/webhooks/", r"[0-9]{15,22}/[A-Za-z0-9_-]{40,128}", ""),
+    ("discordapp.com/api/webhooks/", r"[0-9]{15,22}/[A-Za-z0-9_-]{40,128}", ""),
 )
-_TOKEN_PREFIXES = tuple(dict.fromkeys(prefix for prefix, _, _ in _TOKEN_FORMS))
+
+
+def _any_of(*literals: str) -> re.Pattern:
+    """One scan for the literals that a rule needs. Drop those that contain another one."""
+    shortest = [text for text in literals if not any(other != text and other in text for other in literals)]
+    return re.compile("|".join(map(re.escape, dict.fromkeys(shortest))))
+
+
+_TOKEN_HINTS = _any_of(*(prefix for prefix, _, _ in _TOKEN_FORMS), ":AA", "uthorization", "UTHORIZATION")
+_TELEGRAM_TOKEN = re.compile(r"(?<![A-Za-z0-9_])[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])")
+_AUTHORIZATION = re.compile(
+    r"authorization['\"]?\s*[:=,]\s*(?:[fbru]{0,2}['\"])?(?:bearer|basic|token)\s+(?P<value>[A-Za-z0-9._~+/-]{16,4096}=*)",
+    re.IGNORECASE)
 _TOKEN_BODY = "(?:" + "|".join(guard + re.escape(prefix) + suffix for prefix, suffix, guard in _TOKEN_FORMS) + ")"
 _TOKEN = re.compile(r"(?<![A-Za-z0-9_])" + _TOKEN_BODY + r"(?![A-Za-z0-9_])")
 _PATH_TOKEN = re.compile(_TOKEN_BODY)
 _ASSIGNMENT = re.compile(
-    r"(?<![A-Za-z0-9_$-])(?P<name_quote>['\"]?)"
-    r"(?P<name>[A-Za-z_$][A-Za-z0-9_$-]{0,127})(?P=name_quote)\s*"
-    r"(?::\s*[A-Za-z_][A-Za-z0-9_.\[\], |]{0,127}\s*)?"
-    r"(?::|=(?!=))\s*(?:[rRuUbB]{1,2})?(?P<quote>['\"`])"
+    r"(?<![A-Za-z0-9_$-])(?:\$(?:env|global|script):)?(?P<name_quote>['\"]?)"
+    r"(?P<name>[A-Za-z_$][A-Za-z0-9_$-]{0,127})(?P=name_quote)\s*(?:\]\s*|\{[^{}\r\n]{0,64}\}\s*)?"
+    r"(?::\s*[A-Za-z_&][A-Za-z0-9_.\[\], |&]{0,127}\s*|\bAs\s+[A-Za-z][A-Za-z0-9_.]{0,63}\s*|:\s*&'[a-z_]{1,32}\s+str\s*)?"
+    r"(?::=|=>|<-|:|=(?!=))\s*(?:[rRuUbB]{1,2})?(?P<quote>\"\"\"|\'\'\'|['\"`])"
     r"(?P<value>(?:\\[^\r\n]|(?!(?P=quote))[^\\\r\n])*)(?P=quote)"
 )
+# Default credentials passed to an environment lookup, such as os.getenv("DB_PASSWORD", "...").
+_ENVIRONMENT_DEFAULT = re.compile(
+    r"\b(?:getenv|environ\.get|environ\.setdefault|putenv|setenv|env)\s*\(\s*(?P<quote>['\"])"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})(?P=quote)\s*,\s*(?P<outer>['\"])(?P<value>[^'\"\r\n]*)(?P=outer)")
+_DEFINE = re.compile(r"^\s*#\s*define\s+(?P<name>[A-Za-z_]\w{0,127})\s+L?\"(?P<value>[^\"\r\n]*)\"")
+_DSL_CALL = re.compile(r"^\s*(?P<name>[A-Za-z_]\w{0,127})\s*\(?\s*(?P<quote>['\"])(?P<value>[^'\"\r\n]*)(?P=quote)")
+_SQL_PASSWORD = re.compile(
+    r"\b(?:identified\s+(?:with\s+\S+\s+)?by|(?:with|encrypted|login|user\s+\S+)\s+password|set\s+password\s*=)"
+    r"\s*=?\s*(?:password\s*)?\(?\s*N?(?P<quote>['\"])(?P<value>[^'\"\r\n]*)(?P=quote)", re.IGNORECASE)
+_HTML_PASSWORD = re.compile(
+    r"<input\b(?=[^<>]*\btype\s*=\s*['\"]?password\b)[^<>]*\bvalue\s*=\s*(?P<quote>['\"])(?P<value>[^'\"<>\r\n]*)(?P=quote)",
+    re.IGNORECASE)
+_LONG_OPTION = re.compile(r"(?<!\S)--(?P<name>[A-Za-z][A-Za-z0-9-]{0,63})=(?P<value>[^\s'\"`]+)")
+_PAIR = r"(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})"
+_VALUE = r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s;'\"#&|]+)"
+_DOCKER = re.compile(r"^\s*(?:ENV|ARG)\s", re.IGNORECASE)
+# Assignments without quotes, by language. Files with these names are eligible sources as well.
+_UNQUOTED = {
+    "Dockerfile": (re.compile(rf"(?<!\S){_PAIR}={_VALUE}"),
+                   re.compile(rf"^\s*ENV\s+{_PAIR}\s+(?!=){_VALUE}", re.IGNORECASE)),
+    "Batch": (re.compile(r"(?:^|[&(])\s*@?set\s+(?:/[ap]\s+)?\"?(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})=(?P<value>[^\"&\r\n]+)",
+                         re.IGNORECASE),
+              re.compile(rf"\bsetx\s+(?:/m\s+)?{_PAIR}\s+{_VALUE}", re.IGNORECASE)),
+    "Make": (re.compile(rf"^\s*(?:export\s+|override\s+)*{_PAIR}\s*(?:[:?+]{{0,3}}=)\s*{_VALUE}"),),
+    "Fish": (re.compile(rf"(?:^|;)\s*set\s+(?:-[A-Za-z]+\s+|--[a-z]+\s+)*{_PAIR}\s+{_VALUE}"),),
+    "Groovy": (_DSL_CALL, re.compile(rf"(?<=['\"]){_PAIR}=(?P<value>[^\s'\"]+)")),
+    "SQL": (_SQL_PASSWORD,),
+}
+_SHELL_LANGUAGES = frozenset({"Bash", "Shell", "Zsh"})
+_COMMAND_LANGUAGES = _SHELL_LANGUAGES | {"Dockerfile", "Batch", "Make", "Fish", "PowerShell", "Groovy"}
 _SHELL_ASSIGNMENT = re.compile(
     r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})"
     r"\s*=\s*(?P<value>[^\s;'\"#]+)"
@@ -71,24 +136,37 @@ _PASSWORD_SEGMENTS = {"pwd", "pass", "passphrase"}
 _PLACEHOLDER_PART = re.compile(
     r"^(?:(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-(?:proj-)?|"
     r"(?:sk|rk)_(?:live|test)_))?(?:your|replace|placeholder|example|dummy|"
-    r"changeme|change[-_]me|not[-_]a[-_]real|insert|todo|redacted)(?:[-_]|$)",
+    r"changeme|change[-_]me|not[-_]a[-_]real|insert|todo|redacted|"
+    r"sua|seu|exemplo|substitua|troque|trocar|insira|coloque|preencha|digite|ficticia|ficticio)(?:[-_]|$)",
     re.IGNORECASE,
 )
 _REPEATED_TOKEN = re.compile(r"(?:^|[-_])([A-Za-z0-9])\1{7,}$", re.IGNORECASE)
-_MASK = re.compile(r"[xX*#_]{3,}\Z")
-_REFERENCE = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|"
+_MASK = re.compile(r"[xX*#_.…-]{3,}\Z")
+_REFERENCE = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|\$\([^()]+\)|![A-Za-z_][A-Za-z0-9_]*!|"
                         r"\$?\{\{[^{}]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]+>)\Z")
 _SENSITIVE_SUFFIXES = (
     "password", "passwd", "token", "apikey", "secret", "secretkey", "privatekey",
     "clientsecret", "accesskey", "authkey", "credential", "credentials",
+    "signingkey", "encryptionkey", "masterkey", "sshkey",
+    # Portuguese names used in the same roles.
+    "senha", "segredo", "credencial", "credenciais", "chaveapi", "chavedeapi", "apichave", "chavesecreta",
+    "chaveprivada", "chaveacesso", "chavedeacesso", "chavemestra",
 )
+# Every rule in _has_assignment needs one of these in the normalized text.
+_NAME_HINTS = _any_of(*_SENSITIVE_SUFFIXES, "pwd", "pass", "identified")
+# Portuguese puts the noun first: senha_banco and SENHA_SMTP correspond to db_password and SMTP_PASSWORD.
+_PORTUGUESE_PASSWORD = re.compile(
+    r"(?:.*[^a-z])?senhas?(?:d[eoa])?(?:banco(?:dedados)?|bd|db|smtp|email|admin|administrador|root|usuario|api|app|"
+    r"mestra|servidor|producao|prod|acesso|rede|wifi|postgres|mysql|redis|sistema|certificado)\Z")
+_CONCATENATION = re.compile(r"\s*[+.]\s*[\w$.()\[\]]+\s*[+.]\s*")
+_LABEL = re.compile(r"[^\W\d_]+(?:[ '-][^\W\d_]+)*[ .:!?…*]*\Z")
 
 
 def _placeholder(value: str) -> bool:
     value = value.strip()
     return (
         not value
-        or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy"}
+        or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy", "exemplo", "teste"}
         or _REFERENCE.fullmatch(value) is not None
         or _MASK.fullmatch(value) is not None
         or _PLACEHOLDER_PART.search(value) is not None
@@ -101,7 +179,8 @@ def _normalize_name(text: str) -> str:
 
 
 def _sensitive(name: str) -> bool:
-    if _normalize_name(name).endswith(_SENSITIVE_SUFFIXES):
+    normalized = _normalize_name(name)
+    if normalized.endswith(_SENSITIVE_SUFFIXES) or _PORTUGUESE_PASSWORD.fullmatch(normalized):
         return True
     segments = _NAME_SEGMENT.findall(name)  # by segment, so bypass and compass stay apart from db_pass
     return bool(segments) and segments[-1].lower() in _PASSWORD_SEGMENTS
@@ -121,8 +200,12 @@ def _has_credential_url(line: str) -> bool:
 
 
 def _has_token(line: str) -> bool:
-    if not any(prefix in line for prefix in _TOKEN_PREFIXES):
-        return False
+    if ":AA" in line and any(not _REPEATED_TOKEN.search(match.group()) for match in _TELEGRAM_TOKEN.finditer(line)):
+        return True
+    if "uthorization" in line or "UTHORIZATION" in line:
+        if any(any(char.isdigit() for char in value) and not _placeholder(value)
+               for value in (match.group("value") for match in _AUTHORIZATION.finditer(line))):
+            return True
     for match in _TOKEN.finditer(line):
         start, end = match.span()
         if start and end < len(line) and line[start - 1] == "<" and line[end] == ">":
@@ -132,12 +215,67 @@ def _has_token(line: str) -> bool:
     return False
 
 
+def _literal_value(value: str) -> bool:
+    """An unquoted value holds a literal unless it expands a variable or runs a command."""
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    value = value.strip()
+    return not value.startswith(("$", "`", "%", "!")) and not _placeholder(value)
+
+
+def _spliced(value: str) -> bool:
+    """Code between two string literals, as in ``", senha=" + senha + "]"``, is not a literal value."""
+    return _CONCATENATION.fullmatch(value) is not None
+
+
+def _assignments(line: str):
+    """Yield assignments, including one inside the string given to an unrelated name."""
+    position = 0
+    while match := _ASSIGNMENT.search(line, position):
+        yield match
+        position = match.end() if _sensitive(match.group("name")) else match.start("value")
+
+
+def _renamed(name: str, value: str) -> bool:
+    """A field map such as {"api_key": "apiKey"} spells the same name in two styles."""
+    return name != value and value.isidentifier() and _normalize_name(name) == _normalize_name(value)
+
+
+def _label(name: str, value: str) -> bool:
+    """Portuguese interface text such as senha: "Digite sua senha" describes a field instead of filling it."""
+    normalized = _normalize_name(name)
+    return ("senha" in normalized or "credencia" in normalized or "segredo" in normalized) and (
+        " " in value.strip() or value.strip().casefold() in {"senha", "senhas", "segredo", "credencial", "credenciais"}
+    ) and _LABEL.fullmatch(value.strip()) is not None
+
+
+def _unquoted_assignment(line: str, language: str | None) -> bool:
+    patterns = _UNQUOTED.get(language or "", ())
+    if language == "Dockerfile" and not _DOCKER.match(line):
+        patterns = ()
+    for pattern in patterns:
+        for match in pattern.finditer(line):
+            name = match.groupdict().get("name")
+            if (name is None or _sensitive(name)) and _literal_value(match.group("value")):
+                return True
+    return language in _COMMAND_LANGUAGES and any(
+        _sensitive(match.group("name")) and _literal_value(match.group("value")) for match in _LONG_OPTION.finditer(line))
+
+
 def _has_assignment(line: str, path: str) -> bool:
-    if ":" not in line and "=" not in line:
-        return False
-    normalized = _normalize_name(line)
-    if not any(suffix in normalized for suffix in _SENSITIVE_SUFFIXES) and "pwd" not in normalized \
-            and "pass" not in normalized:
+    language = language_for(path)
+    if _unquoted_assignment(line, language):
+        return True
+    if "define" in line and (match := _DEFINE.match(line)):
+        return _sensitive(match.group("name")) and not _placeholder(match.group("value"))
+    if "nput" in line or "NPUT" in line:
+        if any(not _placeholder(match.group("value")) for match in _HTML_PASSWORD.finditer(line)):
+            return True
+    for match in _ENVIRONMENT_DEFAULT.finditer(line):
+        value = match.group("value")  # A single plain word is a usual stand-in, such as "dev" or "testing".
+        if _sensitive(match.group("name")) and not _placeholder(value) and not (value.isalpha() and value.islower()):
+            return True
+    if ":" not in line and "=" not in line and "<-" not in line:
         return False
     if any(not _placeholder(match.group("value")) for match in _CONNECTION_PASSWORD.finditer(line)):
         return True
@@ -149,11 +287,12 @@ def _has_assignment(line: str, path: str) -> bool:
             value = match.group("value")
             if not value.startswith(("$", "`")) and not _placeholder(value):
                 return True
-    shell = path.endswith((".sh", ".bash")) or line.lstrip().startswith("export ")
-    for match in _ASSIGNMENT.finditer(line):
+    shell = language in _SHELL_LANGUAGES or path.endswith((".sh", ".bash")) or line.lstrip().startswith("export ")
+    for match in _assignments(line):
         if shell and match.group("quote") == "`":
             continue
-        if _sensitive(match.group("name")) and not _placeholder(match.group("value")):
+        name, value = match.group("name"), match.group("value")
+        if _sensitive(name) and not (_placeholder(value) or _label(name, value) or _spliced(value) or _renamed(name, value)):
             return True
     if shell:
         match = _SHELL_ASSIGNMENT.match(line)
@@ -163,7 +302,8 @@ def _has_assignment(line: str, path: str) -> bool:
                 return True
     if path.endswith((".yaml", ".yml")):
         for match in _YAML_ASSIGNMENT.finditer(line):
-            if _sensitive(match.group("name")) and not _placeholder(match.group("value")):
+            value = match.group("value")
+            if _sensitive(match.group("name")) and not _placeholder(value) and not _label(match.group("name"), value):
                 return True
     return False
 
@@ -209,16 +349,21 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
         if shown != path:
             flags.append({"path": shown, "line": None, "rule": SENSITIVE_PATH_RULE})
             continue
-        previous = len(flags)
-        for number, line in enumerate(files[path].splitlines(), 1):
-            if _PRIVATE_KEY.search(line):
+        previous, source = len(flags), files[path]
+        # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
+        normalized = _normalize_name(source)
+        keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
+        names, urls = _NAME_HINTS.search(normalized), "@" in source
+        lines = zip(source.splitlines(), normalized.splitlines(), strict=True) if keys or tokens or names or urls else ()
+        for number, (line, plain) in enumerate(lines, 1):
+            if keys and _PRIVATE_KEY.search(line):
                 flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
-            if _has_token(line):
+            if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
                 flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
-            if _has_assignment(line, path):
+            if names and _NAME_HINTS.search(plain) and _has_assignment(line, path):
                 flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
-            if _has_credential_url(line):
+            if urls and _has_credential_url(line):
                 flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
-        if len(flags) == previous and (rule := _config_flag(path, files[path])):
+        if len(flags) == previous and (rule := _config_flag(path, source)):
             flags.append({"path": shown, "line": None, "rule": rule})
     return flags

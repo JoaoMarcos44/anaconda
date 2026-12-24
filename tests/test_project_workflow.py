@@ -209,8 +209,8 @@ def test_repair_reuses_the_exact_red_test_without_sending_pytest_output(workspac
     with monkeypatch.context() as local:
         real = implementation.execute
 
-        def run(*args):
-            result = real(*args)
+        def run(*args, **options):
+            result = real(*args, **options)
             return implementation.Outcome(result.code, result.output + marker, result.elapsed, result.timed_out)
 
         local.setattr(implementation, "execute", run)
