@@ -405,8 +405,8 @@ def _homonyms_context(index, revision, budget, names, question):
     if found is None:
         return None
     target, source, others = found
-    if not others:
-        _refuse_secrets({target.path: source})  # The only definition: say why it cannot go.
+    # The first one is a file without a possible secret when there is any. Otherwise every definition is blocked.
+    _refuse_secrets({target.path: source})
     try:
         context, _ = _targeted_context(index, revision, budget, ((target.path,), (target.name,)), question=question)
     except Exception:  # noqa: BLE001 - its dependencies are not proven and the whole file does not fit

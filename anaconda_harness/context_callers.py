@@ -72,6 +72,7 @@ def _homonyms(index, names):
 
 def _definition_alone(revision, definition, source, budget):
     """The definition itself when its dependencies cannot be proven and the whole file does not fit."""
+    chat_context._refuse_secrets({definition.path: source})
     lines = physical_lines(source)
     rows = _definition_rows(source, definition, _HOMONYM_LINES)
     if definition.owner:
