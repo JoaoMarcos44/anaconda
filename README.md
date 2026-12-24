@@ -323,7 +323,7 @@ A execução com modelos é explícita e registra cada tentativa em um diário l
 
 ### Lotes locais em Linux
 
-Para os testes que executam patches revisados e para o [auto-RSI](docs/auto-rsi.md), instale também o pacote de sistema `bubblewrap`. O executável `/usr/bin/bwrap` precisa de permissão para criar namespaces de usuário, rede, montagem e processos. Se a máquina bloquear essa operação, a execução do patch é interrompida. A leitura de código e a preparação de propostas continuam disponíveis.
+Para os testes que executam patches revisados e para o [auto-RSI](docs/auto-rsi.md), instale também o pacote de sistema `bubblewrap`. O executável `/usr/bin/bwrap` precisa de permissão para criar namespaces de usuário, rede, montagem e processos. Sem o pacote, esses testes são pulados, e `pytest -rs` mostra quais. Se a máquina bloquear essa operação, a execução do patch é interrompida. A leitura de código e a preparação de propostas continuam disponíveis.
 
 Em um checkout confiável com as dependências já instaladas, o [executor opcional](tools/run_local_tests.py) roda de um a quatro módulos por vez em um único processo de teste. Ele usa `/proc` e a função de subreaper do Linux para recolher os descendentes que perderam o processo pai. A saída do pytest e o progresso vão para stderr. A saída padrão contém o relatório JSON.
 

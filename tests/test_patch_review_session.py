@@ -1,10 +1,13 @@
 """Exercise reviewed patches in a disposable Git checkout with real pytest runs."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
 
-from anaconda_harness import implementation, ledger
+import pytest
+
+from anaconda_harness import implementation, ledger, sandbox_git
 from anaconda_harness.experiment_data import fixture_repository
 
 
@@ -25,6 +28,9 @@ def _local_patch(repo, profile, module):
     return patch_id
 
 
+# The console runs in another process, where the rule in conftest.py does not apply.
+@pytest.mark.skipif(sys.platform == "linux" and not os.path.lexists(sandbox_git._BWRAP),
+                    reason="Install the bubblewrap package to run this test.")
 def test_initial_review_does_not_replace_confirmation_for_the_next_patch(tmp_path):
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     sources = {}
