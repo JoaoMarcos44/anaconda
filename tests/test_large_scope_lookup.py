@@ -162,6 +162,37 @@ def test_file_names_cannot_break_out_of_the_notes(tmp_path):
     assert "\n" not in str(error.value) and "\x1b" not in str(error.value)
 
 
+_KEY = "sk-ant-api03-" + "Zx9Kq2Lm" * 6
+_SECRET_FILE = f"api_key = '{_KEY}'\n\n\ndef cobrar(valor):\n    return usar('{_KEY}', valor)\n"
+
+
+@pytest.mark.parametrize("copies", [1, 2, 3])
+@pytest.mark.parametrize("question", [
+    "O que faz cobrar()?", "O que faz `cobrar`?", "O que faz a função cobrar?", "Quem chama cobrar()?",
+    "Compare `cobrar` com `cotar`", "O que faz cobrar() em segredo0.py?", "Como a cobrança usa cobrar()?",
+    'File "segredo0.py", line 5, in cobrar\nValueError',
+])
+def test_no_route_sends_a_line_of_a_file_with_a_secret(tmp_path, copies, question):
+    """Every definition of the name is in a file with a secret, so there is no other one to prefer."""
+    files = dict(FILES) | {f"auto/m{n:03}.py": _filler(n) for n in range(snapshot.MAX_FILES * 2)}
+    files |= {f"segredo{n}.py": _SECRET_FILE for n in range(copies)}
+    fixture_repository(tmp_path / "repo", files, "Segredos repetidos")
+    try:
+        _, _, prompt, _ = Conversation()._prepare(question, ChatSettings(), GitScope(tmp_path / "repo", ".", tmp_path / "p"))
+    except ValueError as error:
+        assert "verificação de privacidade" in str(error) and _KEY not in str(error)
+    else:
+        assert _KEY not in prompt.text and not any(path.startswith("segredo") for path in prompt.sources.paths)
+
+
+def test_definition_without_a_secret_is_preferred_to_the_blocked_ones(tmp_path):
+    files = {f"auto/m{n:03}.py": _filler(n) for n in range(snapshot.MAX_FILES * 2)}
+    files |= {"a.py": _SECRET_FILE, "b.py": _SECRET_FILE, "limpo.py": "def cobrar(valor):\n    return valor\n"}
+    fixture_repository(tmp_path / "repo", files, "Uma cópia limpa")
+    sources = _sources(tmp_path, "O que faz cobrar()?")
+    assert _paths(sources) == ["limpo.py"] and _KEY not in sources.text
+
+
 def test_question_naming_two_functions_sends_both(large):
     assert sorted(_paths(_sources(large, "Compare `cotar` com `Caixa.fechar`"))) == ["loja/frete.py", "loja/pagamento.py"]
     paths = _paths(_sources(large, "Compare resumir() com expirar()"))
