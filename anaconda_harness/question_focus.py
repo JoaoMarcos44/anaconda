@@ -13,6 +13,7 @@ from .caller_evidence import CallSite as CallSite, PythonTargets as PythonTarget
 from .question_mentions import (
     Definition as Definition, _ascii, changed_mentions as changed_mentions, definitions as definitions,
     enclosing as enclosing, mentions_code as mentions_code, named_definitions as named_definitions,
+    named_words as named_words,
 )
 
 _FOCUS_MIN_RATIO = 0.30

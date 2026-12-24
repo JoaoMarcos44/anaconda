@@ -30,7 +30,8 @@ def inventory_order(entries, history: dict[str, str | None]) -> list[str]:
 
 
 def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
-         render_prompt: Callable[[dict[str, str]], str], *, scope: str = ".") -> tuple[dict[str, str], dict]:
+         render_prompt: Callable[[dict[str, str]], str], *, scope: str = ".",
+         rank: dict[str, int] | None = None) -> tuple[dict[str, str], dict]:
     """Select whole files and report the planning metrics.
 
     A module is the set of files directly in a Git-path directory. Directories
@@ -47,7 +48,8 @@ def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
 
     New or changed content is considered before identical submissions. Modules
     are ranked by descending score, breaking ties in BFS order. Within a module,
-    distinct local Python importers break ties before the path. Every
+    distinct local Python importers break ties before the path. `rank` puts the
+    files a question is about ahead of all of that, lowest position first. Every
     candidate is rendered in full and skipped if it exceeds the budget.
     The caller's renderer must be deterministic and use the same serialization
     as submission. One budget unit is reserved per UTF-8 prompt byte; this is a
@@ -100,9 +102,10 @@ def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
     graph = analyze_imports(sorted(files), files, scope)
     importers = Counter(edge["target"] for edge in graph["edges"] if edge["source"] != edge["target"])
     candidates = []
+    rank = rank or {}
     for bfs_order, module in enumerate(modules):
         for path in module["files"]:
-            priority = (previous.get(path) == digests[path], -module["score"], bfs_order, -importers[path], path)
+            priority = (rank.get(path, len(rank)), previous.get(path) == digests[path], -module["score"], bfs_order, -importers[path], path)
             candidates.append((priority, path, module))
     for _, path, module in sorted(candidates, key=lambda entry: entry[0]):
         candidate = {**selected, path: files[path]}

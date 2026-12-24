@@ -100,7 +100,8 @@ _CASE_ERRORS = {
                                                           for flag in (True, False)},
     "request ID already used for a different event": {
         flag: "Este request_id já foi usado em outro evento. Use um novo." for flag in (True, False)},
-    "invalid investigation event": {flag: "Evento de caso inválido. Confira type e os campos do evento."
+    "invalid investigation event": {flag: "Evento de caso inválido. Confira type e os campos do evento: set (fields), pause (stop_reason, next_action), "
+              "complete (reason), resume ou rebase (authorized)."
                                     for flag in (True, False)},
 }
 # Provider failures (codex.py, processes.py, executables.py keep their text; only the reading changes).

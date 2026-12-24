@@ -34,6 +34,7 @@ DEFAULT_REVIEW_BYTES = 32_000
 MAX_TREE_ENTRIES = 50_000
 MAX_TREE_BYTES = 16 * 1024 * 1024
 TIMEOUT_SECONDS = 30
+_SCAN_CHUNK_BYTES = 4 * 1024 * 1024
 
 SECRET_NAME_SKIP = "secret"
 _SECRET_NAMES = frozenset({
@@ -79,6 +80,8 @@ class Inventory:
     # Keep only the applicable ceiling for otherwise eligible files omitted by size.
     # They participate in path disambiguation but can never be passed to read_inventory.
     size_limits: dict[str, int] = field(default_factory=dict, repr=False)
+    # Their objects, only to tell where a name asked about is declared.
+    oversized: dict[str, Entry] = field(default_factory=dict, repr=False)
     language_filter: tuple[str, ...] = ()
     source_batch: dict | None = None
 
@@ -86,13 +89,15 @@ class Inventory:
         """Narrow the authorized tree before any file content is requested."""
         selected = {p: e for p, e in self.entries.items() if language_for(p) in labels}
         limits = {p: n for p, n in self.size_limits.items() if language_for(p) in labels}
+        oversized = {p: e for p, e in self.oversized.items() if p in limits}
         skipped = dict(self.skipped)
         if "file_size" in skipped:
             if limits:
                 skipped["file_size"] = len(limits)
             else:
                 del skipped["file_size"]
-        return replace(self, entries=selected, size_limits=limits, skipped=skipped, language_filter=tuple(labels))
+        return replace(self, entries=selected, size_limits=limits, oversized=oversized, skipped=skipped,
+                       language_filter=tuple(labels))
 
     def for_batch(self, number):
         """Select one deterministic page of authorized source metadata."""
@@ -479,15 +484,16 @@ def _file_limit(path: str, exact_path: str | None) -> int:
 
 
 def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[str],
-              env: dict[str, str], deadline: float, exact_path: str | None = None) -> tuple[dict[str, Entry], dict[str, int]]:
+              env: dict[str, str], deadline: float, exact_path: str | None = None,
+              ) -> tuple[dict[str, Entry], dict[str, int], dict[str, Entry]]:
     if not candidates:
-        return {}, {}
+        return {}, {}, {}
     request = b"".join(oid + b"\n" for _, oid in candidates)
     response = _run(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], env, deadline, request)
     lines = response.splitlines()
     if len(lines) != len(candidates):
         raise ValueError("Git objects could not be inspected")
-    entries, size_limits = {}, {}
+    entries, size_limits, oversized = {}, {}, {}
     for (path, oid), line in zip(candidates, lines):
         fields = line.split(b" ")
         if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
@@ -497,9 +503,49 @@ def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[
         if size > limit:
             skipped["file_size"] += 1
             size_limits[path] = limit
+            oversized[path] = Entry(oid.decode("ascii"), size)
         else:
             entries[path] = Entry(oid.decode("ascii"), size)
-    return entries, size_limits
+    return entries, size_limits, oversized
+
+
+def _blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, str],
+           deadline: float) -> Generator[tuple[str, bytes], None, None]:
+    """Yield the exact bytes of the requested blobs, in order."""
+    request = b"".join(oid + b"\n" for _, oid, _ in rows)
+    response = _run(repo, ["cat-file", "--batch"], env, deadline, request)
+    offset = 0
+    for path, oid, size in rows:
+        end = response.find(b"\n", offset)
+        if end < 0 or response[offset:end] != oid + b" blob " + str(size).encode("ascii"):
+            raise ValueError("invalid Git blob response")
+        offset = end + 1
+        contents = response[offset:offset + size]
+        offset += size
+        if len(contents) != size or response[offset:offset + 1] != b"\n":
+            raise ValueError("invalid Git blob response")
+        offset += 1
+        yield path, contents
+    if offset != len(response):
+        raise ValueError("invalid Git blob response")
+
+
+def scan(index: Inventory, entries: dict[str, Entry], deadline: float) -> Generator[tuple[str, bytes], None, None]:
+    """Yield inventoried blobs in memory-bounded chunks, for a local lookup that keeps only their paths.
+
+    The capture limits decide what a prompt may carry. This never returns more files to it: a file found here still
+    goes through `read_inventory`.
+    """
+    env = _environment()
+    rows, used = [], 0
+    for path, entry in entries.items():
+        if rows and used + entry.size > _SCAN_CHUNK_BYTES:
+            yield from _blobs(index.repo, rows, env, deadline)
+            rows, used = [], 0
+        rows.append((path, entry.oid.encode("ascii"), entry.size))
+        used += entry.size
+    if rows:
+        yield from _blobs(index.repo, rows, env, deadline)
 
 
 def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counter[str],
@@ -521,19 +567,7 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
     missing = [row for row in selected if row[0] not in files]
     if not missing:
         return files
-    request = b"".join(oid + b"\n" for _, oid, _ in missing)
-    response = _run(repo, ["cat-file", "--batch"], env, deadline, request)
-    offset = 0
-    for path, oid, size in missing:
-        end = response.find(b"\n", offset)
-        if end < 0 or response[offset:end] != oid + b" blob " + str(size).encode("ascii"):
-            raise ValueError("invalid Git blob response")
-        offset = end + 1
-        contents = response[offset:offset + size]
-        offset += size
-        if len(contents) != size or response[offset:offset + 1] != b"\n":
-            raise ValueError("invalid Git blob response")
-        offset += 1
+    for path, contents in _blobs(repo, missing, env, deadline):
         if any((byte < 32 and byte not in (9, 10, 12, 13)) or byte == 127 for byte in contents):
             skipped["binary"] += 1
             continue
@@ -541,8 +575,6 @@ def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counte
             files[path] = contents.decode("utf-8")
         except UnicodeDecodeError:
             skipped["encoding"] += 1
-    if offset != len(response):
-        raise ValueError("invalid Git blob response")
     return {p: files[p] for p, _, _ in selected if p in files}
 
 
@@ -668,8 +700,8 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
     candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config,
                                       cited_data, explicit_document)
     exact = _exact_scope(normalized, exact_python, exact_java)
-    entries, size_limits = _metadata(root, candidates, skipped, env, deadline, exact)
-    return Inventory(root, commit, normalized, entries, dict(skipped), size_limits)
+    entries, size_limits, oversized = _metadata(root, candidates, skipped, env, deadline, exact)
+    return Inventory(root, commit, normalized, entries, dict(skipped), size_limits, oversized)
 
 
 def inventory(repo: Path, scope: str, *, missing_ok: bool = False,

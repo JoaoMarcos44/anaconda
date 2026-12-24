@@ -225,7 +225,7 @@ def test_missing_provider_is_reported_before_asking_for_consent(tmp_path: Path) 
         assert "/doctor" in output and "Type yes to send" not in output
 
 
-def test_partial_search_explains_how_to_reach_a_file_outside_the_batch(tmp_path: Path) -> None:
+def test_partial_search_reads_the_matching_file_first_and_explains_the_scope(tmp_path: Path) -> None:
     repo, env = _repository(tmp_path)
     for number in range(32):
         (repo / f"item_{number:02}.py").write_text(f"preco = {number}\n", encoding="utf-8")
@@ -236,7 +236,7 @@ def test_partial_search_explains_how_to_reach_a_file_outside_the_batch(tmp_path:
         "/buscar first", "/escopo src/a.py", "/buscar first", "/sair",
     ])
     before, after = output.split("Selected scope: src/a.py")
-    assert "32/35 files searched" in before and "def first()" not in before
+    assert "32/35 files searched" in before and "src/a.py:1  def first()" in before
     assert "Partial search" in before and "/scope PATH" in before
     assert "1/1 file searched · 1/1 result\n" in after and "def first()" in after
     assert "Partial search" not in after
